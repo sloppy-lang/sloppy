@@ -159,7 +159,7 @@ lab_if_value :: proc(l: ^Lab_Lowering, e: ^Expr, v: If_Expr, kind: Lab_Kind, pre
 	// Omitted parameters and concrete type tests can select just one arm.
 	left := false
 	skip := -1
-	taken, known := l.gen.fc.lab_taken[e]
+	taken, known := gf.fc.lab_taken[e]
 	if !known || taken {
 		start := len(l.fn.code)
 		if !known && !lab_condition(l, e, v) do return 0, false

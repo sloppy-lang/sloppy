@@ -26,6 +26,7 @@ lab_ir_main :: proc(p: ^Lab_IR_Program, bodies: map[string]^Lab_Function, entrie
 	main := Lab_Con{b = lab_entry_begin("main", 2), into = -1}
 	main.g = p.gen
 	main.fn.params[1], main.fn.code[1].kind = .Obj, .Obj
+	main.fn.frame = "main"
 	if len(p.rule_entries) > 0 || program_limited {
 		start := len(p.rule_entries) > 0 ? "sl_ir_rules_start" : "sl_ir_limited_start"
 		ready := lab_con_words(&main, start, {}, .I64)
@@ -446,8 +447,8 @@ lab_ir_resolve :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function, writ
 					// built off the main thread knows.
 					_, global := p.globals[name]
 					_, decimal := p.decimals[name]
-					fixture, _ := lab_ir_fixture_target(p, name)
-					if inst, ok := p.builtins[name]; ok && !global && fixture == nil && name != LAB_COVER_ENTER && !decimal {
+					_, fixture := lab_ir_fixture_target(p, name)
+					if inst, ok := p.builtins[name]; ok && !global && fixture == "" && name != LAB_COVER_ENTER && !decimal {
 						target := inst.lent_name != "" ? inst.lent_name : inst.name
 						j.first = !builtins[target]
 						builtins[target] = true
@@ -595,7 +596,7 @@ lab_ir_job_placed :: proc(job: ^Lab_IR_Job) {
 @(private = "file")
 lab_ir_helper_known :: proc(p: ^Lab_IR_Program, call: ^Lab_Call) -> bool {
 	name := call.instance
-	if target, _ := lab_ir_fixture_target(p, name); target != nil do return true
+	if _, symbol := lab_ir_fixture_target(p, name); symbol != "" do return true
 	return name in p.globals || name == LAB_COVER_ENTER || name in p.decimals || name in p.builtins || name in p.gen.lab_shown ||
 	       name in p.gen.lab_externs || name in p.gen.lab_dispatches || name in p.gen.lab_closures || name in p.gen.lab_results ||
 	       name in p.gen.lab_unions || name in p.shapes || name in p.gen.lab_sums || name in p.gen.lab_lists
@@ -720,6 +721,8 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		return ""
 	} else if strings.has_prefix(name, "fn_panic_string_") {
 		helper = lab_con_panic_string(p.gen, call, lab_ir_job_site(job))
+	} else if strings.has_prefix(name, "fn_panic_any_") {
+		helper = lab_con_panic_any(p.gen, call)
 	} else if strings.has_prefix(name, "fn_char_at_") {
 		c: Lab_Con
 		if !lab_con_adapter(&c, p.gen, call) do return "invalid charAt call"
@@ -743,7 +746,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 	          name == "fn_peek_char" || name == "fn_char_width" || strings.has_prefix(name, "fn_box_") ||
 	          name == "fn_bool_equal" || name == "fn_option_equal" ||
 	          name == "fn_defer_i64" || name == "fn_defer_i64_get" || name == "fn_defer_i64_set" ||
-	          name == "fn_defer_ref" || name == "fn_defer_ref_get" || name == "fn_defer_ref_set" ||
+	          strings.has_prefix(name, "fn_defer_ref") ||
 	          name == "fn_sql_flag" || name == "fn_sql_flag_get" || name == "fn_sql_flag_set" ||
 	          name == "fn_pool_watch" || name == "fn_pool_watch_get" || name == "fn_pool_watch_set" ||
 	          strings.has_prefix(name, "fn_f64_") || strings.has_prefix(name, "fn_f32_") {
@@ -768,9 +771,9 @@ lab_ir_ask :: proc(file: ^Source_File, runtime, plugin: string, release: bool, c
 	names, staged := rule_root_names, lab_stage_on
 	defer rule_root_names, lab_stage_on = names, staged
 	// A check goes on with the program as it was, as it does after the C rule runner's: see `ask_instance_rules`.
-	kept: ^Gen
+	kept: Kept_Gen
 	if checking do kept = keep_gen()
-	defer if kept != nil do restore_gen(kept)
+	defer if kept.g != nil do restore_gen(kept)
 	lab_stage_on = false
 	runner := Lab_IR_Runner{runtime = runtime, plugin = plugin, release = release, binary = aprintf("%s/ask", string(template)), checking = checking}
 	run_pending_rules(file, &runner)
@@ -990,6 +993,10 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	testing, tests := lab_testing, lab_test_roots
 	if len(roots) > 0 do lab_testing, lab_test_roots = false, nil
 	defer lab_testing, lab_test_roots = testing, tests
+	// An evaluator is built plain, with the plain runtime's packages, whatever the program is built with.
+	sanitizer, sim := lab_sanitizer, lab_sim
+	if len(roots) > 0 do lab_sanitizer, lab_sim = "", false
+	defer lab_sanitizer, lab_sim = sanitizer, sim
 	from_scratch := false
 	if len(roots) == 0 && os.get_env(LAB_IR_FROM_SCRATCH, context.temp_allocator) == "1" {
 		from_scratch = true
@@ -1007,6 +1014,15 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if len(pending_rules) != 0 do return aprintf("unsupported: compile-time evaluations need IR: rule of `%s`", pending_rules[0].info.name)
 	if len(comptime_uses) != 0 do return aprintf("unsupported: compile-time evaluations need IR: inline for in `%s`", comptime_uses[0].f.name)
 	if !strings.has_prefix(runtime, "/") do return "SLOPPY_LAB_IR_ONLY must name an absolute runtime directory"
+	// A sanitized build reads the kit's sanitized runtime and writes through LLVM; what it asks of an evaluator is built plain.
+	ask_runtime, ask_plugin := runtime, plugin
+	runtime, plugin := runtime, plugin
+	sanitized := lab_sanitizer != ""
+	if lab_kit_variant() != "" {
+		variant, writer, why := lab_sanitized_kit(runtime, plugin)
+		if why != "" do return why
+		runtime, plugin = variant, writer
+	}
 	// Source stamps identify the compiler's runtime. The manifest catches
 	// a partial deployment or a recipe or object from another preparation.
 	// What this compiler checked of the kit before is taken on trust: see backend_lab_kit.odin.
@@ -1067,7 +1083,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if site in asked do return "unsupported: repeated build-time evaluation"
 		asked[site] = true
 		lab_stage("discover")
-		if problem := lab_ir_ask(file, runtime, plugin, release); problem != "" do return problem
+		if problem := lab_ir_ask(file, ask_runtime, ask_plugin, release); problem != "" do return problem
 		stop_on_errors(file)
 		lab_stage("ask")
 		p = {imports = imports, facts = facts}
@@ -1076,10 +1092,11 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	lab_stage("discover")
 	// SLOPPY_LAB_DEBUG_PARTS=1 makes a debug build in parts too, with a writer
 	// that has lab_emit_debug_parts (LLVM unoptimized), to measure it.
-	debug_parts := !release && os.get_env("SLOPPY_LAB_DEBUG_PARTS", context.temp_allocator) != "" &&
+	debug_parts := !release && (ir_only_symbols || backend == .LLVM || os.get_env("SLOPPY_LAB_DEBUG_PARTS", context.temp_allocator) != "") &&
 	               lab_release_parts_entry(plugin, "lab_emit_debug_parts")
-	parts := release && lab_release_parts_entry(plugin) || debug_parts
-	part_count := release ? LAB_RELEASE_PARTS : LAB_DEBUG_PARTS
+	if ir_only_symbols && !debug_parts && !sanitized do return "`-g` needs a writer with lab_emit_debug_parts"
+	parts := release && lab_release_parts_entry(plugin) || debug_parts || sanitized
+	part_count := release && !sanitized ? LAB_RELEASE_PARTS : LAB_DEBUG_PARTS
 	early: Lab_Early_Verify
 	if !parts do lab_verify_early_start(&early, p.module)
 	defer lab_verify_early_end(&early)
@@ -1205,16 +1222,19 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		// writer inline its small functions; the rest of the link says what
 		// must stay visible outside the part that defines it.
 		bitcode := ""
-		if digest, found := artifacts["runtime-release.bc"]; found && release {
+		if digest, found := artifacts["runtime-release.bc"]; found && release && !sanitized {
 			bitcode = aprintf("%s/runtime-release.bc", runtime)
 			if found, ok := lab_kit_file_digest(kit, bitcode); !ok || found != digest do return "missing or stale runtime-release.bc; run prepare29.py"
 		}
 		others: [dynamic]string
 		for path in objects[part_count:] do if !strings.has_prefix(path, "-") do append(&others, path)
+		if ir_only_symbols {
+			if why := lab_ir_debug_script(&p, dir, &objects); why != "" do return why
+		}
 		kept := ""
 		if base := cache_dir(context.temp_allocator); base != "" do kept = aprintf("%s/strict-objects", base)
 		if err := lab_write_release_parts(p.module, entries[:], plugin, kept, objects[:part_count], show_time,
-		                                  release ? "lab_emit_release_parts" : "lab_emit_debug_parts", bitcode, others[:]); err != "" do return err
+		                                  sanitized ? lab_sanitized_entry() : release ? "lab_emit_release_parts" : "lab_emit_debug_parts", bitcode, others[:]); err != "" do return err
 		lab_stage("objects")
 	}
 	command: [dynamic]string
@@ -1230,14 +1250,16 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 			append(&command, strings.has_prefix(output, "/") ? output : aprintf("./%s", output))
 			out = true
 		case:
-			if line == "" || strings.has_prefix(line, "@") do return "invalid linker argument"
-			append(&command, line)
+			arg, ok := lab_link_argument(line, runtime)
+			if line == "" || !ok || strings.has_prefix(arg, "@") do return "invalid linker argument"
+			append(&command, arg)
 		}
 	}
 	if !input || !out do return "missing @OBJECTS@ or @OUTPUT@ in link.txt"
 	// As an ordinary release build does (see packs_relocations): pack relative relocations when lld links against a glibc that has
 	// GLIBC_ABI_DT_RELR, which lld then makes the program need, so an older glibc refuses to start it rather than run it wrong.
-	if release && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
+	// A sanitized one isn't packed, as stock's isn't.
+	if release && !sanitized && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
 	if !lab_ir_confirm(&copy) do return lab_ir_start_over(dir)
 	// A build-time evaluator is linked again on every build, though it
 	// rarely changes. Keep the linked evaluator under a hash of everything
@@ -1397,12 +1419,12 @@ Lab_IR_Checks :: struct {
 
 @(private = "file")
 lab_ir_checks_start :: proc(k: ^Lab_IR_Checks) {
-	k.workers[0] = thread.create_and_start_with_poly_data(k, proc(k: ^Lab_IR_Checks) {
+	k.workers[0] = start_thread(k, proc(k: ^Lab_IR_Checks) {
 		context.allocator = bump_allocator(&k.arenas[0])
 		context.temp_allocator = context.allocator
 		k.stamps = lab_ir_stamps(k.p, k.kit, k.sqlite_driver)
 	})
-	k.workers[1] = thread.create_and_start_with_poly_data(k, proc(k: ^Lab_IR_Checks) {
+	k.workers[1] = start_thread(k, proc(k: ^Lab_IR_Checks) {
 		context.allocator = bump_allocator(&k.arenas[1])
 		context.temp_allocator = context.allocator
 		k.linked = lab_ir_runtime_objects(k.p, k.runtime, k.kit, k.prepared, k.sqlite_driver, k.release, k.evaluator, &k.objects)
@@ -1442,6 +1464,35 @@ lab_ir_data_objects :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]
 		if os.write_entire_file(data, lab_data_object(slots[:])) != nil do return "can't write global data"
 		append(objects, data)
 	}
+	return ""
+}
+
+LAB_GDB_SCRIPT :: #load("../runtime/sloppy_gdb.py", string)
+
+// For a `-g` build, the types of its names (`lab_debug_types`), and the gdb script that shows them as the language writes them, with what
+// it needs to know of this program's: what kind of thing each type is and what the source calls it, and what each function is called.
+@(private = "file")
+lab_ir_debug_script :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]string) -> string {
+	d := lab_debug_types(p.gen, p.module.functions)
+	p.module.debug = d
+	b := strings.builder_make()
+	strings.write_string(&b, "sloppy-gdb.py\n")
+	strings.write_string(&b, LAB_GDB_SCRIPT)
+	strings.write_string(&b, "\nsloppy_load({\n")
+	strings.write_string(&b, strings.to_string(d.script))
+	strings.write_string(&b, "}, {\n")
+	shown := make(map[string]string, context.temp_allocator)
+	for f in p.module.functions do if f.display != "" {
+		fmt.sbprintf(&b, "'%s':'%s',\n", f.name, f.display)
+		shown[f.name] = f.display
+	}
+	// A closure's `fn` is the entry its maker gives it, which calls the function its code was lowered into.
+	for e in lab_ir_names(p.gen.ir_only.lambdas) do if display, ok := shown[e.value.body]; ok do fmt.sbprintf(&b, "'%s':'%s',\n", e.key, display)
+	// The frames that only pass a call on: an adapter from a closure's convention to its function's, and the call through a closure.
+	strings.write_string(&b, "}, ('lambda_ir_', 'lab_call_fn_indirect_'))\n")
+	path := aprintf("%s/gdb.o", dir)
+	if os.write_entire_file(path, lab_gdb_script_object(strings.to_string(b))) != nil do return "can't write the gdb script"
+	append(objects, path)
 	return ""
 }
 
@@ -1507,7 +1558,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	if p.gen.tasks do append(objects, aprintf("%s/%s", runtime, asks ? "tasks-blocking.o" : "tasks.o"))
 	else if asks do append(objects, aprintf("%s/cancelled.o", runtime))
 	if p.gen.tasks || "log" in p.bundles do append(objects, "-lpthread")
-	if why := lab_ir_test_objects(kit, objects); why != "" do return why
+	if why := lab_ir_test_objects(p, kit, objects); why != "" do return why
 	for path in objects^[first_runtime:] {
 		if strings.has_prefix(path, "-l") do continue
 		name := path[len(runtime)+1:]

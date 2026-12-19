@@ -145,7 +145,7 @@ lab_text_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: in
 	if len(res.slots) < 1 || len(res.slots) > 2 || res.slots[0] == nil || lab_kind(res.slots[0].type) != .I64 do return 0, false
 	end := lab_text_arg(res, 1)
 	if end == nil do return 0, false
-	lent_receiver := res.receiver in l.gen.fc.lab_lent
+	lent_receiver := res.receiver in gf.fc.lab_lent
 	text, from: int
 	to: Lab_Option
 	if !lent_receiver {
@@ -159,7 +159,7 @@ lab_text_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: in
 		to = lab_option(l, end) or_return
 		text = lab_expr(l, res.receiver) or_return
 	}
-	name := aprintf("fn_text_slice_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_text_slice_%s_%d", gf.fc.name, len(l.fn.calls))
 	return lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.Str, .I64, .Bool, .I64}),
 	                            takes = make([]bool, 4), args = slice.clone([]int{text, from, to.present, to.value})}), true
 }
@@ -176,7 +176,7 @@ lab_text_slice_present :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, text: 
 	if end == nil do return 0, false
 	from := lab_expr(l, res.slots[0]) or_return
 	to := lab_option(l, end) or_return
-	name := aprintf("fn_text_slice_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_text_slice_%s_%d", gf.fc.name, len(l.fn.calls))
 	return lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.Str, .I64, .Bool, .I64}),
 	                            takes = make([]bool, 4), args = slice.clone([]int{text, from, to.present, to.value})}), true
 }
@@ -217,7 +217,7 @@ lab_lifted_text_check_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) ->
 // Format at the point of evaluation: a later part can mutate the object
 // or panic. In particular a collection must use its element debug methods.
 lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: int, success: bool) {
-	if !l.gen.fc.lab_parts[part] && !lab_interface(t) && !lab_held_wrapper(t) do return 0, false
+	if !gf.fc.lab_parts[part] && !lab_interface(t) && !lab_held_wrapper(t) do return 0, false
 	kind := lab_kind(t)
 	call := Lab_Call{result = .Str}
 	if kind == .Optional {
@@ -241,7 +241,7 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 		call.args = slice.clone([]int{id})
 	}
 	call.takes = make([]bool, len(call.args))
-	call.instance = aprintf("fn_format_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	call.instance = aprintf("fn_format_%s_%d", gf.fc.name, len(l.fn.calls))
 	l.formats[call.instance] = t
 	return lab_text_call(l, part, call), true
 }
@@ -250,7 +250,7 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 // later failure uses ordinary IR cleanup, including for earlier projections.
 lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := false) -> (result: int, success: bool) {
 	if l.early || lab_kind(e.type) != .Str || len(v.segments) != len(v.parts) + 1 do return 0, false
-	if call := l.gen.fc.lab_shown[e]; call != nil && call in l.gen.fc.lab_calls do return lab_expr(l, call)
+	if call := gf.fc.lab_shown[e]; call != nil && call in gf.fc.lab_calls do return lab_expr(l, call)
 	n := len(v.parts)
 	for segment in v.segments do if segment != "" do n += 1
 	if n > LAB_VERIFY_LIMIT do return 0, false
@@ -294,13 +294,13 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 				}
 				seen := make(map[^Type]bool, context.temp_allocator)
 				if !lab_ir_show(l.gen, t, &seen, debug) do return 0, false
-				l.gen.fc.lab_parts[part] = true
+				gf.fc.lab_parts[part] = true
 			} else if t.kind != .Prim && t.info != error_info do return 0, false
 		}
 		kind := lab_kind(t)
 		if kind == .Str && (!lab_string_wrapper(t) || t.info == error_info) || kind == .I64 || kind == .Bool {
 			args[at] = lab_expr(l, part) or_return
-		} else if l.gen.fc.lab_parts[part] || lab_interface(t) || lab_held_wrapper(t) {
+		} else if gf.fc.lab_parts[part] || lab_interface(t) || lab_held_wrapper(t) {
 			args[at] = lab_format_value(l, part, t) or_return
 		} else if lab_narrow_int(t) || t.kind == .Prim && t.prim == .I64 {
 			args[at] = lab_number_value(l, part, t) or_return

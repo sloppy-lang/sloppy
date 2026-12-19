@@ -20,6 +20,7 @@ Read these first:
 sql/deps.sh                                  # once: builds PostgreSQL's parser and SQLite into sql/lib
 mkdir -p build
 odin build src -out:build/sloppy -debug      # while changing the compiler
+kit/build.sh                                 # the kit for --backend native and llvm, into build/kit
 build/sloppy check file.slop                 # the compiler you built, not the one on your PATH
 ./test.sh
 ```
@@ -30,6 +31,8 @@ There are two ways to build it:
 
 - `-debug` is for changing the compiler, and it's what `test.sh` builds. It warns when the runtime, a library or the prelude on disk differs from what's built into it. It also stops where a release build would quietly compile a split C file again with every type in full, so a missed case is found.
 - `-o:speed -use-separate-modules` is a faster compiler, for day-to-day use or for timing builds. Add `-define:SLOPPY_COMMIT=g$(git rev-parse --short HEAD)` to set what `sloppy version` says.
+
+**The kit** is what `--backend native` and `--backend llvm` build programs with, on Linux x86-64: `kit/native.so` and `kit/llvm.so`, the two writers, built from `kit/native.cpp` and `kit/llvm.cpp`, and `runtime/`, the runtime and the libraries' C compiled for this machine by `kit/prepare.py`. A compiler in `build/` finds it in `build/kit`. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs `python3`, a C++ compiler, clang, and `llvm-config` from the same LLVM version as clang. A compiler built after a change to the runtime's or a library's C refuses a kit built before it, and says to run `kit/build.sh`.
 
 **A new checkout or worktree:** `sql/lib`'s archives and `build/` aren't in git. Run `sql/deps.sh`, or copy `libpg_query.a`, `libpg_query_runtime.a`, `libsqlite3.a`, `.tag` and `.sqlite-tag` from another checkout's `compiler/sql/lib`. Then `mkdir -p build`.
 
@@ -70,6 +73,9 @@ No test runs on a Mac by itself. On Linux, `test.sh` builds for macOS in `tests/
 | `src/c_files.odin` | A build's C split into files, so an edit recompiles only the files it changed |
 | `src/c_errors.odin` | What the compiler says of a C compiler's or a linker's error before their own lines |
 | `src/main.odin`, `program.odin` | The command line, loading a program, and running the C compiler |
+| `src/backend_kit.odin`, `backend_kit_prepare.odin` | `--backend`, finding the kit, and preparing a package's own C for `native` and `llvm` |
+| `src/backend_lab_*.odin` | Lowering a checked program to the compiler's own IR, and writing it with the kit's writers |
+| `kit/` | The writers, `native.cpp` and `llvm.cpp`, with the IR they read in `lab.h`, and what builds the kit: `build.sh` and `prepare.py` |
 | `src/packages.odin` | Finding packages, what each shows, and what a name in a file can mean |
 | `src/libraries.odin` | What `import` can name, and the cache of compiled C |
 | `src/cache.odin` | The cache, its locks and pruning |

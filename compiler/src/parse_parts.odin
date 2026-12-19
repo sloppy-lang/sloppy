@@ -57,7 +57,7 @@ parse_parts :: proc(file: ^Source_File) -> ^File_AST {
 	workers := make([]Parse_Worker, count)
 	for &w, i in workers {
 		w.jobs, w.next = jobs, &next
-		if i > 0 do w.thread = thread.create_and_start_with_poly_data(&w, read)
+		if i > 0 do w.thread = start_thread(&w, read)
 	}
 	read(&workers[0])
 	for &w in workers[1:] {

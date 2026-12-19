@@ -1,0 +1,1287 @@
+#+build !wasi
+package sloppy
+
+import "core:fmt"
+import "core:mem"
+import vmem "core:mem/virtual"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import "core:sys/posix"
+
+// A package's own C (`link "x.c"`) for `--backend native` and `--backend llvm`: compiled once with clang, with what its headers declare and lay out
+// read from them alone, never from the Sloppy declarations that are then checked against them. A build with the kit does this itself, the first time a
+// package's C is linked and again when any file it read has changed, into the cache: see kit_prepared_root. It needs clang then, and only then: a
+// program that links no C of its own needs no C compiler at all.
+//
+// What's made is what the lab's prepare31.py makes, in the same form, which lab_ir_prepared reads and checks on every build: a directory for each link,
+// named for the source, its package, the program's root and the defines (lab_ir_prepared_key), holding
+//
+//   object.a          the C compiled as LAB_IR_PREPARED_FLAGS, with an entry for each `static` function the headers declare
+//   object-tasks.a    the same for a program with tasks, when the C includes the runtime's headers
+//   facts.txt         each function's prototype, each struct's layout, the macros, typedefs and the symbols the archive has and needs
+//   manifest.txt      every file that was read with its SHA-256, and where an `#include` would have found one first, had it been there
+//
+// A system header (`extern "stdlib.h"`, with no such file in the package) gets facts.txt and manifest.txt only, for this machine's headers and C library.
+
+// Where a build with the kit keeps prepared C: `prepared-c` in the cache, apart for each sanitizer and the simulation, as each compiles it differently.
+kit_prepared_root :: proc() -> string {
+	base := cache_dir(context.temp_allocator)
+	variant := lab_kit_variant()
+	if variant == "" do variant = "plain"
+	return aprintf("%s/prepared-c/%s", base, variant)
+}
+
+// What the generated C has in scope before a user header, so a header that uses int64_t, size_t or bool reads the same as in the C backend's build.
+@(private = "file")
+KIT_PRELUDE :: "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n"
+
+@(private = "file")
+Kit_Prep :: struct {
+	clang:   string,
+	work:    string,
+	flags:   [dynamic]string, // LAB_IR_PREPARED_FLAGS, with the sanitizer's
+	sugar:   map[string]string, // clang's names for size_t and ptrdiff_t's types, with no typedef in any header
+	headers: string, // the compiler's own runtime and library headers, written out
+	problem: string,
+}
+
+// Prepares a link of a package's: `source` with `headers`, the package's headers that go with it. Returns "" or why it couldn't.
+kit_prepare_source :: proc(prepared, source: string, headers: []string, package_dir, root: string, defines: []string) -> string {
+	k, why := kit_prep_begin(prepared)
+	if why != "" do return why
+	defer kit_prep_end(&k)
+	return kit_prep_source(&k, prepared, source, headers, package_dir, root, defines)
+}
+
+// Prepares a system header's facts.
+kit_prepare_system :: proc(prepared, header: string) -> string {
+	k, why := kit_prep_begin(prepared)
+	if why != "" do return why
+	defer kit_prep_end(&k)
+	return kit_prep_system(&k, prepared, header)
+}
+
+@(private = "file")
+kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
+	k.clang = kit_find_program("clang")
+	if k.clang == "" do return k, "preparing a package's own C for `--backend` takes clang, once, and there's no clang on the PATH"
+	run := run_child({k.clang, "-dumpmachine"}, capture = true)
+	machine := strings.trim_space(string(run.stdout))
+	if run.code != 0 || !strings.has_prefix(machine, "x86_64-") || !strings.contains(machine, "linux") {
+		return k, fmt.aprintf("preparing a package's own C needs a Linux x86-64 clang, and %s is %s", k.clang, machine)
+	}
+	if err := make_directories(prepared); err != nil do return k, fmt.aprintf("can't make %s: %s", prepared, os.error_string(err))
+	template := strings.clone_to_cstring(fmt.tprintf("%s/.prepare-XXXXXX", prepared), context.temp_allocator)
+	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil do return k, fmt.aprintf("can't make a directory in %s", prepared)
+	k.work = kit_realpath(string(template))
+	append(&k.flags, ..LAB_IR_PREPARED_FLAGS)
+	append(&k.flags, ..lab_ir_prepared_sanitized())
+	k.headers, why = kit_runtime_headers(prepared)
+	return k, why
+}
+
+@(private = "file")
+kit_prep_end :: proc(k: ^Kit_Prep) {
+	os.remove_all(k.work)
+}
+
+// The compiler's own runtime and library headers, which a package's C may include as `"sloppy.h"`, written out once beside what's prepared, in a
+// directory named for what's in it. lab_ir_prepared checks each one a preparation read against the compiler's copy.
+@(private = "file")
+kit_runtime_headers :: proc(prepared: string) -> (string, string) {
+	names := make([dynamic]string, context.temp_allocator)
+	for name in ([]string{"sloppy.h", "sloppy_db.h", "sloppy_vector.h", "sl_decimal.h", "tasks.h", "sl_unicode.h", "websocket.h", "sl_sha1.h", "sl_crc32.h",
+	                      "h2.h", "hpack.h", "tls_client.h", "ktls.h"}) {
+		append(&names, name)
+	}
+	for lib in LIBRARIES do if lib.h != "" && lib.c_name != "" do append(&names, fmt.tprintf("%s.h", lib.c_name))
+	slice.sort(names[:])
+	digest := strings.builder_make(context.temp_allocator)
+	for name in names {
+		text, _ := lab_ir_embedded_header(name)
+		fmt.sbprintf(&digest, "%s\x00%s\x00", name, text)
+	}
+	dir := fmt.aprintf("%s/.headers-%s", filepath.dir(prepared), sha256_hex(transmute([]u8)strings.to_string(digest))[:16])
+	if path_is_dir(dir) do return kit_realpath(dir), ""
+	unfinished := private_name(dir)
+	if err := make_directories(unfinished); err != nil do return "", fmt.aprintf("can't make %s: %s", unfinished, os.error_string(err))
+	for name in names {
+		text, _ := lab_ir_embedded_header(name)
+		if err := os.write_entire_file(fmt.tprintf("%s/%s", unfinished, name), transmute([]u8)text); err != nil {
+			return "", fmt.aprintf("can't write %s/%s: %s", unfinished, name, os.error_string(err))
+		}
+	}
+	// Another build may have made it meanwhile, with the same contents.
+	if os.rename(unfinished, dir) != nil do os.remove_all(unfinished)
+	return kit_realpath(dir), ""
+}
+
+// The first `name` on the PATH.
+kit_find_program :: proc(name: string) -> string {
+	path := os.get_env("PATH", context.temp_allocator)
+	for dir in strings.split(path, ":", context.temp_allocator) {
+		if dir == "" do continue
+		candidate := fmt.tprintf("%s/%s", dir, name)
+		if posix.access(strings.clone_to_cstring(candidate, context.temp_allocator), {.X_OK}) == .OK && !path_is_dir(candidate) do return strings.clone(candidate)
+	}
+	return ""
+}
+
+// Runs a tool the preparation needs, and gives what it wrote, or why it failed.
+@(private = "file")
+kit_run :: proc(k: ^Kit_Prep, command: []string, want_stderr := false) -> (string, bool) {
+	run := run_child(command, capture = true)
+	if run.cant_start != "" {
+		k.problem = fmt.aprintf("can't run %s: %s", command[0], run.cant_start)
+		return "", false
+	}
+	if run.code != 0 {
+		said := strings.trim_space(string(run.stderr))
+		lines := strings.split_lines(said, context.temp_allocator)
+		if len(lines) > 12 do said = strings.join(lines[:12], "\n", context.temp_allocator)
+		k.problem = fmt.aprintf("%s failed:\n%s", filepath.base(command[0]), said)
+		return "", false
+	}
+	return string(want_stderr ? run.stderr : run.stdout), true
+}
+
+@(private = "file")
+kit_realpath :: proc(path: string) -> string {
+	real := posix.realpath(strings.clone_to_cstring(path, context.temp_allocator))
+	if real == nil {
+		clean, _ := filepath.clean(path)
+		return clean
+	}
+	defer posix.free(real)
+	return strings.clone_from_cstring(real)
+}
+
+@(private = "file")
+kit_resolve :: proc(path: string) -> string {
+	whole, err := absolute_path(path)
+	if err != nil do whole = path
+	return kit_realpath(whole)
+}
+
+@(private = "file")
+kit_sha :: proc(path: string) -> string {
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return ""
+	return sha256_hex(data)
+}
+
+@(private = "file")
+kit_depfile :: proc(path: string) -> []string {
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return nil
+	text, _ := strings.replace_all(string(data), "\\\n", " ", context.temp_allocator)
+	_, _, deps := strings.partition(text, ":")
+	return strings.fields(deps, context.temp_allocator)
+}
+
+// --- JSON, as clang dumps an AST, with each object's keys in order: where a declaration is comes from the order the dump names files and lines in.
+
+@(private = "file")
+Kit_JSON_Kind :: enum u8 {Null, Bool, Number, String, Array, Object}
+
+@(private = "file")
+Kit_JSON :: struct {
+	kind:  Kit_JSON_Kind,
+	text:  string, // a string's or a number's
+	truth: bool,
+	keys:  []string, // an object's, in order
+	items: []Kit_JSON, // an array's, or an object's values
+}
+
+@(private = "file")
+kit_json_parse :: proc(text: string) -> (value: Kit_JSON, ok: bool) {
+	at := 0
+	value, ok = kit_json_value(text, &at)
+	return
+}
+
+@(private = "file")
+kit_json_space :: proc(text: string, at: ^int) {
+	for at^ < len(text) && (text[at^] == ' ' || text[at^] == '\n' || text[at^] == '\t' || text[at^] == '\r') do at^ += 1
+}
+
+@(private = "file")
+kit_json_value :: proc(text: string, at: ^int) -> (v: Kit_JSON, ok: bool) {
+	kit_json_space(text, at)
+	if at^ >= len(text) do return
+	switch text[at^] {
+	case '{':
+		at^ += 1
+		keys := make([dynamic]string)
+		items := make([dynamic]Kit_JSON)
+		kit_json_space(text, at)
+		if at^ < len(text) && text[at^] == '}' {
+			at^ += 1
+			return {kind = .Object}, true
+		}
+		for {
+			kit_json_space(text, at)
+			key := kit_json_value(text, at) or_return
+			if key.kind != .String do return
+			kit_json_space(text, at)
+			if at^ >= len(text) || text[at^] != ':' do return
+			at^ += 1
+			item := kit_json_value(text, at) or_return
+			append(&keys, key.text)
+			append(&items, item)
+			kit_json_space(text, at)
+			if at^ >= len(text) do return
+			if text[at^] == ',' {
+				at^ += 1
+				continue
+			}
+			if text[at^] != '}' do return
+			at^ += 1
+			return {kind = .Object, keys = keys[:], items = items[:]}, true
+		}
+	case '[':
+		at^ += 1
+		items := make([dynamic]Kit_JSON)
+		kit_json_space(text, at)
+		if at^ < len(text) && text[at^] == ']' {
+			at^ += 1
+			return {kind = .Array}, true
+		}
+		for {
+			item := kit_json_value(text, at) or_return
+			append(&items, item)
+			kit_json_space(text, at)
+			if at^ >= len(text) do return
+			if text[at^] == ',' {
+				at^ += 1
+				continue
+			}
+			if text[at^] != ']' do return
+			at^ += 1
+			return {kind = .Array, items = items[:]}, true
+		}
+	case '"':
+		at^ += 1
+		start := at^
+		plain := true
+		for at^ < len(text) && text[at^] != '"' {
+			if text[at^] == '\\' {
+				plain = false
+				at^ += 1
+			}
+			at^ += 1
+		}
+		if at^ >= len(text) do return
+		raw := text[start:at^]
+		at^ += 1
+		if plain do return {kind = .String, text = raw}, true
+		b := strings.builder_make()
+		for i := 0; i < len(raw); i += 1 {
+			if raw[i] != '\\' || i + 1 >= len(raw) {
+				strings.write_byte(&b, raw[i])
+				continue
+			}
+			i += 1
+			switch raw[i] {
+			case 'n': strings.write_byte(&b, '\n')
+			case 't': strings.write_byte(&b, '\t')
+			case 'r': strings.write_byte(&b, '\r')
+			case 'b': strings.write_byte(&b, '\b')
+			case 'f': strings.write_byte(&b, '\f')
+			case 'u':
+				if i + 4 >= len(raw) do return
+				code, code_ok := strconv.parse_int(raw[i + 1:i + 5], 16)
+				if !code_ok do return
+				i += 4
+				// A pair of surrogates is one character.
+				if code >= 0xD800 && code < 0xDC00 && i + 6 < len(raw) && raw[i + 1] == '\\' && raw[i + 2] == 'u' {
+					low, low_ok := strconv.parse_int(raw[i + 3:i + 7], 16)
+					if low_ok && low >= 0xDC00 && low < 0xE000 {
+						code = 0x10000 + (code - 0xD800) << 10 + (low - 0xDC00)
+						i += 6
+					}
+				}
+				strings.write_rune(&b, rune(code))
+			case: strings.write_byte(&b, raw[i])
+			}
+		}
+		return {kind = .String, text = strings.to_string(b)}, true
+	case 't':
+		if !strings.has_prefix(text[at^:], "true") do return
+		at^ += 4
+		return {kind = .Bool, truth = true}, true
+	case 'f':
+		if !strings.has_prefix(text[at^:], "false") do return
+		at^ += 5
+		return {kind = .Bool}, true
+	case 'n':
+		if !strings.has_prefix(text[at^:], "null") do return
+		at^ += 4
+		return {kind = .Null}, true
+	case:
+		start := at^
+		for at^ < len(text) && strings.index_byte("+-0123456789.eE", text[at^]) >= 0 do at^ += 1
+		if at^ == start do return
+		return {kind = .Number, text = text[start:at^]}, true
+	}
+	return
+}
+
+@(private = "file")
+kit_get :: proc(v: Kit_JSON, key: string) -> (Kit_JSON, bool) {
+	if v.kind != .Object do return {}, false
+	for k, i in v.keys do if k == key do return v.items[i], true
+	return {}, false
+}
+
+@(private = "file")
+kit_str :: proc(v: Kit_JSON, key: string) -> string {
+	found, ok := kit_get(v, key)
+	if !ok || found.kind != .String do return ""
+	return found.text
+}
+
+@(private = "file")
+kit_has :: proc(v: Kit_JSON, key: string) -> bool {
+	_, ok := kit_get(v, key)
+	return ok
+}
+
+@(private = "file")
+kit_true :: proc(v: Kit_JSON, key: string) -> bool {
+	found, ok := kit_get(v, key)
+	return ok && found.kind == .Bool && found.truth
+}
+
+// clang's JSON names a file and a line only where they change, so they're followed through every location in the order the dump has them.
+@(private = "file")
+Kit_Where :: struct {
+	file: string,
+	line: string, // "" until one is named
+}
+
+@(private = "file")
+kit_walk_locations :: proc(node: Kit_JSON, state: ^Kit_Where) {
+	#partial switch node.kind {
+	case .Object:
+		if kit_has(node, "offset") {
+			if file, ok := kit_get(node, "file"); ok do state.file = file.text
+			if line, ok := kit_get(node, "line"); ok do state.line = line.text
+		}
+		for key, i in node.keys do if key != "inner" do kit_walk_locations(node.items[i], state)
+	case .Array:
+		for item in node.items do kit_walk_locations(item, state)
+	}
+}
+
+@(private = "file")
+kit_type :: proc(node: Kit_JSON, key := "qualType") -> string {
+	t, _ := kit_get(node, "type")
+	return kit_str(t, key)
+}
+
+// What a type is with clang's own sugar taken off, as `__size_t` is `unsigned long` to clang 21.
+@(private = "file")
+kit_plain_type :: proc(node: Kit_JSON) -> string {
+	if plain := kit_type(node, "desugaredQualType"); plain != "" do return plain
+	return kit_type(node)
+}
+
+// Names clang 21 gives some types of its own, `__size_t` for what `sizeof` gives, with no typedef in any header. What they are comes from this clang's
+// own macros for them.
+@(private = "file")
+kit_learn_sugar :: proc(k: ^Kit_Prep) -> (ok: bool) {
+	if len(k.sugar) > 0 do return true
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, k.clang)
+	append(&command, ..k.flags[:])
+	append(&command, "-E", "-dM", "-x", "c", "/dev/null")
+	text := kit_run(k, command[:]) or_return
+	found := make(map[string]string, context.temp_allocator)
+	for line in strings.split_lines(text, context.temp_allocator) {
+		if !strings.has_prefix(line, "#define ") do continue
+		rest := strings.trim_left_space(line[len("#define "):])
+		name_end := strings.index_any(rest, " \t")
+		if name_end < 0 do continue
+		found[rest[:name_end]] = strings.trim_space(rest[name_end:])
+	}
+	spelled :: proc(text: string) -> string {
+		switch text {
+		case "long unsigned int": return "unsigned long"
+		case "long int": return "long"
+		case "unsigned int": return "unsigned int"
+		case "int": return "int"
+		case "long long unsigned int": return "unsigned long long"
+		case "long long int": return "long long"
+		}
+		return ""
+	}
+	size, ptrdiff := spelled(found["__SIZE_TYPE__"]), spelled(found["__PTRDIFF_TYPE__"])
+	if size == "" || ptrdiff == "" {
+		k.problem = "this clang doesn't say what size_t and ptrdiff_t are"
+		return false
+	}
+	signed, _ := strings.replace_all(size, "unsigned ", "")
+	k.sugar["__size_t"] = size
+	k.sugar["__ptrdiff_t"] = ptrdiff
+	k.sugar["__signed_size_t"] = signed
+	return true
+}
+
+// Typedef names replaced with what they stand for, so `int64_t` is `long`: tokens joined by single spaces, as prepare31.py's canonical has it and
+// lab_ir_canonical reads it.
+@(private = "file")
+kit_canonical :: proc(k: ^Kit_Prep, text: string, typedefs: map[string]string, depth := 0) -> string {
+	if depth > 32 {
+		k.problem = fmt.aprintf("typedefs nest too deeply in %s", text)
+		return text
+	}
+	tokens := make([dynamic]string, context.temp_allocator)
+	i := 0
+	for i < len(text) {
+		b := text[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f' {
+			i += 1
+			continue
+		}
+		j := i + 1
+		if b == '_' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z' {
+			for j < len(text) && (text[j] == '_' || 'a' <= text[j] && text[j] <= 'z' || 'A' <= text[j] && text[j] <= 'Z' || '0' <= text[j] && text[j] <= '9') do j += 1
+		} else if b >= 0x80 {
+			// One character, as Python's `\S` is, of however many bytes.
+			for j < len(text) && text[j] & 0xC0 == 0x80 do j += 1
+		}
+		append(&tokens, text[i:j])
+		i = j
+	}
+	out := strings.builder_make(context.temp_allocator)
+	for tok, n in tokens {
+		tagged := n > 0 && (tokens[n - 1] == "struct" || tokens[n - 1] == "union" || tokens[n - 1] == "enum")
+		if n > 0 do strings.write_byte(&out, ' ')
+		_, is_typedef := typedefs[tok]
+		if sugar, is_sugar := k.sugar[tok]; is_sugar && !is_typedef && !tagged {
+			strings.write_string(&out, sugar)
+		} else if is_typedef && !tagged {
+			strings.write_string(&out, kit_canonical(k, typedefs[tok], typedefs, depth + 1))
+		} else {
+			strings.write_string(&out, tok)
+		}
+	}
+	joined := strings.to_string(out)
+	// `*` and whitespace before another `*` is `**`.
+	b := strings.builder_make(context.temp_allocator)
+	for n := 0; n < len(joined); n += 1 {
+		strings.write_byte(&b, joined[n])
+		if joined[n] != '*' do continue
+		m := n + 1
+		for m < len(joined) && strings.index_byte(" \t\n\r\v\f", joined[m]) >= 0 do m += 1
+		if m > n + 1 && m < len(joined) && joined[m] == '*' do n = m - 1
+	}
+	joined, _ = strings.replace_all(strings.to_string(b), "_Bool", "bool", context.temp_allocator)
+	fields := strings.fields(joined, context.temp_allocator)
+	return strings.join(fields, " ")
+}
+
+// `int (const char *, long)` into its result and parameter list.
+@(private = "file")
+kit_split_function :: proc(qual: string) -> (result, params: string, ok: bool) {
+	open_at := strings.index_byte(qual, '(')
+	if open_at <= 0 do return
+	depth := 0
+	for i in open_at ..< len(qual) {
+		if qual[i] == '(' do depth += 1
+		if qual[i] == ')' do depth -= 1
+		if depth == 0 {
+			// Anything after the matching parenthesis is a function pointer result.
+			if i != len(qual) - 1 do return
+			return strings.trim_space(qual[:open_at]), qual[open_at + 1:i], true
+		}
+	}
+	return
+}
+
+@(private = "file")
+Kit_Found :: struct {
+	node:        Kit_JSON,
+	file_at, line: string,
+}
+
+@(private = "file")
+kit_translation_unit :: proc(k: ^Kit_Prep, flags: []string, unit, deps: string, system := false) -> (tu: Kit_JSON, ok: bool) {
+	if !kit_learn_sugar(k) do return {}, false
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, k.clang)
+	append(&command, ..flags)
+	append(&command, "-fsyntax-only", system ? "-MD" : "-MMD", "-MF", deps, "-Xclang", "-ast-dump=json", unit)
+	text := kit_run(k, command[:]) or_return
+	tu, ok = kit_json_parse(text)
+	if !ok do k.problem = fmt.aprintf("can't read clang's dump of %s", unit)
+	return tu, ok
+}
+
+// Every function declared in `wanted`, and every typedef, resolved.
+@(private = "file")
+kit_functions_in :: proc(tu: Kit_JSON, wanted: map[string]bool) -> (typedefs: map[string]string, found: [dynamic]Kit_Found) {
+	state: Kit_Where
+	inner, _ := kit_get(tu, "inner")
+	for node in inner.items {
+		loc, _ := kit_get(node, "loc")
+		kit_walk_locations(loc, &state)
+		file_at := state.file != "" ? kit_realpath(state.file) : ""
+		line := state.line
+		rng, _ := kit_get(node, "range")
+		kit_walk_locations(rng, &state)
+		kind := kit_str(node, "kind")
+		if kind == "TypedefDecl" do typedefs[kit_str(node, "name")] = kit_type(node)
+		if kind == "FunctionDecl" && file_at in wanted do append(&found, Kit_Found{node, file_at, line})
+		node_inner, _ := kit_get(node, "inner")
+		kit_walk_locations(node_inner, &state)
+	}
+	return
+}
+
+@(private = "file")
+kit_shown :: proc(file_at, package_dir: string) -> string {
+	if strings.has_prefix(file_at, package_dir) && len(file_at) > len(package_dir) && file_at[len(package_dir)] == '/' do return file_at[len(package_dir) + 1:]
+	if package_dir == "/" && strings.has_prefix(file_at, "/") do return file_at[1:]
+	return file_at
+}
+
+@(private = "file")
+kit_describe :: proc(k: ^Kit_Prep, f: Kit_Found, typedefs: map[string]string, package_dir: string) -> (row: []string, ok: bool) {
+	node := f.node
+	qual := kit_type(node)
+	result, params := kit_split_function(qual) or_return
+	if strings.contains(result, "(") do return
+	plain_result, _, plain_ok := kit_split_function(kit_plain_type(node))
+	if !plain_ok do plain_result = result
+	variadic := strings.has_suffix(strings.trim_right_space(params), "...")
+	proto := strings.trim_space(params) != ""
+	inner, _ := kit_get(node, "inner")
+	types := make([dynamic]string, context.temp_allocator)
+	if !proto do append(&types, "?")
+	else do for p in inner.items {
+		if kit_str(p, "kind") != "ParmVarDecl" do continue
+		append(&types, fmt.aprintf("%s|%s", kit_type(p), kit_canonical(k, kit_plain_type(p), typedefs)))
+	}
+	linkage := "extern"
+	if kit_str(node, "storageClass") == "static" do linkage = "static"
+	else if kit_true(node, "inline") do linkage = "inline"
+	name := kit_str(node, "name")
+	mangled := kit_has(node, "mangledName") ? kit_str(node, "mangledName") : name
+	mangled = strings.trim_left(mangled, "\x01")
+	asm_label := false
+	for p in inner.items do asm_label ||= kit_str(p, "kind") == "AsmLabelAttr"
+	if mangled != name || asm_label do linkage = fmt.aprintf("asm:%s", mangled)
+	out := make([dynamic]string)
+	append(&out, name, fmt.aprintf("%s:%s", kit_shown(f.file_at, package_dir), f.line != "" ? f.line : "None"), linkage, variadic ? "variadic" : "fixed",
+	       fmt.aprintf("%s|%s", result, kit_canonical(k, plain_result, typedefs)))
+	append(&out, ..types[:])
+	return out[:], true
+}
+
+// The records a typedef names, through any sugar.
+@(private = "file")
+kit_record_ids :: proc(node: Kit_JSON, found: ^[dynamic]string) {
+	#partial switch node.kind {
+	case .Object:
+		if decl, ok := kit_get(node, "decl"); ok && decl.kind == .Object && kit_str(decl, "kind") == "RecordDecl" {
+			append(found, kit_str(decl, "id"))
+		}
+		for key, i in node.keys {
+			value := node.items[i]
+			if key == "inner" || key == "type" || value.kind == .Object || value.kind == .Array do kit_record_ids(value, found)
+		}
+	case .Array:
+		for item in node.items do kit_record_ids(item, found)
+	}
+}
+
+// `int [4]` is `int` and "4", `char []` is "" for its bound; anything else isn't an array.
+@(private = "file")
+kit_array :: proc(text: string) -> (element, bound: string, ok: bool) {
+	if !strings.has_suffix(text, "]") do return
+	open := strings.last_index_byte(text, '[')
+	if open < 0 do return
+	digits := text[open + 1:len(text) - 1]
+	for c in transmute([]u8)digits do if c < '0' || c > '9' do return
+	return strings.trim_right(text[:open], " \t\n\r\v\f"), digits, true
+}
+
+@(private = "file")
+Kit_Field :: struct {
+	name, qual, plain, bound, kind: string,
+}
+
+@(private = "file")
+Kit_Row :: struct {
+	key, probe, at, tag: string,
+	fields:              []Kit_Field,
+}
+
+// Each complete struct a wanted header defines: its size, alignment, and each field's offset, C type and array bound, as the C compiler lays them out
+// for this machine. Read from the headers alone, by a probe compiled with the same flags and run here.
+@(private = "file")
+kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit_JSON, wanted: map[string]bool, package_dir: string) -> (lines: [dynamic]string, ok: bool) {
+	typedefs := make(map[string]string, context.temp_allocator)
+	names := make(map[string][dynamic][2]string, context.temp_allocator)
+	records := make([dynamic]Kit_Found, context.temp_allocator)
+	state: Kit_Where
+	inner, _ := kit_get(tu, "inner")
+	for node in inner.items {
+		loc, _ := kit_get(node, "loc")
+		kit_walk_locations(loc, &state)
+		file_at := state.file != "" ? kit_realpath(state.file) : ""
+		line := state.line
+		rng, _ := kit_get(node, "range")
+		kit_walk_locations(rng, &state)
+		kind := kit_str(node, "kind")
+		if kind == "TypedefDecl" {
+			typedefs[kit_str(node, "name")] = kit_type(node)
+			ids := make([dynamic]string, context.temp_allocator)
+			node_inner, _ := kit_get(node, "inner")
+			kit_record_ids(node_inner, &ids)
+			if len(ids) > 0 {
+				list := names[ids[0]]
+				append(&list, [2]string{kit_str(node, "name"), kit_type(node)})
+				names[ids[0]] = list
+			}
+		}
+		if kind == "RecordDecl" && kit_true(node, "completeDefinition") && file_at in wanted do append(&records, Kit_Found{node, file_at, line})
+		node_inner, _ := kit_get(node, "inner")
+		kit_walk_locations(node_inner, &state)
+	}
+	rows := make([dynamic]Kit_Row, context.temp_allocator)
+	probes := make([dynamic]string, context.temp_allocator)
+	for r in records {
+		node := r.node
+		tag := kit_str(node, "name")
+		named := names[kit_str(node, "id")]
+		key, probe: string
+		if tag != "" {
+			key = fmt.tprintf("%s %s", kit_str(node, "tagUsed"), tag)
+			probe = key
+		} else if len(named) > 0 {
+			// An anonymous one is known by its typedef, which is what clang calls it.
+			key, probe = named[0][1], named[0][0]
+		} else do continue
+		fields := make([dynamic]Kit_Field, context.temp_allocator)
+		node_inner, _ := kit_get(node, "inner")
+		for f in node_inner.items {
+			if kit_str(f, "kind") != "FieldDecl" do continue
+			qual, plain := kit_type(f), kit_plain_type(f)
+			bound := "0"
+			if element, digits, is_array := kit_array(qual); is_array {
+				qual, bound = element, digits != "" ? digits : "flexible"
+				if _, _, nested := kit_array(qual); nested do bound = "nested"
+				if element, _, plain_array := kit_array(plain); plain_array do plain = element
+			}
+			name := kit_str(f, "name")
+			field_kind := kit_true(f, "isBitfield") ? "bits" : name == "" ? "anonymous" : "field"
+			append(&fields, Kit_Field{name, qual, plain, bound, field_kind})
+		}
+		append(&rows, Kit_Row{key, probe, fmt.tprintf("%s:%s", kit_shown(r.file_at, package_dir), r.line != "" ? r.line : "None"), kit_str(node, "tagUsed"), fields[:]})
+		append(&probes, fmt.tprintf("printf(\"%%zu %%zu\\n\", sizeof(%s), _Alignof(%s));", probe, probe))
+		for f in fields {
+			append(&probes, f.kind == "field" ? fmt.tprintf("printf(\"%%zu\\n\", offsetof(%s, %s));", probe, f.name) : "printf(\"0\\n\");")
+		}
+	}
+	if len(rows) == 0 do return lines, true
+	source := fmt.tprintf("%s/layouts.c", k.work)
+	text := fmt.tprintf("#include <stdio.h>\n#include <stddef.h>\n%sint main(void) {{\n%s\nreturn 0;\n}}\n", prelude, strings.join(probes[:], "\n", context.temp_allocator))
+	if os.write_entire_file(source, transmute([]u8)text) != nil {
+		k.problem = fmt.aprintf("can't write %s", source)
+		return
+	}
+	program := fmt.tprintf("%s/layouts", k.work)
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, k.clang)
+	append(&command, ..flags)
+	append(&command, source, "-o", program)
+	kit_run(k, command[:]) or_return
+	said := kit_run(k, {program}) or_return
+	numbers := strings.split(said, "\n", context.temp_allocator)
+	next := 0
+	typedef_view := typedefs
+	for row in rows {
+		if next >= len(numbers) do return
+		size, _, align := strings.partition(numbers[next], " ")
+		next += 1
+		append(&lines, fmt.aprintf("struct\t%s\t%s\t%s\t%s\t%s", row.key, row.at, row.tag, size, align))
+		for f in row.fields {
+			if next >= len(numbers) do return
+			offset := numbers[next]
+			next += 1
+			append(&lines, fmt.aprintf("field\t%s\t%s\t%s\t%s\t%s|%s\t%s", row.key, f.name, f.kind, offset, f.qual, kit_canonical(k, f.plain, typedef_view), f.bound))
+		}
+	}
+	return lines, true
+}
+
+@(private = "file")
+kit_macros :: proc(k: ^Kit_Prep, flags: []string, unit: string) -> (found: map[string]bool, ok: bool) {
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, k.clang)
+	append(&command, ..flags)
+	append(&command, "-E", "-dM", unit)
+	text := kit_run(k, command[:]) or_return
+	found = make(map[string]bool, context.temp_allocator)
+	for line in strings.split_lines(text, context.temp_allocator) {
+		if !strings.has_prefix(line, "#define ") do continue
+		words := strings.fields(line, context.temp_allocator)
+		if len(words) < 2 do continue
+		name, _, _ := strings.partition(words[1], "(")
+		found[name] = true
+	}
+	return found, true
+}
+
+@(private = "file")
+kit_symbols :: proc(k: ^Kit_Prep, object: string, defined, undefined: ^map[string]bool) -> bool {
+	text := kit_run(k, {kit_tool("nm"), "-P", object}) or_return
+	for line in strings.split_lines(text, context.temp_allocator) {
+		words := strings.fields(line, context.temp_allocator)
+		if len(words) < 2 do continue
+		switch words[1] {
+		case "T", "W": defined[words[0]] = true
+		case "U": undefined[words[0]] = true
+		}
+	}
+	return true
+}
+
+// binutils' or LLVM's, whichever is there.
+@(private = "file")
+kit_tool :: proc(name: string) -> string {
+	if found := kit_find_program(name); found != "" do return found
+	if found := kit_find_program(fmt.tprintf("llvm-%s", name)); found != "" do return found
+	return name
+}
+
+// Where an `#include` looks, in order: the quoted directories, then the others, as this clang has them.
+@(private = "file")
+kit_search_dirs :: proc(k: ^Kit_Prep, flags: []string) -> ([dynamic]string, bool) {
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, k.clang)
+	append(&command, ..flags)
+	append(&command, "-E", "-v", "-x", "c", "/dev/null", "-o", "/dev/null")
+	said, ok := kit_run(k, command[:], want_stderr = true)
+	dirs := make([dynamic]string, context.temp_allocator)
+	if !ok do return dirs, false
+	listing := false
+	for line in strings.split_lines(said, context.temp_allocator) {
+		if strings.contains(line, "search starts here") do listing = true
+		else if strings.has_prefix(line, "End of search list") do break
+		else if listing && strings.has_prefix(line, " ") {
+			dir, _, _ := strings.partition(strings.trim_space(line), " (")
+			append(&dirs, kit_realpath(dir))
+		}
+	}
+	return dirs, true
+}
+
+// For each file an `#include` found, where it would have found one by the same name first, had it been there. A file that's new in one of those places
+// changes what the build reads, so it's stale then.
+@(private = "file")
+kit_absent :: proc(deps: []string, dirs: []string) -> [dynamic]string {
+	missing := make([dynamic]string, context.temp_allocator)
+	for dep in deps {
+		for dir, i in dirs {
+			if !strings.has_prefix(dep, fmt.tprintf("%s/", dir)) do continue
+			name := dep[len(dir) + 1:]
+			for before in dirs[:i] {
+				candidate := fmt.tprintf("%s/%s", before, name)
+				if !path_exists(candidate) && !slice.contains(missing[:], candidate) do append(&missing, candidate)
+			}
+			break
+		}
+	}
+	return missing
+}
+
+@(private = "file")
+kit_sorted_keys :: proc(m: map[string]bool) -> []string {
+	keys := make([dynamic]string, context.temp_allocator)
+	for key in m do append(&keys, key)
+	slice.sort(keys[:])
+	return keys[:]
+}
+
+@(private = "file")
+kit_write :: proc(k: ^Kit_Prep, path: string, lines: []string) -> bool {
+	text := strings.concatenate({strings.join(lines, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	if err := os.write_entire_file(path, transmute([]u8)text); err != nil {
+		k.problem = fmt.aprintf("can't write %s: %s", path, os.error_string(err))
+		return false
+	}
+	return true
+}
+
+@(private = "file")
+kit_compile :: proc(k: ^Kit_Prep, words: ..[]string) -> bool {
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, k.clang)
+	for w in words do append(&command, ..w)
+	_, ok := kit_run(k, command[:])
+	return ok
+}
+
+// Puts what was made in `work/out` where it's kept, in place of any older preparation.
+@(private = "file")
+kit_publish :: proc(k: ^Kit_Prep, made, target: string) -> bool {
+	old := fmt.tprintf("%s.old.%d", target, os.get_pid())
+	had := path_exists(target)
+	if had && os.rename(target, old) != nil {
+		k.problem = fmt.aprintf("can't move %s aside", target)
+		return false
+	}
+	if err := os.rename(made, target); err != nil {
+		k.problem = fmt.aprintf("can't rename %s to %s: %s", made, target, os.error_string(err))
+		return false
+	}
+	if had do os.remove_all(old)
+	return true
+}
+
+// A big AST is parsed into an arena of its own, gone once the facts are written.
+@(private = "file")
+kit_with_arena :: proc(arena: ^vmem.Arena) -> mem.Allocator {
+	_ = vmem.arena_init_growing(arena)
+	return vmem.arena_allocator(arena)
+}
+
+@(private = "file")
+kit_prep_source :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, headers_in: []string, package_in, root_in: string, defines: []string) -> string {
+	arena: vmem.Arena
+	allocator := kit_with_arena(&arena)
+	defer vmem.arena_destroy(&arena)
+	context.allocator = allocator
+	context.temp_allocator = allocator
+	why := kit_prep_source_in(k, prepared_dir, source_in, headers_in, package_in, root_in, defines)
+	if why == "" do return ""
+	// The problem was made in the arena.
+	return strings.clone(why, os.heap_allocator())
+}
+
+@(private = "file")
+kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, headers_in: []string, package_in, root_in: string, defines: []string) -> string {
+	// As the build names them, which is what it looks the preparation up by; what clang read is named by its real path.
+	source, headers, package_dir, root := source_in, headers_in, package_in, root_in
+	if !path_exists(source) do return fmt.tprintf("there's no %s", source_in)
+	source_real, package_real := kit_realpath(source), kit_realpath(package_dir)
+	if len(headers) == 0 do return "the package declares from no header of its own that goes with it"
+	flags := make([dynamic]string)
+	append(&flags, ..k.flags[:])
+	append(&flags, fmt.tprintf("-iquote%s", package_dir), fmt.tprintf("-I%s", root))
+	for d in defines do append(&flags, fmt.tprintf("-D%s", d))
+	language: []string = strings.has_suffix(source, ".h") ? {"-x", "c"} : {}
+	includes := []string{fmt.tprintf("-I%s", k.headers)}
+	runtime_dirs := []string{k.headers}
+	key := lab_ir_prepared_key(source, package_dir, root, defines)
+	work := k.work
+	fail :: proc(k: ^Kit_Prep) -> string {return k.problem != "" ? k.problem : "preparation failed"}
+	object := fmt.tprintf("%s/object.o", work)
+	if !kit_compile(k, flags[:], includes, {"-MMD", "-MF", fmt.tprintf("%s/source.d", work)}, language, {"-c", source, "-o", object}) do return fail(k)
+	ar := kit_tool("ar")
+	if _, ok := kit_run(k, {ar, "rcsD", fmt.tprintf("%s/object.a", work), object}); !ok do return fail(k)
+	defined := make(map[string]bool)
+	undefined := make(map[string]bool)
+	if !kit_symbols(k, object, &defined, &undefined) do return fail(k)
+	on_runtime := false
+	for d in kit_depfile(fmt.tprintf("%s/source.d", work)) {
+		real := kit_resolve(d)
+		for r in runtime_dirs do on_runtime ||= strings.has_prefix(real, fmt.tprintf("%s/", r))
+	}
+	if on_runtime {
+		// The runtime's headers differ for a program with tasks, as the generated configuration defines SLOPPY_USES_TASKS. Both are prepared.
+		tasks_object := fmt.tprintf("%s/object-tasks.o", work)
+		if !kit_compile(k, flags[:], {"-DSLOPPY_USES_TASKS"}, includes, language, {"-c", source, "-o", tasks_object}) do return fail(k)
+		if _, ok := kit_run(k, {ar, "rcsD", fmt.tprintf("%s/object-tasks.a", work), tasks_object}); !ok do return fail(k)
+		more := make(map[string]bool)
+		needs := make(map[string]bool)
+		if !kit_symbols(k, tasks_object, &more, &needs) do return fail(k)
+		for name in defined do if name not_in more do delete_key(&defined, name)
+		for name in needs do undefined[name] = true
+	}
+	// The headers alone, after what the generated C includes first.
+	unit := fmt.tprintf("%s/facts.c", work)
+	prelude := on_runtime ? KIT_PRELUDE + "#include \"sloppy.h\"\n" : KIT_PRELUDE
+	unit_text := strings.builder_make()
+	strings.write_string(&unit_text, prelude)
+	for h in headers do fmt.sbprintf(&unit_text, "#include \"%s\"\n", h)
+	if os.write_entire_file(unit, transmute([]u8)strings.to_string(unit_text)) != nil do return fmt.tprintf("can't write %s", unit)
+	bare := fmt.tprintf("%s/bare.c", work)
+	if os.write_entire_file(bare, transmute([]u8)prelude) != nil do return fmt.tprintf("can't write %s", bare)
+	with_includes := make([dynamic]string)
+	append(&with_includes, ..flags[:])
+	append(&with_includes, ..includes)
+	tu, tu_ok := kit_translation_unit(k, with_includes[:], unit, fmt.tprintf("%s/facts.d", work))
+	if !tu_ok do return fail(k)
+	deps_set := make(map[string]bool)
+	for d in kit_depfile(fmt.tprintf("%s/source.d", work)) do deps_set[kit_resolve(d)] = true
+	for d in kit_depfile(fmt.tprintf("%s/facts.d", work)) do deps_set[kit_resolve(d)] = true
+	delete_key(&deps_set, source_real)
+	delete_key(&deps_set, unit)
+	deps := kit_sorted_keys(deps_set)
+	wanted := make(map[string]bool)
+	for h in headers do wanted[kit_realpath(h)] = true
+	for d in deps do if strings.has_suffix(d, ".h") do wanted[d] = true
+	Local :: struct {
+		kind, path, digest: string,
+	}
+	local := make([dynamic]Local)
+	for d in deps {
+		in_runtime := ""
+		for r in runtime_dirs do if strings.has_prefix(d, fmt.tprintf("%s/", r)) do in_runtime = r
+		if in_runtime != "" {
+			// Must match the compiler's own copy, which the build checks.
+			append(&local, Local{"runtime", d[len(in_runtime) + 1:], kit_sha(d)})
+			delete_key(&wanted, d)
+		} else {
+			append(&local, Local{"dep", d, kit_sha(d)})
+		}
+	}
+	for h in headers do wanted[kit_realpath(h)] = true
+	typedefs, found := kit_functions_in(tu, wanted)
+	facts := make([dynamic][]string)
+	seen := make(map[string][]string)
+	for f in found {
+		row, ok := kit_describe(k, f, typedefs, package_real)
+		if k.problem != "" do return fail(k)
+		if !ok do return fmt.tprintf("%s:%s: can't read the type of `%s`", f.file_at, f.line, kit_str(f.node, "name"))
+		name := row[0]
+		if before, known := seen[name]; known {
+			same := slice.equal(before[2:], row[2:]) || before[2] == "extern" && row[2] == "extern" && slice.equal(before[3:], row[3:])
+			if !same do return fmt.tprintf("%s: conflicting declarations of `%s`", row[1], name)
+			continue
+		}
+		seen[name] = row
+		append(&facts, row)
+	}
+	// The archive must honour the header: its own definitions are compared.
+	source_flags := make([dynamic]string)
+	append(&source_flags, ..with_includes[:])
+	append(&source_flags, ..language)
+	stu, stu_ok := kit_translation_unit(k, source_flags[:], source, fmt.tprintf("%s/defs.d", work))
+	if !stu_ok do return fail(k)
+	only_source := make(map[string]bool)
+	only_source[source_real] = true
+	stypedefs, sfound := kit_functions_in(stu, only_source)
+	for f in sfound {
+		inner, _ := kit_get(f.node, "inner")
+		has_body := false
+		for p in inner.items do has_body ||= kit_str(p, "kind") == "CompoundStmt"
+		if !has_body do continue
+		row, ok := kit_describe(k, f, stypedefs, package_real)
+		name := kit_str(f.node, "name")
+		declared, known := seen[name]
+		if !known || !ok || declared[2] != "extern" || name not_in defined do continue
+		want := make([dynamic]string)
+		got := make([dynamic]string)
+		for t in declared[4:] do append(&want, t[strings.last_index_byte(t, '|') + 1:])
+		for t in row[4:] do append(&got, t[strings.last_index_byte(t, '|') + 1:])
+		if !slice.equal(want[:], got[:]) {
+			return fmt.tprintf("%s: `%s` is defined as %v but %s declares %v", row[1], name, row[4:], declared[1], declared[4:])
+		}
+	}
+	unit_macros, unit_ok := kit_macros(k, with_includes[:], unit)
+	if !unit_ok do return fail(k)
+	bare_macros, bare_ok := kit_macros(k, with_includes[:], bare)
+	if !bare_ok do return fail(k)
+	header_macros := make(map[string]bool)
+	for m in unit_macros do if m not_in bare_macros do header_macros[m] = true
+	// What has no symbol of its own, a `static` function, `inline` or not, gets an entry that calls it, written from the header's own prototype and
+	// compiled into the archive. Nothing is made for a macro, or for a function a macro of its name hides, or for a plain `inline` one, whose call
+	// may still want a symbol that nothing defines.
+	entries := make([dynamic][2]string)
+	wrappers := make([dynamic]string)
+	for row in facts {
+		name, linkage, variadic, result := row[0], row[2], row[3], row[4]
+		params := row[5:]
+		if linkage != "static" || variadic != "fixed" || len(params) == 1 && params[0] == "?" || name in header_macros do continue
+		spelled := make([dynamic]string)
+		bad := false
+		for t in row[4:] {
+			s, _, _ := strings.partition(t, "|")
+			bad ||= strings.contains(s, "(") || strings.contains(s, "[")
+			append(&spelled, s)
+		}
+		if bad do continue
+		symbol := fmt.tprintf("sloppy_entry_%s_%s", key[:12], name)
+		formal := make([dynamic]string)
+		actual := make([dynamic]string)
+		for t, i in spelled[1:] {
+			append(&formal, fmt.tprintf("%s a%d", t, i))
+			append(&actual, fmt.tprintf("a%d", i))
+		}
+		formal_text := len(formal) > 0 ? strings.join(formal[:], ", ") : "void"
+		call := fmt.tprintf("%s(%s)", name, strings.join(actual[:], ", "))
+		body := result[strings.last_index_byte(result, '|') + 1:] == "void" ? fmt.tprintf("%s;", call) : fmt.tprintf("return %s;", call)
+		append(&wrappers, fmt.tprintf("%s %s(%s) {{ %s }}", spelled[0], symbol, formal_text, body))
+		append(&entries, [2]string{name, symbol})
+	}
+	if len(entries) > 0 {
+		entries_c := fmt.tprintf("%s/entries.c", work)
+		text := strings.concatenate({strings.to_string(unit_text), strings.join(wrappers[:], "\n"), "\n"})
+		if os.write_entire_file(entries_c, transmute([]u8)text) != nil do return fmt.tprintf("can't write %s", entries_c)
+		for archive, n in ([]string{"object.a", "object-tasks.a"}) {
+			if !path_exists(fmt.tprintf("%s/%s", work, archive)) do continue
+			made := fmt.tprintf("%s/entries-%s.o", work, archive)
+			extra: []string = n == 1 ? {"-DSLOPPY_USES_TASKS"} : {}
+			if !kit_compile(k, flags[:], extra, includes, {"-c", entries_c, "-o", made}) do return fail(k)
+			if _, ok := kit_run(k, {ar, "rsD", fmt.tprintf("%s/%s", work, archive), made}); !ok do return fail(k)
+			more := make(map[string]bool)
+			needs := make(map[string]bool)
+			if !kit_symbols(k, made, &more, &needs) do return fail(k)
+			for name in more do defined[name] = true
+			for name in needs do if name not_in defined do undefined[name] = true
+		}
+	}
+	lines := make([dynamic]string)
+	append(&lines, LAB_IR_FACTS_FORMAT)
+	for row in facts do append(&lines, strings.concatenate({"fn\t", strings.join(row, "\t")}))
+	struct_lines, struct_ok := kit_struct_facts(k, with_includes[:], strings.to_string(unit_text), tu, wanted, package_real)
+	if !struct_ok do return fail(k)
+	append(&lines, ..struct_lines[:])
+	for m in kit_sorted_keys(header_macros) do append(&lines, fmt.tprintf("macro\t%s", m))
+	for e in entries do append(&lines, fmt.tprintf("entry\t%s\t%s", e[0], e[1]))
+	// What a foreign type's C spelling stands for, as the build resolves it.
+	typedef_names := make([dynamic]string)
+	for name in typedefs do append(&typedef_names, name)
+	slice.sort(typedef_names[:])
+	for name in typedef_names {
+		text := typedefs[name]
+		if strings.contains_any(text, "\t\n") do continue
+		append(&lines, fmt.tprintf("typedef\t%s\t%s", name, kit_canonical(k, text, typedefs)))
+	}
+	for s in kit_sorted_keys(defined) do append(&lines, fmt.tprintf("export\t%s", s))
+	for s in kit_sorted_keys(undefined) do append(&lines, fmt.tprintf("undefined\t%s", s))
+	if k.problem != "" do return fail(k)
+	if !kit_write(k, fmt.tprintf("%s/facts.txt", work), lines[:]) do return fail(k)
+	manifest := make([dynamic]string)
+	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", LAB_IR_PREPARED_TARGET), fmt.tprintf("source\t%s\t%s", source, kit_sha(source)),
+	       fmt.tprintf("package\t%s", package_dir), fmt.tprintf("root\t%s", root))
+	for d in defines do append(&manifest, fmt.tprintf("define\t%s", d))
+	for h in headers do append(&manifest, fmt.tprintf("header\t%s\t%s", h, kit_sha(h)))
+	for l in local do append(&manifest, fmt.tprintf("%s\t%s\t%s", l.kind, l.path, l.digest))
+	// Every file the headers and the source read, the system's too, for what would be found before it.
+	if !kit_compile(k, flags[:], includes, language, {"-M", "-MF", fmt.tprintf("%s/all.d", work), source, "-o", "/dev/null"}) do return fail(k)
+	if !kit_compile(k, flags[:], includes, {"-M", "-MF", fmt.tprintf("%s/facts-all.d", work), unit, "-o", "/dev/null"}) do return fail(k)
+	read_set := make(map[string]bool)
+	for d in kit_depfile(fmt.tprintf("%s/all.d", work)) do read_set[kit_realpath(d)] = true
+	for d in kit_depfile(fmt.tprintf("%s/facts-all.d", work)) do read_set[kit_realpath(d)] = true
+	delete_key(&read_set, unit)
+	// A quoted `#include` in the C file looks in its own directory first.
+	order := make([dynamic]string)
+	append(&order, kit_realpath(filepath.dir(source_real)))
+	dirs, dirs_ok := kit_search_dirs(k, with_includes[:])
+	if !dirs_ok do return fail(k)
+	append(&order, ..dirs[:])
+	for a in kit_absent(kit_sorted_keys(read_set), order[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
+	for f in flags do append(&manifest, fmt.tprintf("flag\t%s", f))
+	append(&manifest, fmt.tprintf("archive\tobject.a\t%s", kit_sha(fmt.tprintf("%s/object.a", work))), fmt.tprintf("facts\tfacts.txt\t%s", kit_sha(fmt.tprintf("%s/facts.txt", work))))
+	if on_runtime do append(&manifest, fmt.tprintf("archive-tasks\tobject-tasks.a\t%s", kit_sha(fmt.tprintf("%s/object-tasks.a", work))))
+	if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
+	out := fmt.tprintf("%s/out", work)
+	if make_directories(out) != nil do return fmt.tprintf("can't make %s", out)
+	for name in ([]string{"object.a", "object-tasks.a", "facts.txt", "manifest.txt"}) {
+		from := fmt.tprintf("%s/%s", work, name)
+		if !path_exists(from) do continue
+		if os.rename(from, fmt.tprintf("%s/%s", out, name)) != nil do return fmt.tprintf("can't move %s", from)
+	}
+	if !kit_publish(k, out, fmt.tprintf("%s/%s", prepared_dir, key)) do return fail(k)
+	return ""
+}
+
+@(private = "file")
+kit_prep_system :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string {
+	arena: vmem.Arena
+	allocator := kit_with_arena(&arena)
+	defer vmem.arena_destroy(&arena)
+	context.allocator = allocator
+	context.temp_allocator = allocator
+	why := kit_prep_system_in(k, prepared_dir, header)
+	if why == "" do return ""
+	return strings.clone(why, os.heap_allocator())
+}
+
+// The shared C library and math library the link recipe's -lc and -lm are, and every function each defines.
+@(private = "file")
+kit_c_libraries :: proc(k: ^Kit_Prep) -> (found: [dynamic]string, defined: map[string]bool, ok: bool) {
+	for name in ([]string{"libc.so.6", "libm.so.6"}) {
+		said := kit_run(k, {k.clang, fmt.tprintf("-print-file-name=%s", name)}) or_return
+		path := strings.trim_space(said)
+		if !strings.has_prefix(path, "/") {
+			k.problem = fmt.aprintf("can't find %s for this clang", name)
+			return
+		}
+		path = kit_realpath(path)
+		append(&found, path)
+		text := kit_run(k, {kit_tool("nm"), "-D", "--defined-only", path}) or_return
+		for line in strings.split_lines(text, context.temp_allocator) {
+			parts := strings.fields(line, context.temp_allocator)
+			if len(parts) == 3 && (parts[1] == "T" || parts[1] == "W" || parts[1] == "i") {
+				symbol, _, _ := strings.partition(parts[2], "@")
+				defined[symbol] = true
+			}
+		}
+	}
+	return found, defined, true
+}
+
+@(private = "file")
+kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string {
+	fail :: proc(k: ^Kit_Prep) -> string {return k.problem != "" ? k.problem : "preparation failed"}
+	if strings.has_prefix(header, "/") || slice.contains(strings.split(header, "/"), "..") do return fmt.tprintf("%s: name a system header as an `#include <...>` would", header)
+	key := lab_ir_prepared_key(fmt.tprintf("<%s>", header), "", "", nil)
+	work := k.work
+	unit := fmt.tprintf("%s/facts.c", work)
+	unit_text := fmt.tprintf("%s#include <%s>\n", KIT_PRELUDE, header)
+	if os.write_entire_file(unit, transmute([]u8)unit_text) != nil do return fmt.tprintf("can't write %s", unit)
+	bare := fmt.tprintf("%s/bare.c", work)
+	if os.write_entire_file(bare, transmute([]u8)string(KIT_PRELUDE)) != nil do return fmt.tprintf("can't write %s", bare)
+	flags := k.flags[:]
+	tu, tu_ok := kit_translation_unit(k, flags, unit, fmt.tprintf("%s/facts.d", work), system = true)
+	if !tu_ok do return fail(k)
+	deps_set := make(map[string]bool)
+	for d in kit_depfile(fmt.tprintf("%s/facts.d", work)) do deps_set[kit_realpath(d)] = true
+	delete_key(&deps_set, kit_realpath(unit))
+	deps := kit_sorted_keys(deps_set)
+	wanted := make(map[string]bool)
+	for d in deps do wanted[d] = true
+	typedefs, found := kit_functions_in(tu, wanted)
+	libraries, in_libraries, libs_ok := kit_c_libraries(k)
+	if !libs_ok do return fail(k)
+	facts := make([dynamic][]string)
+	seen := make(map[string]bool)
+	for f in found {
+		row, ok := kit_describe(k, f, typedefs, "/")
+		if !ok || row[0] in seen do continue
+		seen[row[0]] = true
+		append(&facts, row)
+	}
+	unit_macros, unit_ok := kit_macros(k, flags, unit)
+	if !unit_ok do return fail(k)
+	bare_macros, bare_ok := kit_macros(k, flags, bare)
+	if !bare_ok do return fail(k)
+	header_macros := make(map[string]bool)
+	for m in unit_macros do if m not_in bare_macros do header_macros[m] = true
+	lines := make([dynamic]string)
+	append(&lines, LAB_IR_FACTS_FORMAT)
+	for row in facts do append(&lines, strings.concatenate({"fn\t", strings.join(row, "\t")}))
+	struct_lines, struct_ok := kit_struct_facts(k, flags, unit_text, tu, wanted, "/")
+	if !struct_ok do return fail(k)
+	append(&lines, ..struct_lines[:])
+	for m in kit_sorted_keys(header_macros) do append(&lines, fmt.tprintf("macro\t%s", m))
+	typedef_names := make([dynamic]string)
+	for name in typedefs do append(&typedef_names, name)
+	slice.sort(typedef_names[:])
+	for name in typedef_names {
+		text := typedefs[name]
+		if strings.contains_any(text, "\t\n") do continue
+		append(&lines, fmt.tprintf("typedef\t%s\t%s", name, kit_canonical(k, text, typedefs)))
+	}
+	for row in facts do if row[2] == "extern" && row[0] in in_libraries do append(&lines, fmt.tprintf("export\t%s", row[0]))
+	if k.problem != "" do return fail(k)
+	if !kit_write(k, fmt.tprintf("%s/facts.txt", work), lines[:]) do return fail(k)
+	manifest := make([dynamic]string)
+	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", LAB_IR_PREPARED_TARGET), fmt.tprintf("system\t%s", header))
+	for d in deps do append(&manifest, fmt.tprintf("dep\t%s\t%s", d, kit_sha(d)))
+	for lib in libraries do append(&manifest, fmt.tprintf("library\t%s\t%s", lib, kit_sha(lib)))
+	dirs, dirs_ok := kit_search_dirs(k, flags)
+	if !dirs_ok do return fail(k)
+	for a in kit_absent(deps, dirs[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
+	for f in flags do append(&manifest, fmt.tprintf("flag\t%s", f))
+	append(&manifest, fmt.tprintf("facts\tfacts.txt\t%s", kit_sha(fmt.tprintf("%s/facts.txt", work))))
+	if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
+	out := fmt.tprintf("%s/out", work)
+	if make_directories(out) != nil do return fmt.tprintf("can't make %s", out)
+	for name in ([]string{"facts.txt", "manifest.txt"}) {
+		from := fmt.tprintf("%s/%s", work, name)
+		if os.rename(from, fmt.tprintf("%s/%s", out, name)) != nil do return fmt.tprintf("can't move %s", from)
+	}
+	if !kit_publish(k, out, fmt.tprintf("%s/%s", prepared_dir, key)) do return fail(k)
+	return ""
+}
+
+// Whether a package's header goes with one of its links: the only link, the same name, or a header the C file includes.
+kit_belongs :: proc(source, header: string, links: int) -> bool {
+	if links == 1 || filepath.stem(source) == filepath.stem(header) do return true
+	text, err := os.read_entire_file(source, context.temp_allocator)
+	return err == nil && strings.contains(string(text), fmt.tprintf("\"%s\"", filepath.base(header)))
+}
+
+// The headers a preparation was made with, from its manifest, so another program's build that links the same C adds its own to them rather than
+// taking them away: a helper several programs link is prepared with every header any of them declares from it.
+kit_prepared_headers :: proc(dir: string) -> []string {
+	text, err := os.read_entire_file(fmt.tprintf("%s/manifest.txt", dir), context.temp_allocator)
+	if err != nil do return nil
+	found := make([dynamic]string)
+	for line in strings.split_lines(string(text), context.temp_allocator) {
+		if !strings.has_prefix(line, "header\t") do continue
+		fields := strings.split(line, "\t", context.temp_allocator)
+		if len(fields) == 3 do append(&found, strings.clone(fields[1]))
+	}
+	return found[:]
+}
+
+// One preparation at a time for a link, whichever build asks for it.
+kit_hold_preparation :: proc(prepared, key: string) -> posix.FD {
+	_ = make_directories(prepared)
+	return hold_exclusively(fmt.tprintf("%s/.%s.lock", prepared, key))
+}
+
+// A build with the kit prepares what it links of a package's C itself: a link of the package's `link "x.c"`, with each of the package's headers that
+// goes with it, when it isn't prepared yet, or what was prepared is stale, or lacks a header this package declares from. Gives the preparation as
+// lab_ir_prepared does, or why there's none.
+kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, declared: []string, kit: ^Lab_Kit) -> (p: Lab_IR_Prepared, why: string) {
+	links := 0
+	for other in pkg.ast.links do if (strings.has_suffix(other.path, ".c") || strings.has_suffix(other.path, ".h")) && !strings.has_prefix(other.path, "pkg:") do links += 1
+	source, _ := filepath.clean(tprintf("%s/%s", dir, l.path), context.allocator)
+	if whole, abs_err := absolute_path(source); abs_err == nil do source = whole
+	named := make([dynamic]string)
+	for h in declared do if path_exists(h) && kit_belongs(source, h, links) do append(&named, h)
+	prepared := lab_ir_prepared_root(runtime)
+	key := lab_ir_prepared_key(source, dir, root, l.defines)
+	held := kit_hold_preparation(prepared, key)
+	defer let_go(held)
+	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, declared, kit = kit)
+	had := kit_prepared_headers(fmt.tprintf("%s/%s", prepared, key))
+	missing := false
+	for h in named do missing ||= !slice.contains(had, h)
+	if why == "" && !missing do return
+	// What another program that links it declared from is kept, while it's there.
+	headers := make([dynamic]string)
+	for h in had do if path_exists(h) do append(&headers, h)
+	for h in named do if !slice.contains(headers[:], h) do append(&headers, h)
+	if !path_exists(source) do return p, lab_ir_import_error(pkg, l.pos, l.path, "there's no such file to link")
+	if len(headers) == 0 do return p, lab_ir_import_error(pkg, l.pos, l.path, "no header the package declares from goes with it, so there's nothing to check its functions against: name one in an `extern` block")
+	if problem := kit_prepare_source(prepared, source, headers[:], dir, root, l.defines); problem != "" {
+		return p, lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s", problem))
+	}
+	return lab_ir_prepared(runtime, pkg, l, dir, root, declared, kit = kit)
+}
+
+// A header of the package's own that goes with none of its links, prepared on its own for the `static` functions and structs in it, or a system
+// header, prepared for this machine. Gives whether it was made or was there; why not, if it couldn't be.
+kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, root: string, system: bool) -> string {
+	prepared := lab_ir_prepared_root(runtime)
+	key := system ? lab_ir_prepared_key(tprintf("<%s>", header), "", "", nil) : lab_ir_prepared_key(whole, dir, root, nil)
+	held := kit_hold_preparation(prepared, key)
+	defer let_go(held)
+	if path_exists(fmt.tprintf("%s/%s/manifest.txt", prepared, key)) {
+		at: Pos
+		_, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = header, pos = at}, dir, root, system ? nil : []string{whole}, system)
+		if why == "" do return ""
+	}
+	problem := system ? kit_prepare_system(prepared, header) : kit_prepare_source(prepared, whole, {whole}, dir, root, nil)
+	if problem != "" {
+		at: Pos
+		for d in pkg.ast.fns do if d.is_extern && d.c_header == header do at = d.pos
+		return lab_ir_import_error(pkg, at, header, tprintf("can't prepare it: %s", problem))
+	}
+	return ""
+}

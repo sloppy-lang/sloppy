@@ -48,6 +48,22 @@ build/sloppy-install version >/dev/null
 # A rename, so a program that's using the old one goes on using it, and nothing ever sees half a file.
 cp build/sloppy-install "$bin/.sloppy.$$"
 mv -f "$bin/.sloppy.$$" "$bin/sloppy"
+
+# The kit `--backend native` and `--backend llvm` build with, where the compiler looks for it: ../lib/sloppy/kit from where it is. The C backend
+# doesn't need it, so a machine that can't build it still gets the compiler.
+kit=$(dirname "$bin")/lib/sloppy/kit
+if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+  if kit/build.sh; then
+    mkdir -p "$kit.new.$$"
+    cp -R build/kit/. "$kit.new.$$"
+    rm -rf "$kit.old.$$"
+    [ ! -e "$kit" ] || mv "$kit" "$kit.old.$$"
+    mv "$kit.new.$$" "$kit"
+    rm -rf "$kit.old.$$"
+  else
+    echo "install.sh: the kit didn't build, as above, so \`--backend native\` and \`--backend llvm\` won't work; \`--backend c\`, the default, does"
+  fi
+fi
 "$bin/sloppy" version
 case ":$PATH:" in
   *":$bin:"*) ;;

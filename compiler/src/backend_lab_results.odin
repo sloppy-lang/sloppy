@@ -379,7 +379,7 @@ Lab_Rule :: struct {
 
 lab_expected_rule :: proc(l: ^Lab_Lowering, res: Res_Call, expected: ^Type) -> bool {
 	return !l.early && res.f.owner == result_info && lab_expect(res.f) && res.receiver != nil &&
-	       l.gen.fc.lab_rules[res.receiver].why != "" && types_equal(expected, lab_body_type(l, res.receiver).args[0])
+	       gf.fc.lab_rules[res.receiver].why != "" && types_equal(expected, lab_body_type(l, res.receiver).args[0])
 }
 
 // The ordinary walk fuses `.expect("why")` on a record made a field at a time
@@ -388,7 +388,7 @@ lab_expected_rule :: proc(l: ^Lab_Lowering, res: Res_Call, expected: ^Type) -> b
 // record or union variant here instead. A ruled make already has a rule site
 // and goes through lab_expected_rule.
 lab_fused_expect :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
-	if l.early || res.f.owner != result_info || !lab_expect(res.f) || res.receiver == nil || e in l.gen.fc.lab_calls {
+	if l.early || res.f.owner != result_info || !lab_expect(res.f) || res.receiver == nil || e in gf.fc.lab_calls {
 		return 0, false
 	}
 	r := res.receiver
@@ -460,9 +460,9 @@ lab_wrapper :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion) -
 	// Generated decoders ask the rule themselves, with a failure edge
 	// that reports a bad field rather than panicking at construction.
 	if !v.asks {
-		if v.unchecked || l.gen.in_decoder || e.rule_proved || rule_of(t.info) == nil do return value, true
+		if v.unchecked || gf.in_decoder || e.rule_proved || rule_of(t.info) == nil do return value, true
 		if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
-		if l.gen.fc.lab_rules[e].why == "" do return 0, false
+		if gf.fc.lab_rules[e].why == "" do return 0, false
 	}
 	return lab_check_rule(l, e, t, value)
 }
@@ -470,7 +470,7 @@ lab_wrapper :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion) -
 // Keep the candidate live through the rule's unwind guard. An owned
 // rule gets a separate reference; only a normal return may transfer ours.
 lab_check_rule :: proc(l: ^Lab_Lowering, e: ^Expr, made: ^Type, value: int) -> (result: int, success: bool) {
-	site := l.gen.fc.lab_rules[e]
+	site := gf.fc.lab_rules[e]
 	inst := site.instance
 	rule := rule_of(made.info)
 	if inst == nil || inst.f != rule || len(inst.params) != 1 ||
@@ -525,7 +525,7 @@ lab_check_rule :: proc(l: ^Lab_Lowering, e: ^Expr, made: ^Type, value: int) -> (
 lab_rule_panic :: proc(l: ^Lab_Lowering, e: ^Expr, valid: int, why: string) {
 	skip := lab_add(l, {op = .When, a = valid})
 	message := lab_literal(l, why)
-	name := aprintf("fn_panic_string_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_panic_string_%s_%d", gf.fc.name, len(l.fn.calls))
 	lab_text_call(l, e, {instance = name, result = .I64, params = slice.clone([]Lab_Kind{.Str}),
 	                      takes = slice.clone([]bool{true}), args = slice.clone([]int{message})})
 	l.fn.code[skip].target = len(l.fn.code)
@@ -536,7 +536,7 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 	defer if success && l.assert_values != nil do l.assert_values[e] = {-1, result}
 	#partial switch v in e.v {
 	case Record_Lit, With_Expr:
-		if l.gen.fc.lab_rules[e].why != "" do return 0, false
+		if gf.fc.lab_rules[e].why != "" do return 0, false
 		return lab_ruled_value(l, e)
 	case If_Expr: return lab_if_value(l, e, v, .Obj, result_type = lab_body_type(l, e))
 	case Field_Expr: return lab_option_field(l, e, v)
@@ -566,7 +566,7 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		}
 		return 0, false
 	case Res_Conversion:
-		if l.gen.fc.lab_rules[e].why != "" do return 0, false
+		if gf.fc.lab_rules[e].why != "" do return 0, false
 		return lab_ruled_value(l, e)
 	case Res_Local:
 		if slot, found := l.list_slots[res.binding]; found && types_equal(lab_binding_type(l, res.binding), lab_body_type(l, e)) {
@@ -580,11 +580,11 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		if lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
 		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
 		if lab_same_cast(l, e, res) do return lab_result_expr(l, res.slots[0])
-		if site, found := l.gen.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
-		inst := l.gen.fc.lab_calls[e]
+		if site, found := gf.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
+		inst := gf.fc.lab_calls[e]
 		if inst != nil && lab_json_decoder(inst) && lab_tag_box(inst.ret) do return lab_tag_call(l, e)
 		if inst == nil || !lab_result_type(inst.ret) do return 0, false
-		if self := res.receiver; self != nil && self.moves && len(inst.params) == 1 &&
+		if self := res.receiver; self != nil && lab_moves(l, self) && len(inst.params) == 1 &&
 		   lab_http_reader(l, inst.params[0]) && inst.params[0].info.name == "Part" {
 			return lab_lend_part(l, e, self)
 		}
@@ -610,10 +610,10 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		if len(res.slots) != 1 || res.slots[0] == nil do return 0, false
 		arg := res.slots[0]
 		payload := prune(t.args[res.index])
-		if res.index == 0 && lab_json_decoder(l.gen.emitting) {
+		if res.index == 0 && lab_json_decoder(gf.emitting) {
 			if box, ok := lab_decoded_local(l, arg, payload); ok do return lab_result_part(l, e, .Decoded, box), true
 		}
-		if res.index == 0 && lab_char_type(payload) && (l.gen.ir_only != nil || lab_json_decoder(l.gen.emitting)) {
+		if res.index == 0 && lab_char_type(payload) && (l.gen.ir_only != nil || lab_json_decoder(gf.emitting)) {
 			id := lab_char_value(l, arg) or_return
 			return lab_result_part(l, e, .Ok, id), true
 		}
@@ -728,7 +728,7 @@ lab_result_pattern :: proc(l: ^Lab_Lowering, t: ^Type, box: int, ctor: Pat_Ctor,
 	p: ^Pattern
 	if len(ctor.args) == 1 do p = ctor.args[0]
 	else if !ok || item.kind != .Void do return false
-	if !ok && item.kind == .Set && p not_in l.gen.fc.lab_matches {
+	if !ok && item.kind == .Set && p not_in gf.fc.lab_matches {
 		member = lab_pattern_member(l, item, p)
 		if member >= 0 do test, item = .Is_Member, lab_result_members(item)[member]
 	}
@@ -784,7 +784,7 @@ lab_result_let :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt, loop: ^Lab_Loop)
 }
 
 lab_result_failure :: proc(l: ^Lab_Lowering, e: ^Expr, box: int, reuse := false) {
-	ret := l.gen.fc.ret
+	ret := gf.fc.ret
 	failure := box
 	if !lab_same_result(lab_body_type(l, e), ret) {
 		failure = lab_result_convert(l, e, box, ret, .Propagate, reuse)
@@ -799,11 +799,11 @@ lab_process_start :: proc(e: ^Expr) -> bool {
 }
 
 lab_result_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start := false) -> (result: int, success: bool) {
-	ret, t := prune(l.gen.fc.ret), lab_body_type(l, e)
-	if l.gen.fc.in_test && !lab_result_type(ret) do return lab_test_try(l, e, same_frame_start)
+	ret, t := prune(gf.fc.ret), lab_body_type(l, e)
+	if gf.fc.in_test && !lab_result_type(ret) do return lab_test_try(l, e, same_frame_start)
 	// A fixture's `try` says what failed as `${error}` does, into an `Error`: passing an `Error` on is the same.
-	if l.gen.fc.in_fixture && (!lab_result_type(t) || !lab_error_type(t.args[1])) do return 0, false
-	if l.early || !lab_result_type(ret) && !lab_json_decoder(l.gen.emitting) || !lab_result_type(t) || !lab_error_fits(t.args[1], ret.args[1]) {
+	if gf.fc.in_fixture && (!lab_result_type(t) || !lab_error_type(t.args[1])) do return 0, false
+	if l.early || !lab_result_type(ret) && !lab_json_decoder(gf.emitting) || !lab_result_type(t) || !lab_error_fits(t.args[1], ret.args[1]) {
 		return 0, false
 	}
 	first := len(l.fn.code)

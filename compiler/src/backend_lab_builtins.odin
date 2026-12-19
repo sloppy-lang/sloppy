@@ -25,6 +25,7 @@ lab_builtin_call :: proc(f: ^Fn_Info) -> bool {
 		     "$cancelWatch", "$cancelUnwatch", "$cancelHeld": return true
 		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "ownPackages", "nameOfValue": return true
 		case "$ruleCode", "$ruleMessage", "$ruleReads", "$ruleWritten", "$variantNames", "$ruleBound": return true
+		case "$anyRefused", "$anySize", "$anyDraw", "$anyDrawAs", "$anyLabel", "$anyTelling", "$anyTell", "$anyGaveUp": return true
 		// Discovery still records the mark and decides $marked on the
 		// final pass. Use that concrete entry rather than guessing here.
 		case "$mark", "$marked": return len(f.params) == 0

@@ -383,7 +383,8 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 		case op.op == .Load: ok, kind = want(f, at, op.a, .Slot), .I64
 		case op.op == .Store: ok = want(f, at, op.a, .Slot) && want(f, at, op.b, .I64)
 		case op.op == .Read:
-			ok = want(f, at, op.a, .Obj) && op.value >= 0 && op.value <= 1 << 30
+			// b is 1 for a read that's atomic, of a word C writes from other threads.
+			ok = want(f, at, op.a, .Obj) && op.value >= 0 && op.value <= 1 << 30 && (op.b == 0 || op.b == 1 && op.line == 8)
 			ok = ok && (op.kind == .Obj && op.line == 8 || op.kind == .I64 && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8))
 			kind = op.kind
 		case op.op == .Offset:

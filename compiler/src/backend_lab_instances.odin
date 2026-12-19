@@ -85,6 +85,8 @@ lab_simple_instance :: proc(inst: ^Instance, body := false, caller: ^Instance = 
 	known := &inst.lab_simple[body ? 1 : 0]
 	if known^ do return true
 	if !lab_instance_fits(inst, body, caller) do return false
+	lab_door(.Instance_Memo, inst)
+	defer lab_door_close()
 	known^ = caller == nil || !lab_change_body(caller.f)
 	return true
 }
@@ -142,7 +144,7 @@ lab_instance_fits :: proc(inst: ^Instance, body := false, caller: ^Instance = ni
 	result_tag := lab_result_tag_self(inst)
 	if result_tag && !body do return false
 	shard := f.library == "prelude" && f.has_self && f.name == "$shard" && lab_shared_map(inst.params[0]) && lab_erased(inst.ret)
-	if !result_tag && !shard && inst.ret.kind != .Void && !lab_instance_value(inst.ret) && !lab_union(inst.ret) &&
+	if !result_tag && !shard && inst.ret.kind != .Void && !lab_instance_value(inst.ret) && !lab_union(inst.ret) && !lab_enum(inst.ret) &&
 	   !lab_float_word(inst.ret) && !lab_aggregate_arg(inst.ret) && !(body && lab_task_entry(inst)) &&
 	   !lab_number_type(inst.ret) && (body || !lab_tag_box(inst.ret)) &&
 	   !lab_field_reader(inst) && !lab_json_decoder(inst) && !lab_enum_default(inst) && !(lab_closure_type(inst.ret) && lab_result_closed(inst.ret)) &&
@@ -292,7 +294,7 @@ lab_map_children :: proc(t: ^Type, $visit: $F, from: []^Type = nil, to: []^Type 
 }
 
 lab_body_type :: proc(l: ^Lab_Lowering, e: ^Expr) -> ^Type {
-	inst := l.gen.emitting
+	inst := gf.emitting
 	// A default argument was checked under the callee's substitutions.
 	if len(l.default_types) > 0 {
 		if t, ok := l.default_types[e]; ok do return t
@@ -316,8 +318,8 @@ lab_body_type :: proc(l: ^Lab_Lowering, e: ^Expr) -> ^Type {
 		slot.source, slot.result = e.type, t
 	}
 	if t != nil && !lab_result_closed(t) {
-		if !l.early && l.gen.fc != nil {
-			if call, ok := l.gen.fc.lab_calls[e]; ok && call != nil && call.ret != nil && lab_result_closed(call.ret) do return call.ret
+		if !l.early && gf.fc != nil {
+			if call, ok := gf.fc.lab_calls[e]; ok && call != nil && call.ret != nil && lab_result_closed(call.ret) do return call.ret
 		}
 		if local, ok := e.res.(Res_Local); ok && local.binding != nil {
 			if bt := lab_binding_type(l, local.binding); bt != nil && lab_result_closed(bt) do return bt
@@ -328,7 +330,7 @@ lab_body_type :: proc(l: ^Lab_Lowering, e: ^Expr) -> ^Type {
 
 lab_binding_type :: proc(l: ^Lab_Lowering, b: ^Binding) -> ^Type {
 	if t := b.type; t != nil && (t.kind == .Prim || t.kind == .Named && len(t.args) == 0) do return t
-	inst := l.gen.emitting
+	inst := gf.emitting
 	return lab_settle_type(b.type, inst.from, inst.to)
 }
 
@@ -340,7 +342,7 @@ lab_same_cast :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
 	   len(res.to) != 2 || len(res.slots) != 1 || res.slots[0] == nil {
 		return false
 	}
-	inst := l.gen.emitting
+	inst := gf.emitting
 	t := lab_body_type(l, e)
 	return lab_result_closed(t) && types_equal(t, lab_body_type(l, res.slots[0])) &&
 	       types_equal(t, subst(res.to[0], inst.from, inst.to)) && types_equal(t, subst(res.to[1], inst.from, inst.to))
@@ -473,6 +475,8 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 	if lab_char_type(inst.params[i]) && types_equal(arg.type, inst.params[i]) {
 		if _, literal := arg.v.(Char_Lit); literal do return arg
 	}
+	// A string written out, with nothing shown in it, as `bench`'s label.
+	if text, ok := arg.v.(String_Lit); ok && l.gen.ir_only != nil && len(text.parts) == 0 && types_equal(arg.type, inst.params[i]) do return arg
 	if unit, ok := arg.res.(Res_Unit); ok && (lab_enum(inst.params[i]) || lab_union(inst.params[i])) &&
 	   unit.info == inst.params[i].info {
 		if v := inst.params[i].info.variants[unit.index]; len(v.fields) == 0 && len(v.payload) == 0 do return arg
@@ -535,15 +539,15 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 		actual := subst(arg.type, inst.from, inst.to)
 		if types_equal(actual, expected) {
 			if l.gen.ir_only != nil && (lab_default_factory(arg) || lab_empty_wrapper_default(arg)) do return arg
-			if _, call := arg.res.(Res_Call); call && lab_result_closed(arg.type) && arg in l.gen.fc.lab_calls do return arg
-			if _, conv := arg.res.(Res_Conversion); conv && arg in l.gen.fc.lab_rules do return arg
+			if _, call := arg.res.(Res_Call); call && lab_result_closed(arg.type) && arg in gf.fc.lab_calls do return arg
+			if _, conv := arg.res.(Res_Conversion); conv && arg in gf.fc.lab_rules do return arg
 			if res, lambda := arg.res.(Res_Lambda); lambda && len(res.captures) == 0 &&
 			   lab_closure_type(expected) && len(prune(expected).params) == len(res.params) &&
-			   (l.gen.ir_only != nil || arg in l.gen.fc.lab_lambdas) {
+			   (l.gen.ir_only != nil || arg in gf.fc.lab_lambdas) {
 				return arg
 			}
 			if _, named := arg.res.(Res_Fn); named && lab_closure_type(expected) &&
-			   (l.gen.ir_only != nil || arg in l.gen.fc.lab_thunks) {return arg}
+			   (l.gen.ir_only != nil || arg in gf.fc.lab_thunks) {return arg}
 		}
 	}
 	if lab_char_type(inst.params[i]) && types_equal(subst(arg.type, inst.from, inst.to), inst.params[i]) {

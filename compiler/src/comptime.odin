@@ -1306,6 +1306,8 @@ specialize :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Exp
 		if values != nil do fmt.sbprintf(&key, "|%s", values.key)
 	}
 	if made, ok := c.comptime.made[strings.to_string(key)]; ok do return made
+	lab_door(.Checker)
+	defer lab_door_close()
 	sp := new(Specialization)
 	sp.values = values
 	// Stored before it's checked, so one that asks for itself finds it.

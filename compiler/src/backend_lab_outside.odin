@@ -861,6 +861,14 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			// A query's rows, which a body holds in a handle whatever they're declared as.
 			if !object do return nil
 			append(&args, Passed{lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8), 'p'})
+		case !runtime && t.kind == .Named && t.info == bytes_info && sig != nil:
+			// The bytes and how many, lent for the call as C's `SlBytes`, a struct of two words: in two registers, or all of it on the stack when
+			// there aren't two left, which isn't done here. A blocking call's room has a word for each parameter, so it isn't done there either.
+			if !object || thunk != "" do return nil
+			ints := 6
+			for a in args do if a.how != 'd' && a.how != 's' && a.how != 'f' && a.how != 'k' do ints -= 1
+			if ints < 2 do return nil
+			append(&args, Passed{bytes_of(&c, i), 'p'}, Passed{lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8), 'i'})
 		case c_struct_of(t) != nil, !runtime && is_c_bytes(t): return nil
 		case inner != nil:
 			if !object || !lab_ref_option(t) do return nil
@@ -1121,6 +1129,15 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		if gives == "" do return nil
 		r := go(&c, thunk, f, name, args[:], gives)
 		unwind(&c, s)
+		if ret_is_c && how_of(ret) == 'b' {
+			// A C integer where the `extern` says `bool`: true for anything but 0, as C's conversion is.
+			truth := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
+			zero := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, r, 0))
+			lab_mem_op(&c.b, .Store, .Void, truth, lab_mem_const(&c.b, 1))
+			lab_mem_land(&c.b, zero)
+			lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Load, .I64, truth))
+			break
+		}
 		if ret_is_c && ret_c.wide == 8 && !ret_c.signed {
 			fits := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, r, lab_mem_const(&c.b, 0)))
 			unfit(&c, s, "sl_c_unfit_back", r, aprintf("`%s` returned it as a C `%s`", f.decl.shown_as != "" ? f.decl.shown_as : f.name, f.decl.c_sig.ret_c_type))

@@ -16,23 +16,25 @@ Command_Help :: struct {
 COMMANDS := []Command_Help {
 	{
 		{"check"},
-		"check [--machine] [--stdin-as FILE] [--time] PATH",
+		"check [--machine] [--stdin-as FILE] [--time] [--backend NAME] PATH",
 		"Checks a program without building it, and says what's wrong. PATH is a .slop file, or a directory whose .slop files are one program.",
 		{
 			{"--machine", "one line for each error, with tabs between its parts, for an editor or a script"},
 			{"--stdin-as FILE", "reads FILE's text from stdin instead of from the disk, for changes not saved yet"},
 			{"--time", "says how long checking took, and what it spent the time on"},
+			{"--backend NAME", "taken, so a script can give `check` what it gives `build`, and changes nothing: checking is the same for every backend"},
 		},
 	},
 	{
 		{"run"},
-		"run [--watch] [--release] [--sanitize] [--tsan] [--time] PATH [ARGS...]",
+		"run [--watch] [--release] [--sanitize] [--tsan] [--backend NAME] [--time] PATH [ARGS...]",
 		"Builds a program and runs it, with ARGS as its arguments. What comes after PATH is the program's, so a flag goes before it. PATH can be a name in the `run` table of the project's sloppy.scoop, which runs that program in the project's root, from anywhere in the project. With no PATH, it lists them.",
 		{
 			{"--watch", "builds and starts it again each time a file it's made of changes; a server keeps its port"},
 			{"--release", "optimized, as `build --release` is"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer, which catch mistakes in memory and in C"},
 			{"--tsan", "with ThreadSanitizer, which catches data races between threads"},
+			{"--backend NAME", "what writes the machine code: `native`, `llvm` or `c`, as for `build`"},
 			{"--time", "says how long each step took"},
 		},
 	},
@@ -60,12 +62,12 @@ COMMANDS := []Command_Help {
 			{"--machine", "one line for each test, for an editor"},
 			{"--counters", "after each test, what the CPU's counters saw while it ran: instructions a cycle, cache misses, L1 misses and branch misses"},
 			{"--bench", "runs only the tests that call `bench`, and each `bench` many times, for a second each, or SLOPPY_BENCH_MS: the time a run takes and its counters"},
-			{"--release, --sanitize, --time", "as for `run`"},
+			{"--release, --sanitize, --backend NAME, --time", "as for `run`"},
 		},
 	},
 	{
 		{"build"},
-		"build [--release] [--static] [--no-packed-relocs] [-g] [--sanitize] [--target TRIPLE] [--time] [-o OUT] PATH",
+		"build [--release] [--static] [--no-packed-relocs] [-g] [--sanitize] [--target TRIPLE] [--backend NAME] [--time] [-o OUT] PATH",
 		"Builds a program into one file, named after PATH and put here unless -o says otherwise.",
 		{
 			{"--release", "optimized, with no debug checks; built with glibc 2.36 or newer, it needs 2.36 or newer to start, as its relocations are packed"},
@@ -74,6 +76,7 @@ COMMANDS := []Command_Help {
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
 			{"--target TRIPLE", "for another platform, built with `zig cc`: aarch64-macos, aarch64-linux-musl or x86_64-linux-musl"},
+			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, the default, C for a C compiler. `native` and `llvm` build on Linux x86-64, with the kit beside the compiler, and SLOPPY_BACKEND chooses when this isn't given"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
 		},
@@ -85,6 +88,7 @@ COMMANDS := []Command_Help {
 		{
 			{"--pid PID", "a program that's running here, built with -g"},
 			{"--remote HOST:PORT FILE", "a program running under gdbserver on another machine; FILE is the same build, here"},
+			{"--backend NAME", "what writes the machine code, as for `build`; with `native` or `llvm`, LLVM writes it, with the debug information"},
 		},
 	},
 	{

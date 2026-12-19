@@ -51,7 +51,7 @@ lab_verify_early_start :: proc(e: ^Lab_Early_Verify, module: Lab_Module) {
 			job.module, job.workspace, job.live_words = module, workspace[i], live_words[i]
 			job.module.functions = lab_part(module.functions, cuts, i)
 			job.module.data = e.data
-			job.worker = thread.create_and_start_with_poly_data(&job, proc(job: ^Lab_Early_Job) {
+			job.worker = start_thread(&job, proc(job: ^Lab_Early_Job) {
 				context.allocator = bump_allocator(&job.arena)
 				context.temp_allocator = context.allocator
 				job.err = lab_verify_range(job.module, job.workspace, job.live_words, identity = false)

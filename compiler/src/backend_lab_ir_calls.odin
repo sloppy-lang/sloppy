@@ -6,6 +6,16 @@ import "core:strings"
 // Set before loading any packages, including cached generators.
 ir_only_build: bool
 ir_only_release: bool
+// A strict `-g` build: unoptimized through the LLVM writer's debug parts, with lines (see lab_ir_symbols_writer).
+ir_only_symbols: bool
+
+// Whether a build gives the writer lines: every strict debug build, as stock's has line tables, and a release build with `-g`. Without them
+// a release part's IR, and so its key and object, is what it was before there were lines.
+lab_line_tables: bool
+// Whether a function without lines still has a subprogram, by the name lab_frame_name gives it, and the entry as `main`: in a build with
+// line tables a debugger or a sanitizer is asked to read, `-g` or `--release` with `-g` or a sanitizer. Code inlined into one then keeps
+// its own frames. A plain debug build's are as they were.
+lab_frame_names: bool
 
 Lab_IR_Runner :: struct {
 	runtime, plugin, binary, problem: string,
@@ -89,35 +99,49 @@ lab_ir_may_write :: #force_inline proc() -> bool {
 	return false
 }
 
+// What's left of a body once it's lowered, published into the program's tables: `lab_ir_publish_ready`, which can still refuse it, and
+// then `lab_ir_publish_commit`, which only adds to them.
 lab_ir_publish :: proc(l: ^Lab_Lowering) -> bool {
-	g := l.gen
-	for cleanup in l.cleanups {
-		if !lab_ir_publish(cleanup) do return false
+	if !lab_ir_publish_ready(l) do return false
+	lab_ir_publish_commit(l)
+	return true
+}
+
+// A body lowered while a strict pass lowers a function: published now, or, while the function's log is kept, ready now and published with
+// the rest of the function's log, in the order it was lowered in (`Lab_Fn_Log`). Its storage is given back then.
+lab_ir_lowered :: proc(l: ^Lab_Lowering) -> bool {
+	if !lab_ir_publish_ready(l) do return false
+	log := lab_logging()
+	if log == nil {
+		lab_ir_publish_commit(l)
+		return true
 	}
-	for site in l.math do lab_math_bridge(g, site)
-	for site in l.conversions do lab_conversion_bridge(g, site)
+	l.logged = true
+	append(&log.published, Lab_Logged_Publish{body = l})
+	lab_redo_body_done()
+	return true
+}
+
+// What can still refuse a body: the layouts its sites need, and whether what it reads is there. It writes only what's worked out once and
+// kept (layouts, conversions), and the body's own sites, as they're made ready.
+lab_ir_publish_ready :: proc(l: ^Lab_Lowering) -> bool {
+	g := l.gen
+	if l.fn.display != "" && ir_only_symbols do lab_record_names(l)
+	for cleanup in l.cleanups {
+		if !lab_ir_publish_ready(cleanup) do return false
+	}
 	for site in l.decimals {
 		if !lab_ir_require(g, t_decimal) do return false
-		g.ir_only.decimals[site.name] = site
 	}
-	for name, list in l.lists do g.lab_lists[name] = list
-	for name, part in l.unions do g.lab_unions[name] = part
-	for name, closure in l.closures do g.lab_closures[name] = closure
-	for name, site in l.dispatches {
+	for _, site in l.dispatches {
 		if site.name != "" do return false
 		if site.ask.target != nil && (!lab_ir_require(g, site.iface) || !lab_ir_require(g, site.ask.target)) do return false
-		g.lab_dispatches[name] = site
 	}
-	for name, inst in l.option_abis {
-		if inst != nil && inst.name in g.ir_only.builtins do g.ir_only.builtins[name] = inst
-	}
-	for name, site in l.externs {
+	for _, site in l.externs {
 		if site.f == nil || site.name == "" || g.ir_only.imports[site.f.decl] != site.name do return false
-		g.lab_externs[name] = site
 	}
-	for name, global in l.globals {
+	for _, global in l.globals {
 		if global not_in g.let_of && !g.ir_only.const_objects[global] do return false
-		g.ir_only.globals[name] = global
 	}
 	// More than one operation can need the same unsupported layout.
 	// Publish in a stable order so both writers report the same first use.
@@ -130,8 +154,28 @@ lab_ir_publish :: proc(l: ^Lab_Lowering) -> bool {
 			}
 			return false
 		}
-		g.lab_results[name] = part
+		l.results[name] = part
 	}
+	return true
+}
+
+// Adds a body that's ready, and its sites, to the program: its literals are numbered here, in the order bodies are published.
+lab_ir_publish_commit :: proc(l: ^Lab_Lowering) {
+	g := l.gen
+	for cleanup in l.cleanups do lab_ir_publish_commit(cleanup)
+	for site in l.math do lab_math_bridge(g, site)
+	for site in l.conversions do lab_conversion_bridge(g, site)
+	for site in l.decimals do g.ir_only.decimals[site.name] = site
+	for name, list in l.lists do g.lab_lists[name] = list
+	for name, part in l.unions do g.lab_unions[name] = part
+	for name, closure in l.closures do g.lab_closures[name] = closure
+	for name, site in l.dispatches do g.lab_dispatches[name] = site
+	for name, inst in l.option_abis {
+		if inst != nil && inst.name in g.ir_only.builtins do g.ir_only.builtins[name] = inst
+	}
+	for name, site in l.externs do g.lab_externs[name] = site
+	for name, global in l.globals do g.ir_only.globals[name] = global
+	for name, part in l.results do g.lab_results[name] = part
 	for name, t in l.formats do g.lab_shown[name] = t
 	for name, message in l.same_panics do g.lab_same_panics[name] = message
 	for name, t in l.assert_formats do g.lab_shown[name] = t
@@ -139,7 +183,6 @@ lab_ir_publish :: proc(l: ^Lab_Lowering) -> bool {
 	for id, i in l.literal_ops do l.fn.code[id].a = lab_data_id(g, l.literals[i], l.literal_records[i])
 	lab_hand_over(&l.fn)
 	append(&g.lab, lab_freeze(l.fn))
-	return true
 }
 
 // Main names its error and prefers debug. Result.expect interpolates the
@@ -172,7 +215,7 @@ lab_ir_expect :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	why := lab_expr(l, res.slots[0]) or_return
 	// The adapter borrows both operands, but expect owns them in source.
 	if l.assert_values != nil do lab_ir_assert_taken(l, res, {t, t_string})
-	name := aprintf("fn_expect_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_expect_%s_%d", gf.fc.name, len(l.fn.calls))
 	call := Lab_Call{instance = name, result = kind, params = slice.clone([]Lab_Kind{.Obj, .Str}),
 	                 args = slice.clone([]int{box, why}), takes = make([]bool, 2),
 	                 records = slice.clone([]string{"", lab_record_key(t), ""})}
@@ -215,15 +258,19 @@ lab_ir_prelude :: proc(f: ^Fn_Info) -> bool {
 	if lab_ir_codec(f) || f.owner != nil && f.owner.name == "$Decoding" do return true
 	if f.owner == nil {
 		switch f.name {
-		case "$fractionText", "$roundTo", "$digitsFrom", "$shared", "$share", "$leadShared", "$runShared", "$undoInside", "$unit": return true
+		case "$fractionText", "$roundTo", "$digitsFrom", "$shared", "$share", "$leadShared", "$runShared", "$undoInside", "$unit", "$draw": return true
 		case "$htmlEscape", "$htmlText", "$htmlMaybe", "$htmlAll", "$htmlUrl", "$safeHtml": return true
 		case "$notPatchable", "$canBeNone", "$keeps", "$dotted": return true
 		case "$temp", "$tempDir", "$walk", "$fsDone", "$fsKind", "$fsInfo", "$fsCopy",
 		     "$globFrom", "$globJoin", "$globWild", "$globBraces", "$globMatch", "$pathParts", "$globParts",
 		     "$globPart", "$globClassEnd", "$globClassHas": return true
+		// `any<T>()` in a `sim test`, which runtime/any.c draws for: see generated_inputs.odin.
+		case "any", "$anyOf", "$anyBytes", "$anyUuid", "$anyMaybe", "$anyResult", "$anyList", "$anyMap", "$anySet", "$anyUnion",
+		     "$anyFields", "$anyWithin", "$boundsOf", "$floatAfter": return true
 		}
 		return false
 	}
+	if f.owner.is_prelude && f.owner.name == "Choices" do return true
 	switch lab_ir_builtin_key(f) {
 	case "program.waitForStop", "program.stopSignal", "program.StopSignal.number", "Html.toString": return true
 	case "Range.contains", "Range.isEmpty": return true
@@ -282,8 +329,8 @@ lab_ir_template_body :: proc(f: ^Fn_Info) -> bool {
 // The same last read can be a direct argument, an indirect argument
 // or the payload of a constructor. Assertions keep values for diagnostics.
 lab_ir_move_argument :: proc(l: ^Lab_Lowering, arg: ^Expr) {
-	if l.gen.ir_only == nil || l.assert_values != nil || arg == nil || !arg.moves do return
-	if local, ok := arg.res.(Res_Local); ok && local.binding in l.move_bindings do l.gen.fc.lab_moves[arg] = true
+	if l.gen.ir_only == nil || l.assert_values != nil || arg == nil || !lab_moves(l, arg) do return
+	if local, ok := arg.res.(Res_Local); ok && local.binding in l.move_bindings do gf.fc.lab_moves[arg] = true
 }
 
 // What's lent in place is read at the call, after what's beside it, so the checker's last read can be one that's worked out first here, as
@@ -342,11 +389,11 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	lending := res
 	res := res
 	f := res.f
-	if e in l.gen.fc.lab_calls || f.decl == nil || len(res.slots) != len(f.params) {return}
+	if e in gf.fc.lab_calls || f.decl == nil || len(res.slots) != len(f.params) {return}
 	if f.owner != nil && f.owner.kind == .Interface {
 		if call := lab_ir_bound_call(res); call != nil {
 			res, f = call, call.f
-			l.gen.fc.lab_kept[e] = call.slots
+			gf.fc.lab_kept[e] = call.slots
 		} else {
 			lab_ir_dispatch(l, e, res)
 			return
@@ -366,12 +413,14 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 			codec = true
 		case ".$shownDepth":
 			if !l.gen.tasks && !l.gen.shown_declared {
+				lab_log_taint(.Constant)
 				l.gen.shown_declared = true
 				append(&l.gen.ir_only.const_data, Lab_Datum{name = "sl_shown_depth", bytes = make([]u8, 8)})
 			}
 		case ".$absent", ".$isAbsent":
 			// JSON's missing field is a Null with its own identity.
 			if !l.gen.absent_declared {
+				lab_log_taint(.Unit)
 				l.gen.absent_declared = true
 				append(&l.gen.lab_units, Lab_Unit{name = "sl_absent", tag = 0})
 			}
@@ -384,9 +433,9 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 			if !l.gen.tasks do return
 			private_cell = true
 		case ".$as", ".$atomRead", ".$atomReadDone", ".$atomWriteBegin", ".$atomWriteEnd", ".$atomMakeLeaf":
-			if f.name == "$as" && is_sql_pkg(l.gen.emitting.f.pkg) {
+			if f.name == "$as" && is_sql_pkg(gf.emitting.f.pkg) {
 				database_cast = true
-			} else if f.name == "$as" && l.gen.emitting.f.library == "log" {
+			} else if f.name == "$as" && gf.emitting.f.library == "log" {
 				log_cast = true
 			} else {
 				if l.private_owner == nil do return
@@ -400,13 +449,15 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		     ".$cancelNew", ".$cancelCancel", ".$cancelState", ".$cancelDue", ".$cancelRun", ".$cancelWatch", ".$cancelUnwatch", ".$cancelHeld",
 		     "Channel.$trySend", "Channel.recv", "Channel.close", "Channel.$isClosed", "Channel.$recvWithin",
 		     ".catchPanic", ".yield", ".sleep", ".$clockNanos", "program.stopping", "program.stop", "program.$stopSignal", "program.$waitForStop",
-		     ".$fixtureUse", ".$fixtureHostGive", ".$fixtureHostSkip":
+		     ".$fixtureUse", ".$fixtureHostGive", ".$fixtureHostSkip", ".bench":
 			if f.name == "spawn" && len(res.slots) > 1 && res.slots[1] != nil do l.gen.needs_shares = true
 			l.gen.needs_tasks = true
 			if !l.gen.tasks do return
 		case ".$isShared", ".$markShared":
 			if !l.gen.tasks && !lab_atom(l.private_owner) && !lab_shared_map(l.private_owner) do return
 		case ".debug", ".hashOf", ".nameOfValue", "env.get", "env.$name", "string.checkOffset", "string.peek":
+		// What `any` draws with, from runtime/any.c, which the kit has as any.o for a program with a `sim test`: see lab_ir_any_used.
+		case ".$anyRefused", ".$anySize", ".$anyDraw", ".$anyDrawAs", ".$anyLabel", ".$anyTelling", ".$anyTell", ".$anyGaveUp", ".$ruleBound":
 		case "stdin.readAll", "stdin.readBytes", "stdin.readLine", "stdout.flush", "stdout.write", "stderr.print", "stderr.write", ".exit",
 		     "fs.readText", "fs.readBytes", "fs.readAt", "fs.writeText", "fs.create", "fs.append", "fs.sync",
 		     "fs.list", "fs.$entries", "fs.exists", "fs.isFile", "fs.isDir", "fs.realPath", "fs.mtime", "fs.size",
@@ -468,7 +519,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	} else if lab_ir_prelude(f) {
 		ready_body(f)
 	} else if f.decl.reads_types {
-		// find_instance specializes at g.at. A forwarded comptime
+		// find_instance specializes at gf.at. A forwarded comptime
 		// parameter without a list here leaves a checked runtime loop.
 		if !lab_ir_template_body(f) do return
 	} else {
@@ -480,7 +531,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		if !lab_ordinary_body(body, concrete = f.taken != nil || about_caller(f) || f.check_moves || f.decl.is_generated) &&
 		   !(f.state == .Done && lab_sql_body(f)) {return}
 	}
-	l.gen.at = e
+	gf.at = e
 	to := make([]^Type, len(res.to))
 	for t, i in res.to {
 		to[i] = lab_plan_type(t)
@@ -516,25 +567,25 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		l.gen.ir_only.codecs[inst] = target
 	}
 	if private_cell {
-		body := l.gen.emitting
+		body := gf.emitting
 		if body.name == "" do body = body.asked_by
 		if body == nil || body.f.pkg != c.prelude || !lab_private_builtin(body, inst) do return
 	}
-	if database_cast && !lab_sql_any(l.gen.emitting, inst) && !lab_pool_cast(l.gen.emitting, inst) do return
-	if log_cast && !lab_private_builtin(l.gen.emitting, inst) do return
+	if database_cast && !lab_sql_any(gf.emitting, inst) && !lab_pool_cast(gf.emitting, inst) do return
+	if log_cast && !lab_private_builtin(gf.emitting, inst) do return
 	if node, ok := e.v.(Call); ok {
 		offset := f.has_self ? 1 : 0
 		for t, i in inst.params {
 			arg := i < offset ? res.receiver : res.slots[i-offset]
 			if arg == nil || !lends_in_place(node, lending, i) do continue
-			l.gen.fc.lab_lent[arg] = true
+			gf.fc.lab_lent[arg] = true
 			if lab_movable_owner(t) && lab_db_local(l, arg) {
-				l.gen.fc.lab_db_lent[arg] = true
-				if arg.moves && l.assert_values == nil do l.gen.fc.lab_db_moves[arg] = true
+				gf.fc.lab_db_lent[arg] = true
+				if lab_moves(l, arg) && l.assert_values == nil do gf.fc.lab_db_moves[arg] = true
 			}
 		}
 	}
-	l.gen.fc.lab_calls[e] = inst
+	gf.fc.lab_calls[e] = inst
 	if builtin {
 		for t in inst.params do if !lab_ir_require(l.gen, t) do return
 		if !lab_ir_require(l.gen, inst.ret) do return
@@ -814,7 +865,7 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 		adapt := sig.ret_c_type != "" || sig.ret_resolved != t_int || f.decl.is_blocking
 		for p in sig.params do adapt ||= p.c_type != "" || p.resolved != t_int
 		if adapt {
-			l.gen.fc.lab_extern_names[e] = symbol
+			gf.fc.lab_extern_names[e] = symbol
 			return lab_extern_call(l, e, res)
 		}
 	}

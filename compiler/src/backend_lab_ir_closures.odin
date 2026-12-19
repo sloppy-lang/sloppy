@@ -135,26 +135,31 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 	// nested lambda's among them: see `lab_ir_lambda_code`. So changing a string or a number, or code inside a block, renames nothing, and
 	// changing a lambda's own code renames only it. Two with the same code in one function go in the order they're lowered, so adding one
 	// renames only those after it with the same code.
-	owner := g.fc == nil ? "top" : g.fc.lab_top != "" ? g.fc.lab_top : g.fc.name != "" ? g.fc.name : "top"
+	owner := gf.fc == nil ? "top" : gf.fc.lab_top != "" ? gf.fc.lab_top : gf.fc.name != "" ? gf.fc.name : "top"
 	// A function the compiler wrote from a query or a binding is in a text of its own, where its positions are.
-	file := g.file
-	if g.emitting != nil && g.emitting.f != nil && g.emitting.f.decl != nil do file = merged_sources[g.emitting.f.decl] or_else g.file
+	file := gf.file
+	if gf.emitting != nil && gf.emitting.f != nil && gf.emitting.f.decl != nil do file = merged_sources[gf.emitting.f.decl] or_else gf.file
 	h := u64(0xcbf29ce484222325)
 	for b in transmute([]u8)owner do h = (h ~ u64(b)) * 0x100000001b3
 	h = (h ~ 0xff) * 0x100000001b3
 	if file != nil && e.pos.offset >= 0 && e.pos.offset <= e.end && e.end <= len(file.text) do h = lab_ir_lambda_code(g.ir_only, h, file, e.pos.offset, e.end)
+	// While a strict pass lowers a function, the lambdas it names are in its log until it's published: see `Lab_Fn_Log`.
+	log := lab_logging()
 	nth := g.ir_only.lambdas_in[h]
-	g.ir_only.lambdas_in[h] = nth + 1
+	if log != nil {
+		nth = log.lambdas_in[h] or_else nth
+		log.lambdas_in[h] = nth + 1
+	} else do g.ir_only.lambdas_in[h] = nth + 1
 	if nth > 0 do h = (h ~ u64(nth)) * 0x9E3779B97F4A7C15
 	// The function isn't in the name, only in the number: a longer name costs every map it's looked up in.
 	// All 64 bits, in base 62: a few thousand lambdas share a number one program in 10^12 or so, and then the second takes the next free.
 	digits: [11]u8
 	id := strings.concatenate({"ir_", name_digits(&digits, h)})
-	for n := u64(1); (tprintf("lambda_%s", id) in g.ir_only.lambdas); n += 1 {
+	for n := u64(1); lab_ir_lambda_taken(g.ir_only, log, tprintf("lambda_%s", id)); n += 1 {
 		id = strings.concatenate({"ir_", name_digits(&digits, (h ~ n) * 0x9E3779B97F4A7C15)})
 	}
 	env.entry, env.drop = aprintf("lambda_%s", id), "NULL"
-	spec := Lab_IR_Lambda{signature = t, label = aprintf("closure at %s:%d", path_at(g.file, e.pos.offset), e.pos.line)}
+	spec := Lab_IR_Lambda{signature = t, label = aprintf("closure at %s:%d", path_at(gf.file, e.pos.offset), e.pos.line)}
 	e := e
 	if named, found := e.res.(Res_Fn); found && named.f.decl != nil && named.f.decl.is_extern && !named.f.has_self {
 		// A C function used as a value is the closure `(a0, ...) => f(a0, ...)`, whose
@@ -180,7 +185,7 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 			to[i] = lab_plan_type(arg)
 			if !lab_result_closed(to[i]) do return
 		}
-		g.at = e
+		gf.at = e
 		lab_ir_widen_handed(to, named.asks)
 		inst := lab_ir_instance(f, named.from, to)
 		if len(inst.params) != len(t.params) || !types_equal(inst.ret, t.ret) do return
@@ -221,12 +226,12 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 			if ct.rc do env.drop = aprintf("lab_drop_%s", env.entry)
 		}
 		// Reserve this name before discovering nested lambdas.
-		g.ir_only.lambdas[env.entry] = spec
-		outer := g.fc
+		lab_ir_lambda_keep(g.ir_only, log, env.entry, spec)
+		outer := gf.fc
 		ctx := Fn_Ctx{from = outer.from, to = outer.to, parent = outer, name = id, ret = t.ret}
 		ctx.lab_top = outer.lab_top != "" ? outer.lab_top : outer.name
-		g.fc = &ctx
-		defer g.fc = outer
+		gf.fc = &ctx
+		defer gf.fc = outer
 		gap := Lab_Gap{pos = e.pos}
 		spec.body, ok = lab_lower_lambda(g, e, v, res, t, nil, 0, env.entry, spec.layouts, nil, &gap)
 		if !ok {
@@ -234,8 +239,20 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 			return
 		}
 	}
-	g.ir_only.lambdas[env.entry] = spec
+	lab_ir_lambda_keep(g.ir_only, log, env.entry, spec)
 	return env, true
+}
+
+// Whether a lambda has this name: in the program, or in the log of the function being lowered.
+@(private = "file")
+lab_ir_lambda_taken :: proc(p: ^Lab_IR_Program, log: ^Lab_Fn_Log, name: string) -> bool {
+	return name in p.lambdas || log != nil && name in log.lambdas
+}
+
+@(private = "file")
+lab_ir_lambda_keep :: proc(p: ^Lab_IR_Program, log: ^Lab_Fn_Log, name: string, spec: Lab_IR_Lambda) {
+	if log != nil do log.lambdas[name] = spec
+	else do p.lambdas[name] = spec
 }
 
 // `h` with the code of a lambda's text added: what's written at its body's own level, without spacing or comments, with each string or

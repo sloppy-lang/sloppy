@@ -77,7 +77,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 			// List.map moves the iteration binding straight into f. For a
 			// counted handle let the callback bridge take that one reference,
 			// rather than keeping a second owner through the rest of the body.
-			f := l.gen.emitting.f
+			f := gf.emitting.f
 			if item == .Void || f.owner == list_info && f.name == "map" && lab_extern_handle(element) {
 				if l.early || iterable.kind != .Named || iterable.info != list_info do return false
 				if !lab_result_closed(iterable) || !types_equal(iterable.args[0], element) do return false
@@ -140,7 +140,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	// Check before exhaustion, even after the last item or a continue.
 	// A break jumps past this check and releases the holder directly.
 	if mutable_set {
-		at := l.gen.ir_only != nil ? lab_sum_at(l.gen, s.pos) : source_location(l.gen.file, s.pos)
+		at := l.gen.ir_only != nil ? lab_sum_at(l.gen, s.pos) : source_location(gf.file, s.pos)
 		limit = lab_collection_load(l, {.SetUsed, key, at, nil}, "set_checked", .I64, s.pos, holder, changes)
 	}
 	i := lab_add(l, {op = .Load, kind = .I64, a = slot})
@@ -235,6 +235,8 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 // loop then runs only where the read can't fail, and every `bytes.at(i)` in it needs no check (see lab_bytes_read).
 lab_byte_run :: proc(l: ^Lab_Lowering, body: ^Block, index: ^Binding) -> (^Binding, ^Expr) {
 	if l.early || index == nil || index.is_var || index.boxed || body == nil || len(body.stmts) == 0 do return nil, nil
+	// A `-g` debug build checks each read where it is, as stock does, so a breakpoint on the read sees the index that fails.
+	if ir_only_symbols && !ir_only_release do return nil, nil
 	let, bound := body.stmts[0].v.(Let_Stmt)
 	if !bound || let.value == nil || let.otherwise != nil || let_pattern(let) != nil do return nil, nil
 	if _, call := let.value.v.(Call); !call do return nil, nil

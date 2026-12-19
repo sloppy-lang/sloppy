@@ -11,12 +11,12 @@ lab_projection_call :: proc(l: ^Lab_Lowering, e: ^Expr, parent: ^Fn_Info = nil) 
 	r, ok := e.res.(Res_Call)
 	if !ok || r.f == nil || r.receiver != nil || len(r.to) != 0 do return nil
 	f := r.f
-	if f.decl == nil || f == l.gen.emitting.f || f == parent || f.pkg != l.gen.emitting.f.pkg || !lab_plain_fn(f) ||
+	if f.decl == nil || f == gf.emitting.f || f == parent || f.pkg != gf.emitting.f.pkg || !lab_plain_fn(f) ||
 	   !lab_local_site(l, f.decl.pos) || lab_callers_place(f) || len(f.bindings) != len(r.slots) ||
 	   len(r.slots) > LAB_MAX_ENTRY || f.ret == nil || f.ret.kind != .Named || !types_equal(f.ret, lab_body_type(l, e)) {return nil}
 	if parent == nil {
-		inst := l.gen.fc.lab_calls[e]
-		if inst == nil || inst.f != f || !types_equal(inst.ret, f.ret) || e in l.gen.fc.lab_dispatches do return nil
+		inst := gf.fc.lab_calls[e]
+		if inst == nil || inst.f != f || !types_equal(inst.ret, f.ret) || e in gf.fc.lab_dispatches do return nil
 	}
 	for arg, i in r.slots {
 		b := f.bindings[i]
@@ -157,7 +157,7 @@ lab_project_result :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt) -> (success,
 	for arm in m.arms {
 		_, typed := arm.pattern.v.(Pat_Typed)
 		if !typed || arm.guard != nil || c.pattern_types[arm.pattern] == nil ||
-		   arm.pattern in l.gen.fc.lab_matches || l.gen.fc.lab_misses[arm.pattern] {return}
+		   arm.pattern in gf.fc.lab_matches || gf.fc.lab_misses[arm.pattern] {return}
 	}
 	f := outer
 	stmts := outer.decl.body.stmts

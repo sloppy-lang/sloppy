@@ -2320,7 +2320,7 @@ cc_compile :: proc(source: ^CC_Source, names, texts: []string) -> []string {
 	threads := context.allocator.procedure != bump_allocator(nil).procedure ? 1 : clamp(os.get_processor_core_count() - 2, 1, count)
 	workers := make([]CC_Worker, threads)
 	for &w in workers do w.work = &work
-	for &w in workers[1:] do w.worker = thread.create_and_start_with_poly_data(&w, proc(w: ^CC_Worker) {
+	for &w in workers[1:] do w.worker = start_thread(&w, proc(w: ^CC_Worker) {
 		context.allocator = bump_allocator(&w.arena)
 		context.temp_allocator = context.allocator
 		cc_work(w.work)
@@ -2381,7 +2381,7 @@ cc_work :: proc(work: ^CC_Work) {
 			data = cc_object(&c.obj)
 			b.code_empty, b.data_empty = len(c.obj.fns) == 0, len(data) == 0
 			if !b.code_empty {
-				view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), c.obj.fns[:]}
+				view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), c.obj.fns[:], nil}
 				message: [1024]u8
 				path := b.reused ? aprintf("%s.again", b.path) : b.path
 				if !b.reused do os.remove(aprintf("%s.kept", b.path))

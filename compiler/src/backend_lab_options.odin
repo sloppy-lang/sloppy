@@ -142,17 +142,18 @@ lab_taken_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, t: ^Type,
 		call.params[at], call.takes[at] = k, lab_reference(k) && !borrowed
 		if k == .Obj do call.records[at+1] = lab_record_key(t)
 		local, bound := arg.res.(Res_Local)
-		saved := arg.moves
-		if bound && saved {
+		lent := false
+		if bound && lab_moves(l, arg) {
 			if borrowed {
-				arg.moves = false
+				lent = true
 			} else if local.binding != nil && lab_handle_owner(lab_body_type(l, arg)) && slice.contains(l.owned[:], l.locals[local.binding]) {
 				lab_move_local(l, arg)
-				arg.moves = false
+				lent = true // moved already
 			}
 		}
+		if lent do lab_lend(l, arg)
 		id, ok := lab_expr(l, arg)
-		if bound && saved && !arg.moves do arg.moves = saved // only if it changed: see `lab_ir_analyze_walked`
+		if lent do lab_lent_end(l, arg)
 		if !ok do return 0, false
 		call.args[at] = id
 	}
@@ -403,7 +404,7 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 				return lab_box_get_option(l, e, local.binding)
 			}
 		}
-		if local.binding in l.gen.fc.dropped {
+		if local.binding in gf.fc.dropped {
 			return {lab_add(l, {op = .Const, kind = .Bool}), lab_add(l, {op = .Const, kind = .I64})}, true
 		}
 		if cells, deferred := l.defer_options[local.binding]; deferred {
@@ -440,7 +441,7 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 	res, ok := e.res.(Res_Call)
 	if !ok do return {}, false
 	if l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface do lab_ir_dispatch(l, e, res)
-	if site, found := l.gen.fc.lab_dispatches[e]; found && res.receiver != nil {
+	if site, found := gf.fc.lab_dispatches[e]; found && res.receiver != nil {
 		if chain_is_optional(e) do return lab_lifted_call(l, e, res, site)
 		if !lab_option_type(site.ret) do return {}, false
 		tag := lab_dispatch_call(l, e, site) or_return
@@ -462,7 +463,7 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 	}
 	// Optional chaining can lift an ordinary scalar result (e.g.
 	// c?.byteLength()). Only a concrete optional callee returns two words.
-	if inst := l.gen.fc.lab_calls[e]; inst != nil && lab_kind(inst.ret) == .Optional {
+	if inst := gf.fc.lab_calls[e]; inst != nil && lab_kind(inst.ret) == .Optional {
 		op := lab_call(l, e, false) or_return
 		if l.fn.calls[op.a].result != .Optional do return {}, false
 		return lab_option_pair(l, lab_invoke(l, op)), true
@@ -533,7 +534,7 @@ lab_lifted_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: 
 	text := lab_ref_get(l, res.receiver, receiver)
 	from := lab_expr(l, res.slots[0]) or_return
 	to := lab_option(l, end) or_return
-	name := aprintf("fn_text_slice_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_text_slice_%s_%d", gf.fc.name, len(l.fn.calls))
 	id := lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.Str, .I64, .Bool, .I64}),
 	                           takes = make([]bool, 4), args = slice.clone([]int{text, from, to.present, to.value})})
 	id = lab_ref_some(l, e, t, id)
@@ -553,7 +554,7 @@ lab_lifted_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: 
 lab_lifted :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
 	if res.receiver == nil || res.f.owner == option_info || !chain_is_optional(e) do return false
 	if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
-	if e not_in l.gen.fc.lab_calls && !lab_text_slice_call(res) do return false
+	if e not_in gf.fc.lab_calls && !lab_text_slice_call(res) do return false
 	base := lab_body_type(l, res.receiver)
 	return lab_option_type(base) || lab_ref_option(base) || lab_float_option(base) || lab_held_option(base)
 }
@@ -569,7 +570,7 @@ lab_lifted_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site := Lab_D
 			return {}, false
 		}
 	} else {
-		inst := l.gen.fc.lab_calls[e]
+		inst := gf.fc.lab_calls[e]
 		if inst == nil {
 			if !lab_text_slice_call(res) || !types_equal(base.args[0], t_string) do return {}, false
 			ret = subst(res.f.ret, res.from, res.to)
@@ -709,7 +710,7 @@ lab_option_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int,
 // evaluation of the entire message on success. On a soft panic the call's
 // guard unwinds before the projection, keeping earlier arguments alive.
 lab_require_payload :: proc(l: ^Lab_Lowering, v: Binary, panic_call: Res_Call, t: ^Type) -> (result: int, success: bool) {
-	if about_caller(l.gen.emitting.f) do return 0, false
+	if about_caller(gf.emitting.f) do return 0, false
 	left := lab_body_type(l, v.left)
 	box, present, value: int
 	if lab_result_type(left) || lab_float_option(left) {

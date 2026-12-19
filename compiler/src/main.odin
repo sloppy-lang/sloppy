@@ -14,9 +14,9 @@ import "core:thread"
 import "core:time"
 
 USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
-       sloppy run [--watch] [--release] [--sanitize] [--tsan] [--time] PATH [ARGS...]
+       sloppy run [--watch] [--release] [--sanitize] [--tsan] [--backend NAME] [--time] PATH [ARGS...]
        sloppy test [--only TEXT] [--layer NAME]... [--tag NAME]... [--watch] [--timeout SECONDS] [--jobs N] [--report WHERE]... [FLAGS] [PATH]
-       sloppy build [--release] [--static] [--no-packed-relocs] [-g] [--sanitize] [--time] [--target TRIPLE] [-o OUT] PATH
+       sloppy build [--release] [--static] [--no-packed-relocs] [-g] [--sanitize] [--time] [--target TRIPLE] [--backend NAME] [-o OUT] PATH
        sloppy debug PATH [ARGS...] | --pid PID | --remote HOST:PORT FILE
        sloppy emit-c [--tests] PATH
        sloppy loops [--std] [--machine] PATH
@@ -80,7 +80,7 @@ ir_run_path :: proc(path, runtime: string, options: Options) -> string {
 		fmt.eprintfln("IR-only run: can't lock %s", dir)
 		os.exit(1)
 	}
-	return fmt.aprintf("%s/%s%s", dir, name, options.release ? "-release" : "")
+	return fmt.aprintf("%s/%s%s%s", dir, name, options.release ? "-release" : "", options.tsan ? "-tsan" : options.sanitize ? "-asan" : "")
 }
 
 run_built :: proc(binary: string, args: []string) {
@@ -106,8 +106,8 @@ main :: proc() {
 	ir_runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.allocator)
 	ir_only_build = ir_runtime != ""
 	// The broker a test run starts for its fixtures builds nothing, and neither does what empties the cache or prunes it.
-	if ir_only_build && command != "build" && command != "run" && command != "test" && command != "__test-broker" && command != "clean" && command != "__prune" {
-		fmt.eprintln("IR-only mode requires `build`, `run` or `test`")
+	if ir_only_build && command != "build" && command != "run" && command != "test" && command != "debug" && command != "__test-broker" && command != "clean" && command != "__prune" {
+		fmt.eprintln("IR-only mode requires `build`, `run`, `test` or `debug`")
 		os.exit(1)
 	}
 	// Colour is for a terminal: a pipe, a file or an editor gets plain text, as does anyone who set NO_COLOR. FORCE_COLOR turns it on, as it does in
@@ -174,6 +174,11 @@ main :: proc() {
 			cross_target = args[i]
 			i += 1
 		case "-g": options.symbols = true
+		case "--backend":
+			if !backend_applies(command) do no_such_flag(command, arg)
+			if i >= len(args) do command_needs(command, "`--backend` needs `native`, `llvm` or `c` after it")
+			backend = backend_named(command, args[i])
+			i += 1
 		case "--machine": machine = true
 		case "--tests":
 			if command != "emit-c" do no_such_flag(command, arg)
@@ -295,6 +300,9 @@ main :: proc() {
 		}
 	}
 	if (timeout_given || jobs_given) && command != "test" do no_such_flag(command, timeout_given ? "--timeout" : "--jobs")
+	// Before anything starts another run of this compiler, which gets the same backend.
+	backend_plugin := os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
+	choose_backend(command, &options, watch, &ir_runtime, &backend_plugin)
 	options.timeout_given = timeout_given
 	// Benchmarks running at once would measure each other, and how long they take is what they're for.
 	if test_bench && options.jobs > 1 {
@@ -354,17 +362,22 @@ main :: proc() {
 	}
 	static_link = options.static
 	// Validate before starting the watcher or loading package makers.
-	// A watcher child doesn't forward unsupported instrumentation flags.
+	// A strict build sanitizes and writes `-g` through the LLVM writer (see backend_lab_sanitize.odin), and a watcher gives its child those flags.
 	lab_supported := ODIN_OS == .Linux && ODIN_ARCH == .amd64 && cross_target == "" &&
-	                 (!options.release || ir_only_build) && !options.symbols && !options.sanitize && !options.tsan && !options.static
-	if ir_only_build || command == "build" && !program_limited {
-		options.lab_emitter = os.get_env("SLOPPY_LAB_EMITTER", context.allocator)
-		options.lab_plugin = os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
+	                 (!options.release || ir_only_build) && (!options.symbols || ir_only_build) && (!options.sanitize && !options.tsan || ir_only_build) && !options.static
+	// As stock: `--tsan` is a build of its own, and wins over `--sanitize`.
+	if ir_only_build do lab_sanitizer = options.tsan ? "thread" : options.sanitize ? "address" : ""
+	// `--backend c` is the C generator alone, and the kit's backends write with the kit's writer.
+	if backend != .C && (ir_only_build || command == "build" && !program_limited) {
+		if backend == .Default do options.lab_emitter = os.get_env("SLOPPY_LAB_EMITTER", context.allocator)
+		options.lab_plugin = backend_plugin
 		if ir_only_build && (!lab_supported || options.lab_plugin == "" || options.lab_emitter != "") {
-			fmt.eprintln("IR-only mode requires an ordinary Linux x86-64 build and SLOPPY_LAB_PLUGIN")
+			if backend != .Default do fmt.eprintfln("sloppy: `--backend %s` can't build this combination of flags yet; `--backend c` can.", BACKEND_NAMES[backend])
+			else do fmt.eprintln("IR-only mode requires an ordinary Linux x86-64 build and SLOPPY_LAB_PLUGIN")
 			os.exit(1)
 		}
 	}
+	kit_writer, kit_runtime = options.lab_plugin, ir_runtime
 	// Only the runs of itself this starts below, for a project's packages, should inherit it.
 	if path != "" && watch_inputs_fd >= 0 do posix.fcntl(watch_inputs_fd, .SETFD, posix.FD_CLOEXEC)
 	// Only `run_entry` says where an entry was typed. One that's set already is from a run further up, and would be wrong for this one.
@@ -383,6 +396,14 @@ main :: proc() {
 	if path == "" do command_needs(command, fmt.tprintf("`%s` needs a PATH: a .slop file, or a directory whose .slop files are one program", command))
 	if command != "run" && command != "debug" && len(program_args) > 0 do command_needs(command, fmt.tprintf("`%s` takes one PATH, and `%s` is another", command, program_args[0]))
 	if command == "debug" do options.symbols = true
+	if ir_only_build && options.symbols && !options.release {
+		writer, why := lab_ir_symbols_writer(options.lab_plugin)
+		if why != "" {
+			fmt.eprintln(backend_problem("IR-only build", why))
+			os.exit(1)
+		}
+		options.lab_plugin, ir_only_symbols = writer, true
+	}
 	// What's reported is the release build's loops, and each says where it came from as it would for a debugger.
 	if command == "loops" {
 		if options.sanitize || options.tsan || options.static || cross_target != "" do usage()
@@ -391,6 +412,9 @@ main :: proc() {
 	}
 	options.tests = command == "test"
 	ir_only_release = ir_only_build && options.release
+	// A sanitized build has lines even with --release, as stock's does (-g1), for its reports.
+	lab_line_tables = ir_only_build && (!options.release || options.symbols || lab_sanitizer != "")
+	lab_frame_names = lab_line_tables && (ir_only_symbols || options.release || lab_sanitizer != "")
 	// A program built to run leaves its tests out, and so the scenarios of its `.feature` files.
 	features_bound = command == "check" || command == "test" || emit_tests
 	features_required = command == "test"
@@ -428,13 +452,14 @@ main :: proc() {
 			}
 			output := options.output
 			if output == "" {
-				output = command == "run" ? ir_run_path(path, ir_runtime, options) : fmt.aprintf("./%s", program_name(path))
+				output = command == "run" || command == "debug" ? ir_run_path(path, ir_runtime, options) : fmt.aprintf("./%s", program_name(path))
 			}
 			if err := lab_ir_build(file, ir_runtime, options.lab_plugin, output, options.show_time, options.release); err != "" {
-				fmt.eprintfln("IR-only build: %s", err)
+				fmt.eprintln(backend_problem("IR-only build", err))
 				os.exit(1)
 			}
 			if command == "run" do run_built(output, program_args)
+			else if command == "debug" do os.exit(debug_program(output, program_args))
 			else if options.output == "" do fmt.println(output)
 			return
 		}

@@ -3,6 +3,7 @@ package sloppy
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
@@ -10,10 +11,12 @@ import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
-// The Linux x86-64 lab ABI, version 8 (sloppy-dev/spikes/speed-lab/ir/inproc/lab.h).
+// The Linux x86-64 lab ABI, version 10 (sloppy-dev/spikes/speed-lab/ir/inproc/lab.h).
 // Only verified modules cross this boundary. Ownership, layout and defer
 // obligations have been checked; the writer needs ordinary ABI calls.
-LAB_ABI :: 8
+// Version 9 gives each function its source file and each instruction its line,
+// and 10 a `-g` build's names their types, from a table of the module's.
+LAB_ABI :: 10
 Lab_ABI_Kind :: enum u8 {Void, Bool, I64, Str, Obj, Optional, Slot, Addr, F64, Stack, Pair_F64, F64_I64, F64_F64}
 Lab_ABI_Opcode :: enum u8 {
 	Arg, Const, Literal, Slot, Load, Store, Loop, Jump,
@@ -47,16 +50,54 @@ Lab_ABI_Inst :: struct {
 Lab_ABI_Fn :: struct {
 	sig: Lab_ABI_Sig,
 	code: []Lab_ABI_Inst,
+	file: cstring, // nil, or the source file it was lowered from
+	name: cstring, // nil, or what the source calls it, for a debugger
+	lines: [^]u32, // nil, or the line of each instruction, 0 for that of the one before
+	names: [^]Lab_ABI_Name, // with lines, its parameters and locals that have names in the source
+	name_count: uintptr,
+}
+
+// A parameter or local, as `Lab_Name`: the instruction whose value it is, or the slot that holds it, and from 10 its type and the
+// words after its first.
+Lab_ABI_Name :: struct {
+	name: cstring,
+	value: u16,
+	shown: Lab_Shown,
+	local: bool,
+	line: u32,
+	type: u32, // 0, or 1 + its index in Lab_ABI_Module.types
+	more_count, gone_count: u16,
+	more: [^]u16, // the words after its first
+	gone: [^]u16, // the instructions after which it's moved out
+	scope_head, scope_last: u16, // the loop it's seen in, when scope_last isn't 0: see lab_name_scope
+	_: u32,
+}
+
+// A type a debugger is told of, as `Lab_Debug_Type`.
+Lab_ABI_Type :: struct {
+	name: cstring,
+	kind: Lab_Debug_Kind,
+	shown: Lab_Shown,
+	_: u16,
+	size, of, member_count: u32,
+	members: [^]Lab_ABI_Member,
+}
+
+Lab_ABI_Member :: struct {
+	name: cstring,
+	type, offset: u32,
 }
 
 Lab_ABI_Module :: struct {
 	version, inst_size: u32,
 	functions: []Lab_ABI_Fn,
+	types: []Lab_ABI_Type,
 }
 
 when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
 	#assert(size_of(Lab_ABI_Sig) == 48 && size_of(Lab_ABI_Inst) == 72 && size_of(Lab_Op) == 72)
-	#assert(size_of(Lab_ABI_Fn) == 64 && size_of(Lab_ABI_Module) == 24)
+	#assert(size_of(Lab_ABI_Fn) == 104 && size_of(Lab_ABI_Name) == 48 && size_of(Lab_ABI_Module) == 40)
+	#assert(size_of(Lab_ABI_Type) == 32 && size_of(Lab_ABI_Member) == 16)
 }
 
 lab_abi_kind :: proc(kind: Lab_Kind) -> Lab_ABI_Kind {
@@ -115,7 +156,7 @@ lab_pack :: proc(m: Lab_Module, consume_code := false, cuts: ..int) -> Lab_ABI_M
 		workers: [LAB_PARTS]^thread.Thread
 		for i in 1 ..= len(cuts) {
 			jobs[i] = {src = lab_part(m.functions, cuts, i), dst = lab_part(functions, cuts, i), literals = literals, direct = m.direct}
-			workers[i] = thread.create_and_start_with_poly_data(&jobs[i], lab_pack_worker)
+			workers[i] = start_thread(&jobs[i], lab_pack_worker)
 		}
 		lab_pack_range(m.functions[:cuts[0]], functions[:cuts[0]], literals, true, m.direct)
 		for worker in workers[1:len(cuts)+1] {
@@ -125,7 +166,7 @@ lab_pack :: proc(m: Lab_Module, consume_code := false, cuts: ..int) -> Lab_ABI_M
 	} else {
 		lab_pack_range(m.functions, functions, literals, consume_code, m.direct)
 	}
-	return {LAB_ABI, size_of(Lab_ABI_Inst), functions}
+	return {LAB_ABI, size_of(Lab_ABI_Inst), functions, lab_pack_types(m.debug)}
 }
 
 @(private = "file")
@@ -145,6 +186,21 @@ lab_pack_worker :: proc(job: ^Lab_Pack_Job) {
 }
 
 @(private = "file")
+// The table of types a `-g` build's names have, as the writer reads it.
+lab_pack_types :: proc(d: ^Lab_Debug_Types) -> []Lab_ABI_Type {
+	if d == nil || len(d.types) == 0 do return nil
+	out := make([]Lab_ABI_Type, len(d.types))
+	for t, i in d.types {
+		out[i] = {name = t.name == "" ? nil : strings.clone_to_cstring(t.name), kind = t.kind, shown = t.shown, size = u32(t.size), of = u32(t.of), member_count = u32(len(t.members))}
+		if len(t.members) > 0 {
+			members := make([]Lab_ABI_Member, len(t.members))
+			for m, j in t.members do members[j] = {strings.clone_to_cstring(m.name), u32(m.type), u32(m.offset)}
+			out[i].members = raw_data(members)
+		}
+	}
+	return out
+}
+
 lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: []cstring, consume_code: bool, direct_of: ^map[string]Lab_Direct) {
 	direct_table := direct_of != nil && len(direct_of^) != 0 ? direct_of : nil
 	// Verification has already required every use of an import symbol
@@ -162,6 +218,35 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 		expands := false
 		fn.sig = lab_abi_sig(f.name, f.result, f.params[:])
 		code := f.code[:]
+		lines: []u32
+		if lab_line_tables && len(code) > 0 && f.display != "" {
+			// Read before packing writes over the instructions.
+			lines = make([]u32, len(code))
+			for op, pc in code do lines[pc] = u32(max(op.at_line, 0))
+			fn.file, fn.name, fn.lines = strings.clone_to_cstring(lab_debug_file(f.file)), strings.clone_to_cstring(f.display), raw_data(lines)
+			if len(f.names) > 0 {
+				names := make([]Lab_ABI_Name, len(f.names))
+				for n, i in f.names {
+					names[i] = {name = strings.clone_to_cstring(n.name), value = u16(n.op), shown = n.shown, local = n.local, line = u32(n.line), type = u32(n.debug)}
+					if len(n.more) > 0 {
+						more := make([]u16, len(n.more))
+						for m, j in n.more do more[j] = u16(m)
+						names[i].more, names[i].more_count = raw_data(more), u16(len(more))
+					}
+					if len(n.gone) > 0 {
+						gone := make([]u16, len(n.gone))
+						for m, j in n.gone do gone[j] = u16(m)
+						names[i].gone, names[i].gone_count = raw_data(gone), u16(len(gone))
+					}
+					if head, last := lab_name_scope(code, n); last > 0 do names[i].scope_head, names[i].scope_last = u16(head), u16(last)
+				}
+				fn.names, fn.name_count = raw_data(names), uintptr(len(names))
+			}
+		} else if lab_frame_names && len(code) > 0 && f.frame != "" {
+			// A name and no lines: the entry's place is no `.slop` file, so SLOPPY_BACKTRACE leaves it out, as it does stock's.
+			file := f.file != "" ? lab_debug_file(f.file) : "sloppy-generated"
+			fn.file, fn.name = strings.clone_to_cstring(file), strings.clone_to_cstring(f.frame)
+		}
 		if consume_code && size_of(Lab_Op) == size_of(Lab_ABI_Inst) && align_of(Lab_Op) >= align_of(Lab_ABI_Inst) {
 			fn.code = transmute([]Lab_ABI_Inst)code
 			f.code = nil
@@ -311,7 +396,8 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 			fn.code[pc] = packed
 			if packed.callee != nil do fn.code[pc].args = many != nil ? many : raw_data(fn.code[pc].few[:])
 		}
-		if expands do fn.code = lab_expand(fn.code)
+		if expands do fn.code, fn.lines = lab_expand(fn.code, lines, fn.names[:fn.name_count])
+		fn.code, fn.lines = lab_break_release(&f, fn.code, fn.lines, fn.names[:fn.name_count]) // only for the lab: see backend_lab_sanitize.odin
 	}
 }
 
@@ -330,7 +416,7 @@ lab_pack_direct :: proc(dst: ^Lab_ABI_Inst, d: ^Lab_Direct, a, b: int) {
 
 // Writes out what's more or less than one operation, and moves every
 // reference to an instruction along with it.
-lab_expand :: proc(code: []Lab_ABI_Inst) -> []Lab_ABI_Inst {
+lab_expand :: proc(code: []Lab_ABI_Inst, lines: []u32 = nil, names: []Lab_ABI_Name = nil) -> ([]Lab_ABI_Inst, [^]u32) {
 	// Where each one's value is, and where it starts.
 	moved, starts := make([]u16, len(code)+1, context.temp_allocator), make([]u16, len(code)+1, context.temp_allocator)
 	n := 0
@@ -346,9 +432,18 @@ lab_expand :: proc(code: []Lab_ABI_Inst) -> []Lab_ABI_Inst {
 		}
 	}
 	out := make([]Lab_ABI_Inst, n)
+	for &name in names {
+		name.value = moved[name.value]
+		for &m in name.more[:name.more_count] do m = moved[m]
+		for &m in name.gone[:name.gone_count] do m = moved[m]
+		if name.scope_last > 0 do name.scope_head, name.scope_last = moved[name.scope_head], moved[name.scope_last]
+	}
+	moved_lines := lines == nil ? nil : make([]u32, n)
 	at := 0
-	for ins in code {
+	for ins, i in code {
 		if ins.op == .Nothing do continue
+		// Each instruction it's written as is from the same line.
+		if lines != nil do for j in at ..< min(int(i + 1 < len(code) ? starts[i+1] : u16(n)), n) do moved_lines[j] = lines[i]
 		if ins.op == .Indirect {
 			out[at] = {op = .Read, kind = .Obj, a = moved[ins.args[0]], value = 16} // SlClosure.fn
 			out[at].few[0] = 8
@@ -383,7 +478,7 @@ lab_expand :: proc(code: []Lab_ABI_Inst) -> []Lab_ABI_Inst {
 			at += 1
 		}
 	}
-	return out
+	return out, raw_data(moved_lines)
 }
 
 // The first part runs here. The first error in module order is the answer.
@@ -404,7 +499,7 @@ lab_verify_parts :: proc(module: Lab_Module, cuts: []int, workspace, live_words:
 	for &job, i in jobs[:len(cuts)+1] {
 		job.module, job.workspace, job.live_words = module, workspace[i], live_words[i]
 		job.module.functions = lab_part(module.functions, cuts, i)
-		if i > 0 do job.worker = thread.create_and_start_with_poly_data(&job, check)
+		if i > 0 do job.worker = start_thread(&job, check)
 	}
 	err := lab_verify_range(jobs[0].module, workspace[0], live_words[0])
 	for &job in jobs[1:len(cuts)+1] {
@@ -434,7 +529,7 @@ lab_verify_tables_parts :: proc(functions: []Lab_Function, definitions: map[stri
 	for &job, i in jobs[:len(cuts)+1] {
 		job.functions, job.definitions = lab_part(functions, cuts, i), definitions
 		if i > 0 {
-			job.worker = thread.create_and_start_with_poly_data(&job, proc(job: ^Job) {
+			job.worker = start_thread(&job, proc(job: ^Job) {
 				context.allocator = bump_allocator(&job.arena)
 				context.temp_allocator = context.allocator
 				check(job)
@@ -500,7 +595,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 		context.allocator = bump_allocator(&job.arena)
 		context.temp_allocator = context.allocator
 		lab_pack_range(job.src, job.dst, job.literals, true, job.direct)
-		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), job.dst}
+		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), job.dst, nil}
 		job.failed = job.emit(&view, job.object, raw_data(job.message[:]), len(job.message) - 1) != 0
 	}
 	functions := make([]Lab_ABI_Fn, len(m.functions))
@@ -510,7 +605,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 	for &job, i in jobs {
 		job.src, job.dst, job.literals, job.direct = lab_part(m.functions, cuts, i), lab_part(functions, cuts, i), literals, m.direct
 		job.emit, job.object = emit, strings.clone_to_cstring(objects[i])
-		if i > 0 do job.worker = thread.create_and_start_with_poly_data(&job, run)
+		if i > 0 do job.worker = start_thread(&job, run)
 	}
 	run(&jobs[0])
 	for &job in jobs[1:] {
@@ -554,7 +649,7 @@ lab_write :: proc(w: ^Lab_Writing, object: string, one_object, beside: bool) {
 		w.err = lab_emit_object(w)
 		return
 	}
-	w.worker = thread.create_and_start_with_poly_data(w, proc(w: ^Lab_Writing) {
+	w.worker = start_thread(w, proc(w: ^Lab_Writing) {
 		context.allocator = bump_allocator(&w.arena)
 		context.temp_allocator = context.allocator
 		w.err = lab_emit_object(w)
@@ -676,7 +771,9 @@ when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
 @(private = "file")
 lab_pack_memory :: proc(f: ^Lab_Function, packed: ^Lab_ABI_Fn) {
 	code := make([]Lab_ABI_Inst, len(f.code))
-	packed^ = {lab_abi_sig(f.name, f.result, f.params[:]), code}
+	packed^ = {sig = lab_abi_sig(f.name, f.result, f.params[:]), code = code}
+	// The entry, `main`, is called that in a build that names frames: see lab_frame_names.
+	if lab_frame_names && len(code) > 0 && f.frame != "" do packed.file, packed.name = "sloppy-generated", strings.clone_to_cstring(f.frame)
 	for op, pc in f.code {
 		dst := &code[pc]
 		dst.kind = lab_abi_kind(op.kind)
@@ -697,7 +794,7 @@ lab_pack_memory :: proc(f: ^Lab_Function, packed: ^Lab_ABI_Fn) {
 		case .Unless: dst.op = .Unless
 		case .Return: dst.op = .Return
 		case .Offset: dst.op = .Offset
-		case .Read:   dst.op, dst.few[0] = .Read, u16(op.line)
+		case .Read:   dst.op, dst.b, dst.few[0], dst.few[2] = .Read, 0, u16(op.line), u16(op.b)
 		case .And:    dst.op = .And
 		case .Or:     dst.op = .Or
 		case .Xor:    dst.op = .Xor
@@ -742,7 +839,7 @@ lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, relea
 		defer posix.dlclose(handle)
 		emit := lab_writer_entry(handle, release)
 		if emit == nil do return strings.clone(string(posix.dlerror()))
-		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), packed}
+		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), packed, nil}
 		message: [1024]u8
 		if emit(&view, strings.clone_to_cstring(object), raw_data(message[:]), len(message) - 1) != 0 {
 			return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
@@ -760,7 +857,7 @@ lab_pack_memory_all :: proc(functions: []Lab_Function) -> ([]Lab_ABI_Fn, string)
 		from, to := len(functions) * i / parts, len(functions) * (i+1) / parts
 		job.src, job.dst = functions[from:to], packed[from:to]
 		if i > 0 {
-			job.worker = thread.create_and_start_with_poly_data(&job, proc(job: ^Lab_Memory_Job) {
+			job.worker = start_thread(&job, proc(job: ^Lab_Memory_Job) {
 				context.allocator = bump_allocator(&job.arena)
 				context.temp_allocator = context.allocator
 				lab_memory_part(job)
@@ -828,7 +925,7 @@ lab_write_release_parts :: proc(program: Lab_Module, entries: []Lab_Function, pl
 		arena: Bump,
 	}
 	job := Job{program = program, entries = entries, plugin = plugin, cache = cache, objects = objects, show_time = show_time, entry = entry, runtime = runtime, others = others}
-	worker := thread.create_and_start_with_poly_data(&job, proc(job: ^Job) {
+	worker := start_thread(&job, proc(job: ^Job) {
 		context.allocator = bump_allocator(&job.arena)
 		context.temp_allocator = context.allocator
 		job.err = lab_emit_release_parts(job.program, job.entries, job.plugin, job.cache, job.objects, job.show_time, job.entry, job.runtime, job.others)
@@ -887,4 +984,45 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 	} else {
 		return "unsupported platform"
 	}
+}
+
+// The writer a strict `-g` build uses: LLVM unoptimized, which writes what a debugger reads. That's the plugin itself if it has debug
+// parts, or else the kit's llvm.so beside it, as the native writer has lines and unwind tables but not yet locals.
+lab_ir_symbols_writer :: proc(plugin: string) -> (writer, why: string) {
+	if plugin != "" && lab_release_parts_entry(plugin, "lab_emit_debug_parts") do return plugin, ""
+	beside := fmt.aprintf("%s/llvm.so", filepath.dir(plugin))
+	if plugin != "" && path_exists(beside) && lab_release_parts_entry(beside, "lab_emit_debug_parts") do return beside, ""
+	return "", "`-g` needs the LLVM writer, llvm.so beside SLOPPY_LAB_PLUGIN, with lab_emit_debug_parts"
+}
+
+// The name a debugger has for a function's file. A package a program's build made is in the cache, under a hash of the compiler and the
+// call that made it (see mapped.odin), and named there it would make two builds of the same program by two compilers, or by two users,
+// differ: it's named from that folder, `api/api.slop`, as the package is to whoever wrote the call.
+lab_debug_file :: proc(path: string) -> string {
+	at := strings.index(path, MAPPER_DIR)
+	if at < 0 do return path
+	rest := path[at + len(MAPPER_DIR):]
+	slash := strings.index_byte(rest, '/')
+	return slash < 0 ? path : rest[slash + 1:]
+}
+
+// The instructions a name is seen in, when that's less than its function: the innermost loop it's made in, from the loop's head to the
+// last jump back to it. A debugger then has a loop's names only in the loop, as stock's C, which declares them in its block. A parameter,
+// a closure's environment and a name made outside every loop are the whole function's, (0, 0).
+lab_name_scope :: proc(code: []Lab_Op, n: Lab_Name) -> (head, last: int) {
+	if n.op < 0 || n.op >= len(code) || n.local do return 0, 0
+	at := n.op
+	#partial switch code[at].op {
+	case .Arg: return 0, 0
+	case .Slot:
+		// A slot is given its first value where it is, each time that's reached. One an argument fills is the parameter's.
+		if code[at].a >= 0 && code[at].a < len(code) && code[code[at].a].op == .Arg do return 0, 0
+	}
+	for op, pc in code {
+		if op.op != .Jump || op.target > pc || op.target > at || pc < at || op.target < 0 || code[op.target].op != .Loop do continue
+		// The innermost: the latest head, and its last jump back.
+		if op.target > head || op.target == head && last > 0 do head, last = op.target, pc
+		else if last == 0 do head, last = op.target, pc
+	}
+	return
 }

@@ -866,3 +866,24 @@ lab_elf_object :: proc(sections: []Lab_ELF_Section, contents: [][]u8, strtab: u1
 	copy(out[size:], mem.slice_to_bytes(sections))
 	return out
 }
+
+// What gdb runs when it loads a strict `-g` program, as stock's C has it (`write_debug_script`): a `.debug_gdb_scripts` section with one
+// script inline, kind 4, its name on the first line. The section isn't loaded, as gdb reads it from the file.
+lab_gdb_script_object :: proc(script: string) -> []u8 {
+	names := make([dynamic]u8)
+	append(&names, 0)
+	body := make([dynamic]u8)
+	append(&body, 4)
+	append(&body, ..transmute([]u8)script)
+	append(&body, 0)
+	symbols := [1]Lab_ELF_Symbol{}
+	sections := [?]Lab_ELF_Section{
+		{},
+		{name = lab_elf_string(&names, ".debug_gdb_scripts"), kind = 1, alignment = 1},
+		{name = lab_elf_string(&names, ".symtab"), kind = 2, link = 3, info = 1, alignment = 8, entsize = 24},
+		{name = lab_elf_string(&names, ".strtab"), kind = 3, alignment = 1},
+		{name = lab_elf_string(&names, ".note.GNU-stack"), kind = 1, alignment = 1},
+	}
+	contents := [len(sections)][]u8{nil, body[:], mem.slice_to_bytes(symbols[:]), names[:], nil}
+	return lab_elf_object(sections[:], contents[:], 3)
+}

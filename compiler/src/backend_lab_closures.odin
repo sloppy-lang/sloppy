@@ -166,7 +166,7 @@ lab_callback_word :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, name: string,
 // and nested constructors still in scope. The outer method's special entry
 // conventions (self, caller place, SQL, etc.) don't apply to the callback.
 lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type, indirect: []bool, prologue: int, entry: string, captures: []^C_Type, pending: ^Lab_Callback_Entry, gap: ^Lab_Gap = nil) -> (symbol: string, direct: bool) {
-	ctx := g.fc
+	ctx := gf.fc
 	n := len(res.captures)
 	if gap != nil do gap.reason = slice.contains(indirect, true) ? "indirect parameter" : "lambda entry"
 	if g.grew_said || ctx.callers_place || len(t.params) != len(res.params) ||
@@ -198,7 +198,7 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 	decl := Fn_Decl{pos = e.pos}
 	f := Fn_Info{decl = &decl, ret = ret, state = .Done, borrow_state = .Done}
 	inst := Instance{f = &f, ret = ret, from = ctx.from, to = ctx.to, params = params[:first+len(t.params)]}
-	outer := g.emitting
+	outer := gf.emitting
 	// Strict discovery can enqueue bodies whose diagnostics outlive this
 	// stack frame. Let them point to the enclosing persistent instance.
 	if g.ir_only != nil {
@@ -208,24 +208,25 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		inst.asked_by = outer
 		if outer != nil && outer.name == "" do inst.asked_by = outer.asked_by
 	}
-	g.emitting = &inst
-	defer g.emitting = outer
-	l: Lab_Lowering
-	lab_begin_body(&l, g, e.pos)
-	defer lab_recycle(&l, &g.lab_scratch)
+	gf.emitting = &inst
+	defer gf.emitting = outer
+	l := lab_lowering_take()
+	lab_begin_body(l, g, e.pos)
+	defer lab_lowering_done(l)
 	if g.ir_only != nil {
-		lab_ir_weak_slots(&l, nil, v.body)
+		lab_ir_weak_slots(l, nil, v.body)
 		// Weak.new can see an outer local here. The entry only borrows
 		// that capture; its owner must survive repeated invocations.
 		for b in res.captures do delete_key(&l.move_bindings, b)
 	}
 	l.fn.result = result
 	l.gap = gap
+	l.captures = res.captures
 	// A function in an atom's own method sees the same cell that does.
 	if outer != nil do l.private_owner = lab_private_owner(outer)
 	if bare {
 		params[0] = t
-		lab_argument(&l, .Obj, false)
+		lab_argument(l, .Obj, false)
 	}
 	// Both entries need the layout keys. Only the mixed path needs
 	// expressions for the C wrapper's argument words and temporary boxes.
@@ -237,13 +238,13 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 	for b, i in res.captures {
 		if gap != nil && b != nil do gap.reason, gap.detail = b.boxed || b.is_var ? "mutable capture" : "capture", type_name(b.type)
 		if b == nil || b in l.move_bindings do return "", false
-		params[i] = lab_call_type(lab_binding_type(&l, b)) // `let n = if b { 1 } else { 2 }` is still a literal
+		params[i] = lab_call_type(lab_binding_type(l, b)) // `let n = if b { 1 } else { 2 }` is still a literal
 		name := ctx.names[b]
 		if b.boxed {
 			// The environment holds the same box the enclosing function does.
 			meta, ok := lab_box_meta(g, params[i])
 			if !ok do return "", false
-			l.box_locals[b] = Lab_Box_Local{lab_argument(&l, .Obj, false), meta}
+			l.box_locals[b] = Lab_Box_Local{lab_argument(l, .Obj, false), meta}
 			l.box_sites[meta.name] = meta
 			if g.ir_only == nil do append(&words, strings.trim_suffix(name, "->v"))
 			append(&keys, meta.key)
@@ -256,26 +257,26 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		// binding maps, without widening the direct callback ABI.
 		if lab_float_word(params[i]) || lab_f32_type(params[i]) {
 			if lab_f32_type(params[i]) {
-				l.numbers[b] = lab_argument(&l, .I64, false)
+				l.numbers[b] = lab_argument(l, .I64, false)
 				typed = true
-			} else do l.floats[b] = lab_argument(&l, .I64, false)
+			} else do l.floats[b] = lab_argument(l, .I64, false)
 			if g.ir_only == nil do append(&words, aprintf("bits%d", i))
 			append(&keys, "")
 			continue
 		}
 		if lab_nominal_int(params[i]) && lab_nominal_int_base(params[i]) == t_int {
-			l.numbers[b] = lab_argument(&l, .I64, false)
+			l.numbers[b] = lab_argument(l, .I64, false)
 			if g.ir_only == nil do append(&words, name)
 			append(&keys, "")
 			continue
 		}
 		kind := lab_lambda_kind(params[i])
 		if kind == .Void {
-			if !lab_callback_word(&l, b, params[i], name, false, &words, &keys, &boxes) do return "", false
+			if !lab_callback_word(l, b, params[i], name, false, &words, &keys, &boxes) do return "", false
 			typed = true
 			continue
 		}
-		l.locals[b] = lab_argument(&l, kind, false)
+		l.locals[b] = lab_argument(l, kind, false)
 		if g.ir_only == nil do append(&words, name)
 		append(&keys, kind == .Obj ? lab_record_key(params[i]) : "")
 	}
@@ -283,7 +284,7 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		p := t.params[i]
 		if gap != nil do gap.reason, gap.detail = "parameter", type_name(p)
 		if b == nil || b.boxed || b.is_var do return "", false
-		actual := lab_call_type(lab_binding_type(&l, b))
+		actual := lab_call_type(lab_binding_type(l, b))
 		// Pool.use's signature has the engine Db; the checked binding still names the schema. A named schema's
 		// handle is its engine's, on PostgreSQL as on SQLite.
 		if !types_equal(actual, lab_call_type(p)) &&
@@ -295,19 +296,19 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		kind, name := lab_lambda_kind(p), ""
 		if g.ir_only == nil do name = aprintf("sl_a%d", i)
 		if lab_float_word(p) || lab_f32_type(p) {
-			if lab_f32_type(p) do l.numbers[b] = lab_argument(&l, .I64, false)
-			else do l.floats[b] = lab_argument(&l, .I64, false)
+			if lab_f32_type(p) do l.numbers[b] = lab_argument(l, .I64, false)
+			else do l.floats[b] = lab_argument(l, .I64, false)
 			if g.ir_only == nil do append(&words, aprintf("bits_a%d", i))
 			append(&keys, "")
 			typed = true
 			continue
 		}
 		if kind == .Void {
-			if !lab_callback_word(&l, b, p, name, true, &words, &keys, &boxes) do return "", false
+			if !lab_callback_word(l, b, p, name, true, &words, &keys, &boxes) do return "", false
 			typed = true
 			continue
 		}
-		l.locals[b] = lab_argument(&l, kind, lab_reference(kind))
+		l.locals[b] = lab_argument(l, kind, lab_reference(kind))
 		if g.ir_only == nil do append(&words, name)
 		append(&keys, kind == .Obj ? lab_record_key(p) : "")
 	}
@@ -319,7 +320,7 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		if !lab_movable_owner(t.params[i]) do continue
 		id := l.locals[param]
 		if at, ok := slice.linear_search(l.owned[:], id); ok {
-			slot := lab_db_slot(&l, param, id)
+			slot := lab_db_slot(l, param, id)
 			l.locals[param], l.owned[at] = slot, slot
 		}
 	}
@@ -329,21 +330,21 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		b: ^Binding
 		for param in res.params do if at, ok := l.locals[param]; ok && at == id do b = param
 		if b == nil || b not_in l.move_bindings || l.fn.code[id].op == .Slot do continue
-		slot := lab_join_slot(&l, l.fn.code[id].kind)
-		lab_add(&l, {op = .Store, a = slot, b = id})
+		slot := lab_join_slot(l, l.fn.code[id].kind)
+		lab_add(l, {op = .Store, a = slot, b = id})
 		id, l.locals[b] = slot, slot
 	}
-	lab_cover_lambda(&l, e, &inst)
-	lab_scan_defer_expr(&l, v.body)
+	lab_cover_lambda(l, e, &inst)
+	lab_scan_defer_expr(l, v.body)
 	// An identity default such as `fn(E): E = e => e` can specialize to
 	// never. Its parameter is a unit word, not a statement to discard.
 	_, local := v.body.res.(Res_Local)
 	if discard && !(g.ir_only != nil && t.ret.kind == .Never && local) {
 		stmt := Stmt{pos = v.body.pos, v = Expr_Stmt{expr = v.body}}
 		block := Block{stmts = {&stmt}}
-		falls, ok := lab_sequence(&l, &block, nil, false)
-		if !ok || falls && !lab_return(&l, nil) do return "", false
-	} else if !lab_return(&l, v.body) do return "", false
+		falls, ok := lab_sequence(l, &block, nil, false)
+		if !ok || falls && !lab_return(l, nil) do return "", false
+	} else if !lab_return(l, v.body) do return "", false
 	// A C entry can pay for itself when its body can call other IR
 	// definitions directly. For a leaf it just adds a call per invocation.
 	// Where the program is split the entry is IR too, and there's no C left
@@ -358,15 +359,20 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		if !worth do return "", false
 	}
 	if gap != nil do gap.reason = "incomplete"
-	if !lab_complete(&l) do return "", false
+	if !lab_complete(l) do return "", false
 	for key in keys do if key != "" {
 		l.fn.records = slice.clone(keys[:])
 		break
 	}
 	l.fn.name = aprintf("lab_fn_lambda_%s", ctx.name)
-	lab_cover_lambda_named(&l)
-	if g.ir_only != nil do return l.fn.name, lab_ir_publish(&l)
-	lab_publish_body(&l)
+	// What it's in, past the closures around it, which have no name: `closure in main`.
+	if g.ir_only != nil do for in_fn := inst.asked_by; in_fn != nil; in_fn = in_fn.asked_by {
+		if outer := lab_display_name(in_fn.f); outer != "" do l.fn.display = aprintf("closure in %s", outer)
+		if in_fn.name != "" do break
+	}
+	lab_cover_lambda_named(l)
+	if g.ir_only != nil do return l.fn.name, lab_ir_lowered(l)
+	lab_publish_body(l)
 	if bare do return l.fn.name, true
 	// Keep the wrapper's symbol and typed prototype. Cached callers and
 	// makers refer to that name whichever side of the split provides it.
@@ -452,7 +458,7 @@ lab_callback_entry :: proc(g: ^Gen, entry: string, inst: ^Instance, fn: ^Lab_Fun
 		} else if !lab_forward_type(p, kind, lab_verify_key(fn.records, i+1)) do return false
 		if i >= n do continue
 		// Folded defaults have a local in place of the direct field read.
-		if captures[i] != lab_box_ctype(p) || g.fc.names[bindings[i]] != tprintf("env->sl_c%d", i) do return false
+		if captures[i] != lab_box_ctype(p) || gf.fc.names[bindings[i]] != tprintf("env->sl_c%d", i) do return false
 		if kind == .Bool {
 			cb.offsets[i] = -offset
 			offset += 1
@@ -592,7 +598,7 @@ lab_closure_convert :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, from, to: ^Type
 	// in the entry and its layout key, but not always in the checked tree.
 	if l.gen.ir_only != nil && types_equal(lab_canon(from), lab_canon(to)) do return id, true
 	key_from, key_to := lab_record_key(from), lab_record_key(to)
-	call := Lab_Call{instance = aprintf("fn_closure_conv_%s_%d", l.gen.fc.name, len(l.fn.calls)),
+	call := Lab_Call{instance = aprintf("fn_closure_conv_%s_%d", gf.fc.name, len(l.fn.calls)),
 	                 result = .Obj, params = slice.clone([]Lab_Kind{.Obj}), takes = slice.clone([]bool{true}),
 	                 records = slice.clone([]string{key_to, key_from}), args = slice.clone([]int{id})}
 	return lab_shape_call(l, {.ClosureConvert, to, 0, 0, "", from}, call, int(e.pos.line)), true
@@ -614,9 +620,9 @@ lab_closure_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 		resize(&l.owned, outer)
 		return lab_join_value(l, join.slot, join.kind), true
 	}
-	if name, ok := l.gen.fc.lab_thunks[e]; ok {
+	if name, ok := gf.fc.lab_thunks[e]; ok {
 		// Reuse the immortal closure selected by the ordinary walk.
-		call := Lab_Call{instance = aprintf("fn_thunk_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = .Obj, records = make([]string, 1)}
+		call := Lab_Call{instance = aprintf("fn_thunk_%s_%d", gf.fc.name, len(l.fn.calls)), result = .Obj, records = make([]string, 1)}
 		call.records[0] = lab_record_key(lab_body_type(l, e))
 		l.globals[call.instance] = name
 		return lab_text_call(l, e, call), true
@@ -638,7 +644,7 @@ lab_closure_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 		if !found || b == nil || !types_equal(lab_binding_type(l, b), lab_body_type(l, e)) do return 0, false
 		if l.fn.code[id].op == .Slot {
 			if l.early do return 0, false
-			if e in l.gen.fc.lab_moves do return lab_move_slot_local(l, e, id, .Obj), true
+			if e in gf.fc.lab_moves do return lab_move_slot_local(l, e, id, .Obj), true
 			id = lab_local_read(l, id, .Obj)
 		}
 		return id, l.fn.code[id].kind == .Obj
@@ -647,13 +653,13 @@ lab_closure_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 	if res, lambda := e.res.(Res_Lambda); lambda {
 		captures = res.captures
 	} else if _, named := e.res.(Res_Fn); !named || l.gen.ir_only == nil do return 0, false
-	closure, made := l.gen.fc.lab_lambdas[e]
+	closure, made := gf.fc.lab_lambdas[e]
 	if l.gen.ir_only != nil {
 		closure = lab_ir_lambda(l, e) or_return
 		made = true
 	} else if _, default := l.default_types[e]; default {
 		t := lab_body_type(l, e)
-		if selected, ok := l.gen.fc.lab_lambdas_by_type[aprintf("%p|%s", e, lab_signature_key(t))]; ok {
+		if selected, ok := gf.fc.lab_lambdas_by_type[aprintf("%p|%s", e, lab_signature_key(t))]; ok {
 			closure, made = selected, true
 		}
 	}
@@ -683,6 +689,13 @@ lab_closure_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 		if lab_char_type(t) || lab_number_prim(t) && !lab_f32_type(t) {
 			id, ok := l.chars[b]
 			if !lab_char_type(t) do id, ok = l.numbers[b]
+			if !ok && (b in l.list_slots || b in l.locals) {
+				// A loop's item, which is read from its list each time, as a float's is below, or kept as a local.
+				read := new(Expr)
+				read^ = {pos = e.pos, type = b.type, v = Ident{name = b.name}, res = Res_Local{binding = b}}
+				if lab_char_type(t) do id, ok = lab_char_value(l, read)
+				else do id, ok = lab_number_value(l, read, t)
+			}
 			if !ok do return 0, false
 			call.params[i], call.args[i] = .I64, id
 			continue
@@ -699,6 +712,12 @@ lab_closure_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 			call.params[i] = .I64
 			if lab_option_type(t) {
 				opt, ok := l.options[b]
+				if !ok && (b in l.list_slots || b in l.locals) {
+					// A loop's item, read as any option is.
+					read := new(Expr)
+					read^ = {pos = e.pos, type = b.type, v = Ident{name = b.name}, res = Res_Local{binding = b}}
+					opt, ok = lab_option(l, read)
+				}
 				if !ok do return 0, false
 				call.args[i], call.params[bit], call.args[bit] = opt.value, .Bool, opt.present
 				bit += 1
@@ -882,7 +901,7 @@ lab_indirect_call :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Value_Ca
 	}
 	// An argument can itself call a closure with a different prototype.
 	// Allocate the bridge name only once those calls have their indices.
-	name := aprintf("fn_indirect_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_indirect_%s_%d", gf.fc.name, len(l.fn.calls))
 	call.instance, call.symbol = name, name
 	if held {
 		l.results[name] = {op = .Indirect, type = t.ret, signature = t}

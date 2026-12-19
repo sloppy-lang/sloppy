@@ -647,7 +647,7 @@ scan_count :: proc(bytes: int) -> int {
 scan_parts :: proc(s: ^C_Split, parts: []Scan_Part) {
 	for &part in parts[1:] {
 		part.split = s^
-		part.worker = thread.create_and_start_with_poly_data(&part, proc(part: ^Scan_Part) {
+		part.worker = start_thread(&part, proc(part: ^Scan_Part) {
 			context.allocator = bump_allocator(&part.arena)
 			context.temp_allocator = context.allocator
 			s := &part.split

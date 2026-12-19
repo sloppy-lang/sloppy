@@ -853,7 +853,7 @@ cc_function :: proc(c: ^CC, s: ^CC_Sym, body: []CC_Token, global: bool) {
 	}
 	if c.bad != "" do return
 	for &ins in g.code do if ins.callee != nil && ins.args == nil do ins.args = raw_data(ins.few[:])
-	append(&c.obj.fns, Lab_ABI_Fn{sig, g.code[:]})
+	append(&c.obj.fns, Lab_ABI_Fn{sig = sig, code = g.code[:]})
 }
 
 // Data with the values it starts with, at the name that was just read.

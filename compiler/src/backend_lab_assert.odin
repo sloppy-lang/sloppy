@@ -18,15 +18,15 @@ lab_assert :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Assert_Stmt) -> bool {
 	// test builds need a quiet panic. Leave those exits to the test driver.
 	// A strict test program has tasks, and a failed assert panics quietly, having said why, wherever it is: a test fails by panicking. Only
 	// one directly in a test's `for`, which goes on to the next item, isn't that yet.
-	testing := g.testing || g.fc.in_test
+	testing := g.testing || gf.fc.in_test
 	if testing && (g.ir_only == nil || !g.tasks) do return false
 	// Directly in a test's `for`, it says which item each `for` around it is on, and goes on to the next item: see lab_test_loop_names.
 	cases := lab_test_loop_names(l)
-	if l.early || g.fc.callers_place || g.written_at != nil || l.assert_values != nil do return false
+	if l.early || gf.fc.callers_place || gf.written_at != nil || l.assert_values != nil do return false
 	values := make(map[^Expr]Lab_Option, context.temp_allocator)
 	l.assert_values = &values
 	defer l.assert_values = nil
-	header := aprintf("%s:%d: assertion failed: %s\n", path_at(g.file, s.pos.offset), s.pos.line, g.file.text[v.from:s.end])
+	header := aprintf("%s:%d: assertion failed: %s\n", path_at(gf.file, s.pos.offset), s.pos.line, gf.file.text[v.from:s.end])
 	lefts := make([dynamic]^Expr, context.temp_allocator)
 	if !lab_assert_check(l, s.pos, header, v.cond, v.cond, &lefts, cases) do return false
 	lab_end_expr(l)
@@ -52,7 +52,7 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 			return true
 		}
 	}
-	lines, found := l.gen.fc.lab_asserts[e]
+	lines, found := gf.fc.lab_asserts[e]
 	if !found && l.gen.ir_only == nil do return false
 	cond, ok := lab_expr(l, e)
 	if !ok || l.fn.code[cond].kind != .Bool do return false
@@ -61,7 +61,7 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 		lines, ok = lab_ir_assert_lines(l, e, whole, lefts[:])
 		if !ok do return lab_assert_gap(l, e, "what it would show of its pieces")
 	}
-	if cases != nil do lines = lab_test_case_lines(lines, cases)
+	if cases != nil do lines = lab_test_case_lines(lines, cases, e)
 	pass := lab_add(l, {op = .When, a = cond})
 	base := len(l.temps)
 	l.assert_still = l.gen.ir_only != nil && lab_changes_nothing(e)
@@ -72,7 +72,7 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 	                                args = slice.clone([]int{lab_literal(l, header)})})
 	for line in lines do if !lab_assert_show(l, builder, line) do return lab_assert_gap(l, line.expr, aprintf("showing `%s`, a `%s`", strings.trim_space(line.label), type_name(line.type)))
 	if cases != nil && !lab_test_case_show(l, builder, cases) do return false
-	end := l.gen.tasks ? aprintf("fn_assert_end_%s_%d", l.gen.fc.name, len(l.fn.calls)) : "fn_assert_end"
+	end := l.gen.tasks ? aprintf("fn_assert_end_%s_%d", gf.fc.name, len(l.fn.calls)) : "fn_assert_end"
 	if cases != nil do end = "fn_assert_said"
 	lab_call_at(l, pos, {instance = end, result = .I64, records = slice.clone([]string{"", key}),
 	                     params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{builder})})
@@ -95,7 +95,7 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 		kind := l.fn.result == .Optional ? .I64 : l.fn.result
 		call := Lab_Call{instance = aprintf("fn_assert_exit_%s", lab_kind_names[kind]), result = kind}
 		if kind == .Obj {
-			key := lab_record_key(l.gen.emitting.ret)
+			key := lab_record_key(gf.emitting.ret)
 			call.instance = aprintf("fn_assert_exit_%s", key)
 			call.records = slice.clone([]string{key})
 		}
@@ -121,7 +121,7 @@ lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -
 	lines := make([dynamic]Lab_Assert_Line, context.temp_allocator)
 	shown := make(map[string]bool, context.temp_allocator)
 	label :: proc(l: ^Lab_Lowering, part: ^Expr) -> string {
-		text := l.gen.file.text[part.pos.offset:part.end]
+		text := gf.file.text[part.pos.offset:part.end]
 		return strings.join(strings.fields(text, context.temp_allocator), " ", context.temp_allocator)
 	}
 	left, right: ^Expr
@@ -151,7 +151,7 @@ lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -
 	// What's put into a list, a record or a variant, or what `try` opens, is taken by it, so a counted one isn't there to show, as
 	// part_still_there has it in stock.
 	taken := make(map[^Expr]bool, context.temp_allocator)
-	for part in l.gen.fc.written {
+	for part in gf.fc.written {
 		#partial switch v in part.v {
 		case Binary:
 			if v.op == .And || v.op == .Or || v.op == .Coalesce do append(&later, v.right)
@@ -208,7 +208,7 @@ lab_ir_assert_taken :: proc(l: ^Lab_Lowering, res: Res_Call, params: []^Type) {
 	offset := res.f.has_self ? 1 : 0
 	for t, i in params {
 		arg := i < offset ? res.receiver : res.slots[i-offset]
-		if arg not_in l.assert_values^ || arg in l.gen.fc.lab_lent || param_borrowed(res.f, i) do continue
+		if arg not_in l.assert_values^ || arg in gf.fc.lab_lent || param_borrowed(res.f, i) do continue
 		if lab_ir_require(l.gen, t) && lab_ir_layout(l.gen, t).rc do delete_key(l.assert_values, arg)
 	}
 }

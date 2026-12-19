@@ -109,7 +109,7 @@ Lab_Interface_Case :: struct {
 // A miss drops only this attempt (and earlier clauses of an if let).
 // The match subject is owned outside base, so later arms can try again.
 lab_interface_pattern :: proc(l: ^Lab_Lowering, from: ^Type, p: ^Pattern, subject, base: int, final: bool) -> bool {
-	match := l.gen.fc.lab_matches[p]
+	match := gf.fc.lab_matches[p]
 	if match.target == nil || subject < 0 do return false
 	// A nested payload has no expression of its own. The conversion needs
 	// only its concrete source type and the position of the question.
@@ -156,7 +156,7 @@ lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success
 			if types_equal(b.type, t) {
 				lab_need_interface(l, t)
 				key := lab_record_key(t)
-				call := Lab_Call{instance = aprintf("fn_iface_static_%s_%d", l.gen.fc.name, len(l.fn.calls)),
+				call := Lab_Call{instance = aprintf("fn_iface_static_%s_%d", gf.fc.name, len(l.fn.calls)),
 				                 result = .Obj, records = slice.clone([]string{key})}
 				l.iface_globals[call.instance] = name
 				return lab_shape_call(l, {.InterfaceStatic, t, 0, 0, "", nil}, call, int(e.pos.line)), true
@@ -185,7 +185,7 @@ lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success
 		return id, found && !b.is_var && !b.boxed && types_equal(lab_binding_type(l, b), t) && l.fn.code[id].kind == .Obj
 	}
 	res, ok := e.res.(Res_Call)
-	if ok && e in l.gen.fc.lab_calls {
+	if ok && e in gf.fc.lab_calls {
 		if res.receiver != nil && chain_is_optional(res.receiver) do return 0, false
 		op := lab_call(l, e, false) or_return
 		return lab_invoke(l, op), true
@@ -259,15 +259,15 @@ lab_dispatch_present :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site: La
 		if !types_equal(p, actual) && !((lab_union(p) || lab_enum(p)) && lab_same_object(p, actual)) do return 0, false
 		offset := res.f != nil && res.f.has_self ? 1 : 0
 		borrowed := res.f != nil && param_borrowed(res.f, i + offset)
-		saved := slot.moves
-		if saved && borrowed do slot.moves = false
+		lent := borrowed && lab_moves(l, slot)
+		if lent do lab_lend(l, slot)
 		working: bool
 		at, working = lab_taken_argument(l, &call, at, p, slot, borrowed)
-		if saved && !slot.moves do slot.moves = saved // only if it changed: see `lab_ir_analyze_walked`
+		if lent do lab_lent_end(l, slot)
 		if !working do return 0, false
 	}
 	// An argument can itself dispatch with a different prototype.
-	if name == "" do name = aprintf("fn_vtable_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	if name == "" do name = aprintf("fn_vtable_%s_%d", gf.fc.name, len(l.fn.calls))
 	call.instance = name
 	l.dispatches[name] = site
 	lab_need_interface(l, site.iface)

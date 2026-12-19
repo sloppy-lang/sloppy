@@ -472,7 +472,7 @@ since_key :: proc(options: Options) -> string {
 		name := v[:max(strings.index_byte(v, '='), 0)]
 		for unseen in SINCE_UNSEEN do if name == unseen do continue each
 		// Where the kit is: what's in it is `since_kit`.
-		if since_kit != "" && (name == "SLOPPY_LAB_IR_ONLY" || name == "SLOPPY_LAB_PLUGIN" || name == "SLOPPY_LAB_IR_PREPARED") do continue
+		if since_kit != "" && (name == "SLOPPY_LAB_IR_ONLY" || name == "SLOPPY_LAB_PLUGIN" || name == "SLOPPY_LAB_IR_PREPARED" || name == "SLOPPY_KIT") do continue
 		for prefix in SINCE_UNSEEN_PREFIXES do if strings.has_prefix(name, prefix) do continue each
 		fmt.sbprintf(&b, "%s\n", v)
 	}

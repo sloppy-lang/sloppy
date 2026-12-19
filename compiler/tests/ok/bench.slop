@@ -1,0 +1,19 @@
+// `bench` in a test: once, as part of the test, unless it's `sloppy test --bench`, which runs only the tests that call it and measures each.
+fn sum(xs: List<int>): int {
+  var total = 0
+  for x in xs { total += x }
+  return total
+}
+
+test "benchmarks a sum" {
+  let xs = [1, 2, 3, 4]
+  var runs = 0
+  bench(label: "four") { sum(xs) }
+  bench() { runs += 1 }
+  assert runs >= 1
+  print("ran")
+}
+
+test "doesn't benchmark" {
+  assert sum([1]) == 1
+}

@@ -1,0 +1,17 @@
+// A `var` of a `Result` option that a closure changes, read with `if let` after: the closure's box is what's read.
+fn each(xs: List<int>, f: mutable fn(int): bool) { for x in xs { if !f(x) { return } } }
+fn firstBig(xs: List<int>): string {
+  var found: Result<int, string>? = None
+  each(xs, x => {
+    if x > 10 { found = Some(Ok(x)); return false }
+    if x < 0 { found = Some(Err("negative ${x}")); return false }
+    return true
+  })
+  if let value = found {
+    return match value { Ok(n) => "big ${n}", Err(e) => e }
+  }
+  return "none"
+}
+fn main() {
+  print("${firstBig([1, 20, 30])} ${firstBig([1, -2])} ${firstBig([1, 2])}") // expect: big 20 negative -2 none
+}

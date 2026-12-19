@@ -13,6 +13,8 @@ There are no prebuilt binaries yet, so Sloppy is built from source. It runs on L
 - `bash`, `git`, `curl`, `tar`, `unzip`, `make`, `ar` and `strip`, and `openssl` or `python3` to check what's fetched.
 - The network, the first time. SQLite and PostgreSQL's parser are fetched at pinned versions and built into the compiler, which checks queries with them. That takes a few minutes, and only happens again when a pinned version changes.
 
+For `--backend native` and `--backend llvm`, on Linux x86-64, `install.sh` also builds the kit they build programs with, and puts it in `~/.local/lib/sloppy/kit`, or `lib/sloppy/kit` beside the directory `SLOPPY_BIN` names. That needs `python3`, a C++ compiler, and `llvm-config` from the same LLVM as clang; without `llvm-config` only `--backend native` works. Where it can't be built, `install.sh` says why and installs the compiler without it. [Backends](/docs/tools#backends) says more.
+
 On a Mac, `xcode-select --install` gives the C compiler and the SDK, and Homebrew has Odin. Gooey needs Homebrew's `llvm` first on the `PATH`, as Apple's clang may not have `#embed`.
 
 ## Steps
@@ -130,6 +132,7 @@ git pull
 
 ```sh
 rm ~/.local/bin/sloppy
+rm -rf ~/.local/lib/sloppy
 rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/sloppy"
 ```
 

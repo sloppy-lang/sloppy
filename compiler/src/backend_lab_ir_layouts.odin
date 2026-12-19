@@ -14,6 +14,8 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 			// We can enter a recursive layout at Option<Node> just as
 			// easily as at Node. A finite type can only get back here
 			// through a heap edge, which makes the inline value counted.
+			lab_door(.Layout_Memo, ct)
+			defer lab_door_close()
 			ct.rc = true
 			return true
 		}
@@ -21,6 +23,9 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	}
 	t := ct.type
 	if !lab_result_closed(t) || !lab_ir_may_write() do return false
+	// What it fills in of `ct` is the layout's, kept for every function.
+	lab_door(.Layout_Memo, ct)
+	defer lab_door_close()
 	g.ir_only.ready[ct] = false
 	g.ir_only.active[ct] = true
 	defer delete_key(&g.ir_only.active, ct)

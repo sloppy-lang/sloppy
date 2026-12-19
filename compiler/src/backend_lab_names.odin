@@ -32,8 +32,7 @@ lab_con_named :: proc(c: ^Lab_Con, out: int, t: ^Type, v: Lab_Con_Value, failed 
 	say :: proc(c: ^Lab_Con, out: int, text: string) {
 		if c.g.ir_only != nil {
 			// Strict literal symbols hold a pointer to the immortal string.
-			id := lab_data_id(c.g, strings.clone(text))
-			ptr := start_static(c, c.g.lab_data[id].symbol)
+			ptr := start_static(c, lab_data_symbol(c.g, strings.clone(text)))
 			lab_mem_op(&c.b, .Store, .Void, out, lab_mem_op(&c.b, .Read, .I64, ptr, width = 8))
 		} else do lab_mem_op(&c.b, .Store, .Void, out, lab_entry_symbol(&c.b, lab_literal_name(text)))
 	}

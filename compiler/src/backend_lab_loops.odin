@@ -62,7 +62,7 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 			value := lab_expr(l, v.value) or_return
 			kind, key := lab_defer_ref_layout(l, local.binding)
 			if l.fn.code[value].kind != kind do return false
-			lab_text_call(l, v.value, {instance = "fn_defer_ref_set", result = .I64,
+			lab_text_call(l, v.value, {instance = lab_defer_ref_instance("fn_defer_ref_set", key), result = .I64,
 			    params = slice.clone([]Lab_Kind{.Obj, kind}), records = slice.clone([]string{"", lab_defer_key(), key}),
 			    takes = slice.clone([]bool{false, true}), args = slice.clone([]int{cell, value})})
 			lab_end_expr(l)
@@ -89,7 +89,7 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 				}
 				// C stores the checked result even on failure. A defer
 				// observes that value, so guard after the store, not before.
-				name = aprintf("fn_defer_update_%s_%d", l.gen.fc.name, len(l.fn.calls))
+				name = aprintf("fn_defer_update_%s_%d", gf.fc.name, len(l.fn.calls))
 				append(&l.math, Lab_Math{name = name, op = op, pos = v.target.pos, update_defer = true})
 			}
 			lab_text_call(l, v.value, {instance = name, result = .I64,
@@ -290,9 +290,9 @@ lab_loop_body :: proc(l: ^Lab_Lowering, loop: ^Lab_Loop, body: ^Block) -> bool {
 // jump over the else; never manufacture a predecessor after a return.
 lab_conditional :: proc(l: ^Lab_Lowering, e: ^Expr, v: If_Expr, loop: ^Lab_Loop) -> (falls, success: bool) {
 	if l.gen.ir_only != nil && v.let_name == "" && v.cond != nil {
-		if taken, known := lab_ir_condition(v.cond); known do l.gen.fc.lab_taken[e] = taken
+		if taken, known := lab_ir_condition(v.cond); known do gf.fc.lab_taken[e] = taken
 	}
-	if taken, known := l.gen.fc.lab_taken[e]; known {
+	if taken, known := gf.fc.lab_taken[e]; known {
 		if taken do return lab_sequence(l, v.then, loop, false)
 		if v.otherwise == nil do return true, true
 		#partial switch arm in v.otherwise.v {
@@ -339,9 +339,12 @@ lab_panic_string :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, kind: Lab_Ki
 	}
 	if kind == .Obj {
 		if call.records == nil do call.records = make([]string, 2)
-		call.records[0] = lab_record_key(l.gen.emitting.ret)
+		call.records[0] = lab_record_key(gf.emitting.ret)
 	}
-	call.instance = aprintf("fn_panic_string_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	call.instance = aprintf("fn_panic_string_%s_%d", gf.fc.name, len(l.fn.calls))
+	if l.gen.ir_only != nil && len(call.params) == 1 && lab_any_helper(gf.emitting.f) {
+		call.instance = aprintf("fn_panic_any_%s_%d", gf.fc.name, len(l.fn.calls))
+	}
 	return lab_text_call(l, e, call), true
 }
 
@@ -365,7 +368,7 @@ lab_dead_return :: proc(l: ^Lab_Lowering) {
 		lab_finish(l)
 		lab_add(l, {op = .Return, a = zero})
 	case .Obj:
-		key := lab_record_key(l.gen.emitting.ret)
+		key := lab_record_key(gf.emitting.ret)
 		name := aprintf("fn_ref_none_%s", key)
 		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj,
 		                             records = slice.clone([]string{key})})
@@ -386,16 +389,22 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 	defer resize(&l.defers, pending)
 	current: ^Stmt
 	defer if !success && l.gap != nil && current != nil do lab_gap_stmt(l.gap, current)
+	// What follows the block, as a loop's jump back, is the enclosing statement's.
+	enclosing := l.at_line
+	defer l.at_line = enclosing
 	for s, i in block.stmts {
 		current = s
+		l.at_line = int(s.pos.line)
 		last := i == len(block.stmts) - 1
 		if lab_testing && !lab_test_step(l, block, s) do return false, false
 		#partial switch v in s.v {
 		case Return_Stmt:
-			if v.is_skip && l.gen.fc.in_fixture do return false, last && lab_fixture_skip(l, v.value)
+			if v.is_skip && gf.fc.in_fixture do return false, last && lab_fixture_skip(l, v.value)
 			if v.is_skip do return false, last && lab_test_skip(l, v.value)
-			if v.is_provide && l.gen.fc.in_fixture && !l.gen.fc.run_host do return false, last && lab_fixture_provide(l, v.value)
-			if v.is_provide && l.gen.fc.run_host && lab_fixture_in_scope(l) do return false, false
+			// The last of a `scope` that ends the fixture: held until the test is over, then the scope's body goes on to its end.
+			if v.is_provide && gf.fc.in_fixture && !gf.fc.run_host && lab_fixture_in_scope(l) do return true, last && lab_fixture_hold(l, v.value)
+			if v.is_provide && gf.fc.in_fixture && !gf.fc.run_host do return false, last && lab_fixture_provide(l, v.value)
+			if v.is_provide && gf.fc.run_host && lab_fixture_in_scope(l) do return true, last && lab_fixture_host_hold(l, v.value)
 			return false, last && lab_return(l, v.value)
 		case Assert_Stmt:
 			if !lab_assert(l, s, v) do return false, false
@@ -418,6 +427,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				if !lab_pattern_let(l, s, v, loop) do return false, false
 				continue
 			}
+			l.any_named = {v.value, v.name}
 			binding := c.bindings[s]
 			if binding != nil && binding.boxed {
 				if !lab_let_boxed(l, v, binding) {
@@ -429,7 +439,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				continue
 			}
 			if v.otherwise != nil && let_err_name(v) == "" {
-				if local, ok := v.value.res.(Res_Local); ok && local.binding in l.gen.fc.dropped {
+				if local, ok := v.value.res.(Res_Local); ok && local.binding in gf.fc.dropped {
 					// Like emit_let, the else exits; later statements weren't discovered.
 					falls, valid := lab_sequence(l, v.otherwise, loop, false)
 					return false, valid && !falls
@@ -495,7 +505,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			if record, ok := v.value.v.(Record_Lit); ok && len(record.fields) > 0 &&
 			   len(l.owned) > owned && lab_http_reader(l, t) {
 				arg := record.fields[0].value
-				if arg != nil && arg.moves && lab_extern_handle(lab_body_type(l, arg)) {
+				if arg != nil && lab_moves(l, arg) && lab_extern_handle(lab_body_type(l, arg)) {
 					if local, bound := arg.res.(Res_Local); bound && l.locals[local.binding] == l.owned[len(l.owned)-1] {
 						lab_move_local(l, arg)
 					}
@@ -630,7 +640,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			}
 			branch, ok := v.expr.v.(If_Expr)
 			if !ok {
-				if _, indirect := v.expr.res.(Res_Value_Call); indirect || !l.early && v.expr in l.gen.fc.lab_dispatches {
+				if _, indirect := v.expr.res.(Res_Value_Call); indirect || !l.early && v.expr in gf.fc.lab_dispatches {
 					if lab_body_type(l, v.expr).kind != .Void do return false, false
 					if _, valid := lab_expr(l, v.expr); !valid do return false, false
 					lab_end_expr(l)
@@ -638,7 +648,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				}
 				if res, call := v.expr.res.(Res_Call); call && res.f.library == "prelude" && res.f.owner == nil && res.f.name == "exit" && len(res.slots) == 1 {
 					if l.gen.ir_only != nil do lab_ir_callee(l, v.expr, res)
-					inst := l.gen.fc.lab_calls[v.expr]
+					inst := gf.fc.lab_calls[v.expr]
 					if inst == nil do return false, false
 					arg := lab_expr(l, res.slots[0]) or_return
 					if l.fn.code[arg].kind != .I64 do return false, false
@@ -650,8 +660,8 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 					return false, true
 				}
 				if res, call := v.expr.res.(Res_Call); call && res.f.pkg == c.prelude && res.f.owner == nil &&
-				   (res.f.name == "panicAtCaller" || res.f.name == "panic" && about_caller(l.gen.emitting.f)) {
-					if l.early || !about_caller(l.gen.emitting.f) || len(res.slots) > 1 && res.slots[1] != nil do return false, false
+				   (res.f.name == "panicAtCaller" || res.f.name == "panic" && about_caller(gf.emitting.f)) {
+					if l.early || !about_caller(gf.emitting.f) || len(res.slots) > 1 && res.slots[1] != nil do return false, false
 					message := lab_expr(l, res.slots[0]) or_return
 					lab_text_call(l, v.expr, {instance = "fn_caller_panic", result = .I64, params = slice.clone([]Lab_Kind{.Str, .I64}),
 					                          takes = slice.clone([]bool{true, false}), args = slice.clone([]int{message, l.caller})})
@@ -662,14 +672,14 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 					if l.early || len(res.slots) != 1 || res.slots[0] == nil do return false, false
 					code := lab_expr(l, res.slots[0]) or_return
 					if l.fn.code[code].kind != .I64 do return false, false
-					name := aprintf("fn_exit_%s_%d", l.gen.fc.name, len(l.fn.calls))
+					name := aprintf("fn_exit_%s_%d", gf.fc.name, len(l.fn.calls))
 					append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .I64,
 					                            params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 					                            args = slice.clone([]int{code})})
 					lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(v.expr.pos.line)})
 					zero := -1
 					if l.fn.result == .Obj {
-						key := lab_record_key(l.gen.emitting.ret)
+						key := lab_record_key(gf.emitting.ret)
 						zero = lab_text_call(l, v.expr, {instance = aprintf("fn_ref_none_%s", key), result = .Obj,
 						                                 records = slice.clone([]string{key})})
 						lab_take(l, zero)
@@ -689,7 +699,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 					return false, true
 				}
 				if res, call := v.expr.res.(Res_Call); call && res.f.library == "prelude" && res.f.owner == nil && res.f.name == "$panicHeld" {
-					f := l.gen.emitting.f
+					f := gf.emitting.f
 					if len(res.slots) != 1 || f.library != "prelude" || f.name != "$changed" && f.name != "$undoInside" do return false, false
 					message := lab_expr(l, res.slots[0]) or_return
 					lab_text_call(l, v.expr, {instance = "fn_atom_panic_held", result = .I64, params = slice.clone([]Lab_Kind{.Str}),
@@ -725,7 +735,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				if l.gen.ir_only != nil {
 					if res, ok := v.expr.res.(Res_Call); ok do lab_ir_callee(l, v.expr, res)
 				}
-				inst := l.gen.fc.lab_calls[v.expr]
+				inst := gf.fc.lab_calls[v.expr]
 				if l.gen.ir_only != nil && inst != nil && inst.ret.kind == .Never && lab_task_entry(inst) {
 					op := lab_call(l, v.expr, false) or_return
 					lab_invoke(l, op)
@@ -736,7 +746,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				if inst == nil || inst.ret.kind != .Void && !is_droppable(v.expr) && !(lab_task(inst.ret) && inst.ret.args[0].kind == .Void) {
 					return false, false
 				}
-				if (lab_task(l.private_owner) || lab_parallel_map(l.gen.emitting)) && inst.f.name == "push" && lab_mutlist_builtin(inst.f) {
+				if (lab_task(l.private_owner) || lab_parallel_map(gf.emitting)) && inst.f.name == "push" && lab_mutlist_builtin(inst.f) {
 					if !lab_task_push(l, v.expr, inst) do return false, false
 					continue
 				}
@@ -754,7 +764,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			joins := lab_conditional(l, v.expr, branch, loop) or_return
 			// A folded condition can make a return unconditional even
 			// though its checked generic body has following statements.
-			if !joins do return false, last || v.expr in l.gen.fc.lab_taken
+			if !joins do return false, last || v.expr in gf.fc.lab_taken
 		case: return false, false
 		}
 	}

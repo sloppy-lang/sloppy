@@ -24,11 +24,11 @@ lab_pattern_subject :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (id, tag: i
 	} else {
 		// A pattern tests and borrows its subject; the owner stays for every
 		// arm and still drops at the end of its scope.
-		local, bound := e.res.(Res_Local)
-		saved := e.moves
-		if bound && saved do e.moves = false
+		_, bound := e.res.(Res_Local)
+		lent := bound && lab_moves(l, e)
+		if lent do lab_lend(l, e)
 		value, valid := lab_expr(l, e)
-		if bound && saved do e.moves = saved
+		if lent do lab_lent_end(l, e)
 		if !valid do return 0, -1, false
 		id = value
 	}
@@ -144,10 +144,10 @@ lab_pattern :: proc(l: ^Lab_Lowering, t: ^Type, id: int, p: ^Pattern, base: int,
 		return lab_pattern_bind(l, c.bindings[p], t, id, tag)
 	case Pat_Typed:
 		// A typed clause or nested pattern has no top-level match walk.
-		if l.gen.ir_only != nil && p not_in l.gen.fc.lab_matches && lab_ir_pattern_miss(p, t) do return false
-		if p in l.gen.fc.lab_matches do return lab_interface_pattern(l, t, p, id, base, final)
+		if l.gen.ir_only != nil && p not_in gf.fc.lab_matches && lab_ir_pattern_miss(p, t) do return false
+		if p in gf.fc.lab_matches do return lab_interface_pattern(l, t, p, id, base, final)
 		if t.kind == .Set do return lab_set_pattern(l, t, id, tag, p, base, final)
-		inst := l.gen.emitting
+		inst := gf.emitting
 		target := subst(c.pattern_types[p], inst.from, inst.to)
 		if target == nil || lab_interface(target) do return false
 		if target.kind == .Variant {
@@ -328,12 +328,12 @@ lab_pattern_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join
 		start := len(l.fn.code)
 		final := i == len(arms)-1
 		if l.gen.ir_only != nil && lab_ir_pattern_miss(arm.pattern, t) do continue
-		if l.gen.fc.lab_misses[arm.pattern] do continue
+		if gf.fc.lab_misses[arm.pattern] do continue
 		if _, typed := arm.pattern.v.(Pat_Typed); typed && !final && arm.guard == nil {
 			// Sibling variants can share an instance. Even an exact match
 			// on its first specialization still needs a runtime tag test.
-			inst := l.gen.emitting
-			if ask, found := l.gen.fc.lab_matches[arm.pattern]; found {
+			inst := gf.emitting
+			if ask, found := gf.fc.lab_matches[arm.pattern]; found {
 				final = t.kind != .Set && len(ask.cases) == 0
 			} else do final = t.kind != .Variant && types_equal(t, subst(c.pattern_types[arm.pattern], inst.from, inst.to))
 		}
@@ -355,7 +355,7 @@ lab_pattern_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join
 
 lab_pattern_let :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
 	if l.early || v.is_var || let_err_name(v) != "" do return false
-	inst := l.gen.emitting
+	inst := gf.emitting
 	t := subst(c.pattern_types[s], inst.from, inst.to)
 	if !lab_result_closed(t) || !types_equal(t, lab_body_type(l, v.value)) do return false
 	base, start := len(l.owned), len(l.fn.code)

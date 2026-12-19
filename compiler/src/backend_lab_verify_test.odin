@@ -157,7 +157,11 @@ lab_verify_skipped_owner :: proc(t: ^testing.T) {
 lab_verify_div_rem :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	file := Source_File{path = "price.slop"}
-	gen := Gen{tasks = true, file = &file}
+	gen := Gen{tasks = true}
+	gen.fn_state.file = &file
+	kept := gf
+	gf = &gen.fn_state
+	defer gf = kept
 	l := Lab_Lowering{gen = &gen}
 	l.fn = {name = "lab_fn_math", file = "price.slop", result = .I64}
 	a := lab_add(&l, {op = .Const, kind = .I64, value = -7})
@@ -239,7 +243,11 @@ lab_division_in_another_file_keeps_its_site :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	file := Source_File{parts = {{path = "values.slop", start = 0}, {path = "use.slop", start = 40}}}
 	ctx := Fn_Ctx{name = "use"}
-	gen := Gen{file = &file, fc = &ctx}
+	gen: Gen
+	gen.fn_state = {fc = &ctx, file = &file}
+	kept := gf
+	gf = &gen.fn_state
+	defer gf = kept
 	l := Lab_Lowering{gen = &gen, fn = {file = "use.slop"}}
 	for op in ([]Binary_Op{.Div, .Rem}) {
 		id := lab_math_call(&l, op, 0, 1, {offset = 15, line = 1})

@@ -12,7 +12,7 @@ lab_tag_box :: proc(t: ^Type) -> bool {
 }
 
 lab_tag_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
-	inst := l.gen.fc.lab_calls[e]
+	inst := gf.fc.lab_calls[e]
 	if inst == nil || !lab_tag_box(inst.ret) || !types_equal(inst.ret, lab_body_type(l, e)) do return 0, false
 	op := lab_call(l, e, false, tag_box = true) or_return
 	// A checked builtin with a site-specific adapter needs that adapter's
@@ -135,6 +135,17 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 		return lab_add(l, {op = .Eq, kind = .Bool, a = tag, b = want}), true
 	}
 	if t.kind != .Named || t.info != option_info && t.info != result_info {
+		// A record asked whether it's itself, as `e is Missing` where `e` is a `Missing`, with nothing in the pattern to test: what the C path
+		// says from the types alone (ctor_access). Only a subject that's a name, so there's nothing to evaluate.
+		if ctor, is_ctor := v.pattern.v.(Pat_Ctor); is_ctor && !ctor.has_args && len(ctor.parts) > 0 && t.kind == .Named && t.info.kind == .Record {
+			_, named := e.res.(Res_Local)
+			bare := true
+			for f in ctor.fields do if f.pattern != nil do bare = false
+			if named && bare {
+				same := (ctor.info == nil || ctor.info == t.info) && t.info.name == ctor.parts[len(ctor.parts) - 1]
+				return lab_add(l, {op = .Const, kind = .Bool, value = same ? 1 : 0}), true
+			}
+		}
 		id: int
 		if lab_enum(t) || lab_union(t) {
 			id = lab_tag(l, e) or_return

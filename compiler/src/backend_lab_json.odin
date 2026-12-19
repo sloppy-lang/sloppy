@@ -82,7 +82,7 @@ lab_json_payload :: proc(l: ^Lab_Lowering, id: int, base, t: ^Type, pos: Pos) ->
 	if kind == .Void do return 0, false
 	if lab_json_box(t) do append(&l.held_types, t)
 	key := lab_record_key(base)
-	call := Lab_Call{instance = aprintf("fn_json_held_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = kind,
+	call := Lab_Call{instance = aprintf("fn_json_held_%s_%d", gf.fc.name, len(l.fn.calls)), result = kind,
 	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{id})}
 	if kind == .Obj do call.records[0] = lab_record_key(t)
@@ -141,7 +141,7 @@ lab_enum_default_value :: proc(l: ^Lab_Lowering, res: Res_Call) -> (int, bool) {
 	if !ok || made.info != result_info || made.index != 0 || len(made.slots) != 1 || made.slots[0] == nil do return 0, false
 	value := made.slots[0]
 	unit, known := value.res.(Res_Unit)
-	t := l.gen.emitting.ret
+	t := gf.emitting.ret
 	if !known || unit.info != t.info || unit.index != t.variant || !types_equal(t, lab_body_type(l, value)) do return 0, false
 	return lab_unit(l, value, unit), true
 }
@@ -227,6 +227,12 @@ lab_field_box :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
 lab_field_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	if lab_handle_fallback(l, e) do return 0, false
 	if local, ok := e.res.(Res_Local); ok {
+		// A variable a closure changes, in its box: what's in it now.
+		if local.binding != nil && local.binding.boxed && local.binding != l.cancel_out && local.binding != l.held_out {
+			if box, made := l.box_locals[local.binding]; made && box.meta.kind == .Obj && types_equal(box.meta.type, lab_body_type(l, e)) {
+				return lab_box_get(l, e, local.binding)
+			}
+		}
 		id, found := l.locals[local.binding]
 		if !found || !types_equal(lab_binding_type(l, local.binding), lab_body_type(l, e)) do return 0, false
 		if local.binding.boxed {
@@ -329,10 +335,10 @@ lab_field_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 // conversions; only the Some adapter interprets a word as its payload.
 lab_field_word :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (result: int, success: bool) {
 	if lab_float_type(t) do return lab_float_value(l, e)
-	if lab_number_type(t) && (lab_field_reader(l.gen.emitting) || t.kind == .Prim || lab_nominal_int(t)) do return lab_number_value(l, e, t)
+	if lab_number_type(t) && (lab_field_reader(gf.emitting) || t.kind == .Prim || lab_nominal_int(t)) do return lab_number_value(l, e, t)
 	// A reflected f.default can be a scalar literal even when Option<F>
 	// normally travels boxed. Keep the rule selected during discovery.
-	if !lab_reflected_fields(l.gen.emitting.f) do return 0, false
+	if !lab_reflected_fields(gf.emitting.f) do return 0, false
 	v, call := e.v.(Call)
 	res, conv := e.res.(Res_Conversion)
 	if !call || !conv || v.asks || v.unchecked || call_made(v) != nil || len(v.args) != 1 ||
@@ -343,7 +349,7 @@ lab_field_word :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (result: int, su
 	if _, literal := arg.v.(Int_Lit); !literal || !types_equal(lab_body_type(l, arg), t_int) do return 0, false
 	id := lab_expr(l, arg) or_return
 	if e.rule_proved || rule_of(t.info) == nil do return id, true
-	if l.gen.fc.lab_rules[e].why == "" do return 0, false
+	if gf.fc.lab_rules[e].why == "" do return 0, false
 	return lab_check_rule(l, e, t, id)
 }
 
@@ -357,7 +363,7 @@ lab_field_bind :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, otherwise: ^Bloc
 	if !ok do return false
 	present := lab_result_part(l, e, .Is_Ok, box)
 	if !lab_option_pass(l, present, otherwise, loop) do return false
-	if lab_json_option_writer(l.gen.emitting.f) {
+	if lab_json_option_writer(gf.emitting.f) {
 		id, valid := lab_json_payload(l, box, lab_body_type(l, e), t, e.pos)
 		if !valid || !lab_pattern_bind(l, b, t, id) do return false
 	} else if lab_ref_option(t) || lab_option_type(t) || lab_result_type(t) || lab_reply_set(t) || lab_numeric_option(lab_body_type(l, e)) {
@@ -368,10 +374,10 @@ lab_field_bind :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, otherwise: ^Bloc
 		}
 		// A scalar wrapper is copied out of the box, whether a miss jumps
 		// to the if's else or runs a let's else block, which exits.
-		if lab_nominal_int(t) && (otherwise == nil || !lab_json_decoder(l.gen.emitting)) {
+		if lab_nominal_int(t) && (otherwise == nil || !lab_json_decoder(gf.emitting)) {
 			l.numbers[b] = lab_result_part(l, e, .Value, box)
 		} else {
-			if otherwise == nil && !lab_json_decoder(l.gen.emitting) do return false
+			if otherwise == nil && !lab_json_decoder(gf.emitting) do return false
 			lab_take(l, box)
 			append(&l.owned, box)
 			l.decoded[b] = box
@@ -420,7 +426,7 @@ lab_decoded_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, e: ^Exp
 // lend the successful box to the record constructor. The failure block
 // still runs in IR, cleaning up any earlier initializers.
 lab_decoded_source :: proc(l: ^Lab_Lowering, e: ^Expr, ft: ^Type) -> (^Expr, ^Block) {
-	if !lab_reflected_fields(l.gen.emitting.f) || lab_option_type(ft) || lab_nullable(ft) || !types_equal(ft, lab_body_type(l, e)) {
+	if !lab_reflected_fields(gf.emitting.f) || lab_option_type(ft) || lab_nullable(ft) || !types_equal(ft, lab_body_type(l, e)) {
 		return nil, nil
 	}
 	v, ok := e.v.(If_Expr)
@@ -461,10 +467,10 @@ lab_path_literal :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, v: Record_Lit) ->
 		if !resolved_data(e) do return lab_make_record(l, e, t, v.fields, nil, false)
 		return lab_ir_static(l, e, e, t)
 	}
-	data, found := l.gen.fc.lab_paths[e]
+	data, found := gf.fc.lab_paths[e]
 	if !found || !types_equal(t, data.type) do return 0, false
 	if data.name == "" do return lab_make_record(l, e, t, v.fields, nil, false)
-	call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)),
+	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)),
 	                 result = .Obj, records = slice.clone([]string{lab_record_key(t)})}
 	l.globals[call.instance] = data.name
 	return lab_text_call(l, e, call), true
@@ -520,7 +526,7 @@ lab_json_int_op :: proc(name: string) -> bool {
 // These decoders keep the reader local. A lent parameter lives through the
 // call; an owned one precedes the reader in the reverse-order cleanup list.
 lab_json_input :: proc(l: ^Lab_Lowering, arg: ^Expr, index: int) -> bool {
-	f := l.gen.emitting.f
+	f := gf.emitting.f
 	if arg == nil || f.owner != nil || index >= len(f.bindings) do return false
 	if f.library == "prelude" {
 		if f.name != "$decodeSpelled" && (index != 0 || f.name != "$decodeJson") do return false
@@ -549,7 +555,7 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	if f.name == "sl_json_new" {
 		if n != 0 || !lab_json_out(f.ret) do return 0, false
 		line := int(e.pos.line)
-		call := Lab_Call{instance = aprintf("fn_json_new_%s_%d", l.gen.fc.name, len(l.fn.calls)),
+		call := Lab_Call{instance = aprintf("fn_json_new_%s_%d", gf.fc.name, len(l.fn.calls)),
 		                 result = .Obj, records = slice.clone([]string{lab_record_key(f.ret)})}
 		return lab_shape_call(l, {.JsonNew, f.ret, line, 0, "", nil}, call, line), true
 	}
@@ -561,7 +567,7 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		text := lab_expr(l, res.slots[0]) or_return
 		depth := lab_expr(l, res.slots[1]) or_return
 		line := int(e.pos.line)
-		call := Lab_Call{instance = aprintf("fn_json_in_new_%s_%d", l.gen.fc.name, len(l.fn.calls)),
+		call := Lab_Call{instance = aprintf("fn_json_in_new_%s_%d", gf.fc.name, len(l.fn.calls)),
 		                 result = .Obj, records = slice.clone([]string{lab_record_key(f.ret), "", ""}),
 		                 params = slice.clone([]Lab_Kind{.Str, .I64}), args = slice.clone([]int{text, depth}), takes = make([]bool, 2)}
 		return lab_shape_call(l, {.JsonNew, f.ret, line, 0, "", nil}, call, line), true

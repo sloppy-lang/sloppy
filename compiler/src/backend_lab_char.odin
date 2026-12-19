@@ -66,7 +66,7 @@ lab_char_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: boo
 		if lab_text_method(res) && res.f.name == "charAt" && len(res.slots) == 1 {
 			text := lab_expr(l, res.receiver) or_return
 			at := lab_expr(l, res.slots[0]) or_return
-			name := aprintf("fn_char_at_%s_%d", l.gen.fc.name, len(l.fn.calls))
+			name := aprintf("fn_char_at_%s_%d", gf.fc.name, len(l.fn.calls))
 			return lab_option_call(l, e, name, {text, at}), true
 		}
 		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)

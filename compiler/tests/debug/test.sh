@@ -25,6 +25,12 @@ session() {
 
 "$sloppy" build -g -o "$work/shop" tests/debug/shop.slop || { fail "shop.slop builds with -g"; finish_tests; }
 
+# A function value that takes a decimal, which C gets through a pointer and copies: the copy is what's marked as generated, and not what it's read from.
+"$sloppy" build -g -o "$work/decimals" tests/run/decimal_function_values.slop >"$work/decimals.build" 2>&1
+is "a lambda taking a decimal builds with -g" 0 "$?"
+"$work/decimals" >"$work/decimals.out" 2>&1
+is "and says what it should" "$(sed -n 's|.*// expect: ||p' tests/run/decimal_function_values.slop)" "$(cat "$work/decimals.out")"
+
 session lines "$work/shop" 'break shop.slop:39' 'run' 'step' 'next' 'next' 'next' 'backtrace' 'next' 'next'
 check "a breakpoint on a line is hit" has "$work/lines.out" 'Breakpoint 1, .*main.* at .*shop.slop:39'
 check "step goes into a function, at its first line" has "$work/lines.out" 'parseAge.* (text=.* at .*shop.slop:20'
