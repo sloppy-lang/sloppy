@@ -212,6 +212,16 @@ lab_con_checked :: proc(g: ^Gen, call: ^Lab_Call, key, at: string) -> ^Lab_Funct
 	return lab_con_callee(g, call, inst, at)
 }
 
+// A panic of one of `any`'s helpers, said where the call of `any` that asked is: see sl_test_any_place in runtime/sl_tests.c.
+lab_con_panic_any :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
+	c: Lab_Con
+	if len(call.params) != 1 || !lab_con_adapter(&c, g, call) do return nil
+	place := lab_con_words(&c, "sl_test_any_place", {}, .I64)
+	lab_con_words(&c, g.tasks ? "sl_panic_string_soft" : "sl_panic_string", {place, 0})
+	lab_con_zero(&c)
+	return lab_con_end(&c)
+}
+
 lab_con_panic_string :: proc(g: ^Gen, call: ^Lab_Call, at: string) -> ^Lab_Function {
 	c: Lab_Con
 	if len(call.params) != 1 && len(call.params) != 2 || !lab_con_adapter(&c, g, call) do return nil
@@ -493,8 +503,7 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 	case .Detach, .Replace:
 		at, held, ok := lab_con_part(g, shape.type, shape.index)
 		if !ok || !held.heap || ct.id == 0 || !lab_con_adapter(&c, g, call) || c.fn.params[0] != .Obj do return nil
-		count := lab_mem_op(&c.b, .And, .I64, lab_mem_op(&c.b, .Read, .I64, 0, width = 8), lab_mem_const(&c.b, 1 << 48 - 1))
-		alone := lab_con_is(&c, count, 1) // sl_is_unique: one owner, and no flags
+		alone := lab_con_unique(&c, 0)
 		if shape.op == .Detach {
 			v := lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = 8)
 			shared := lab_mem_op(&c.b, .Unless, .Void, alone)
@@ -853,12 +862,12 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 			x = lab_con_settle(&c, room)
 		}
 		if !c.ok do return nil
-		if rep == .Held {
-			lab_con_count(&c, x, true)
-			lab_con_words(&c, "lab_release", {0})
-		}
+		// What's held is read from the box when it's passed, so the box is let go of after the call, not before: released first, it
+		// can be freed with the value still to be read from it (ASan saw that in tests/run/nested_widening).
+		if rep == .Held do lab_con_count(&c, x, true)
 		out, called := lab_con_call(&c, part.convert, {x}, ct)
 		if !called do return nil
+		if rep == .Held do lab_con_words(&c, "lab_release", {0})
 		return boxed(&c, out)
 	}
 	return nil

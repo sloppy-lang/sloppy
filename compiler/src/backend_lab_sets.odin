@@ -92,7 +92,7 @@ lab_set_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		if res.receiver != nil && chain_is_optional(res.receiver) do return 0, false
 		if l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface {
 			lab_ir_dispatch(l, e, res)
-			if site, found := l.gen.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
+			if site, found := gf.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
 		}
 		op := lab_call(l, e, false) or_return
 		return lab_invoke(l, op), true
@@ -123,7 +123,7 @@ lab_set_read :: proc(l: ^Lab_Lowering, t: ^Type, box: int, pos: Pos, member := -
 lab_pattern_member :: proc(l: ^Lab_Lowering, t: ^Type, p: ^Pattern) -> int {
 	#partial switch v in p.v {
 	case Pat_Typed:
-		inst := l.gen.emitting
+		inst := gf.emitting
 		target := subst(c.pattern_types[p], inst.from, inst.to)
 		// A table conversion can match more than one tag.
 		if target == nil || lab_interface(target) do return -1

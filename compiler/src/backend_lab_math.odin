@@ -15,7 +15,7 @@ Lab_Math :: struct {
 // The IR location is a line in the function's file. Constants and default
 // fields may be defined in another file; keep their site-specific bridge.
 lab_local_site :: proc(l: ^Lab_Lowering, pos: Pos) -> bool {
-	return path_at(l.gen.file, pos.offset) == l.fn.file
+	return path_at(gf.file, pos.offset) == l.fn.file
 }
 
 lab_math_call :: proc(l: ^Lab_Lowering, op: Binary_Op, a, b: int, pos: Pos, operand: ^Type = nil) -> int {
@@ -35,10 +35,10 @@ lab_math_call :: proc(l: ^Lab_Lowering, op: Binary_Op, a, b: int, pos: Pos, oper
 	case .Sub_Wrap: name = "fn_wrap_sub"
 	case .Mul_Wrap: name = "fn_wrap_mul"
 	case .Div, .Rem, .Shl, .Shr, .Add, .Sub, .Mul:
-		name = aprintf("fn_math_%s_%d", l.gen.fc.name, len(l.fn.calls))
+		name = aprintf("fn_math_%s_%d", gf.fc.name, len(l.fn.calls))
 	case: panic("unexpected lab integer operation")
 	}
-	if operand != nil do name = aprintf("fn_math_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	if operand != nil do name = aprintf("fn_math_%s_%d", gf.fc.name, len(l.fn.calls))
 	append(&l.math, Lab_Math{name = name, op = op, pos = pos, operand = operand})
 	call := Lab_Call{instance = name, symbol = name, result = .I64, params = slice.clone([]Lab_Kind{.I64, .I64}),
 	                 takes = make([]bool, 2), args = slice.clone([]int{a, b})}

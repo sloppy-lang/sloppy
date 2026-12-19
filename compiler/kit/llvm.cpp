@@ -1,0 +1,2730 @@
+// clang++ -O3 -DNDEBUG -fPIC -shared llvm.cpp $(llvm-config --cxxflags --ldflags --libs --system-libs) -o llvm.so
+#include "lab.h"
+
+#include <llvm-c/Core.h>
+#include <llvm/ADT/SetVector.h>
+#include <llvm/ADT/StringMap.h>
+#include <llvm/ADT/StringSet.h>
+#include <llvm/Bitcode/BitcodeReader.h>
+#include <llvm/Bitcode/BitcodeWriter.h>
+#include <llvm/Analysis/CFG.h>
+#include <llvm/IR/DIBuilder.h>
+#include <llvm/IR/DebugInfoMetadata.h>
+#include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InstIterator.h>
+#include <llvm/IR/Intrinsics.h>
+#include <llvm/IR/LegacyPassManager.h>
+#include <llvm/IR/Module.h>
+#include <llvm/IR/NoFolder.h>
+#include <llvm/IR/PassTimingInfo.h>
+#include <llvm/IR/Verifier.h>
+#include <llvm/Linker/IRMover.h>
+#include <llvm/MC/TargetRegistry.h>
+#include <llvm/Object/Archive.h>
+#include <llvm/Object/ELFObjectFile.h>
+#include <llvm/Object/ObjectFile.h>
+#include <llvm/Passes/PassBuilder.h>
+#include <llvm/Config/llvm-config.h>
+#include <llvm/Support/BLAKE3.h>
+#include <llvm/Support/CommandLine.h>
+#include <llvm/Support/FileSystem.h>
+#include <llvm/Support/MemoryBuffer.h>
+#include <llvm/Support/Path.h>
+#include <llvm/Support/TargetSelect.h>
+#include <llvm/Target/TargetMachine.h>
+#include <llvm/Transforms/Instrumentation/AddressSanitizer.h>
+#include <llvm/Transforms/Instrumentation/ThreadSanitizer.h>
+
+#include <algorithm>
+#include <map>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <fcntl.h>
+#include <cstring>
+#include <dlfcn.h>
+#include <sched.h>
+#include <sys/stat.h>
+#include <thread>
+#include <unistd.h>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+using namespace llvm;
+
+namespace {
+
+// A target machine for each emit, so emits on several threads don't wait
+// for each other. Making one takes well under a millisecond.
+struct X86 {
+    Triple triple{"x86_64-pc-linux-gnu"};
+    std::string error;
+    std::unique_ptr<TargetMachine> machine;
+
+    explicit X86(CodeGenOptLevel level, bool sections = false) {
+        static std::once_flag once;
+        std::call_once(once, [] {
+            LLVMInitializeX86TargetInfo();
+            LLVMInitializeX86Target();
+            LLVMInitializeX86TargetMC();
+            LLVMInitializeX86AsmPrinter();
+            LLVMInitializeX86AsmParser();
+        });
+        const Target *target = TargetRegistry::lookupTarget(triple, error);
+        if (!target)
+            return;
+        TargetOptions options;
+        options.FunctionSections = options.DataSections = sections;
+        machine.reset(target->createTargetMachine(triple, "x86-64", "", options,
+            Reloc::PIC_, std::nullopt, level));
+        if (!machine)
+            error = "cannot create x86-64 target machine";
+    }
+};
+
+// LAB_LLVM_TIME=1 reports where each emit's time went, on stderr.
+static bool timing() {
+    static bool on = std::getenv("LAB_LLVM_TIME") != nullptr;
+    return on;
+}
+static double since(std::chrono::steady_clock::time_point &at) {
+    auto now = std::chrono::steady_clock::now();
+    double ms = std::chrono::duration<double, std::milli>(now - at).count();
+    at = now;
+    return ms;
+}
+
+// LAB_LLVM_ARGS="-fast-isel=false ..." passes LLVM's own options, once per
+// load of this writer. Counts are reset first, as LLVM may outlive a load.
+static void llvm_args() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char *text = std::getenv("LAB_LLVM_ARGS");
+        if (!text || !*text)
+            return;
+        static std::vector<std::string> words;
+        std::string word;
+        for (const char *c = text;; ++c) {
+            if (*c == ' ' || *c == 0) {
+                if (!word.empty())
+                    words.push_back(word), word.clear();
+                if (*c == 0)
+                    break;
+            } else {
+                word += *c;
+            }
+        }
+        std::vector<const char *> argv{"lab-llvm"};
+        for (auto &w : words)
+            argv.push_back(w.c_str());
+        cl::ResetAllOptionOccurrences();
+        cl::ParseCommandLineOptions(int(argv.size()), argv.data(), "", &errs());
+    });
+}
+
+// LAB_LLVM_VERIFY=0 leaves out LLVM's verifier: lab IR was verified already.
+static bool llvm_verify() {
+    const char *text = std::getenv("LAB_LLVM_VERIFY");
+    return !text || std::atoi(text) != 0;
+}
+
+// The C bool ABI needs zeroext on both sides, including calls to lab_unwound.
+// A signature's parameters as LLVM's. A run of LAB_STACK words is one argument,
+// which a byval pointer puts in memory as it is.
+struct Params {
+    SmallVector<Type *, 8> types;
+    struct Place { unsigned arg, word; };
+    SmallVector<Place, 8> at; // for each of the signature's
+    SmallVector<std::pair<unsigned, ArrayType *>, 2> runs;
+
+    template<class F> Params(const LabSig &sig, LLVMContext &context, F type) {
+        auto *word = Type::getInt64Ty(context);
+        for (unsigned i = 0; i < sig.count; ++i) {
+            if (sig.params[i] != LAB_STACK) {
+                at.push_back({unsigned(types.size()), 0});
+                types.push_back(type(sig.params[i]));
+                continue;
+            }
+            if (i && sig.params[i - 1] == LAB_STACK) {
+                at.push_back({at.back().arg, at.back().word + 1});
+                runs.back().second = ArrayType::get(word, at.back().word + 1);
+                continue;
+            }
+            at.push_back({unsigned(types.size()), 0});
+            runs.push_back({unsigned(types.size()), ArrayType::get(word, 1)});
+            types.push_back(PointerType::get(context, 0));
+        }
+    }
+
+    template<class T> void attributes(T *site, const LabSig &sig) const {
+        if (sig.result == LAB_BOOL)
+            site->addRetAttr(Attribute::ZExt);
+        for (unsigned i = 0; i < sig.count; ++i)
+            if (sig.params[i] == LAB_BOOL)
+                site->addParamAttr(at[i].arg, Attribute::ZExt);
+        for (auto [arg, array] : runs) {
+            site->addParamAttr(arg, Attribute::getWithByValType(site->getContext(), array));
+            site->addParamAttr(arg, Attribute::getWithAlignment(site->getContext(), Align(8)));
+        }
+    }
+};
+
+// Debug information for a module whose functions have lines (lab ABI 9), as clang -g writes it for C: a compile
+// unit, a subprogram for each function, a line for each instruction, and unwind tables and frame pointers, so a
+// debugger and a backtrace can walk the stack. Only `Writer::body` calls it, through `begin` and `at`.
+struct DebugLines {
+    DIBuilder builder;
+    const LabModule &input;
+    DICompileUnit *unit = nullptr;
+    StringMap<DIFile *> files;
+    DISubroutineType *type = nullptr;
+    DIType *shown[LAB_SHOWN_FLOAT32 + 1] = {};
+    std::vector<DIType *> types; // the module's (lab ABI 10), as they're asked for
+    DIType *void_type = nullptr;
+
+    DebugLines(Module &module, const LabModule &input) : builder(module), input(input), types(input.types ? input.type_count : 0) {}
+
+    // A word as a debugger is to show it when it has no type. A bool is the whole word, as a slot holds it, and a float its bits.
+    DIType *type_of(uint8_t kind) {
+        if (kind > LAB_SHOWN_FLOAT32 || kind == LAB_SHOWN_NONE)
+            kind = LAB_SHOWN_OBJECT;
+        DIType *&t = shown[kind];
+        if (!t) {
+            switch (kind) {
+            case LAB_SHOWN_INT: t = builder.createBasicType("int", 64, dwarf::DW_ATE_signed); break;
+            case LAB_SHOWN_BOOL: t = builder.createBasicType("bool", 64, dwarf::DW_ATE_boolean); break;
+            case LAB_SHOWN_FLOAT: t = builder.createBasicType("float", 64, dwarf::DW_ATE_float); break;
+            case LAB_SHOWN_UNSIGNED: t = builder.createBasicType("unsigned", 64, dwarf::DW_ATE_unsigned); break;
+            case LAB_SHOWN_FLOAT32: t = builder.createBasicType("f32", 32, dwarf::DW_ATE_float); break; // the word's low half
+            case LAB_SHOWN_STRING:
+                t = builder.createPointerType(builder.createForwardDecl(dwarf::DW_TAG_structure_type, "string", unit, nullptr, 0), 64, 0, std::nullopt, "string");
+                break;
+            default:
+                t = builder.createPointerType(builder.createForwardDecl(dwarf::DW_TAG_structure_type, "object", unit, nullptr, 0), 64, 0, std::nullopt, "object");
+            }
+        }
+        return t;
+    }
+
+    static unsigned encoding(uint8_t shown) {
+        switch (shown) {
+        case LAB_SHOWN_INT: return dwarf::DW_ATE_signed;
+        case LAB_SHOWN_BOOL: return dwarf::DW_ATE_boolean;
+        case LAB_SHOWN_FLOAT:
+        case LAB_SHOWN_FLOAT32: return dwarf::DW_ATE_float;
+        default: return dwarf::DW_ATE_unsigned;
+        }
+    }
+
+    uint64_t size_of(uint32_t at) const { return at && at <= input.type_count ? uint64_t(input.types[at - 1].size) * 8 : 0; }
+
+    // Type `at` of the module's table, 1 + its index, as DWARF: a struct is put in the table as a temporary before its members, so one
+    // that reaches itself through a pointer refers to it, and replaced once they're made.
+    DIType *table_type(uint32_t at) {
+        if (!at || at > types.size())
+            return nullptr;
+        if (types[at - 1])
+            return types[at - 1];
+        const LabType &t = input.types[at - 1];
+        StringRef name = t.name ? StringRef(t.name) : StringRef();
+        DIFile *where = unit ? unit->getFile() : nullptr;
+        switch (t.kind) {
+        case LAB_TYPE_BASE:
+            return types[at - 1] = builder.createBasicType(name, uint64_t(t.size) * 8, encoding(t.shown));
+        case LAB_TYPE_POINTER: {
+            if (!t.of) {
+                if (!void_type)
+                    void_type = builder.createPointerType(nullptr, 64);
+                return types[at - 1] = void_type;
+            }
+            // What it points at is in the table before its members are, so a struct that points back at itself ends here.
+            DIType *of = table_type(t.of);
+            return types[at - 1] = builder.createPointerType(of, 64);
+        }
+        case LAB_TYPE_TYPEDEF: {
+            DIType *of = table_type(t.of);
+            return types[at - 1] = builder.createTypedef(of, name, where, 0, unit);
+        }
+        case LAB_TYPE_STRUCT:
+        case LAB_TYPE_UNION: {
+            bool is_union = t.kind == LAB_TYPE_UNION;
+            auto *temp = builder.createReplaceableCompositeType(is_union ? dwarf::DW_TAG_union_type : dwarf::DW_TAG_structure_type, name, unit, where, 0, 0,
+                                                                uint64_t(t.size) * 8, 64);
+            types[at - 1] = temp;
+            SmallVector<Metadata *, 16> members;
+            for (uint32_t k = 0; k < t.member_count; ++k) {
+                const LabMember &m = t.members[k];
+                DIType *of = table_type(m.type);
+                if (!of)
+                    continue;
+                members.push_back(builder.createMemberType(temp, m.name ? m.name : "", where, 0, size_of(m.type) ? size_of(m.type) : 64, 0,
+                                                           uint64_t(m.offset) * 8, DINode::FlagZero, of));
+            }
+            auto elements = builder.getOrCreateArray(members);
+            DICompositeType *made = is_union ? builder.createUnionType(unit, name, where, 0, uint64_t(t.size) * 8, 0, DINode::FlagZero, elements)
+                                             : builder.createStructType(unit, name, where, 0, uint64_t(t.size) * 8, 0, DINode::FlagZero, nullptr, elements);
+            types[at - 1] = made;
+            builder.replaceTemporary(TempDIType(temp), made);
+            return made;
+        }
+        }
+        return nullptr;
+    }
+
+    // Each named parameter and local of `f`, declared where its word is: a SLOT is one already, and any other value gets
+    // a word of its own in the frame, which `stores` says to write when the value is made. As clang -O0 does, so a local
+    // can be read anywhere in the function, and holds 0 until it's made. One of more than a word is declared a piece at a time.
+    void locals(IRBuilder<NoFolder> &ir, DISubprogram *sp, const LabFn &f, std::vector<Value *> &values, std::vector<Value *> &stores,
+                std::vector<SmallVector<AllocaInst *, 1>> &clears, const std::map<std::pair<uint16_t, uint16_t>, DILexicalBlock *> &made) {
+        if (!sp || !f.names)
+            return;
+        auto &entry = ir.GetInsertBlock()->getParent()->getEntryBlock();
+        std::vector<bool> args(LAB_MAX_PARAMS + 1);
+        auto word_of = [&](uint16_t value) -> AllocaInst * {
+            if (value >= f.count)
+                return nullptr;
+            Value *storage = f.code[value].op == OP_SLOT ? values[value] : stores[value];
+            if (!storage) {
+                IRBuilder<NoFolder> first(&entry, entry.begin());
+                auto *word = first.CreateAlloca(ir.getInt64Ty());
+                word->setAlignment(Align(8));
+                first.CreateStore(ir.getInt64(0), word);
+                stores[value] = storage = word;
+            }
+            return dyn_cast<AllocaInst>(storage);
+        };
+        // Which are parameters, the first name of each argument, in order.
+        std::vector<unsigned> arg_of(f.name_count);
+        for (size_t k = 0; k < f.name_count; ++k) {
+            const LabName &n = f.names[k];
+            if (n.value >= f.count || !n.name)
+                continue;
+            const LabInst &def = f.code[n.value];
+            unsigned arg = def.op == OP_ARG ? def.a + 1u : def.op == OP_SLOT && def.a < f.count && f.code[def.a].op == OP_ARG ? f.code[def.a].a + 1u : 0;
+            if (arg > LAB_MAX_PARAMS || (arg && args[arg]) || n.local)
+                arg = 0;
+            args[arg] = true;
+            arg_of[k] = arg;
+        }
+        // Declared last first: LLVM writes a scope's variables in the reverse of the order they're made, and a debugger lists them as
+        // they're written, so `info locals` has them in the source's order, as stock's C does.
+        for (size_t k = f.name_count; k-- > 0;) {
+            const LabName &n = f.names[k];
+            if (n.value >= f.count || !n.name)
+                continue;
+            const unsigned arg = arg_of[k];
+            DIType *of = n.type ? table_type(n.type) : nullptr;
+            if (!of)
+                of = type_of(n.shown);
+            DIScope *in = sp;
+            if (!arg && n.scope_last)
+                if (auto found = made.find({n.scope_head, n.scope_last}); found != made.end())
+                    in = found->second;
+            DILocalVariable *var = arg ? builder.createParameterVariable(sp, n.name, arg, sp->getFile(), n.line, of, true)
+                                       : builder.createAutoVariable(in, n.name, sp->getFile(), n.line, of, true);
+            auto *location = DILocation::get(sp->getContext(), n.line, 0, in);
+            // A name of several words whose type is missing, or smaller than they are, is its first word alone, as a fragment can't be
+            // outside its variable.
+            uint32_t words = 1 + (n.more ? n.more_count : 0);
+            if (words > 1 && of->getSizeInBits() < 64ull * words)
+                words = 1;
+            for (uint32_t w = 0; w < words; ++w) {
+                AllocaInst *alloca = word_of(w == 0 ? n.value : n.more[w - 1]);
+                if (!alloca)
+                    continue;
+                DIExpression *expression = words == 1 ? builder.createExpression()
+                                                      : DIExpression::createFragmentExpression(builder.createExpression(), 64 * w, 64).value_or(nullptr);
+                if (!expression)
+                    continue;
+                builder.insertDeclare(alloca, var, expression, location, InsertPosition(std::next(alloca->getIterator())));
+                // Only a word of the debugger's own: a SLOT is the program's.
+                const uint16_t held = w == 0 ? n.value : n.more[w - 1];
+                for (uint16_t k = 0; n.gone && k < n.gone_count && f.code[held].op != OP_SLOT; ++k)
+                    if (n.gone[k] < f.count)
+                        clears[n.gone[k]].push_back(alloca);
+            }
+        }
+    }
+
+    // Whether any function the writer is given has lines, and so whether there's anything to write.
+    static bool wanted(const LabModule &input, ArrayRef<uint32_t> own) {
+        for (uint32_t i : own)
+            if (input.functions[i].file && (input.functions[i].lines || input.functions[i].name))
+                return true;
+        return false;
+    }
+
+    DIFile *file(StringRef path) {
+        DIFile *&f = files[path];
+        if (!f) {
+            SmallString<256> dir;
+            sys::fs::current_path(dir);
+            f = builder.createFile(path, path.starts_with("/") ? StringRef() : StringRef(dir));
+        }
+        return f;
+    }
+
+    static uint32_t first_line(const LabFn &f) {
+        for (size_t i = 0; f.lines && i < f.count; ++i)
+            if (f.lines[i])
+                return f.lines[i];
+        return 0;
+    }
+
+    // The subprogram of `fn`, made from lab function `f`, or null if it has no lines. From ABI 10, one with a name and a file but no
+    // lines has one too, at line 0, so a debugger, a sanitizer and addr2line call its frames by that name, and code inlined into it keeps
+    // its own.
+    DISubprogram *begin(Function *fn, const LabFn &f) {
+        if (!f.file || !f.lines && !f.name)
+            return nullptr;
+        DIFile *where = file(f.file);
+        if (!unit) {
+            // The unit is named for the first file with lines, where there is one, and not for the entry's.
+            DIFile *named = where;
+            for (size_t i = 0; !f.lines && i < input.count; ++i)
+                if (input.functions[i].lines && input.functions[i].file) {
+                    named = file(input.functions[i].file);
+                    break;
+                }
+            // No name index: lld joins each object's, and gdb ignores what it then finds, as clang without -gpubnames.
+            unit = builder.createCompileUnit(dwarf::DW_LANG_C99, named, "sloppy", false, "", 0, "", DICompileUnit::FullDebug, 0, true,
+                                             false, DICompileUnit::DebugNameTableKind::None);
+            type = builder.createSubroutineType(builder.getOrCreateTypeArray({}));
+            Module &m = *fn->getParent();
+            m.addModuleFlag(Module::Warning, "Dwarf Version", 5);
+            m.addModuleFlag(Module::Warning, "Debug Info Version", DEBUG_METADATA_VERSION);
+        }
+        const uint32_t line = first_line(f);
+        // No linkage name: gdb shows that, for C, over the name, and the symbol says it anyway.
+        auto *sp = builder.createFunction(where, f.name ? StringRef(f.name) : fn->getName(), StringRef(), where, line, type, line,
+                                          DINode::FlagPrototyped, DISubprogram::SPFlagDefinition);
+        fn->setSubprogram(sp);
+        fn->setUWTableKind(UWTableKind::Async);
+        fn->addFnAttr("frame-pointer", "all");
+        return sp;
+    }
+
+    // Where the instructions that follow are from: the line, or the one before when it's 0.
+    static void at(IRBuilder<NoFolder> &ir, DIScope *sp, uint32_t line) {
+        if (sp && line)
+            ir.SetCurrentDebugLocation(DILocation::get(sp->getContext(), line, 0, sp));
+    }
+
+    // The scope of each instruction: the innermost loop a name is seen in only there (from ABI 10, LabName.scope_last) that holds it, as
+    // a lexical block, else the function. A name of a loop is then not among a debugger's locals after it, as a C block's isn't.
+    std::vector<DIScope *> blocks(DISubprogram *sp, const LabFn &f, std::map<std::pair<uint16_t, uint16_t>, DILexicalBlock *> &made) {
+        std::vector<DIScope *> scope(f.count, sp);
+        std::vector<std::pair<uint16_t, uint16_t>> ranges;
+        for (size_t k = 0; f.names && k < f.name_count; ++k) {
+            const LabName &n = f.names[k];
+            if (n.scope_last && n.scope_head <= n.scope_last && n.scope_last < f.count)
+                ranges.push_back({n.scope_head, n.scope_last});
+        }
+        // Outer first, so each block's parent is made before it and an inner one is written over an outer one.
+        std::sort(ranges.begin(), ranges.end(), [](auto a, auto b) { return a.second - a.first != b.second - b.first ? a.second - a.first > b.second - b.first : a < b; });
+        for (auto r : ranges) {
+            if (made.count(r))
+                continue;
+            uint32_t line = 0;
+            for (size_t i = r.first; i <= r.second && !line; ++i)
+                line = f.lines[i];
+            auto *block = builder.createLexicalBlock(scope[r.first], sp->getFile(), line ? line : first_line(f), 0);
+            made[r] = block;
+            for (size_t i = r.first; i <= r.second; ++i)
+                scope[i] = block;
+        }
+        return scope;
+    }
+
+    void finish() {
+        if (unit)
+            builder.finalize();
+    }
+};
+
+struct Writer {
+    LLVMContext context;
+    Module module{"lab.ll", context};
+    IRBuilder<NoFolder> ir{context};
+    // With lines, the debug information (see `DebugLines`).
+    std::unique_ptr<DebugLines> lines;
+    // Nothing a lab function calls unwinds: C code, or other lab functions.
+    // Saying so leaves out unwind tables, as stock release builds do.
+    bool nounwind = false;
+    bool unwind = false; // but every function has one anyway: see Mode::unwind
+
+    Type *type(uint8_t kind) {
+        switch (kind) {
+        case LAB_VOID: return ir.getVoidTy();
+        case LAB_BOOL: return ir.getInt1Ty();
+        case LAB_I64: return ir.getInt64Ty();
+        case LAB_STR:
+        case LAB_OBJ:
+        case LAB_ADDR: return ir.getPtrTy();
+        case LAB_OPTIONAL: return StructType::get(ir.getInt64Ty(), ir.getInt64Ty());
+        case LAB_F64: return ir.getDoubleTy();
+        case LAB_PAIR_F64: return StructType::get(ir.getInt64Ty(), ir.getDoubleTy());
+        case LAB_F64_I64: return StructType::get(ir.getDoubleTy(), ir.getInt64Ty());
+        case LAB_F64_F64: return StructType::get(ir.getDoubleTy(), ir.getDoubleTy());
+        default: llvm_unreachable("invalid verified signature");
+        }
+    }
+
+    // The IR lets an address stand for a word and back; LLVM wants to be told.
+    Value *as(Value *v, uint8_t kind) {
+        if (kind == LAB_F64) return ir.CreateBitCast(as(v, LAB_I64), ir.getDoubleTy());
+        if (v->getType()->isDoubleTy()) return ir.CreateBitCast(v, ir.getInt64Ty());
+        if (kind == LAB_I64 && v->getType()->isIntegerTy(1)) return ir.CreateZExt(v, ir.getInt64Ty());
+        if (kind == LAB_BOOL && !v->getType()->isIntegerTy(1)) return ir.CreateIsNotNull(v);
+        if (kind == LAB_I64 && v->getType()->isPointerTy()) return ir.CreatePtrToInt(v, ir.getInt64Ty());
+        if (type(kind)->isPointerTy() && v->getType()->isIntegerTy(64)) return ir.CreateIntToPtr(v, ir.getPtrTy());
+        return v;
+    }
+
+    // A slot holds a word, or an address as one.
+    Value *word(Value *v) { return v->getType()->isPointerTy() ? v : as(v, LAB_I64); }
+
+    Value *real(Value *v, unsigned width) {
+        v = as(v, LAB_I64);
+        if (width == 4) return ir.CreateBitCast(ir.CreateTrunc(v, ir.getInt32Ty()), ir.getFloatTy());
+        return ir.CreateBitCast(v, ir.getDoubleTy());
+    }
+    Value *bits(Value *v) {
+        if (v->getType()->isFloatTy()) v = ir.CreateBitCast(v, ir.getInt32Ty());
+        if (v->getType()->isIntegerTy()) return ir.CreateZExt(v, ir.getInt64Ty());
+        return ir.CreateBitCast(v, ir.getInt64Ty());
+    }
+
+    Params params(const LabSig &sig) {
+        return Params(sig, context, [&](uint8_t kind) { return type(kind); });
+    }
+
+    // Room in the frame, allocated once however often it's passed.
+    Value *room(Type *type) {
+        auto &entry = ir.GetInsertBlock()->getParent()->getEntryBlock();
+        IRBuilder<NoFolder> first(&entry, entry.begin());
+        auto *made = first.CreateAlloca(type);
+        made->setAlignment(Align(8));
+        return made;
+    }
+
+    Function *declare(const LabSig &sig) {
+        if (Function *fn = module.getFunction(sig.name))
+            return fn;
+        const Params to = params(sig);
+        auto *ty = FunctionType::get(type(sig.result), to.types, false);
+        auto *fn = Function::Create(ty, Function::ExternalLinkage, sig.name, module);
+        to.attributes(fn, sig);
+        if (nounwind)
+            fn->setDoesNotThrow();
+        return fn;
+    }
+
+    Value *literal(const char *symbol) {
+        auto *global = module.getGlobalVariable(symbol);
+        if (!global)
+            global = new GlobalVariable(module, ir.getPtrTy(), true,
+                GlobalValue::ExternalLinkage, nullptr, symbol);
+        return ir.CreateLoad(ir.getPtrTy(), global);
+    }
+
+    Value *at(Value *base, int64_t offset) {
+        return ir.CreateGEP(ir.getInt8Ty(), as(base, LAB_OBJ), ir.getInt64(offset));
+    }
+
+    Value *call(const LabInst &ins, const std::vector<Value *> &values) {
+        const LabSig &sig = *ins.callee;
+        const Params to = params(sig);
+        SmallVector<Value *, 6> args;
+        for (unsigned i = 0; i < sig.count; ++i) {
+            if (sig.params[i] == LAB_STACK) {
+                if (to.at[i].word == 0)
+                    for (auto [arg, array] : to.runs)
+                        if (arg == to.at[i].arg) args.push_back(room(array));
+                ir.CreateAlignedStore(as(values[ins.args[i]], LAB_I64), at(args.back(), 8 * to.at[i].word), Align(8));
+                continue;
+            }
+            if (sig.params[i] == LAB_ADDR) {
+                auto *data = ConstantDataArray::getString(context, ins.text[i]);
+                args.push_back(new GlobalVariable(module, data->getType(), true,
+                    GlobalValue::PrivateLinkage, data));
+            } else {
+                args.push_back(as(values[ins.args[i]], sig.params[i]));
+            }
+        }
+        CallInst *result;
+        // A symbol whose address was taken first is there already, without a type.
+        const bool variadic = ins.value && (ins.op == OP_CALL || ins.op == OP_CALL_PTR);
+        Value *target = ins.op == OP_CALL_PTR ? as(values[ins.a], LAB_OBJ) : module.getNamedValue(sig.name);
+        if (!target)
+            target = declare(sig);
+        if (ins.op != OP_CALL_PTR && !variadic)
+            if (const LabSig *own = defined.lookup(sig.name); own && !same(*own, sig))
+                if (Value *made = agree(*own, sig, args, target))
+                    return made;
+        result = ir.CreateCall(FunctionType::get(type(sig.result), to.types, variadic), target, args);
+        to.attributes(result, sig);
+        if (nounwind)
+            result->setDoesNotThrow();
+        return sig.result == LAB_F64 ? as(result, LAB_I64) : result;
+    }
+
+    // The signatures of what this module defines, when calls are to agree
+    // with them. A call may say `ptr` or `i1` where the definition says
+    // `i64`, which is the same to the ABI; LLVM won't inline such a call.
+    StringMap<const LabSig *> defined;
+
+    static bool same(const LabSig &a, const LabSig &b) {
+        return a.result == b.result && a.count == b.count && std::equal(a.params, a.params + a.count, b.params);
+    }
+    static bool scalar(uint8_t kind) {
+        return kind == LAB_BOOL || kind == LAB_I64 || kind == LAB_STR || kind == LAB_OBJ || kind == LAB_ADDR || kind == LAB_F64;
+    }
+    Value *convert(Value *v, uint8_t kind) {
+        if (v->getType() == type(kind))
+            return v;
+        if (v->getType()->isDoubleTy() || kind == LAB_F64)
+            return as(as(v, LAB_I64), kind);
+        return as(v, kind);
+    }
+    // The call as the definition has it, with each value converted, or null
+    // if the two differ in more than the words' types.
+    Value *agree(const LabSig &own, const LabSig &sig, ArrayRef<Value *> args, Value *target) {
+        if (own.count != sig.count)
+            return nullptr;
+        for (unsigned i = 0; i < sig.count; ++i)
+            if (own.params[i] != sig.params[i] && !(scalar(own.params[i]) && scalar(sig.params[i])))
+                return nullptr;
+        if (own.result != sig.result && sig.result != LAB_VOID && !(scalar(own.result) && scalar(sig.result)))
+            return nullptr;
+        const Params from = params(own);
+        SmallVector<Value *, 6> converted;
+        for (unsigned i = 0; i < args.size(); ++i) {
+            // A run of stack words is one argument, the same on both sides.
+            unsigned at = 0;
+            while (at < sig.count && from.at[at].arg != i)
+                ++at;
+            converted.push_back(at < sig.count && own.params[at] != LAB_STACK ? convert(args[i], own.params[at]) : args[i]);
+        }
+        CallInst *made = ir.CreateCall(FunctionType::get(type(own.result), from.types, false), target, converted);
+        from.attributes(made, own);
+        if (nounwind)
+            made->setDoesNotThrow();
+        if (sig.result == LAB_VOID)
+            return made;
+        Value *back = convert(made, sig.result);
+        return sig.result == LAB_F64 ? as(back, LAB_I64) : back;
+    }
+
+    void body(const LabFn &f) {
+        Function *fn = declare(f.sig);
+        fn->addFnAttr("probe-stack", "inline-asm");
+        ir.SetInsertPoint(BasicBlock::Create(context, "", fn));
+        DISubprogram *sp = lines ? lines->begin(fn, f) : nullptr;
+        if (!sp && (lines || unwind)) {
+            // A helper or an adapter with no name in a module with lines, or in `-g`'s parts, still has its unwind table, so a debugger
+            // and a backtrace walk through it.
+            fn->setUWTableKind(UWTableKind::Async);
+            fn->addFnAttr("frame-pointer", "all");
+        }
+        // The parameters have no line, so the prologue a debugger skips ends where the body starts, with them in their words.
+        ir.SetCurrentDebugLocation(DebugLoc());
+        const Params from = params(f.sig);
+        std::vector<Value *> values(f.count);
+        std::vector<BasicBlock *> blocks(f.count);
+        auto label = [&](size_t pc) {
+            if (!blocks[pc])
+                blocks[pc] = BasicBlock::Create(context);
+            return blocks[pc];
+        };
+
+        // Reserve backedge destinations (including PC 0) and allocate slots
+        // once per frame. Initializers still execute on each visit.
+        for (size_t i = 0; i < f.count; ++i) {
+            const LabInst &ins = f.code[i];
+            if (ins.op == OP_SLOT)
+                values[i] = ir.CreateAlloca(ir.getInt64Ty());
+            if (ins.op == OP_ROOM)
+                values[i] = room(ArrayType::get(ir.getInt8Ty(), ins.value));
+            if (ins.target || ins.op == OP_JUMP)
+                label(ins.target);
+        }
+        std::vector<Value *> stores;
+        std::vector<SmallVector<AllocaInst *, 1>> clears;
+        std::vector<DIScope *> scopes;
+        if (sp && f.names && f.lines) {
+            std::map<std::pair<uint16_t, uint16_t>, DILexicalBlock *> made;
+            scopes = lines->blocks(sp, f, made);
+            stores.resize(f.count);
+            clears.resize(f.count);
+            lines->locals(ir, sp, f, values, stores, clears, made);
+        }
+        for (size_t i = 0; i < f.count; ++i) {
+            // What only led to a cleanup may be gone, and leave it unreached.
+            if (!blocks[i] && ir.GetInsertBlock()->getTerminator())
+                label(i);
+            if (blocks[i]) {
+                blocks[i]->insertInto(fn);
+                if (!ir.GetInsertBlock()->getTerminator())
+                    ir.CreateBr(blocks[i]);
+                ir.SetInsertPoint(blocks[i]);
+            }
+            const LabInst &ins = f.code[i];
+            if (sp && ins.op != OP_ARG && !f.lines)
+                ir.SetCurrentDebugLocation(DILocation::get(context, 0, 0, sp));
+            else if (sp && ins.op != OP_ARG)
+                DebugLines::at(ir, scopes.empty() ? sp : scopes[i], f.lines[i] || ir.getCurrentDebugLocation() ? f.lines[i] : DebugLines::first_line(f));
+            Value *&v = values[i];
+            auto branch = [&](Value *cond) {
+                ir.CreateCondBr(cond, blocks[ins.target], label(i + 1));
+            };
+            switch (ins.op) {
+            case OP_ARG:
+                v = fn->getArg(from.at[ins.a].arg);
+                if (f.sig.params[ins.a] == LAB_STACK) v = ir.CreateAlignedLoad(ir.getInt64Ty(), at(v, 8 * from.at[ins.a].word), Align(8));
+                else if (f.sig.params[ins.a] == LAB_F64) v = as(v, LAB_I64);
+                break;
+            case OP_ROOM: break;
+            case OP_PAIR: {
+                Value *pair = ir.CreateInsertValue(Constant::getNullValue(fn->getReturnType()), as(values[ins.a], f.sig.result == LAB_F64_I64 || f.sig.result == LAB_F64_F64 ? LAB_F64 : LAB_I64), 0);
+                ir.CreateRet(ir.CreateInsertValue(pair, as(values[ins.b], f.sig.result == LAB_PAIR_F64 || f.sig.result == LAB_F64_F64 ? LAB_F64 : LAB_I64), 1));
+                break;
+            }
+            case OP_CONST:
+                // The only address that's a constant is null.
+                if (type(ins.kind)->isPointerTy()) v = ConstantPointerNull::get(ir.getPtrTy());
+                else v = ConstantInt::get(type(ins.kind), ins.value);
+                break;
+            case OP_LITERAL: v = literal(ins.text[0]); break;
+            case OP_SLOT: ir.CreateStore(word(values[ins.a]), v); break;
+            case OP_LOAD: v = ir.CreateLoad(type(ins.kind), values[ins.a]); break;
+            case OP_STORE: ir.CreateStore(word(values[ins.b]), values[ins.a]); break;
+            case OP_LOOP:
+            case OP_DEFER_PUSH: break;
+            case OP_READ: {
+                auto *raw = ir.CreateAlignedLoad(ir.getIntNTy(ins.few[0] * 8), at(values[ins.a], ins.value), Align(1));
+                if (ins.few[2]) raw->setAtomic(AtomicOrdering::SequentiallyConsistent), raw->setAlignment(Align(ins.few[0]));
+                if (ins.kind == LAB_BOOL) v = ir.CreateICmpNE(raw, ConstantInt::get(raw->getType(), 0));
+                else if (ins.kind == LAB_I64) v = ins.few[1] ? ir.CreateSExt(raw, ir.getInt64Ty()) : ir.CreateZExt(raw, ir.getInt64Ty());
+                else v = ir.CreateIntToPtr(raw, ir.getPtrTy());
+                break;
+            }
+            case OP_WRITE: {
+                Value *from = values[ins.b];
+                auto *as = ir.getIntNTy(ins.few[0] * 8);
+                if (from->getType()->isPointerTy()) from = ir.CreatePtrToInt(from, ir.getInt64Ty());
+                ir.CreateAlignedStore(ir.CreateZExtOrTrunc(from, as), at(values[ins.a], ins.value), Align(1));
+                break;
+            }
+            case OP_OFFSET: {
+                Value *by = as(values[ins.b], LAB_I64);
+                if (ins.value == -1) by = ir.CreateNeg(by);
+                else if (ins.value != 1) by = ir.CreateMul(by, ir.getInt64(ins.value));
+                // A zero base converts an address word back to a pointer.
+                // GEP from null carries no allocation provenance: LLVM can
+                // eliminate the entire non-null path on a subsequent load.
+                if (ins.kind == LAB_I64) v = ir.CreateAdd(as(values[ins.a], LAB_I64), by);
+                else if (isa<ConstantPointerNull>(values[ins.a])) v = ir.CreateIntToPtr(by, ir.getPtrTy());
+                else v = ir.CreateGEP(ir.getInt8Ty(), values[ins.a], by);
+                break;
+            }
+            case OP_SYMBOL: {
+                // A function this module defines or calls already has a type.
+                GlobalValue *known = module.getNamedValue(ins.text[0]);
+                if (!known) {
+                    auto *made = new GlobalVariable(module, ir.getInt8Ty(), false,
+                        ins.value == 1 ? GlobalValue::ExternalWeakLinkage : GlobalValue::ExternalLinkage, nullptr, ins.text[0]);
+                    if (ins.value == 2) made->setThreadLocalMode(GlobalValue::InitialExecTLSModel);
+                    known = made;
+                }
+                v = ins.value == 2 ? (Value *)ir.CreateThreadLocalAddress(known) : known;
+                v = as(v, ins.kind);
+                break;
+            }
+            case OP_TEXT: {
+                auto *data = ConstantDataArray::getString(context, ins.text[0]);
+                v = new GlobalVariable(module, data->getType(), true, GlobalValue::PrivateLinkage, data);
+                v = as(v, ins.kind);
+                break;
+            }
+            case OP_AND: case OP_OR: case OP_XOR: case OP_SHL: case OP_SHR: case OP_SAR: case OP_WMUL:
+            case OP_DIV: case OP_UDIV: case OP_REM: case OP_UREM: {
+                Instruction::BinaryOps op = Instruction::And;
+                switch (ins.op) {
+                case OP_OR: op = Instruction::Or; break;
+                case OP_XOR: op = Instruction::Xor; break;
+                case OP_SHL: op = Instruction::Shl; break;
+                case OP_SHR: op = Instruction::LShr; break;
+                case OP_SAR: op = Instruction::AShr; break;
+                case OP_WMUL: op = Instruction::Mul; break;
+                case OP_DIV: op = Instruction::SDiv; break;
+                case OP_UDIV: op = Instruction::UDiv; break;
+                case OP_REM: op = Instruction::SRem; break;
+                case OP_UREM: op = Instruction::URem; break;
+                }
+                v = ir.CreateBinOp(op, as(values[ins.a], LAB_I64), as(values[ins.b], LAB_I64));
+                break;
+            }
+            case OP_ULT: case OP_ULE:
+                v = as(ir.CreateICmp(ins.op == OP_ULT ? CmpInst::ICMP_ULT : CmpInst::ICMP_ULE,
+                    as(values[ins.a], LAB_I64), as(values[ins.b], LAB_I64)), ins.kind);
+                break;
+            case OP_AT: v = ir.CreateAdd(as(values[ins.a], LAB_I64), ir.getInt64(ins.value)); break;
+            case OP_EXTEND: {
+                Value *low = ir.CreateTrunc(as(values[ins.a], LAB_I64), ir.getIntNTy(ins.few[0] * 8));
+                v = ins.value ? ir.CreateSExt(low, ir.getInt64Ty()) : ir.CreateZExt(low, ir.getInt64Ty());
+                break;
+            }
+            case OP_FLOAT: {
+                Value *x = real(values[ins.a], ins.few[0]), *y = real(values[ins.b], ins.few[0]);
+                switch (ins.value) {
+                case 0: v = ir.CreateFAdd(x, y); break;
+                case 1: v = ir.CreateFSub(x, y); break;
+                case 2: v = ir.CreateFMul(x, y); break;
+                case 3: v = ir.CreateFDiv(x, y); break;
+                case 4: v = ir.CreateFCmpOLT(x, y); break;
+                case 5: v = ir.CreateFCmpOLE(x, y); break;
+                case 6: v = ir.CreateFCmpOEQ(x, y); break;
+                default: v = ir.CreateFCmpUNE(x, y); break;
+                }
+                v = bits(v);
+                break;
+            }
+            case OP_CONVERT: {
+                Type *to = ins.few[1] == 4 ? ir.getFloatTy() : ir.getDoubleTy();
+                if (ins.value == 0) v = bits(ir.CreateSIToFP(as(values[ins.a], LAB_I64), to));
+                else if (ins.value == 2) v = bits(ir.CreateFPCast(real(values[ins.a], ins.few[0]), to));
+                else v = ir.CreateZExtOrTrunc(ir.CreateFPToSI(real(values[ins.a], ins.few[0]), ir.getIntNTy(ins.few[1] * 8)), ir.getInt64Ty());
+                break;
+            }
+            case OP_SWAP: case OP_CAS: {
+                Type *narrow = ir.getIntNTy(ins.few[0] * 8);
+                Value *address = as(values[ins.a], LAB_OBJ), *to = ir.CreateZExtOrTrunc(as(values[ins.b], LAB_I64), narrow);
+                const auto order = AtomicOrdering::SequentiallyConsistent;
+                if (ins.op == OP_SWAP) v = ir.CreateAtomicRMW(ins.value ? AtomicRMWInst::Add : AtomicRMWInst::Xchg, address, to, MaybeAlign(ins.few[0]), order);
+                else v = ir.CreateExtractValue(ir.CreateAtomicCmpXchg(address, ir.CreateZExtOrTrunc(as(values[ins.few[1]], LAB_I64), narrow), to, MaybeAlign(ins.few[0]), order, order), 0);
+                v = ir.CreateZExt(v, ir.getInt64Ty());
+                break;
+            }
+            case OP_TRAP: ir.CreateIntrinsic(Intrinsic::trap, ArrayRef<Type *>{}, {}); break;
+            case OP_JUMP: ir.CreateBr(blocks[ins.target]); break;
+            case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_EQ: case OP_NE: {
+                static constexpr CmpInst::Predicate cmp[] = {
+                    CmpInst::ICMP_SLT, CmpInst::ICMP_SLE, CmpInst::ICMP_SGT,
+                    CmpInst::ICMP_SGE, CmpInst::ICMP_EQ, CmpInst::ICMP_NE
+                };
+                Value *x = values[ins.a], *y = values[ins.b];
+                if (x->getType() != y->getType()) x = as(x, LAB_I64), y = as(y, LAB_I64);
+                v = ir.CreateICmp(cmp[ins.op - OP_LT], x, y);
+                if (ins.kind == LAB_I64) v = as(v, LAB_I64);
+                break;
+            }
+            case OP_ADD: case OP_SUB: case OP_MUL: {
+                static constexpr Intrinsic::ID checked[] = {
+                    Intrinsic::sadd_with_overflow, Intrinsic::ssub_with_overflow,
+                    Intrinsic::smul_with_overflow
+                };
+                Value *pair = ir.CreateBinaryIntrinsic(checked[ins.op - OP_ADD],
+                    as(values[ins.a], LAB_I64), as(values[ins.b], LAB_I64));
+                v = ir.CreateExtractValue(pair, 0);
+                branch(ir.CreateExtractValue(pair, 1));
+                break;
+            }
+            case OP_WHEN: branch(as(values[ins.a], LAB_BOOL)); break;
+            case OP_UNLESS:
+                ir.CreateCondBr(as(values[ins.a], LAB_BOOL), label(i + 1), blocks[ins.target]);
+                break;
+            case OP_CALL: case OP_CALL_PTR: case OP_PANIC: v = call(ins, values); break;
+            case OP_PAYLOAD: {
+                // Verified adjacent to an optional call. Its ID now names the tag.
+                Value *pair = values[ins.a];
+                values[ins.a] = as(ir.CreateExtractValue(pair, 0), LAB_I64);
+                v = as(ir.CreateExtractValue(pair, 1), LAB_I64);
+                break;
+            }
+            case OP_GUARD: branch(call(ins, values)); break;
+            case OP_BYTE_AT:
+                v = call(ins, values);
+                branch(ir.CreateICmpSLT(v, ir.getInt64(0)));
+                break;
+            case OP_RETURN:
+                if (f.sig.result == LAB_VOID) ir.CreateRetVoid();
+                else ir.CreateRet(as(values[ins.a], f.sig.result));
+                break;
+            case OP_SOME:
+                ir.CreateRet(ir.CreateInsertValue(Constant::getNullValue(fn->getReturnType()),
+                    values[ins.a], 1));
+                break;
+            case OP_NONE:
+                ir.CreateRet(ConstantStruct::get(cast<StructType>(fn->getReturnType()),
+                    ir.getInt64(1), ir.getInt64(0)));
+                break;
+            case OP_UNWIND: ir.CreateRet(Constant::getNullValue(fn->getReturnType())); break;
+            default: llvm_unreachable("invalid verified opcode");
+            }
+            // A local's word is written once its value is made, before a check that may branch away.
+            if (!stores.empty() && stores[i] && v && (v->getType()->isPointerTy() || v->getType()->isIntegerTy() || v->getType()->isDoubleTy())) {
+                IRBuilder<NoFolder> here(context);
+                if (Instruction *end = ir.GetInsertBlock()->getTerminator()) here.SetInsertPoint(end);
+                else here.SetInsertPoint(ir.GetInsertBlock());
+                here.SetCurrentDebugLocation(ir.getCurrentDebugLocation());
+                Value *word = v->getType()->isPointerTy() ? here.CreatePtrToInt(v, here.getInt64Ty())
+                            : v->getType()->isDoubleTy() ? here.CreateBitCast(v, here.getInt64Ty())
+                            : v->getType()->isIntegerTy(64) ? v : here.CreateZExt(v, here.getInt64Ty());
+                here.CreateStore(word, stores[i]);
+            }
+            // And emptied once something has moved it out, as stock's C does with the variable.
+            if (!clears.empty() && !clears[i].empty()) {
+                IRBuilder<NoFolder> here(context);
+                if (Instruction *end = ir.GetInsertBlock()->getTerminator()) here.SetInsertPoint(end);
+                else here.SetInsertPoint(ir.GetInsertBlock());
+                here.SetCurrentDebugLocation(ir.getCurrentDebugLocation());
+                for (AllocaInst *word : clears[i])
+                    here.CreateStore(here.getInt64(0), word);
+            }
+        }
+        ir.SetCurrentDebugLocation(DebugLoc());
+    }
+};
+
+} // namespace
+
+// The default pipeline at `mode`, then machine code into `output`.
+static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pwrite_stream &output,
+                  std::string &error, double *optimizing, function_ref<void(Module &)> optimized = nullptr) {
+    auto clock = std::chrono::steady_clock::now();
+    if (mode != "none") {
+        LoopAnalysisManager loops;
+        FunctionAnalysisManager functions;
+        CGSCCAnalysisManager scc;
+        ModuleAnalysisManager modules;
+        PassBuilder builder(&machine);
+        builder.registerModuleAnalyses(modules);
+        builder.registerCGSCCAnalyses(scc);
+        builder.registerFunctionAnalyses(functions);
+        builder.registerLoopAnalyses(loops);
+        builder.crossRegisterProxies(loops, functions, scc, modules);
+        ModulePassManager pipeline;
+        if (mode == "O0") {
+            pipeline = builder.buildO0DefaultPipeline(OptimizationLevel::O0);
+        } else if (mode == "light") {
+            if (auto err = builder.parsePassPipeline(pipeline, "function(mem2reg,simplifycfg)")) {
+                error = toString(std::move(err));
+                return false;
+            }
+        } else {
+            pipeline = builder.buildPerModuleDefaultPipeline(
+                mode == "O1" ? OptimizationLevel::O1 : OptimizationLevel::O2);
+        }
+        pipeline.run(module, modules);
+    }
+    if (optimized)
+        optimized(module);
+    if (optimizing)
+        *optimizing = since(clock);
+    legacy::PassManager passes;
+    if (machine.addPassesToEmitFile(passes, output, nullptr, CodeGenFileType::ObjectFile)) {
+        error = "object emission not supported";
+        return false;
+    }
+    passes.run(module);
+    return true;
+}
+
+static int emitModule(const LabModule *input, const char *path, char *error, size_t capacity,
+                      StringRef mode) {
+    auto fail = [&](const std::string &detail) {
+        if (error && capacity)
+            std::snprintf(error, capacity, "LLVM: %s", detail.c_str());
+        return 1;
+    };
+    if (!input || input->version != 10 || input->inst_size != sizeof(LabInst))
+        return fail("incompatible lab ABI");
+
+    bool optimized = mode == "O1" || mode == "O2";
+    if (!optimized && mode != "none" && mode != "O0" && mode != "light" && mode != "bitcode")
+        return fail("unknown LAB_LLVM_PIPELINE");
+    llvm_args();
+    auto clock = std::chrono::steady_clock::now();
+    X86 target(optimized ? CodeGenOptLevel::Default : CodeGenOptLevel::None);
+    if (!target.machine)
+        return fail(target.error);
+    Writer writer;
+    writer.module.setTargetTriple(target.triple);
+    writer.module.setDataLayout(target.machine->createDataLayout());
+    std::vector<uint32_t> all(input->count);
+    for (size_t i = 0; i < input->count; ++i)
+        all[i] = uint32_t(i);
+    if (DebugLines::wanted(*input, all))
+        writer.lines = std::make_unique<DebugLines>(writer.module, *input);
+    for (size_t i = 0; i < input->count; ++i)
+        writer.declare(input->functions[i].sig);
+    for (size_t i = 0; i < input->count; ++i)
+        writer.body(input->functions[i]);
+    if (writer.lines)
+        writer.lines->finish();
+
+    std::string detail;
+    raw_string_ostream diagnostics(detail);
+    if (llvm_verify() && verifyModule(writer.module, &diagnostics))
+        return fail(detail);
+    size_t instructions = 0;
+    for (size_t i = 0; i < input->count; ++i)
+        instructions += input->functions[i].count;
+    double built = since(clock), optimizing = 0;
+    // LAB_LLVM_DUMP=DIR keeps each module, unoptimized, as DIR/<object name>.bc.
+    if (const char *dump = std::getenv("LAB_LLVM_DUMP")) {
+        std::string name = path, base = name.substr(name.rfind('/') + 1);
+        std::error_code dumped;
+        raw_fd_ostream file(std::string(dump) + "/" + base + ".bc", dumped);
+        if (!dumped)
+            WriteBitcodeToFile(writer.module, file);
+        since(clock);
+    }
+
+    std::error_code ec;
+    raw_fd_ostream output(path, ec);
+    if (ec)
+        return fail(ec.message());
+    if (mode == "bitcode") {
+        // Let lld see the C adapters and their callers in the same optimization.
+        WriteBitcodeToFile(writer.module, output);
+    } else if (!lower(writer.module, *target.machine, mode, output, detail, &optimizing)) {
+        return fail(detail);
+    }
+    output.close();
+    if (timing())
+        std::fprintf(stderr, "llvm: %s functions=%zu instructions=%zu build_ms=%.0f opt_ms=%.0f codegen_ms=%.0f\n",
+            path, size_t(input->count), instructions, built, optimizing, since(clock));
+    if (output.has_error()) {
+        ec = output.error();
+        output.clear_error();
+        return fail(ec.message());
+    }
+    return 0;
+}
+
+extern "C" int lab_emit(const LabModule *input, const char *path, char *error, size_t capacity) {
+    const char *setting = std::getenv("LAB_LLVM_PIPELINE");
+    return emitModule(input, path, error, capacity, setting ? setting : "none");
+}
+
+extern "C" int lab_emit_release(const LabModule *input, const char *path, char *error, size_t capacity) {
+    return emitModule(input, path, error, capacity, "O2");
+}
+
+// A release build in parts. Small functions go with their main caller, and
+// each group goes in one of the pair of parts its first function's name
+// hashes to, so an edit moves few functions and a part doesn't depend on
+// thread or map order.
+// A part also gets copies of the leaves it calls from other parts, as
+// available_externally, so they can still be inlined; their code is written
+// once, by the part they belong to. Each part is optimized and written on a
+// thread of its own, with its own context, and the object can be kept under a
+// hash of its IR, this writer and the LLVM it was built with.
+namespace {
+
+uint64_t fnv(StringRef text) {
+    uint64_t hash = 1469598103934665603ull;
+    for (unsigned char c : text)
+        hash = (hash ^ c) * 1099511628211ull;
+    return hash;
+}
+
+// The hash a name is placed and ordered by. LAB_LLVM_SALT=N, for the lab only, mixes N into it, as if every function had been
+// renamed: what a build's speed owes to where its names happened to put its code shows as the spread over a few salts.
+uint64_t salt() {
+    static const uint64_t value = uint64_t(std::strtoull(std::getenv("LAB_LLVM_SALT") ? std::getenv("LAB_LLVM_SALT") : "0", nullptr, 10));
+    return value;
+}
+
+uint64_t name_hash(StringRef text) {
+    uint64_t hash = fnv(text);
+    return salt() ? (hash ^ salt()) * 0x9E3779B97F4A7C15ull : hash;
+}
+
+std::string hex(ArrayRef<uint8_t> bytes) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    for (uint8_t b : bytes)
+        out += digits[b >> 4], out += digits[b & 15];
+    return out;
+}
+
+// What an object depends on besides its IR: the bytes of this writer, and
+// which LLVM it runs. Empty if either can't be found, and then nothing is kept.
+const std::string &identity() {
+    static const std::string id = []() -> std::string {
+        Dl_info self, llvm;
+        if (!dladdr((void *)&lab_emit_release_parts, &self) || !self.dli_fname)
+            return "";
+        if (!dladdr((void *)&LLVMContextCreate, &llvm) || !llvm.dli_fname)
+            return "";
+        auto bytes = MemoryBuffer::getFile(self.dli_fname, false, false, true);
+        struct stat info;
+        if (!bytes || stat(llvm.dli_fname, &info) != 0)
+            return "";
+        // 2: lowered functions are named for what they are, not numbered (round 34).
+        // 3: parts are planned over the functions in an order of their names, and instances and lambdas are named by 64 bits (round 35).
+        // 4: a lambda goes with what makes it, groups are placed in pairs of parts by size, a part is laid out in call order and its
+        // functions start at cache lines (round 35, layout).
+        std::string out = "lab-release-4 " LLVM_VERSION_STRING " ";
+        out += hex(BLAKE3::hash(arrayRefFromStringRef((*bytes)->getBuffer())));
+        out += " " + std::string(llvm.dli_fname) + " " + std::to_string(info.st_size) + " " +
+            std::to_string(info.st_mtim.tv_sec) + "." + std::to_string(info.st_mtim.tv_nsec);
+        return out;
+    }();
+    return id;
+}
+
+// A kept object ends with the BLAKE3 hash of what comes before it and a
+// marker, so a truncated or damaged one reads as missing.
+const char marker[8] = {'s', 'l', 'o', 'p', 'o', 'b', 'j', '1'};
+
+bool load(const std::string &file, SmallVectorImpl<char> &object) {
+    auto bytes = MemoryBuffer::getFile(file, false, false, true);
+    if (!bytes)
+        return false;
+    StringRef all = (*bytes)->getBuffer();
+    if (all.size() < 40 || all.take_back(8) != StringRef(marker, 8))
+        return false;
+    StringRef body = all.drop_back(40);
+    auto digest = BLAKE3::hash(arrayRefFromStringRef(body));
+    if (std::memcmp(digest.data(), all.data() + body.size(), 32) != 0)
+        return false;
+    object.assign(body.begin(), body.end());
+    return true;
+}
+
+// Under a name of its own first, so a build reading it never sees part of one.
+void keep(const std::string &file, ArrayRef<char> object) {
+    static std::atomic<unsigned> serial;
+    std::string temporary = file + ".tmp." + std::to_string(getpid()) + "." + std::to_string(serial++);
+    {
+        std::error_code ec;
+        raw_fd_ostream out(temporary, ec);
+        if (ec)
+            return;
+        auto digest = BLAKE3::hash(arrayRefFromStringRef(StringRef(object.data(), object.size())));
+        out.write(object.data(), object.size());
+        out.write((const char *)digest.data(), digest.size());
+        out.write(marker, sizeof marker);
+        out.close();
+        if (out.has_error()) {
+            out.clear_error();
+            std::remove(temporary.c_str());
+            return;
+        }
+    }
+    if (std::rename(temporary.c_str(), file.c_str()) != 0)
+        std::remove(temporary.c_str());
+}
+
+// Keeps the cache under a gigabyte, as stock's ThinLTO cache is, by removing
+// what was used longest ago. A hit counts as a use. Leftovers of a writer
+// that was stopped go after an hour.
+void prune(const char *cache) {
+    constexpr uint64_t most = 1ull << 30, enough = 3 * (most / 4);
+    struct Entry { sys::TimePoint<> used; uint64_t size; std::string path; };
+    std::vector<Entry> entries;
+    uint64_t total = 0;
+    auto now = std::chrono::system_clock::now();
+    std::error_code ec;
+    for (sys::fs::directory_iterator it(cache, ec), end; it != end && !ec; it.increment(ec)) {
+        auto status = it->status();
+        if (!status || status->type() != sys::fs::file_type::regular_file)
+            continue;
+        StringRef name = sys::path::filename(it->path());
+        if (name.contains(".tmp.")) {
+            if (now - status->getLastModificationTime() > std::chrono::hours(1))
+                sys::fs::remove(it->path());
+            continue;
+        }
+        if (!name.ends_with(".o"))
+            continue;
+        entries.push_back({status->getLastModificationTime(), status->getSize(), it->path()});
+        total += status->getSize();
+    }
+    if (total <= most)
+        return;
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.used != b.used ? a.used < b.used : a.path < b.path;
+    });
+    for (const Entry &e : entries) {
+        if (total <= enough)
+            break;
+        if (!sys::fs::remove(e.path))
+            total -= e.size;
+    }
+}
+
+bool save(const char *path, ArrayRef<char> object, std::string &error) {
+    std::error_code ec;
+    raw_fd_ostream out(path, ec);
+    if (ec) {
+        error = ec.message();
+        return false;
+    }
+    out.write(object.data(), object.size());
+    out.close();
+    if (out.has_error()) {
+        error = out.error().message();
+        out.clear_error();
+        return false;
+    }
+    return true;
+}
+
+unsigned threads(size_t parts) {
+    if (const char *setting = std::getenv("LAB_LLVM_THREADS"))
+        return std::max(1, std::atoi(setting));
+    cpu_set_t set;
+    unsigned cpus = sched_getaffinity(0, sizeof set, &set) == 0 ? CPU_COUNT(&set) : 1;
+    return std::max(1u, std::min<unsigned>(cpus, parts));
+}
+
+// What an object of the link defines that never changes once the program has
+// started: a symbol in .rodata or .data.rel.ro, as its bytes, with the pointers
+// in it as other symbols plus an addend. Units, literals and their tables are.
+struct Datum {
+    std::string bytes;
+    std::vector<std::tuple<uint64_t, std::string, int64_t>> refs;
+    uint64_t align = 1;
+};
+
+struct Plan {
+    std::vector<std::vector<uint32_t>> own;    // by part, in the order they're laid out (layout)
+    std::vector<std::vector<uint32_t>> copies; // of others' leaves that a part calls
+    std::vector<size_t> weight;                // instructions owned, by part
+    std::vector<bool> shared;                  // by function: another part refers to it
+    StringMap<double> sites;                   // calls by name to functions outside the program
+};
+
+double setting(const char *name, double otherwise) {
+    const char *text = std::getenv(name);
+    return text ? std::atof(text) : otherwise;
+}
+
+// Whether a function is a lambda's body or its entry, named by its code.
+bool lambda(const char *name) {
+    StringRef text(name ? name : "");
+    return text.starts_with("lab_fn_lambda_ir_") || text.starts_with("lambda_ir_");
+}
+
+// Which part each function goes in. A small function goes with the caller
+// that calls it most, and one called from just one place with that caller,
+// as long as their group stays small, so most of what LLVM would inline is
+// in the same part. One nothing calls by name and just one function refers
+// to, directly or through constant data, such as a lambda's body and what
+// makes it, goes with that one in the same way, so a loop that calls a
+// lambda can have it inlined. A group is named by its first function, the
+// one of it that none of the others calls, and goes in one of the pair of
+// parts that name hashes to (below). `top` says each function's group by its
+// first; `rank`, for each first, where its group goes among the part's.
+std::vector<uint32_t> owners(const LabModule &input, size_t parts, const StringMap<uint32_t> &index,
+                             const std::vector<std::vector<std::pair<uint32_t, uint32_t>>> &callers,
+                             const std::vector<std::vector<uint32_t>> &takers,
+                             std::vector<std::array<uint32_t, 3>> &rank, std::vector<uint32_t> &top) {
+    const size_t n = input.count;
+    size_t total = 0;
+    for (size_t i = 0; i < n; ++i)
+        total += input.functions[i].count;
+    static const double small = setting("LAB_LLVM_GROUP", 100);
+    static const double least = setting("LAB_LLVM_GROUPMIN", 2000);
+    static const bool taken = setting("LAB_LLVM_TAKEN", 1) != 0;
+    static const bool heaviest_leads = std::getenv("LAB_LLVM_LEAD") && std::string(std::getenv("LAB_LLVM_LEAD")) == "heaviest";
+    const size_t cap = std::max<size_t>(total / (parts * 4), size_t(least));
+    std::vector<uint32_t> group(n), size(n);
+    std::vector<uint8_t> joined(n);
+    for (size_t i = 0; i < n; ++i)
+        group[i] = uint32_t(i), size[i] = uint32_t(input.functions[i].count);
+    auto find = [&](uint32_t i) {
+        while (group[i] != i)
+            i = group[i] = group[group[i]];
+        return i;
+    };
+    std::vector<uint32_t> order(n);
+    for (size_t i = 0; i < n; ++i)
+        order[i] = uint32_t(i);
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+        return input.functions[a].count < input.functions[b].count;
+    });
+    for (uint32_t j : order) {
+        // A function called once, from one place, goes with its caller up
+        // to a larger size, as LLVM inlines such a one if it can see it.
+        // Without a limit the groups grow, and a large program's parts with
+        // them, for little more.
+        static const double joins = setting("LAB_LLVM_ONCE", 300);
+        // A trace or share walk is named in a table of them, and goes with its drop (below), not with what holds the table.
+        StringRef name(input.functions[j].sig.name ? input.functions[j].sig.name : "");
+        const bool held = taken && callers[j].empty() && takers[j].size() == 1 && !name.starts_with("trace_") && !name.starts_with("share_");
+        const bool once = input.functions[j].count <= joins &&
+            ((callers[j].size() == 1 && callers[j][0].second == 1) || held);
+        if (input.functions[j].count > small && !once)
+            continue;
+        // The caller with the most calls, and of those one that isn't a lambda, whose name changes with its code, and then the first.
+        uint32_t best = held ? takers[j][0] : UINT32_MAX, most = 0;
+        bool settled = false;
+        for (auto [caller, calls] : callers[j]) {
+            bool stable = !lambda(input.functions[caller].sig.name);
+            if (calls > most || (calls == most && stable && !settled))
+                best = caller, most = calls, settled = stable;
+        }
+        if (best == UINT32_MAX)
+            continue;
+        uint32_t x = find(j), y = find(best);
+        if (x != y && size[x] + size[y] <= cap) {
+            if (x > y)
+                std::swap(x, y);
+            group[y] = x, size[x] += size[y];
+            joined[j] = 1;
+        }
+    }
+    // Each function joined the group of one that calls or makes it, so just one of a group joined none: its first. It, or with
+    // LAB_LLVM_LEAD=heaviest the heaviest, the first of equals, names its group.
+    std::vector<uint32_t> lead(n, UINT32_MAX);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t g = find(uint32_t(i)), &h = lead[g];
+        if (heaviest_leads ? h == UINT32_MAX || input.functions[i].count > input.functions[h].count : !joined[i])
+            h = uint32_t(i);
+    }
+    top.assign(n, 0);
+    for (size_t i = 0; i < n; ++i)
+        top[i] = lead[find(uint32_t(i))];
+    // A group led by a drop, `lab_drop_X`, or its trace or share walk, `trace_lab_drop_X` or `share_lab_drop_X`, which nothing
+    // calls by name, goes with the group of what the drop is for, `lab_fn_X` (a lambda's body, an instance) or `X`, so a lambda
+    // renamed when its code changes writes again the part it was in and the part it goes to, not three of each.
+    std::vector<uint32_t> owner(n), unit(n);
+    // The function of a group that none of the others calls comes first in it, its groups in the order of what placed them: the group
+    // itself, or the one whose drop it is, after it. Functions are in an order of their names, so these are indices.
+    rank.assign(n, {UINT32_MAX, 0, 0});
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t first = top[i];
+        unit[i] = first;
+        if (!joined[i])
+            rank[i] = {first, 0, first};
+        StringRef name(input.functions[first].sig.name ? input.functions[first].sig.name : "");
+        if (!callers[first].empty())
+            continue;
+        if (!name.consume_front("trace_"))
+            name.consume_front("share_");
+        if (!name.consume_front("lab_drop_"))
+            continue;
+        auto found = index.find(("lab_fn_" + name).str());
+        if (found == index.end())
+            found = index.find(name);
+        if (found != index.end()) {
+            uint32_t to = lead[find(found->second)];
+            unit[i] = to;
+            if (!joined[i])
+                rank[i] = {to, 1, first};
+        }
+    }
+    // A group and the drops that go with it are placed together, by the name of the group's first function: its hash picks a pair of
+    // parts. The pair's heavy groups, of LAB_LLVM_HEAVY (500) instructions or more, in an order of their names, are cut in two where
+    // half their instructions are on either side; a light one goes to the side another bit of the hash says. Hashing alone left the
+    // largest part twice the median, as a few heavy groups fell together; cut so, the heavy ones even out, while a light group, as
+    // most code is, never moves for another's edit, and a heavy one only between the two parts of a pair, and only one near the cut.
+    // LAB_LLVM_SPREAD=K cuts K parts so; 1 places each group in the part its name hashes to.
+    static const size_t spread = size_t(std::max(1.0, setting("LAB_LLVM_SPREAD", 2)));
+    static const uint64_t heavy = uint64_t(setting("LAB_LLVM_HEAVY", 500));
+    const size_t k = parts % spread == 0 && parts >= 2 * spread ? spread : 1, buckets = parts / k;
+    std::vector<uint64_t> weight(n);
+    for (size_t i = 0; i < n; ++i)
+        weight[unit[i]] += input.functions[i].count;
+    std::vector<uint32_t> part(n);
+    std::vector<std::vector<uint32_t>> bucket(buckets);
+    for (size_t u = 0; u < n; ++u)
+        if (unit[u] == u)
+            bucket[name_hash(input.functions[u].sig.name) % buckets].push_back(uint32_t(u));
+    for (size_t b = 0; b < buckets; ++b) {
+        // Functions are in an order of their names' hashes, so the units of a bucket are already in that order.
+        uint64_t total = 0, before = 0;
+        for (uint32_t u : bucket[b])
+            if (weight[u] >= heavy)
+                total += weight[u];
+        for (uint32_t u : bucket[b]) {
+            if (weight[u] < heavy) {
+                part[u] = uint32_t(b * k + (name_hash(input.functions[u].sig.name) >> 40) % k);
+                continue;
+            }
+            // The side its middle falls on.
+            uint64_t middle = 2 * before + weight[u];
+            part[u] = uint32_t(b * k + std::min<uint64_t>(k - 1, middle * k / (2 * total)));
+            before += weight[u];
+        }
+    }
+    for (size_t i = 0; i < n; ++i)
+        owner[i] = part[unit[i]];
+    return owner;
+}
+
+// The order a part's functions are written in, and so laid out in the executable: from the first of each group, in the order `rank`
+// gives, what it refers to in the part, depth first in the order of its code, so a callee or a lambda follows what calls or makes
+// it. The order depends on the part's own code and names alone, not on the order the compiler found functions in, nor on other parts.
+// LAB_LLVM_LAYOUT=name keeps an order of names.
+void layout(std::vector<std::vector<uint32_t>> &own, const std::vector<uint32_t> &owner,
+            const std::vector<std::array<uint32_t, 3>> &rank, const std::vector<std::vector<uint32_t>> &uses) {
+    static const bool by_name = std::getenv("LAB_LLVM_LAYOUT") && std::string(std::getenv("LAB_LLVM_LAYOUT")) == "name";
+    if (by_name)
+        return;
+    std::vector<uint8_t> placed(owner.size());
+    std::vector<uint32_t> stack, roots, ordered;
+    for (size_t p = 0; p < own.size(); ++p) {
+        roots.clear(), ordered.clear();
+        for (uint32_t i : own[p])
+            if (rank[i][0] != UINT32_MAX)
+                roots.push_back(i);
+        std::sort(roots.begin(), roots.end(), [&](uint32_t a, uint32_t b) {
+            return rank[a] != rank[b] ? rank[a] < rank[b] : a < b;
+        });
+        for (uint32_t i : own[p])
+            if (rank[i][0] == UINT32_MAX)
+                roots.push_back(i); // reached from a first one, unless the call graph changed under the groups
+        for (uint32_t root : roots) {
+            stack.assign(1, root);
+            while (!stack.empty()) {
+                uint32_t f = stack.back();
+                stack.pop_back();
+                if (placed[f])
+                    continue;
+                placed[f] = 1;
+                ordered.push_back(f);
+                const std::vector<uint32_t> &next = uses[f];
+                for (size_t k = next.size(); k-- > 0;)
+                    if (owner[next[k]] == p && !placed[next[k]])
+                        stack.push_back(next[k]);
+            }
+        }
+        own[p].swap(ordered);
+    }
+}
+
+// Which part each function goes in, and so which functions a part has.
+Plan plan(const LabModule &input, size_t parts, const StringMap<Datum> *data, std::string &error) {
+    const size_t n = input.count;
+    Plan out;
+    out.own.resize(parts), out.weight.resize(parts);
+    StringMap<uint32_t> index;
+    for (size_t i = 0; i < n; ++i) {
+        const LabFn &f = input.functions[i];
+        if (!index.try_emplace(f.sig.name, uint32_t(i)).second) {
+            error = std::string("two definitions of ") + f.sig.name;
+            return out;
+        }
+    }
+    // Who calls each function, and how often, in module order; which of the
+    // program's functions each refers to, by a call or its address; and how
+    // often the program calls each function it doesn't define. Names are
+    // looked up once, here, on threads for a large program.
+    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> called(n), callers(n);
+    std::vector<std::vector<uint32_t>> refers(n), uses(n), symbols(n); // uses: what each refers to, in the order of its code
+    auto scan = [&](size_t from, size_t to, StringMap<double> &sites) {
+        std::vector<uint32_t> callees;
+        for (size_t i = from; i < to; ++i) {
+            const LabFn &f = input.functions[i];
+            callees.clear();
+            std::vector<uint32_t> &refs = refers[i];
+            for (size_t pc = 0; pc < f.count; ++pc) {
+                const LabInst &ins = f.code[pc];
+                if (ins.op == OP_SYMBOL) {
+                    if (ins.text[0] && *ins.text[0]) {
+                        if (auto found = index.find(ins.text[0]); found != index.end()) {
+                            refs.push_back(found->second), uses[i].push_back(found->second), symbols[i].push_back(found->second);
+                        } else if (data) {
+                            // Constant data, such as a lambda that captures nothing, and the functions it holds.
+                            if (auto datum = data->find(ins.text[0]); datum != data->end())
+                                for (auto &ref : datum->second.refs)
+                                    if (auto held = index.find(std::get<1>(ref)); held != index.end())
+                                        uses[i].push_back(held->second), symbols[i].push_back(held->second);
+                        }
+                    }
+                    continue;
+                }
+                // Calls by name: CALL, and GUARD, BYTE_AT and PANIC with their helpers.
+                if (ins.op == OP_CALL_PTR || !ins.callee || !ins.callee->name || !*ins.callee->name)
+                    continue;
+                auto found = index.find(ins.callee->name);
+                if (found == index.end()) {
+                    sites[ins.callee->name] += 1;
+                    continue;
+                }
+                refs.push_back(found->second);
+                uses[i].push_back(found->second);
+                if (found->second != i)
+                    callees.push_back(found->second);
+            }
+            llvm::sort(refs);
+            refs.erase(std::unique(refs.begin(), refs.end()), refs.end());
+            llvm::sort(callees);
+            for (size_t k = 0; k < callees.size();) {
+                size_t end = k;
+                while (end < callees.size() && callees[end] == callees[k])
+                    ++end;
+                called[i].push_back({callees[k], uint32_t(end - k)});
+                k = end;
+            }
+        }
+    };
+    size_t size = 0;
+    for (size_t i = 0; i < n; ++i)
+        size += input.functions[i].count;
+    const unsigned workers = size < 100000 ? 1 : threads(SIZE_MAX);
+    std::vector<StringMap<double>> sites(workers);
+    std::vector<std::thread> running;
+    for (unsigned w = 1; w < workers; ++w)
+        running.emplace_back(scan, n * w / workers, n * (w + 1) / workers, std::ref(sites[w]));
+    scan(0, n / workers, sites[0]);
+    for (auto &thread : running)
+        thread.join();
+    out.sites = std::move(sites[0]);
+    for (unsigned w = 1; w < workers; ++w)
+        for (auto &entry : sites[w])
+            out.sites[entry.getKey()] += entry.getValue();
+    for (size_t i = 0; i < n; ++i)
+        for (auto [callee, count] : called[i])
+            callers[callee].push_back({uint32_t(i), count});
+    // Which functions refer to each by its address, in module order.
+    std::vector<std::vector<uint32_t>> takers(n);
+    for (size_t i = 0; i < n; ++i) {
+        std::vector<uint32_t> &s = symbols[i];
+        llvm::sort(s);
+        s.erase(std::unique(s.begin(), s.end()), s.end());
+        for (uint32_t j : s)
+            if (j != i)
+                takers[j].push_back(uint32_t(i));
+    }
+    std::vector<std::array<uint32_t, 3>> rank;
+    std::vector<uint32_t> top;
+    std::vector<uint32_t> owner = owners(input, parts, index, callers, takers, rank, top);
+    for (size_t i = 0; i < n; ++i) {
+        out.own[owner[i]].push_back(uint32_t(i));
+        out.weight[owner[i]] += input.functions[i].count;
+    }
+    layout(out.own, owner, rank, uses);
+    // LAB_LLVM_PLAN=FILE writes each function's part, size, group and name there, for the lab.
+    if (const char *dump = std::getenv("LAB_LLVM_PLAN")) {
+        std::error_code ec;
+        raw_fd_ostream file(dump, ec);
+        for (size_t p = 0; p < parts && !ec; ++p)
+            for (uint32_t i : out.own[p])
+                file << p << ' ' << input.functions[i].count << ' ' << input.functions[top[i]].sig.name << ' '
+                     << (rank[i][0] == UINT32_MAX ? "-" : input.functions[rank[i][0]].sig.name) << ' ' << input.functions[i].sig.name << '\n';
+    }
+    // A leaf, a few instructions that call nothing of the program's, such
+    // as the check for unwinding after each call, costs less inlined than
+    // called, wherever it's called. Each part that calls one gets a copy
+    // that it can inline, available_externally, so only its own part writes
+    // its code. One that calls the runtime, which a part can see too, has to
+    // be smaller: the count changes are just over that, and inlined at each
+    // of their tens of thousands of uses they made a large program a quarter
+    // slower to write, for no gain measured in it.
+    static const double few = setting("LAB_LLVM_LEAF", 16);
+    static const double calls = setting("LAB_LLVM_LEAFCALLS", 12);
+    static const double share = setting("LAB_LLVM_LEAFGROWTH", 0.1);
+    out.copies.resize(parts);
+    std::vector<uint32_t> last(n, UINT32_MAX);
+    auto copy = [&](uint32_t j) {
+        for (auto [caller, calls] : callers[j]) {
+            uint32_t p = owner[caller];
+            if (p != owner[j] && last[j] != p) {
+                // Callers are in module order, so a part can come up again.
+                if (out.copies[p].empty() || out.copies[p].back() != j)
+                    out.copies[p].push_back(uint32_t(j));
+                last[j] = p;
+            }
+        }
+    };
+    // A larger one that calls the runtime is copied while what inlining it
+    // everywhere would add stays within a share of the program and a fixed
+    // allowance, the cheapest first, so a small program has its count
+    // changes inlined.
+    std::vector<std::pair<double, uint32_t>> larger;
+    double total = 0;
+    for (size_t j = 0; j < n; ++j) {
+        const LabFn &f = input.functions[j];
+        total += f.count;
+        bool leaf = f.count <= few, outside = false;
+        for (size_t pc = 0; leaf && pc < f.count; ++pc)
+            switch (f.code[pc].op) {
+            case OP_CALL_PTR: leaf = false; break;
+            case OP_CALL: case OP_GUARD: case OP_BYTE_AT: case OP_PANIC: {
+                const LabSig *callee = f.code[pc].callee;
+                leaf = callee && callee->name && *callee->name && index.find(callee->name) == index.end();
+                outside = true;
+                break;
+            }
+            default: break;
+            }
+        if (!leaf)
+            continue;
+        if (outside && f.count > calls) {
+            double sites = 0;
+            for (auto [caller, calls] : callers[j])
+                sites += calls;
+            larger.push_back({sites * f.count, uint32_t(j)});
+            continue;
+        }
+        copy(uint32_t(j));
+    }
+    llvm::sort(larger);
+    double room = total * share + setting("LAB_LLVM_LEAFROOM", 10000);
+    for (auto [growth, j] : larger) {
+        if (growth > room)
+            break;
+        room -= growth;
+        copy(j);
+    }
+    for (auto &copies : out.copies) {
+        llvm::sort(copies);
+        copies.erase(std::unique(copies.begin(), copies.end()), copies.end());
+    }
+    // What a part calls or takes the address of in another stays visible.
+    out.shared.assign(n, false);
+    for (size_t p = 0; p < parts; ++p)
+        for (const std::vector<uint32_t> *list : {&out.own[p], &out.copies[p]})
+            for (uint32_t i : *list)
+                for (uint32_t j : refers[i])
+                    if (owner[j] != p)
+                        out.shared[j] = true;
+    return out;
+}
+
+// Collects the constant data a plain object (not an archive member) defines,
+// where every pointer in it is an absolute one to a global symbol.
+void constants(const object::ObjectFile &file, StringMap<Datum> &data) {
+    using namespace object;
+    auto *elf = dyn_cast<ELFObjectFileBase>(&file);
+    if (!elf || file.getArch() != Triple::x86_64)
+        return;
+    // The relocations of each constant section, by offset; -1 marks one that can't be kept.
+    DenseMap<uint64_t, std::vector<std::tuple<uint64_t, std::string, int64_t>>> relocated;
+    for (const SectionRef &rela : file.sections()) {
+        auto target = rela.getRelocatedSection();
+        if (!target) {
+            consumeError(target.takeError());
+            continue;
+        }
+        if (*target == file.section_end())
+            continue;
+        auto &list = relocated[(*target)->getIndex()];
+        for (const RelocationRef &r : rela.relocations()) {
+            std::string name;
+            symbol_iterator to = r.getSymbol();
+            bool usable = r.getType() == 1 /* R_X86_64_64 */ && to != file.symbol_end();
+            if (usable) {
+                auto flags = to->getFlags();
+                auto named = to->getName();
+                usable = flags && named && (*flags & SymbolRef::SF_Global) && !(*flags & SymbolRef::SF_Weak) && !named->empty();
+                if (named) name = named->str(); else consumeError(named.takeError());
+                if (!flags) consumeError(flags.takeError());
+            }
+            int64_t addend = 0;
+            if (auto a = ELFRelocationRef(r).getAddend()) addend = *a; else consumeError(a.takeError());
+            list.push_back({r.getOffset(), usable ? name : std::string(), addend});
+        }
+    }
+    for (const SymbolRef &symbol : file.symbols()) {
+        auto flags = symbol.getFlags();
+        auto name = symbol.getName();
+        auto type = symbol.getType();
+        auto section = symbol.getSection();
+        auto address = symbol.getValue();
+        if (!flags || !name || !type || !section || !address) {
+            consumeError(flags.takeError()), consumeError(name.takeError()), consumeError(type.takeError());
+            consumeError(section.takeError()), consumeError(address.takeError());
+            continue;
+        }
+        if (!(*flags & SymbolRef::SF_Global) || (*flags & (SymbolRef::SF_Undefined | SymbolRef::SF_Weak | SymbolRef::SF_Common)) ||
+            *type != SymbolRef::ST_Data || *section == file.section_end())
+            continue;
+        auto section_name = (*section)->getName();
+        if (!section_name) {
+            consumeError(section_name.takeError());
+            continue;
+        }
+        if (!section_name->starts_with(".rodata") && !section_name->starts_with(".data.rel.ro"))
+            continue;
+        uint64_t size = ELFSymbolRef(symbol).getSize(), at = *address;
+        auto contents = (*section)->getContents();
+        if (!contents) {
+            consumeError(contents.takeError());
+            continue;
+        }
+        if (size == 0 || (*section)->isBSS() || at + size > contents->size())
+            continue;
+        Datum d;
+        d.bytes = contents->substr(at, size).str();
+        uint64_t section_align = (*section)->getAlignment().value();
+        d.align = std::min<uint64_t>(section_align, at ? (at & -at) : section_align);
+        bool kept = true;
+        for (auto &[offset, to, addend] : relocated[(*section)->getIndex()]) {
+            if (offset + 8 <= at || offset >= at + size)
+                continue;
+            if (to.empty() || offset < at || offset + 8 > at + size) {
+                kept = false;
+                break;
+            }
+            d.refs.push_back({offset - at, to, addend});
+        }
+        if (kept)
+            data[*name] = std::move(d);
+    }
+}
+
+// Gives each data symbol this module declares that another object defines as
+// constant its bytes, as an available_externally constant: LLVM folds what
+// the program reads from it, such as an immortal unit's flags and tag, and the
+// object the link already has stays the one definition. Done before the part
+// is hashed, so a kept object is only used again for the same data.
+void fold_constants(Module &module, const StringMap<Datum> &data) {
+    LLVMContext &context = module.getContext();
+    Type *byte = Type::getInt8Ty(context);
+    Type *pointer = PointerType::get(context, 0);
+    std::vector<GlobalVariable *> declared;
+    for (GlobalVariable &v : module.globals())
+        if (v.isDeclaration() && !v.isThreadLocal() && v.hasExternalLinkage() && data.count(v.getName()))
+            declared.push_back(&v);
+    for (GlobalVariable *old : declared) {
+        const Datum &d = data.find(old->getName())->second;
+        std::vector<Constant *> fields;
+        std::vector<Type *> types;
+        uint64_t at = 0;
+        auto bytes = [&](uint64_t to) {
+            if (to <= at) return;
+            auto *chunk = ConstantDataArray::get(context, ArrayRef<uint8_t>((const uint8_t *)d.bytes.data() + at, to - at));
+            fields.push_back(chunk), types.push_back(chunk->getType());
+            at = to;
+        };
+        bool usable = true;
+        for (auto &[offset, to, addend] : d.refs) {
+            bytes(offset);
+            GlobalValue *target = module.getNamedValue(to);
+            if (!target)
+                target = new GlobalVariable(module, byte, false, GlobalValue::ExternalLinkage, nullptr, to);
+            if (target == old) {
+                usable = false;
+                break;
+            }
+            Constant *ptr = ConstantExpr::getGetElementPtr(byte, target, ConstantInt::get(Type::getInt64Ty(context), addend));
+            fields.push_back(ptr), types.push_back(pointer);
+            at = offset + 8;
+        }
+        if (!usable)
+            continue;
+        bytes(d.bytes.size());
+        auto *type = StructType::get(context, types, true);
+        auto *made = new GlobalVariable(module, type, true, GlobalValue::AvailableExternallyLinkage, ConstantStruct::get(type, fields));
+        made->setAlignment(Align(d.align));
+        old->replaceAllUsesWith(made);
+        std::string name = old->getName().str();
+        old->eraseFromParent();
+        made->setName(name);
+    }
+}
+
+// The symbols the other objects and archives in the link refer to and don't
+// define. A function of the program's that none of them or another part
+// refers to can be local to its part, which LLVM inlines more readily.
+std::string outside(const LabRelease &release, StringSet<> &names, StringMap<Datum> &data) {
+    using namespace object;
+    // Each file on a thread of its own; what they found is put together in
+    // the order of the link, so a later file's data replaces an earlier one's.
+    struct Found { StringSet<> names; StringMap<Datum> data; std::string error; };
+    std::vector<Found> found(release.other_count);
+    auto read = [&](size_t i) {
+        Found &out = found[i];
+        auto note = [&](const ObjectFile &file) {
+            for (const SymbolRef &symbol : file.symbols()) {
+                auto flags = symbol.getFlags();
+                auto name = symbol.getName();
+                if (!flags || !name) {
+                    consumeError(flags.takeError()), consumeError(name.takeError());
+                    continue;
+                }
+                if (*flags & SymbolRef::SF_Undefined)
+                    out.names.insert(*name);
+            }
+        };
+        auto binary = createBinary(release.others[i]);
+        if (!binary) {
+            out.error = std::string(release.others[i]) + ": " + toString(binary.takeError());
+            return;
+        }
+        if (auto *file = dyn_cast<ObjectFile>(binary->getBinary())) {
+            note(*file);
+            if (setting("LAB_LLVM_CONSTANTS", 1) != 0)
+                constants(*file, out.data);
+        } else if (auto *archive = dyn_cast<Archive>(binary->getBinary())) {
+            Error failed = Error::success();
+            for (const Archive::Child &child : archive->children(failed)) {
+                auto member = child.getAsBinary();
+                if (!member) {
+                    out.error = std::string(release.others[i]) + ": " + toString(member.takeError());
+                    consumeError(std::move(failed));
+                    return;
+                }
+                if (auto *file = dyn_cast<ObjectFile>(member->get()))
+                    note(*file);
+            }
+            if (failed)
+                out.error = std::string(release.others[i]) + ": " + toString(std::move(failed));
+        } else {
+            out.error = std::string(release.others[i]) + ": not an object or archive";
+        }
+    };
+    std::atomic<size_t> next{0};
+    auto run = [&] {
+        for (size_t i; (i = next++) < release.other_count;)
+            read(i);
+    };
+    std::vector<std::thread> workers;
+    for (unsigned t = 1; t < threads(release.other_count); ++t)
+        workers.emplace_back(run);
+    run();
+    for (auto &worker : workers)
+        worker.join();
+    for (Found &f : found) {
+        if (!f.error.empty())
+            return f.error;
+        for (auto &name : f.names)
+            names.insert(name.getKey());
+        for (auto &entry : f.data)
+            data[entry.getKey()] = std::move(entry.getValue());
+    }
+    return "";
+}
+
+// The prepared runtime as bitcode, read once. A part imports the small
+// functions of it that it calls, and what they call in turn, as
+// available_externally, the way ThinLTO imports: LLVM can inline them, and
+// their code is still the runtime object's. Its digest is in each part's key.
+struct Runtime {
+    std::unique_ptr<MemoryBuffer> bitcode;
+    std::string digest;
+};
+
+// `v` as a value of type `to`, as the C ABI would pass it, or null.
+Value *fit(IRBuilder<> &b, Value *v, Type *to, bool sign) {
+    Type *from = v->getType();
+    if (from == to)
+        return v;
+    if (to->isPointerTy() && from->isIntegerTy())
+        return b.CreateIntToPtr(b.CreateZExtOrTrunc(v, b.getInt64Ty()), to);
+    if (to->isIntegerTy() && from->isPointerTy())
+        v = b.CreatePtrToInt(v, b.getInt64Ty()), from = v->getType();
+    if (to->isIntegerTy(1) && from->isIntegerTy())
+        return b.CreateIsNotNull(v);
+    if (to->isIntegerTy() && from->isIntegerTy())
+        return sign ? b.CreateSExtOrTrunc(v, to) : b.CreateZExtOrTrunc(v, to);
+    if ((to->isDoubleTy() && from->isIntegerTy(64)) || (to->isIntegerTy(64) && from->isDoubleTy()))
+        return b.CreateBitCast(v, to);
+    return nullptr;
+}
+
+// A call the writer typed from the IR, made again with the callee's own type
+// and attributes so it can be inlined. False if they differ in more than words.
+bool conform(CallInst *call, Function *callee) {
+    FunctionType *have = call->getFunctionType(), *want = callee->getFunctionType();
+    if (have == want)
+        return true;
+    if (have->isVarArg() || want->isVarArg() || have->getNumParams() != want->getNumParams())
+        return false;
+    if (!have->getReturnType()->isVoidTy() && want->getReturnType()->isVoidTy())
+        return false;
+    IRBuilder<> b(call);
+    SmallVector<Value *, 8> args;
+    for (unsigned i = 0; i < want->getNumParams(); ++i) {
+        Value *arg = fit(b, call->getArgOperand(i), want->getParamType(i), callee->hasParamAttribute(i, Attribute::SExt));
+        if (!arg)
+            return false;
+        args.push_back(arg);
+    }
+    CallInst *made = b.CreateCall(want, callee, args);
+    made->setAttributes(callee->getAttributes());
+    made->setCallingConv(callee->getCallingConv());
+    if (call->doesNotThrow())
+        made->setDoesNotThrow();
+    if (!call->use_empty()) {
+        Value *back = fit(b, made, have->getReturnType(), callee->hasRetAttribute(Attribute::SExt));
+        if (!back) {
+            made->eraseFromParent();
+            return false;
+        }
+        call->replaceAllUsesWith(back);
+    }
+    call->eraseFromParent();
+    return true;
+}
+
+// Imports what `module` calls of the runtime, up to LAB_LLVM_IMPORT
+// instructions, and what that calls, with 0.7 of the room each step. The
+// larger functions in `larger` have up to LAB_LLVM_IMPORTMORE.
+double import_limit() {
+    static const double limit = setting("LAB_LLVM_IMPORT", 30);
+    return limit;
+}
+
+double import_more() {
+    static const double more = setting("LAB_LLVM_IMPORTMORE", 100);
+    return more;
+}
+
+double import_room() {
+    static const double room = setting("LAB_LLVM_IMPORTROOM", 2000);
+    return room;
+}
+
+// The runtime's functions too large for the usual limit, such as the
+// allocator's, that are imported anyway: the cheapest first, while what
+// inlining each at all its calls in the program would add stays within a
+// fixed allowance. A small program has them inlined; a large one calls them
+// from thousands of places, and would be much slower to write for little
+// gain.
+// The size of each of the runtime's functions that could be imported, read
+// from the bitcode once and then kept in the cache under its digest.
+std::string runtime_sizes(const Runtime &runtime, const char *cache, StringMap<double> &sizes) {
+    std::string kept;
+    if (cache && *cache) {
+        kept = std::string(cache) + "/runtime-" + runtime.digest + ".sizes";
+        SmallVector<char, 0> text;
+        if (load(kept, text)) {
+            StringRef rest(text.data(), text.size());
+            while (!rest.empty()) {
+                auto [line, after] = rest.split('\n');
+                auto [name, size] = line.split(' ');
+                double value = 0;
+                if (!name.empty() && !size.getAsDouble(value))
+                    sizes[name] = value;
+                rest = after;
+            }
+            return "";
+        }
+    }
+    LLVMContext context;
+    auto lazy = getLazyBitcodeModule(runtime.bitcode->getMemBufferRef(), context);
+    if (!lazy)
+        return toString(lazy.takeError());
+    std::unique_ptr<Module> source = std::move(*lazy);
+    std::string text;
+    for (Function &f : *source) {
+        if (f.getLinkage() != GlobalValue::ExternalLinkage || f.isVarArg())
+            continue;
+        if (Error e = f.materialize())
+            return toString(std::move(e));
+        if (f.isDeclaration())
+            continue;
+        sizes[f.getName()] = f.getInstructionCount();
+        text += f.getName().str() + " " + std::to_string(f.getInstructionCount()) + "\n";
+    }
+    if (!kept.empty())
+        keep(kept, ArrayRef<char>(text.data(), text.size()));
+    return "";
+}
+
+std::string choose_larger(const StringMap<double> &sites, const Runtime &runtime, const char *cache, StringSet<> &larger) {
+    const double limit = import_limit(), more = import_more();
+    if (more <= limit)
+        return "";
+    StringMap<double> sizes;
+    if (std::string problem = runtime_sizes(runtime, cache, sizes); !problem.empty())
+        return problem;
+    std::vector<std::pair<double, std::string>> candidates;
+    for (auto &entry : sites) {
+        auto found = sizes.find(entry.getKey());
+        if (found == sizes.end())
+            continue;
+        double size = found->second;
+        if (size > limit && size <= more)
+            candidates.push_back({entry.getValue() * size, entry.getKey().str()});
+    }
+    llvm::sort(candidates);
+    double room = import_room();
+    for (auto &[growth, name] : candidates) {
+        if (growth > room)
+            break;
+        room -= growth;
+        larger.insert(name);
+    }
+    return "";
+}
+
+std::string import_runtime(Module &module, const Runtime &runtime, const StringSet<> *larger, size_t &imported) {
+    const double limit = import_limit();
+    auto lazy = getLazyBitcodeModule(runtime.bitcode->getMemBufferRef(), module.getContext());
+    if (!lazy)
+        return toString(lazy.takeError());
+    std::unique_ptr<Module> source = std::move(*lazy);
+    std::vector<std::pair<Function *, double>> work;
+    for (Function &f : module)
+        if (f.isDeclaration() && !f.isIntrinsic())
+            if (Function *from = source->getFunction(f.getName()))
+                work.push_back({from, larger && larger->contains(f.getName()) ? import_more() : limit});
+    DenseMap<Function *, double> seen;
+    SetVector<GlobalValue *> chosen;
+    while (!work.empty()) {
+        auto [f, room] = work.back();
+        work.pop_back();
+        auto [at, fresh] = seen.try_emplace(f, room);
+        if (!fresh && at->second >= room)
+            continue;
+        at->second = room;
+        if (chosen.contains(f) || f->getLinkage() != GlobalValue::ExternalLinkage || f->isVarArg())
+            continue;
+        if (Error e = f->materialize())
+            return toString(std::move(e));
+        // A slow path, as the runtime names one, stays out of line, as it
+        // does in stock builds.
+        if (f->isDeclaration() || f->hasFnAttribute(Attribute::NoInline) || f->hasFnAttribute(Attribute::Cold) ||
+            f->getName().ends_with("_slow"))
+            continue;
+        bool plain = true;
+        for (const Argument &arg : f->args())
+            plain &= !arg.hasByValAttr() && !arg.hasStructRetAttr() && !arg.hasInAllocaAttr() && !arg.hasPreallocatedAttr();
+        if (!plain || f->getInstructionCount() > room)
+            continue;
+        chosen.insert(f);
+        for (Instruction &ins : instructions(*f))
+            if (auto *call = dyn_cast<CallBase>(&ins))
+                if (Function *callee = call->getCalledFunction(); callee && !callee->isIntrinsic())
+                    work.push_back({callee, room * 0.7});
+    }
+    imported = chosen.size();
+    // What isn't imported is declared as the runtime has it, with its
+    // attributes: that sl_panic doesn't return, for one.
+    struct Declared { std::string name; FunctionType *type; AttributeList attributes; CallingConv::ID convention; };
+    std::vector<Declared> declared;
+    for (Function &f : module)
+        if (f.isDeclaration() && !f.isIntrinsic())
+            if (Function *from = source->getFunction(f.getName()); from && !chosen.contains(from))
+                declared.push_back({f.getName().str(), from->getFunctionType(), from->getAttributes(), from->getCallingConv()});
+    auto agree = [&](Function *f) {
+        SmallVector<CallInst *, 8> calls;
+        for (User *user : f->users())
+            if (auto *call = dyn_cast<CallInst>(user); call && call->getCalledOperand() == f)
+                calls.push_back(call);
+        for (CallInst *call : calls)
+            conform(call, f);
+    };
+    for (const Declared &d : declared) {
+        Function *old = module.getFunction(d.name);
+        Function *made = Function::Create(d.type, GlobalValue::ExternalLinkage, "", module);
+        made->setAttributes(d.attributes);
+        made->setCallingConv(d.convention);
+        old->replaceAllUsesWith(made);
+        old->eraseFromParent();
+        made->setName(d.name);
+        agree(made);
+    }
+    if (chosen.empty())
+        return "";
+    if (Error e = source->materializeMetadata())
+        return toString(std::move(e));
+    std::vector<std::string> names;
+    for (GlobalValue *g : chosen) {
+        names.push_back(g->getName().str());
+        g->setLinkage(GlobalValue::AvailableExternallyLinkage);
+    }
+    IRMover mover(module);
+    if (Error e = mover.move(std::move(source), chosen.getArrayRef(), [](GlobalValue &, IRMover::ValueAdder) {}, true))
+        return toString(std::move(e));
+    for (const std::string &name : names)
+        if (Function *f = module.getFunction(name))
+            agree(f);
+    return "";
+}
+
+struct Part {
+    std::string error;
+    size_t imported = 0, local = 0;
+    size_t own = 0, copied = 0, instructions = 0;
+    double built = 0, hashed = 0, optimizing = 0, writing = 0;
+    bool hit = false;
+};
+
+// How parts are written: optimized for release, or for a debug build, quickly.
+struct Mode {
+    CodeGenOptLevel level = CodeGenOptLevel::Default;
+    std::string pipeline = "O2"; // for lower()
+    std::string tag = std::string("\0O2\0", 4); // in the kept object's key
+    bool copies = true;  // of leaves from other parts, to inline
+    bool verify = true;  // LLVM's verifier
+    bool ir_key = false; // key kept objects on lab IR instead of bitcode
+    bool align = true;   // start each function at a cache line (align_functions)
+    bool unwind = false; // every function has an unwind table and a frame pointer, for a debugger: `-g`'s parts
+    std::string sanitizer; // "address" or "thread": see lower_sanitized
+};
+
+void hash_sig(BLAKE3 &h, const LabSig &sig) {
+    h.update(StringRef(sig.name ? sig.name : ""));
+    uint8_t head[2] = {sig.result, sig.count};
+    h.update(ArrayRef<uint8_t>(head, 2));
+    h.update(ArrayRef<uint8_t>(sig.params, sig.count));
+}
+
+// A type of the module's table (lab ABI 10), with all it reaches, as a structure: a type already seen in the part is said by when it was,
+// so the key doesn't follow where in the table each is, which types elsewhere in the program change.
+void hash_type(BLAKE3 &h, const LabModule &input, uint32_t at, std::vector<uint32_t> &seen, uint32_t &count) {
+    if (!at || at > input.type_count || !input.types) {
+        h.update(StringRef("none", 5));
+        return;
+    }
+    if (seen[at - 1]) {
+        uint32_t back = seen[at - 1];
+        h.update(ArrayRef<uint8_t>((const uint8_t *)&back, sizeof back));
+        return;
+    }
+    seen[at - 1] = ++count;
+    const LabType &t = input.types[at - 1];
+    const uint32_t fixed[4] = {t.size, t.member_count, t.kind, t.shown}; // no padding, whose bytes would be anything
+    h.update(StringRef("type", 5));
+    h.update(ArrayRef<uint8_t>((const uint8_t *)&fixed, sizeof fixed));
+    h.update(StringRef(t.name ? t.name : "", t.name ? std::strlen(t.name) + 1 : 1));
+    hash_type(h, input, t.of, seen, count);
+    for (uint32_t k = 0; t.members && k < t.member_count; ++k) {
+        const LabMember &m = t.members[k];
+        h.update(ArrayRef<uint8_t>((const uint8_t *)&m.offset, sizeof m.offset));
+        h.update(StringRef(m.name ? m.name : "", m.name ? std::strlen(m.name) + 1 : 1));
+        hash_type(h, input, m.type, seen, count);
+    }
+}
+
+// A part's lab IR as it reaches this writer: everything the object is made from.
+void hash_ir(BLAKE3 &h, const LabModule &input, const std::vector<uint32_t> &own) {
+    std::vector<uint32_t> seen(input.types ? input.type_count : 0);
+    uint32_t types_seen = 0;
+    for (uint32_t i : own) {
+        const LabFn &f = input.functions[i];
+        hash_sig(h, f.sig);
+        uint64_t count = f.count;
+        h.update(ArrayRef<uint8_t>((const uint8_t *)&count, 8));
+        for (size_t pc = 0; pc < f.count; ++pc) {
+            const LabInst &ins = f.code[pc];
+            struct { uint8_t op, kind; uint16_t a, b, target; int64_t value; uint16_t few[12]; } fixed{};
+            fixed.op = ins.op, fixed.kind = ins.kind, fixed.a = ins.a, fixed.b = ins.b, fixed.target = ins.target;
+            // A literal is read by its symbol's name. Its a is where the
+            // compiler had it, which moves when a literal is added before it.
+            if (ins.op == OP_LITERAL)
+                fixed.a = fixed.b = 0;
+            fixed.value = ins.value;
+            std::memcpy(fixed.few, ins.few, sizeof fixed.few);
+            h.update(ArrayRef<uint8_t>((const uint8_t *)&fixed, sizeof fixed));
+            for (const char *t : ins.text) {
+                h.update(StringRef(t ? t : ""));
+                h.update(StringRef("\0", 1));
+            }
+            if (ins.callee) {
+                hash_sig(h, *ins.callee);
+                if (ins.args)
+                    h.update(ArrayRef<uint8_t>((const uint8_t *)ins.args, ins.callee->count * sizeof(uint16_t)));
+            }
+        }
+        // Lines only when the compiler gave them, which it does for builds with line tables: without them a part's key
+        // is what it was before there were lines, and an edit that only moves code down doesn't write it again.
+        // A name without lines, from ABI 10: only in builds that give one (see `begin`).
+        if (!f.lines && f.file && f.name) {
+            h.update(StringRef("frame", 6));
+            h.update(StringRef(f.file, std::strlen(f.file) + 1));
+            h.update(StringRef(f.name, std::strlen(f.name) + 1));
+        }
+        if (f.lines && f.file) {
+            h.update(StringRef("lines", 6));
+            h.update(StringRef(f.file, std::strlen(f.file) + 1));
+            h.update(StringRef(f.name ? f.name : "", f.name ? std::strlen(f.name) + 1 : 1));
+            h.update(ArrayRef<uint8_t>((const uint8_t *)f.lines, f.count * sizeof(uint32_t)));
+            for (size_t k = 0; f.names && k < f.name_count; ++k) {
+                const LabName &n = f.names[k];
+                h.update(StringRef(n.name ? n.name : "", n.name ? std::strlen(n.name) + 1 : 1));
+                uint32_t fixed[3] = {n.value, n.shown, n.line};
+                h.update(ArrayRef<uint8_t>((const uint8_t *)fixed, sizeof fixed));
+                // From ABI 10, what it is and the words after its first, only when there are any: names without are keyed as in 9.
+                if (n.type || n.more_count || n.local || n.gone_count || n.scope_last) {
+                    uint32_t typed[6] = {n.type != 0, n.more_count, n.local, n.gone_count, n.scope_head, n.scope_last};
+                    h.update(ArrayRef<uint8_t>((const uint8_t *)typed, sizeof typed));
+                    if (n.more)
+                        h.update(ArrayRef<uint8_t>((const uint8_t *)n.more, n.more_count * sizeof(uint16_t)));
+                    if (n.gone)
+                        h.update(ArrayRef<uint8_t>((const uint8_t *)n.gone, n.gone_count * sizeof(uint16_t)));
+                    hash_type(h, input, n.type, seen, types_seen);
+                }
+            }
+        }
+    }
+}
+
+// Whether a function the part owns can be local to it: nothing outside the
+// part refers to it, as far as the rest of the link says.
+bool local_to_part(const LabModule &input, const Plan &plan, uint32_t i, const StringSet<> *seen) {
+    static const bool allowed = setting("LAB_LLVM_LOCAL", 1) != 0;
+    const char *name = input.functions[i].sig.name;
+    return seen && allowed && !plan.shared[i] && std::strcmp(name, "main") != 0 && !seen->contains(name);
+}
+
+// What else a release part's object is made from besides its own lab IR: the
+// leaves copied into it, which of its functions are local, the constant data
+// of the link it may fold, and what it may import from the runtime. Every
+// global the writer names comes from an instruction's text or callee, so
+// those are the names whose data and imports can matter.
+void hash_release(BLAKE3 &h, const LabModule &input, const Plan &plan, size_t p, const std::vector<uint32_t> &copies,
+                  const Runtime *runtime, const StringSet<> *larger, const StringSet<> *seen, const StringMap<Datum> *data) {
+    auto mark = [&](const char *what) { h.update(StringRef(what, std::strlen(what) + 1)); };
+    mark("copies");
+    hash_ir(h, input, copies);
+    mark("local");
+    std::vector<uint8_t> local;
+    for (uint32_t i : plan.own[p])
+        local.push_back(local_to_part(input, plan, i, seen));
+    h.update(local);
+    if (!data && !(runtime && larger))
+        return;
+    StringSet<> named;
+    auto name = [&](const char *text) {
+        if (!text || !*text || !named.insert(text).second)
+            return;
+        if (data)
+            if (auto found = data->find(text); found != data->end()) {
+                const Datum &d = found->second;
+                mark("datum"), mark(text);
+                uint64_t head[2] = {d.align, d.bytes.size()};
+                h.update(ArrayRef<uint8_t>((const uint8_t *)head, sizeof head));
+                h.update(d.bytes);
+                for (auto &[offset, to, addend] : d.refs) {
+                    int64_t at[2] = {int64_t(offset), addend};
+                    h.update(ArrayRef<uint8_t>((const uint8_t *)at, sizeof at));
+                    mark(to.c_str());
+                }
+            }
+        if (runtime && larger && larger->contains(text))
+            mark("larger"), mark(text);
+    };
+    for (const std::vector<uint32_t> *list : {&plan.own[p], &copies})
+        for (uint32_t i : *list) {
+            const LabFn &f = input.functions[i];
+            for (size_t pc = 0; pc < f.count; ++pc) {
+                const LabInst &ins = f.code[pc];
+                for (const char *text : ins.text)
+                    name(text);
+                if (ins.callee)
+                    name(ins.callee->name);
+            }
+        }
+    if (runtime) {
+        mark("runtime"), mark(runtime->digest.c_str());
+        mark((std::to_string(import_limit()) + " " + std::to_string(import_more())).c_str());
+    }
+}
+
+// Each of a part's functions starts a cache line, 64 bytes, so where its code falls in lines, and so how fast its loops run, depends
+// on its own code alone: not on its name, the order of the part, or how long the code before it is, which any edit elsewhere changes.
+// Without it, a rename that moved a loop 16 or 32 bytes made `wide_loop` 18% slower. It makes the code about 6% larger.
+// LAB_LLVM_FNALIGN=N starts them at a multiple of N bytes instead; LAB_LLVM_LOOPALIGN=N, if larger, those with a loop once optimized.
+void align_functions(Module &module) {
+    static const unsigned every = unsigned(setting("LAB_LLVM_FNALIGN", 64)), loops = unsigned(setting("LAB_LLVM_LOOPALIGN", 0));
+    SmallVector<std::pair<const BasicBlock *, const BasicBlock *>, 8> edges;
+    for (Function &f : module) {
+        if (f.isDeclaration() || f.hasAvailableExternallyLinkage())
+            continue;
+        unsigned want = every;
+        if (loops > want) {
+            edges.clear();
+            FindFunctionBackedges(f, edges);
+            if (!edges.empty())
+                want = loops;
+        }
+        if (want > 1)
+            f.setAlignment(Align(want));
+    }
+}
+
+// A sanitized build: what `clang -O1 -fsanitize=address` or `-fsanitize=thread` does to a C file's functions, done to the
+// program's. Every function defined here gets the sanitizer's attribute, which is what the pass instruments, keeps its frame
+// pointer, as -fno-omit-frame-pointer does (ASan's and TSan's own unwinder follows frame pointers for the stack of a malloc, a
+// free or an access), and has unwind tables, which a report's slow unwinder reads. UBSan is no pass of LLVM's: clang writes
+// its checks as it writes C, so the program's code gets none, and the runtime's C, compiled with it, keeps them.
+void sanitize_functions(Module &module, StringRef sanitizer) {
+    for (Function &f : module) {
+        if (f.isDeclaration())
+            continue;
+        f.addFnAttr(sanitizer == "thread" ? Attribute::SanitizeThread : Attribute::SanitizeAddress);
+        f.addFnAttr("frame-pointer", "all");
+        f.setUWTableKind(UWTableKind::Async);
+    }
+}
+
+// The pipeline clang runs at -O1, with the sanitizer's passes last, as clang's addSanitizers puts them (OptimizerLastEP), and
+// with the options clang's driver gives them on Linux: ASan doesn't recover, checks use after return when the runtime asks
+// (ASAN_OPTIONS=detect_stack_use_after_return), uses ODR indicators, doesn't gather globals in a section a linker could drop
+// (that's for Mach-O and COFF, or `-fsanitize-address-globals-dead-stripping`), and registers globals from a constructor in
+// each object, which also calls __asan_init and checks the runtime's version (asan.module_ctor). TSan's module pass adds the
+// constructor that calls __tsan_init. The objects then link against compiler-rt as a C program's would.
+bool lower_sanitized(Module &module, TargetMachine &machine, StringRef sanitizer, raw_pwrite_stream &output,
+                     std::string &error, double *optimizing) {
+    auto clock = std::chrono::steady_clock::now();
+    sanitize_functions(module, sanitizer);
+    LoopAnalysisManager loops;
+    FunctionAnalysisManager functions;
+    CGSCCAnalysisManager scc;
+    ModuleAnalysisManager modules;
+    PassBuilder builder(&machine);
+    builder.registerModuleAnalyses(modules);
+    builder.registerCGSCCAnalyses(scc);
+    builder.registerFunctionAnalyses(functions);
+    builder.registerLoopAnalyses(loops);
+    builder.crossRegisterProxies(loops, functions, scc, modules);
+    std::string kind = sanitizer.str();
+    builder.registerOptimizerLastEPCallback([kind](ModulePassManager &pipeline, OptimizationLevel, ThinOrFullLTOPhase) {
+        if (kind == "thread") {
+            pipeline.addPass(ModuleThreadSanitizerPass());
+            pipeline.addPass(createModuleToFunctionPassAdaptor(ThreadSanitizerPass()));
+        } else {
+            AddressSanitizerOptions options;
+            options.UseAfterScope = true;
+            pipeline.addPass(AddressSanitizerPass(options, /*UseGlobalGC=*/false, /*UseOdrIndicator=*/true,
+                                                  AsanDtorKind::Global));
+        }
+    });
+    ModulePassManager pipeline = builder.buildPerModuleDefaultPipeline(OptimizationLevel::O1);
+    pipeline.run(module, modules);
+    if (optimizing)
+        *optimizing = since(clock);
+    legacy::PassManager passes;
+    if (machine.addPassesToEmitFile(passes, output, nullptr, CodeGenFileType::ObjectFile)) {
+        error = "object emission not supported";
+        return false;
+    }
+    passes.run(module);
+    return true;
+}
+
+void write_part(const LabModule &input, const Plan &plan, size_t p, const char *path, const char *cache,
+                const Runtime *runtime, const StringSet<> *larger, const StringSet<> *seen, const StringMap<Datum> *data, Part &out,
+                const Mode &mode) {
+    auto clock = std::chrono::steady_clock::now();
+    // Keyed on lab IR, a kept object is found before any LLVM IR is built.
+    std::string kept;
+    const std::string &id = identity();
+    bool keyed = cache && *cache && !id.empty();
+    static const std::vector<uint32_t> none;
+    const std::vector<uint32_t> &copies = mode.copies ? plan.copies[p] : none;
+    if (keyed && mode.ir_key) {
+        BLAKE3 hasher;
+        hasher.update(id);
+        hasher.update(mode.tag);
+        hash_ir(hasher, input, plan.own[p]);
+        if (setting("LAB_LLVM_PAD", 0) && p == 0)
+            hasher.update(StringRef("pad", 4));
+        if (mode.copies || runtime || seen || data)
+            hash_release(hasher, input, plan, p, copies, runtime, larger, seen, data);
+        kept = std::string(cache) + "/" + hex(hasher.final()) + ".o";
+        SmallVector<char, 0> object;
+        if (load(kept, object)) {
+            out.hit = true;
+            out.own = plan.own[p].size();
+            utimensat(AT_FDCWD, kept.c_str(), nullptr, 0);
+            save(path, object, out.error);
+            out.hashed = since(clock);
+            return;
+        }
+        out.hashed = since(clock);
+    }
+    X86 target(mode.level);
+    if (!target.machine) {
+        out.error = target.error;
+        return;
+    }
+    Writer writer;
+    writer.module.setTargetTriple(target.triple);
+    writer.module.setDataLayout(target.machine->createDataLayout());
+    writer.nounwind = setting("LAB_LLVM_NOUNWIND", 1) != 0;
+    writer.unwind = mode.unwind;
+    if (DebugLines::wanted(input, plan.own[p]))
+        writer.lines = std::make_unique<DebugLines>(writer.module, input);
+    out.own = plan.own[p].size();
+    for (uint32_t i : plan.own[p])
+        writer.declare(input.functions[i].sig);
+    for (uint32_t i : copies)
+        writer.declare(input.functions[i].sig);
+    if (setting("LAB_LLVM_AGREE", 1) != 0) {
+        for (uint32_t i : plan.own[p])
+            writer.defined[input.functions[i].sig.name] = &input.functions[i].sig;
+        for (uint32_t i : copies)
+            writer.defined[input.functions[i].sig.name] = &input.functions[i].sig;
+    }
+    for (uint32_t i : plan.own[p])
+        writer.body(input.functions[i]), out.instructions += input.functions[i].count;
+    for (uint32_t i : copies) {
+        writer.body(input.functions[i]);
+        writer.module.getFunction(input.functions[i].sig.name)->setLinkage(GlobalValue::AvailableExternallyLinkage);
+    }
+    // With the rest of the link known, what only this part refers to is its own.
+    for (uint32_t i : plan.own[p])
+        if (local_to_part(input, plan, i, seen))
+            writer.module.getFunction(input.functions[i].sig.name)->setLinkage(GlobalValue::InternalLinkage), ++out.local;
+    out.copied = copies.size();
+    // LAB_LLVM_PAD=N, for the lab: N bytes before the first part's code, as if the program had grown, to show what code that
+    // doesn't change owes to where the code before it ends.
+    if (static const unsigned pad = unsigned(setting("LAB_LLVM_PAD", 0)); pad && p == 0)
+        writer.module.appendModuleInlineAsm(".text\n.skip " + std::to_string(pad) + ", 0xcc");
+    if (data)
+        fold_constants(writer.module, *data);
+    if (writer.lines)
+        writer.lines->finish();
+    std::string detail;
+    raw_string_ostream diagnostics(detail);
+    if (mode.verify && verifyModule(writer.module, &diagnostics)) {
+        out.error = detail;
+        return;
+    }
+    out.built = since(clock);
+    if (const char *dump = std::getenv("LAB_LLVM_DUMP")) {
+        std::string name = path;
+        std::error_code dumped;
+        raw_fd_ostream file(std::string(dump) + "/" + name.substr(name.rfind('/') + 1) + ".bc", dumped);
+        if (!dumped)
+            WriteBitcodeToFile(writer.module, file);
+        since(clock);
+    }
+
+    if (keyed && !mode.ir_key) {
+        BLAKE3 hasher;
+        hasher.update(id);
+        hasher.update(mode.tag);
+        SmallVector<char, 0> bitcode;
+        raw_svector_ostream stream(bitcode);
+        WriteBitcodeToFile(writer.module, stream);
+        // What's imported is chosen after this, by the runtime and the limit.
+        if (runtime) {
+            hasher.update(runtime->digest), hasher.update(StringRef("\0", 1));
+            hasher.update(std::to_string(import_limit()) + " " + std::to_string(import_more()));
+            hasher.update(StringRef("\0", 1));
+            if (larger)
+                for (Function &f : writer.module)
+                    if (f.isDeclaration() && larger->contains(f.getName()))
+                        hasher.update(f.getName()), hasher.update(StringRef("\0", 1));
+        }
+        hasher.update(arrayRefFromStringRef(StringRef(bitcode.data(), bitcode.size())));
+        kept = std::string(cache) + "/" + hex(hasher.final()) + ".o";
+        SmallVector<char, 0> object;
+        if (load(kept, object)) {
+            out.hit = true;
+            utimensat(AT_FDCWD, kept.c_str(), nullptr, 0);
+            if (!save(path, object, out.error))
+                return;
+            out.hashed = since(clock);
+            return;
+        }
+        out.hashed = since(clock);
+    }
+    if (runtime) {
+        out.error = import_runtime(writer.module, *runtime, larger, out.imported);
+        if (!out.error.empty())
+            return;
+        // And with what it imported, as DIR/<object name>.imported.bc.
+        if (const char *dump = std::getenv("LAB_LLVM_DUMP")) {
+            std::string name = path;
+            std::error_code dumped;
+            raw_fd_ostream file(std::string(dump) + "/" + name.substr(name.rfind('/') + 1) + ".imported.bc", dumped);
+            if (!dumped)
+                WriteBitcodeToFile(writer.module, file);
+        }
+    }
+    SmallVector<char, 0> object;
+    raw_svector_ostream stream(object);
+    if (!mode.sanitizer.empty() ? !lower_sanitized(writer.module, *target.machine, mode.sanitizer, stream, out.error, &out.optimizing)
+                                : !lower(writer.module, *target.machine, mode.pipeline, stream, out.error, &out.optimizing,
+                                         mode.align ? function_ref<void(Module &)>(align_functions) : nullptr))
+        return;
+    if (!save(path, object, out.error))
+        return;
+    if (!kept.empty())
+        keep(kept, object);
+    out.writing = since(clock);
+}
+
+} // namespace
+
+// Writes the module as `count` objects at `paths`, optimized. Which function
+// goes in which object depends only on its name and `count`. With `cache`, a
+// directory, objects are kept there and used again for the same IR.
+static int emit_parts(const LabModule *input, const char *const *paths, size_t count, const char *cache,
+                      const LabRelease *release, char *error, size_t capacity, const Mode &mode) {
+    auto fail = [&](const std::string &detail) {
+        if (error && capacity)
+            std::snprintf(error, capacity, "LLVM: %s", detail.c_str());
+        return 1;
+    };
+    if (!input || input->version != 10 || input->inst_size != sizeof(LabInst))
+        return fail("incompatible lab ABI");
+    if (count == 0)
+        return fail("no objects to write");
+    llvm_args();
+    auto clock = std::chrono::steady_clock::now();
+    // The functions in an order of their names, not the order the compiler came to them in, which an edit elsewhere changes: which
+    // part each goes in, and what a part holds and in what order, follow it. (Swapping two calls in a large program's `main` wrote 63 parts.)
+    std::vector<LabFn> named(input->functions, input->functions + input->count);
+    {
+        std::vector<std::pair<uint64_t, uint32_t>> keys(named.size());
+        for (size_t i = 0; i < named.size(); ++i)
+            keys[i] = {name_hash(named[i].sig.name ? named[i].sig.name : ""), uint32_t(i)};
+        auto name = [&](uint32_t i) { return StringRef(input->functions[i].sig.name ? input->functions[i].sig.name : ""); };
+        std::sort(keys.begin(), keys.end(), [&](const auto &a, const auto &b) {
+            return a.first != b.first ? a.first < b.first : name(a.second) < name(b.second);
+        });
+        for (size_t i = 0; i < named.size(); ++i)
+            named[i] = input->functions[keys[i].second];
+    }
+    LabModule sorted = *input;
+    sorted.functions = named.data();
+    input = &sorted;
+    std::string problem;
+    double split = since(clock), reading_ms = 0, larger_ms = 0, outside_ms = 0;
+    // What the link's other objects need and hold, first: the plan follows a lambda through its constant data.
+    StringSet<> seen;
+    StringMap<Datum> data;
+    if (release && release->others) {
+        problem = outside(*release, seen, data);
+        if (!problem.empty())
+            return fail(problem);
+    }
+    outside_ms = since(clock);
+    Plan parts = plan(*input, count, release && release->others ? &data : nullptr, problem);
+    if (!problem.empty())
+        return fail(problem);
+    split += since(clock);
+    // The runtime's bitcode, kept for the next build of this process.
+    static std::mutex reading;
+    static std::string read_path;
+    static Runtime read;
+    const Runtime *runtime = nullptr;
+    if (release && release->runtime && *release->runtime) {
+        std::lock_guard<std::mutex> hold(reading);
+        if (read_path != release->runtime) {
+            auto bytes = MemoryBuffer::getFile(release->runtime, false, false);
+            if (!bytes)
+                return fail(std::string("can't read ") + release->runtime + ": " + bytes.getError().message());
+            read.bitcode = std::move(*bytes);
+            read.digest = hex(BLAKE3::hash(arrayRefFromStringRef(read.bitcode->getBuffer())));
+            read_path = release->runtime;
+        }
+        runtime = &read;
+    }
+    reading_ms = since(clock);
+    StringSet<> larger;
+    if (runtime) {
+        if (cache && *cache)
+            sys::fs::create_directories(cache);
+        problem = choose_larger(parts.sites, *runtime, cache, larger);
+        if (!problem.empty())
+            return fail(problem);
+    }
+    larger_ms = since(clock);
+    double planned = split + reading_ms + larger_ms + outside_ms;
+    if (cache && *cache)
+        sys::fs::create_directories(cache);
+    // The largest first, so no thread is left with one at the end.
+    std::vector<size_t> order(count);
+    for (size_t p = 0; p < count; ++p)
+        order[p] = p;
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return parts.weight[a] > parts.weight[b]; });
+    std::vector<Part> results(count);
+    std::atomic<size_t> next{0};
+    auto run = [&] {
+        for (size_t at; (at = next++) < count;)
+            write_part(*input, parts, order[at], paths[order[at]], cache, runtime, &larger,
+                       release && release->others ? &seen : nullptr, release && release->others ? &data : nullptr, results[order[at]], mode);
+    };
+    std::vector<std::thread> workers;
+    for (unsigned t = 1; t < threads(count); ++t)
+        workers.emplace_back(run);
+    run();
+    for (auto &worker : workers)
+        worker.join();
+    for (size_t p = 0; p < count; ++p)
+        if (!results[p].error.empty())
+            return fail(results[p].error);
+    if (cache && *cache)
+        prune(cache);
+    if (timing()) {
+        size_t hits = 0;
+        for (size_t p = 0; p < count; ++p) {
+            const Part &r = results[p];
+            hits += r.hit;
+            std::fprintf(stderr, "llvm: part %zu own=%zu local=%zu copied=%zu imported=%zu instructions=%zu build_ms=%.0f hash_ms=%.0f opt_ms=%.0f codegen_ms=%.0f%s\n",
+                p, r.own, r.local, r.copied, r.imported, r.instructions, r.built, r.hashed, r.optimizing, r.writing, r.hit ? " kept" : "");
+        }
+        std::fprintf(stderr, "llvm: plan split_ms=%.1f runtime_ms=%.1f larger_ms=%.1f outside_ms=%.1f\n",
+            split, reading_ms, larger_ms, outside_ms);
+        std::fprintf(stderr, "llvm: %zu parts, %zu kept, plan_ms=%.0f total_ms=%.0f threads=%u\n",
+            count, hits, planned, planned + since(clock), threads(count));
+    }
+    // With LAB_LLVM_ARGS=-time-passes, where code generation went.
+    if (TimePassesIsEnabled)
+        reportAndResetTimings(&errs());
+    return 0;
+}
+
+// How release parts are written. Kept objects are found by a hash of the lab
+// IR and everything else a part is made from (hash_release), before any LLVM
+// IR is built; LAB_LLVM_KEY=bitcode keys them on the module's bitcode instead.
+// The lab's settings that change where code goes, in each kept object's key.
+static std::string layout_tag() {
+    std::string out = "|salt=" + std::to_string(salt());
+    for (const char *name : {"LAB_LLVM_LAYOUT", "LAB_LLVM_FNALIGN", "LAB_LLVM_LOOPALIGN", "LAB_LLVM_PAD", "LAB_LLVM_ARGS", "LAB_LLVM_TAKEN", "LAB_LLVM_LEAD", "LAB_LLVM_SPREAD", "LAB_LLVM_HEAVY"})
+        if (const char *text = std::getenv(name))
+            out += std::string("|") + name + "=" + text;
+    return out;
+}
+
+static Mode release_mode() {
+    Mode mode;
+    const char *key = std::getenv("LAB_LLVM_KEY");
+    mode.ir_key = !key || std::string(key) != "bitcode";
+    if (mode.ir_key) {
+        mode.tag += "|ir|";
+        mode.tag += setting("LAB_LLVM_NOUNWIND", 1) != 0 ? "nounwind|" : "unwind|";
+        mode.tag += setting("LAB_LLVM_AGREE", 1) != 0 ? "agree|" : "|";
+    }
+    mode.tag += layout_tag();
+    return mode;
+}
+
+extern "C" int lab_emit_release_parts(const LabModule *input, const char *const *paths, size_t count,
+                                      const char *cache, char *error, size_t capacity) {
+    return emit_parts(input, paths, count, cache, nullptr, error, capacity, release_mode());
+}
+
+// A debug build in the same parts, unoptimized: no copies of leaves, LLVM's
+// fast instruction selection and register allocation (CodeGenOptLevel::None).
+// LAB_LLVM_DEBUG_PIPELINE: none (default) or O0, the passes clang -O0 runs.
+// LAB_LLVM_KEY: ir (default), keep objects under a hash of the lab IR, or
+// bitcode, under the hash of the module's bitcode as release does.
+// LAB_LLVM_VERIFY=0 leaves out LLVM's verifier. LAB_LLVM_ARGS goes to LLVM.
+extern "C" int lab_emit_debug_parts(const LabModule *input, const char *const *paths, size_t count,
+                                    const char *cache, char *error, size_t capacity) {
+    llvm_args();
+    Mode mode;
+    mode.level = CodeGenOptLevel::None;
+    const char *pipeline = std::getenv("LAB_LLVM_DEBUG_PIPELINE");
+    mode.pipeline = pipeline && *pipeline ? pipeline : "none";
+    if (mode.pipeline != "none" && mode.pipeline != "O0")
+        return std::snprintf(error, capacity, "LLVM: unknown LAB_LLVM_DEBUG_PIPELINE"), 1;
+    const char *key = std::getenv("LAB_LLVM_KEY");
+    mode.ir_key = !key || std::string(key) != "bitcode";
+    mode.copies = false;
+    mode.align = false;
+    mode.unwind = true;
+    mode.verify = llvm_verify();
+    const char *args = std::getenv("LAB_LLVM_ARGS");
+    mode.tag = std::string("\0debug\0", 7) + mode.pipeline + (mode.ir_key ? "|ir|" : "|bc|") + (args ? args : "");
+    mode.tag += setting("LAB_LLVM_NOUNWIND", 1) != 0 ? "|nounwind" : "|unwind";
+    // write_part reads LAB_LLVM_AGREE in debug parts too.
+    mode.tag += setting("LAB_LLVM_AGREE", 1) != 0 ? "|agree" : "|";
+    mode.tag += layout_tag();
+    mode.tag += "|cfi"; // every function's, from ABI 10
+    return emit_parts(input, paths, count, cache, nullptr, error, capacity, mode);
+}
+
+extern "C" int lab_emit_release_parts_with(const LabModule *input, const char *const *paths, size_t count,
+                                           const char *cache, const LabRelease *release, char *error, size_t capacity) {
+    return emit_parts(input, paths, count, cache, release, error, capacity, release_mode());
+}
+
+// A `--sanitize` (ASan) or `--tsan` build, in the same parts as a debug build, optimized as clang -O1 is, with the sanitizer's
+// passes (lower_sanitized). No copies of leaves and no runtime bitcode: what's inlined from the runtime would be the plain
+// runtime's, and the sanitized runtime is prepared objects. Kept objects are keyed on the lab IR and the sanitizer, so a
+// sanitized part is never one a plain build kept, nor one of the other sanitizer's.
+static int emit_sanitized_parts(const LabModule *input, const char *const *paths, size_t count, const char *cache,
+                                char *error, size_t capacity, const char *sanitizer) {
+    llvm_args();
+    Mode mode;
+    mode.level = CodeGenOptLevel::Less;
+    mode.pipeline = "O1";
+    mode.sanitizer = sanitizer;
+    mode.ir_key = true;
+    mode.copies = false;
+    mode.align = false;
+    mode.verify = llvm_verify();
+    const char *args = std::getenv("LAB_LLVM_ARGS");
+    mode.tag = std::string("\0sanitize\0", 10) + sanitizer + "|O1|ir|" + (args ? args : "");
+    mode.tag += setting("LAB_LLVM_NOUNWIND", 1) != 0 ? "|nounwind" : "|unwind";
+    mode.tag += setting("LAB_LLVM_AGREE", 1) != 0 ? "|agree" : "|";
+    mode.tag += layout_tag();
+    return emit_parts(input, paths, count, cache, nullptr, error, capacity, mode);
+}
+
+extern "C" int lab_emit_asan_parts(const LabModule *input, const char *const *paths, size_t count,
+                                   const char *cache, char *error, size_t capacity) {
+    return emit_sanitized_parts(input, paths, count, cache, error, capacity, "address");
+}
+
+extern "C" int lab_emit_tsan_parts(const LabModule *input, const char *const *paths, size_t count,
+                                   const char *cache, char *error, size_t capacity) {
+    return emit_sanitized_parts(input, paths, count, cache, error, capacity, "thread");
+}
+
+// What clang made of the runtime, with each name local to it made a hidden
+// one, so code inlined into another object can refer to it. The object is
+// written from the same bitcode, as clang would at -O2 with sections.
+extern "C" int lab_prepare_runtime(const char *bitcode, const char *promoted, const char *object,
+                                   char *error, size_t capacity) {
+    auto fail = [&](const std::string &detail) {
+        if (error && capacity)
+            std::snprintf(error, capacity, "LLVM: %s", detail.c_str());
+        return 1;
+    };
+    LLVMContext context;
+    auto bytes = MemoryBuffer::getFile(bitcode);
+    if (!bytes)
+        return fail(bytes.getError().message());
+    auto parsed = parseBitcodeFile((*bytes)->getMemBufferRef(), context);
+    if (!parsed)
+        return fail(toString(parsed.takeError()));
+    Module &module = **parsed;
+    unsigned unnamed = 0;
+    for (GlobalValue &g : module.global_values()) {
+        if (!g.hasLocalLinkage() || g.getName().starts_with("llvm."))
+            continue;
+        g.setName(g.hasName() ? (g.getName() + ".sloppy").str() : "sloppy.unnamed." + std::to_string(unnamed++));
+        g.setLinkage(GlobalValue::ExternalLinkage);
+        g.setVisibility(GlobalValue::HiddenVisibility);
+        g.setDSOLocal(true);
+        // It was the program's own, and a program is an executable.
+        if (auto *v = dyn_cast<GlobalVariable>(&g); v && v->isThreadLocal())
+            v->setThreadLocalMode(GlobalValue::LocalExecTLSModel);
+    }
+    std::string detail;
+    raw_string_ostream diagnostics(detail);
+    if (verifyModule(module, &diagnostics))
+        return fail(detail);
+    {
+        std::error_code ec;
+        raw_fd_ostream out(promoted, ec);
+        if (ec)
+            return fail(ec.message());
+        WriteBitcodeToFile(module, out);
+        out.close();
+        if (out.has_error())
+            return fail(out.error().message());
+    }
+    // LAB_LLVM_RUNTIME_ALIGN=N starts each of the runtime's functions at a multiple of N bytes.
+    if (unsigned align = unsigned(setting("LAB_LLVM_RUNTIME_ALIGN", 0)); align > 1)
+        for (Function &f : module)
+            if (!f.isDeclaration())
+                f.setAlignment(Align(align));
+    X86 target(CodeGenOptLevel::Default, true);
+    if (!target.machine)
+        return fail(target.error);
+    std::error_code ec;
+    raw_fd_ostream out(object, ec);
+    if (ec)
+        return fail(ec.message());
+    if (!lower(module, *target.machine, "none", out, detail, nullptr))
+        return fail(detail);
+    out.close();
+    if (out.has_error())
+        return fail(out.error().message());
+    return 0;
+}

@@ -69,18 +69,18 @@ Lab_Test_Cases :: struct {
 
 // A loop the lowering of a test's own body is in. Only a test's: a lambda in it is lowered apart, as a function of its own.
 lab_test_loop_push :: proc(l: ^Lab_Lowering, s: ^Stmt) {
-	if l.gen.fc == nil || !l.gen.fc.in_test do return
-	append(&l.gen.fc.loops, Test_Loop{s = s, lab = l})
+	if gf.fc == nil || !gf.fc.in_test do return
+	append(&gf.fc.loops, Test_Loop{s = s, lab = l})
 }
 
 lab_test_loop_pop :: proc(l: ^Lab_Lowering) {
-	if l.gen.fc == nil || !l.gen.fc.in_test do return
-	if n := len(l.gen.fc.loops); n > 0 && l.gen.fc.loops[n - 1].lab == l do pop(&l.gen.fc.loops)
+	if gf.fc == nil || !gf.fc.in_test do return
+	if n := len(gf.fc.loops); n > 0 && gf.fc.loops[n - 1].lab == l do pop(&gf.fc.loops)
 }
 
 // Whether an `assert` being lowered is directly in a test's `for`, which is so when the innermost loop around it is a `for` of the test's own body.
 lab_test_loop_names :: proc(l: ^Lab_Lowering) -> ^Lab_Test_Cases {
-	fc := l.gen.fc
+	fc := gf.fc
 	if fc == nil || !fc.in_test || l.loop == nil || len(fc.loops) == 0 do return nil
 	last := fc.loops[len(fc.loops) - 1]
 	if last.lab != l do return nil
@@ -94,10 +94,17 @@ lab_test_loop_names :: proc(l: ^Lab_Lowering) -> ^Lab_Test_Cases {
 	return cases
 }
 
-// The lines of an assertion's pieces, but for the loops' names, which the `case:` line shows.
-lab_test_case_lines :: proc(lines: []Lab_Assert_Line, cases: ^Lab_Test_Cases) -> []Lab_Assert_Line {
+// The lines of an assertion's pieces, but for the loops' names, which the `case:` line shows. A comparison's own sides are kept, as
+// emit_assert_parts keeps them in stock.
+lab_test_case_lines :: proc(lines: []Lab_Assert_Line, cases: ^Lab_Test_Cases, e: ^Expr) -> []Lab_Assert_Line {
 	out := make([dynamic]Lab_Assert_Line, context.temp_allocator)
+	v, binary := e.v.(Binary)
+	comparison := binary && (v.op == .Eq || v.op == .Ne || v.op == .Lt || v.op == .Gt || v.op == .Le || v.op == .Ge)
 	for line in lines {
+		if comparison && (line.expr == v.left || line.expr == v.right) {
+			append(&out, line)
+			continue
+		}
 		if res, local := line.expr.res.(Res_Local); local && slice.contains(cases.names, res.binding) do continue
 		append(&out, line)
 	}
@@ -110,7 +117,10 @@ lab_test_case_show :: proc(l: ^Lab_Lowering, builder: int, cases: ^Lab_Test_Case
 		t := lab_binding_type(l, b)
 		e := new(Expr, context.temp_allocator)
 		e.pos, e.end, e.v, e.type, e.res = b.pos, b.pos.offset, Ident{b.name}, t, Res_Local{b}
-		if _, ok := lab_expr(l, e); !ok do return false
+		// An option is a pair of words, which only lab_option reads.
+		if lab_option_type(t) {
+			if _, ok := lab_option(l, e); !ok do return false
+		} else if _, ok := lab_expr(l, e); !ok do return false
 		label := fmt.tprintf("%s%s = ", i == 0 ? "  case:  " : ", ", b.name)
 		seen := make(map[^Type]bool, context.temp_allocator)
 		if !lab_ir_show(l.gen, lab_canon(t), &seen, true) do return false
@@ -134,7 +144,7 @@ lab_test_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (res
 	ok := lab_result_part(l, e, .Is_Ok, box)
 	pass := lab_add(l, {op = .When, a = ok})
 	base := len(l.temps)
-	header := fmt.aprintf("%s:%d: test failed with an error: ", path_at(l.gen.file, e.pos.offset), e.pos.line)
+	header := fmt.aprintf("%s:%d: test failed with an error: ", path_at(gf.file, e.pos.offset), e.pos.line)
 	key := lab_assert_key()
 	// Once a fixture can skip the test, what it failed with is said only if none has: see sl_test_error_write.
 	held := c.fixtures_used ? "_held" : ""
@@ -142,7 +152,7 @@ lab_test_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (res
 	                                  params = slice.clone([]Lab_Kind{.Str}), takes = make([]bool, 1), args = slice.clone([]int{lab_literal(l, header)})})
 	failed := lab_result_part(l, e, .Error, box)
 	if !lab_test_show(l, e, builder, failed, err_t) do return 0, false
-	end := fmt.aprintf("fn_assert_end%s_%s_%d", held, l.gen.fc.name, len(l.fn.calls))
+	end := fmt.aprintf("fn_assert_end%s_%s_%d", held, gf.fc.name, len(l.fn.calls))
 	lab_call_at(l, e.pos, {instance = end, result = .I64, records = slice.clone([]string{"", key}),
 	                       params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{builder})})
 	lab_release(l, l.temps[base:])
@@ -172,7 +182,7 @@ lab_test_show :: proc(l: ^Lab_Lowering, e: ^Expr, builder, id: int, t: ^Type) ->
 
 // `skip "why"`: said instead of how the test went, and it ends the test, which hasn't failed.
 lab_test_skip :: proc(l: ^Lab_Lowering, why: ^Expr) -> bool {
-	if l.early || l.gen.ir_only == nil || !l.gen.fc.in_test || why == nil do return false
+	if l.early || l.gen.ir_only == nil || !gf.fc.in_test || why == nil do return false
 	l.gen.test_skips = true
 	text := lab_expr(l, why) or_return
 	if l.fn.code[text].kind != .Str do return false
@@ -182,14 +192,30 @@ lab_test_skip :: proc(l: ^Lab_Lowering, why: ^Expr) -> bool {
 	return lab_return(l, nil)
 }
 
+// Before a call of `any`, what it's bound to, or how it's written, as emit_call says it: see sl_test_any_called_as in runtime/sl_tests.c.
+lab_any_label :: proc(l: ^Lab_Lowering, e: ^Expr) {
+	label := l.any_named.value == e && l.any_named.name != "_" ? l.any_named.name : ""
+	if label == "" && e.pos.offset < e.end && e.end <= len(gf.file.text) do label = gf.file.text[e.pos.offset:e.end]
+	place := fmt.aprintf("%s:%d", path_at(gf.file, e.pos.offset), e.pos.line)
+	lab_call_at(l, e.pos, {instance = "fn_assert_any_label", result = .I64, records = slice.clone([]string{"", "", ""}),
+	                       params = slice.clone([]Lab_Kind{.Str, .Str}), takes = make([]bool, 2),
+	                       args = slice.clone([]int{lab_literal(l, label), lab_literal(l, place)})})
+}
+
+// The prelude's helpers of `any`, whose panics stock says at the call of `any` that asked (names_callers_place in codegen.odin).
+lab_any_helper :: proc(f: ^Fn_Info) -> bool {
+	if f == nil || f.library != "prelude" || f.decl == nil || f.decl.body == nil do return false
+	return f.owner == nil && strings.has_prefix(f.name, "$any") || f.owner != nil && f.owner.name == "Choices"
+}
+
 // Each statement of a scenario's test is a line of its `.feature` file, which a failure names, as emit_test has it: see sl_step_said.
 lab_test_step :: proc(l: ^Lab_Lowering, block: ^Block, s: ^Stmt) -> bool {
-	if l.early || l.gen.ir_only == nil || !l.gen.fc.in_test || l.gen.emitting == nil do return true
-	d := lab_test_of(l.gen.emitting.f)
+	if l.early || l.gen.ir_only == nil || !gf.fc.in_test || gf.emitting == nil do return true
+	d := lab_test_of(gf.emitting.f)
 	if d == nil || !d.from_feature || d.body != block do return true
-	text := l.gen.file.text[s.pos.offset:]
+	text := gf.file.text[s.pos.offset:]
 	if newline := strings.index_byte(text, '\n'); newline >= 0 do text = text[:newline]
-	at := fmt.aprintf("%s:%d: the scenario failed at `%s`", path_at(l.gen.file, s.pos.offset), s.pos.line, strings.trim_space(text))
+	at := fmt.aprintf("%s:%d: the scenario failed at `%s`", path_at(gf.file, s.pos.offset), s.pos.line, strings.trim_space(text))
 	lab_call_at(l, s.pos, {instance = "fn_assert_step", result = .I64, records = slice.clone([]string{"", ""}),
 	                       params = slice.clone([]Lab_Kind{.Str}), takes = make([]bool, 1), args = slice.clone([]int{lab_literal(l, at)})})
 	return true
@@ -204,25 +230,63 @@ lab_error_type :: proc(t: ^Type) -> bool {
 // defers run and it returns, as emit_return has it. In a `scope`, where it would wait for that scope's tasks, it isn't strict yet.
 lab_fixture_provide :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	if l.early || l.gen.ir_only == nil || e == nil || l.fn.result != .Obj || lab_fixture_in_scope(l) do return false
-	ret := l.gen.fc.ret
+	ret := gf.fc.ret
 	id := lab_maybe_interface(l, e, ret) or_return
 	if lab_result_abi(ret) do id = lab_result_coerce(l, e, id, ret) or_return
 	if l.fn.code[id].kind != .Obj do return false
-	lab_call_at(l, e.pos, {instance = fmt.aprintf("fn_fixture_provide_%s", l.gen.emitting.name), result = .I64, records = slice.clone([]string{"", lab_record_key(ret)}),
+	lab_call_at(l, e.pos, {instance = fmt.aprintf("fn_fixture_provide_%s", gf.emitting.name), result = .I64, records = slice.clone([]string{"", lab_record_key(ret)}),
 	                       params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{id})})
 	lab_finish(l, id)
 	lab_add(l, {op = .Return, a = id})
 	return true
 }
 
+// `provide x` as the last of a `scope` that ends a fixture for a test, as sl_fixture_hold has it: the runner holds `Ok(x)` and this parks until
+// the test is over, and then the scope's body goes on, so its end waits for its tasks rather than cancelling them. The function then returns
+// nothing, which the runner drops: see lab_fixture_held_return.
+lab_fixture_hold :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
+	if l.early || l.gen.ir_only == nil || e == nil || l.fn.result != .Obj do return false
+	ret := gf.fc.ret
+	id := lab_maybe_interface(l, e, ret) or_return
+	if lab_result_abi(ret) do id = lab_result_coerce(l, e, id, ret) or_return
+	if l.fn.code[id].kind != .Obj do return false
+	lab_call_at(l, e.pos, {instance = fmt.aprintf("fn_fixture_hold_%s", gf.emitting.name), result = .I64, records = slice.clone([]string{"", lab_record_key(ret)}),
+	                       params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{id})})
+	lab_end_expr(l)
+	return true
+}
+
+// Named for each fixture, as each returns its own type.
+LAB_FIXTURE_HELD :: "fn_fixture_held_"
+
+// The end of a fixture that held what it provides in a `scope`: the runner has it, so what the function returns is nothing, which the runner
+// gives it to return (sl_lab_fixture_held). For one for the whole run, that's its `Ok()`, as sl_test_host reads it.
+lab_fixture_held_return :: proc(l: ^Lab_Lowering) -> bool {
+	if l.gen.ir_only == nil || !gf.fc.in_fixture || l.fn.result != .Obj || !lab_fixture_in_scope(l) do return false
+	at := gf.emitting.f.decl.body.close
+	nothing := lab_call_at(l, at, {instance = fmt.aprintf("%s%s", LAB_FIXTURE_HELD, gf.emitting.name), result = .Obj, records = slice.clone([]string{lab_record_key(gf.fc.ret)})})
+	lab_finish(l, nothing)
+	lab_add(l, {op = .Return, a = nothing})
+	return true
+}
+
+// `provide x` as the last of a `scope` that ends a fixture for the whole run: x is `$fixtureHostGive(...)`, which says it to the broker and holds
+// until the run is over, and gives `Ok()`. Then the scope's body goes on to its end, as for a test's.
+lab_fixture_host_hold :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
+	if l.early || l.gen.ir_only == nil || e == nil do return false
+	lab_expr(l, e) or_return
+	lab_end_expr(l)
+	return true
+}
+
 // `skip "why"` in a fixture for a test: each test that uses it is skipped, and it ends with `Err(Error(why))`.
 lab_fixture_skip :: proc(l: ^Lab_Lowering, why: ^Expr) -> bool {
-	if l.early || l.gen.ir_only == nil || why == nil || l.gen.fc.run_host || l.fn.result != .Obj do return false
-	ret := l.gen.fc.ret
+	if l.early || l.gen.ir_only == nil || why == nil || gf.fc.run_host || l.fn.result != .Obj do return false
+	ret := gf.fc.ret
 	if !lab_result_type(ret) || !lab_error_type(ret.args[1]) do return false
 	text := lab_expr(l, why) or_return
 	if l.fn.code[text].kind != .Str do return false
-	lab_call_at(l, why.pos, {instance = fmt.aprintf("fn_fixture_skip_%s", l.gen.emitting.name), result = .I64, records = slice.clone([]string{"", ""}),
+	lab_call_at(l, why.pos, {instance = fmt.aprintf("fn_fixture_skip_%s", gf.emitting.name), result = .I64, records = slice.clone([]string{"", ""}),
 	                         params = slice.clone([]Lab_Kind{.Str}), takes = make([]bool, 1), args = slice.clone([]int{text})})
 	box := lab_result_access(l, ret, int(why.pos.line), .Err, text)
 	lab_finish(l, box)
@@ -232,7 +296,7 @@ lab_fixture_skip :: proc(l: ^Lab_Lowering, why: ^Expr) -> bool {
 
 // Whether this is inside a `scope`'s body, where `provide` holds the scope open until the test is over (sl_fixture_hold).
 lab_fixture_in_scope :: proc(l: ^Lab_Lowering) -> bool {
-	body := l.gen.emitting.f.decl.body
+	body := gf.emitting.f.decl.body
 	if body == nil || len(body.stmts) == 0 do return false
 	_, in_scope := body.stmts[len(body.stmts) - 1].v.(Scope_Stmt)
 	return in_scope

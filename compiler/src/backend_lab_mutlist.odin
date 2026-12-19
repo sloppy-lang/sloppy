@@ -92,8 +92,8 @@ lab_push_boxed :: proc(l: ^Lab_Lowering, e: ^Expr, inst: ^Instance, xs, id: int)
 // Preserve finish_call's exact lent entry and set sl_where after the last
 // argument. A shared adapter would report another caller's location.
 lab_checked_site :: proc(l: ^Lab_Lowering, e: ^Expr, call: ^Lab_Call, family: string) {
-	name := aprintf("fn_%s_%s_%d", family, l.gen.fc.name, len(l.fn.calls))
-	l.lists[name] = {.Checked, call.symbol, source_location(l.gen.file, e.pos), nil}
+	name := aprintf("fn_%s_%s_%d", family, gf.fc.name, len(l.fn.calls))
+	l.lists[name] = {.Checked, call.symbol, source_location(gf.file, e.pos), nil}
 	call.instance, call.symbol = name, name
 }
 
@@ -121,7 +121,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	index, valid := lab_expr(l, target.index)
 	if !valid do return false
 	pos := v.target.pos
-	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(l.gen.file, pos)
+	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(gf.file, pos)
 
 	if v.op != .Set {
 		value: int
@@ -168,7 +168,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 			takes = make([]bool, 3), args = slice.clone([]int{base, index, value}),
 			records = slice.clone([]string{"", key, "", ""}),
 		}
-		call.instance = aprintf("fn_list_exchange_%s_%d", l.gen.fc.name, len(l.fn.calls))
+		call.instance = aprintf("fn_list_exchange_%s_%d", gf.fc.name, len(l.fn.calls))
 		lab_list_call(l, {.Exchange, key, location, list.args[0]}, call, int(pos.line))
 		if held {
 			pop(&l.owned)
@@ -196,7 +196,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 		call.args[0] = base
 	}
 	call.records[0] = call.records[3]
-	call.instance = aprintf("fn_list_exchange_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	call.instance = aprintf("fn_list_exchange_%s_%d", gf.fc.name, len(l.fn.calls))
 	lab_list_call(l, {.Exchange, key, location, list.args[0]}, call, int(pos.line))
 	lab_end_expr(l)
 	return true
@@ -210,7 +210,7 @@ lab_move_freeze :: proc(l: ^Lab_Lowering, e: ^Expr) -> (at, id: int) {
 	res, call := e.res.(Res_Call)
 	if !call || res.f.name != "freeze" || !lab_builtin_call(res.f) do return -1, 0
 	receiver := res.receiver
-	if receiver == nil || !receiver.moves do return -1, 0
+	if receiver == nil || !lab_moves(l, receiver) do return -1, 0
 	return lab_move_local(l, receiver)
 }
 

@@ -1,6 +1,7 @@
 package sloppy
 
 import "core:slice"
+import "core:strings"
 
 Lab_Defer_Option :: struct {
 	present, value: int, // cells holding the tag and word payload
@@ -22,7 +23,7 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 		name, cells, key = "fn_defer_ref", &l.defer_refs, lab_record_key(t)
 	case: return false
 	}
-	cell := lab_text_call(l, e, {instance = name, result = .Obj,
+	cell := lab_text_call(l, e, {instance = name == "fn_defer_ref" ? lab_defer_ref_instance(name, key) : name, result = .Obj,
 	    params = slice.clone([]Lab_Kind{kind}), records = slice.clone([]string{lab_defer_key(), key}),
 	    takes = slice.clone([]bool{lab_reference(kind)}), args = slice.clone([]int{id})})
 	lab_take(l, cell)
@@ -32,6 +33,17 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 }
 
 // A nullable reference has a layout key even when its cell is empty.
+// A cell's helpers are named for what it holds, as the verifier takes a helper's name to have one signature in the whole program, and a cell
+// of one record type and a cell of another differ in their records: `fn_defer_ref_get__T123`. A string's has no record and keeps the plain name.
+lab_defer_ref_instance :: proc(base, key: string) -> string {return key == "" ? base : aprintf("%s__%s", base, key)}
+
+// The helper a cell's name is for, without what it holds.
+lab_defer_ref_base :: proc(name: string) -> string {
+	if !strings.has_prefix(name, "fn_defer_ref") do return name
+	if at := strings.index(name, "__"); at >= 0 do return name[:at]
+	return name
+}
+
 lab_defer_ref_layout :: proc(l: ^Lab_Lowering, b: ^Binding) -> (kind: Lab_Kind, key: string) {
 	t := lab_binding_type(l, b)
 	if l.gen.ir_only != nil && types_equal(t, t_string) do return .Str, ""

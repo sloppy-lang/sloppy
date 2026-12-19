@@ -406,6 +406,8 @@ ir_checker_key :: proc() -> string {
 	if ir_checker_identity == "" {
 		plugin := os.get_env("SLOPPY_LAB_PLUGIN", context.temp_allocator)
 		runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
+		// Chosen by `--backend`: the kit's.
+		if backend != .Default do plugin, runtime = kit_writer, kit_runtime
 		ir_checker_identity = fmt.aprintf("ir-2:%t:%s:%s:%s", ir_only_release, read_state(plugin), read_state(fmt.tprintf("%s/artifacts.sha256", runtime)),
 		                                 read_state(fmt.tprintf("%s/rules.id", runtime)), allocator = base_runtime.heap_allocator())
 	}

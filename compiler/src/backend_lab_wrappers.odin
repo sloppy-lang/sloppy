@@ -54,7 +54,7 @@ lab_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, t: ^Type) -> (res
 		if l.fn.code[id].kind != .Obj do return 0, false
 		append(&l.held_types, t)
 		key := lab_record_key(t)
-		call := Lab_Call{instance = aprintf("fn_wrapper_wrap_%s_%s", key, l.gen.fc.name), result = .Obj,
+		call := Lab_Call{instance = aprintf("fn_wrapper_wrap_%s_%s", key, gf.fc.name), result = .Obj,
 		                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		                 args = slice.clone([]int{id}), records = slice.clone([]string{key, lab_record_key(base)})}
 		return lab_shape_call(l, {.JsonWrap, t, 0, 0, "", nil}, call, int(e.pos.line)), true
@@ -63,7 +63,7 @@ lab_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, t: ^Type) -> (res
 		opt := lab_option(l, arg) or_return
 		append(&l.held_types, t)
 		key := lab_record_key(t)
-		call := Lab_Call{instance = aprintf("fn_wrapper_wrap_%s_%s", key, l.gen.fc.name), result = .Obj,
+		call := Lab_Call{instance = aprintf("fn_wrapper_wrap_%s_%s", key, gf.fc.name), result = .Obj,
 		                 params = slice.clone([]Lab_Kind{.Bool, .I64}), takes = make([]bool, 2),
 		                 args = slice.clone([]int{opt.present, opt.value}), records = slice.clone([]string{key, "", ""})}
 		return lab_shape_call(l, {.JsonWrap, t, 0, 0, "", nil}, call, int(e.pos.line)), true
@@ -119,7 +119,7 @@ lab_held_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, succ
 		return 0, false
 	}
 	res, ok := e.res.(Res_Call)
-	if ok && e in l.gen.fc.lab_calls {
+	if ok && e in gf.fc.lab_calls {
 		if res.receiver != nil && chain_is_optional(res.receiver) do return {}, false
 		op := lab_call(l, e, false) or_return
 		return lab_invoke(l, op), true

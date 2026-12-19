@@ -17,7 +17,7 @@ import "core:thread"
 // does a body that isn't what was written, which its hash says, as after a machine that stopped while the file was being written.
 
 @(private = "file")
-MAGIC :: 0x3530_5942_4c53 // "SLBY05"
+MAGIC :: 0x3730_5942_4c53 // "SLBY07"
 
 // What a body says, and the text it names.
 @(private = "file")
@@ -87,7 +87,7 @@ Saved_Place :: struct {
 Saved_Op :: struct {
 	op, kind: u8,
 	valued:   bool,
-	a, b, target, line: i32,
+	a, b, target, line, at_line: i32,
 }
 
 @(private = "file")
@@ -135,7 +135,7 @@ lab_saving_finish :: proc(g: ^Gen, path: string) {
 	lab_saving_now = s
 	when ODIN_OS == .WASI do return
 	else {
-		s.worker = thread.create_and_start_with_poly_data(s, proc(s: ^Lab_Saving) {
+		s.worker = start_thread(s, proc(s: ^Lab_Saving) {
 			context.allocator = bump_allocator(&s.arena)
 			context.temp_allocator = context.allocator
 			lab_saving_write(s)
@@ -467,12 +467,24 @@ lab_save_code :: proc(s: ^Lab_Saving, w: ^Saved_Writer, f: ^Lab_Function, called
 	b := &w.body
 	put_text(w, f.name)
 	put_text(w, f.file)
+	put_text(w, f.display)
+	put_text(w, f.frame)
 	put(b, i32(f.line))
 	put(b, word(s, lab_kind_names[f.result]))
 	put(b, u16(len(f.params)))
 	for p, i in f.params {put(b, word(s, lab_kind_names[p])); put(b, f.takes[i])}
 	put(b, u16(len(f.records)))
 	for r in f.records do put_text(w, r)
+	put(b, u16(len(f.names)))
+	for n in f.names {
+		put_text(w, n.name); put(b, i32(n.op)); put(b, i32(n.line)); put(b, u8(n.shown)); put(b, n.local); put(b, n.boxed); put(b, n.kept)
+		put(b, u16(len(n.more)))
+		for m in n.more do put(b, i32(m))
+		put(b, u16(len(n.gone)))
+		for m in n.gone do put(b, i32(m))
+		put(b, u16(len(n.env)))
+		for e in n.env {put_text(w, e.name); put(b, e.kept); put(b, u8(e.how))}
+	}
 	put(b, u32(len(f.fields)))
 	for x in f.fields {
 		put_text(w, x.owner); put_text(w, x.member); put_text(w, lab_kind_names[x.result]); put_text(w, x.record)
@@ -504,7 +516,7 @@ lab_save_code :: proc(s: ^Lab_Saving, w: ^Saved_Writer, f: ^Lab_Function, called
 			value = places[0].value
 			for len(places) > 0 && places[0].op == i do places = places[1:]
 		}
-		it := Saved_Op{word(s, lab_op_names[op.op]), word(s, lab_kind_names[op.kind]), value != 0, i32(op.a), i32(op.b), i32(op.target), i32(op.line)}
+		it := Saved_Op{word(s, lab_op_names[op.op]), word(s, lab_kind_names[op.kind]), value != 0, i32(op.a), i32(op.b), i32(op.target), i32(op.line), op.at_line}
 		mem.copy_non_overlapping(&b[at + i * size_of(Saved_Op)], &it, size_of(Saved_Op))
 		if value != 0 {
 			valued += 1
@@ -800,12 +812,27 @@ lab_reuse :: proc(g: ^Gen, key: u64) -> (it: Lab_Reused, ok: bool) {
 	return
 }
 
+// An interned type, by `lab_kept_type`, or nil if there's none: a name's type in a kept body, which a debugger is then not told.
+lab_saved_type :: proc(g: ^Gen, h: u64) -> ^Type {
+	s := g.lab_saving
+	if s == nil || h == 0 do return nil
+	t, known := s.types[h]
+	if known do return t
+	for s.typed < len(g.interned) {
+		it := g.interned[s.typed]
+		s.types[lab_kept_type(g.lab_keeping, it)] = it
+		if it.kind == .Named || it.kind == .Variant do s.infos[lab_kept_name(g.lab_keeping, it.info)] = it.info
+		s.typed += 1
+	}
+	return s.types[h]
+}
+
 @(private = "file")
 lab_reuse_function :: proc(g: ^Gen, said, r: ^Reader, types: []^Type) -> bool {
 	s := g.lab_saving
 	f: Lab_Function
 	cleanup := get(said, bool)
-	f.name, f.file, f.line = get_text(r), get_text(r), int(get(r, i32))
+	f.name, f.file, f.display, f.frame, f.line = get_text(r), get_text(r), get_text(r), get_text(r), int(get(r, i32))
 	f.result = get_kind(s, r)
 	n := int(get(r, u16))
 	f.params, f.takes = make([dynamic]Lab_Kind, n), make([dynamic]bool, n)
@@ -814,6 +841,30 @@ lab_reuse_function :: proc(g: ^Gen, said, r: ^Reader, types: []^Type) -> bool {
 	if n > 0 {
 		f.records = make([]string, n)
 		for &x in f.records do x = get_text(r)
+	}
+	n = int(get(r, u16))
+	if n > 0 {
+		f.names = make([]Lab_Name, n)
+		for &x in f.names {
+			x = {name = get_text(r), op = int(get(r, i32)), line = int(get(r, i32)), shown = Lab_Shown(get(r, u8)), local = get(r, bool), boxed = get(r, bool), kept = get(r, u64)}
+			x.type = lab_saved_type(g, x.kept)
+			if more := int(get(r, u16)); more > 0 && !r.bad {
+				x.more = make([]int, more)
+				for &m in x.more do m = int(get(r, i32))
+			}
+			if gone := int(get(r, u16)); gone > 0 && !r.bad {
+				x.gone = make([]int, gone)
+				for &m in x.gone do m = int(get(r, i32))
+			}
+			if env := int(get(r, u16)); env > 0 && !r.bad {
+				x.env = make([]Lab_Env_Part, env)
+				for &e in x.env {
+					e.name, e.kept = get_text(r), get(r, u64)
+					e.how = type_of(e.how)(get(r, u8))
+					e.type = lab_saved_type(g, e.kept)
+				}
+			}
+		}
 	}
 	n = int(get(r, u32))
 	if r.bad || n > len(r.data) do return false
@@ -860,7 +911,7 @@ lab_reuse_function :: proc(g: ^Gen, said, r: ^Reader, types: []^Type) -> bool {
 		if int(op.op) >= len(s.names) || int(op.kind) >= len(s.names) do return false
 		code := opcode_of(s, op.op) or_return
 		kind := kind_of(s, op.kind) or_return
-		to = {op = code, kind = kind, a = int(op.a), b = int(op.b), target = int(op.target), line = int(op.line)}
+		to = {op = code, kind = kind, a = int(op.a), b = int(op.b), target = int(op.target), line = int(op.line), at_line = op.at_line}
 		if op.valued {
 			if values + 8 > r.at do return false
 			to.value = (^i64)(&r.data[values])^

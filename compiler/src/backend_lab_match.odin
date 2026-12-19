@@ -147,7 +147,7 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 	// The ordinary walk already resolved conformance for this instance.
 	// A folded match still evaluates and owns its subject through the arm.
 	v := v
-	for !l.early && len(v.arms) > 0 && l.gen.fc.lab_misses[v.arms[0].pattern] {
+	for !l.early && len(v.arms) > 0 && gf.fc.lab_misses[v.arms[0].pattern] {
 		v.arms = v.arms[1:]
 	}
 	if !l.early && len(v.arms) > 0 {
@@ -166,7 +166,7 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 			return lab_match_arm(l, join, v.arms[0].body, true)
 		}
 	}
-	if local, ok := v.subject.res.(Res_Local); ok && local.binding == l.gen.emitting.f.self_binding && lab_option_tag_self(l.gen.emitting) {
+	if local, ok := v.subject.res.(Res_Local); ok && local.binding == gf.emitting.f.self_binding && lab_option_tag_self(gf.emitting) {
 		return lab_pattern_match(l, v, join, l.locals[local.binding])
 	}
 	if lab_union(subject_type) || lab_pattern_record(subject_type) || lab_number_type(subject_type) || lab_string_wrapper(subject_type) ||
@@ -209,7 +209,7 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 			} else do l.locals[b] = subject
 			final = arm.guard == nil
 			if final && i != len(v.arms)-1 do return false
-		} else if !l.early && l.gen.fc.lab_misses[arm.pattern] {
+		} else if !l.early && gf.fc.lab_misses[arm.pattern] {
 			continue
 		} else {
 			final = (info != nil || l.fn.code[subject].kind == .Bool) && i == len(v.arms) - 1 && arm.guard == nil

@@ -88,7 +88,7 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 		if slot == nil || call.params[at] != .Void do return 0, false
 		actual := lab_body_type(l, slot)
 		kind := lab_kind(item)
-		if !l.early && (lab_reflected_fields(l.gen.emitting.f) || lab_generated_reader(l.gen.emitting.f)) {
+		if !l.early && (lab_reflected_fields(gf.emitting.f) || lab_generated_reader(gf.emitting.f)) {
 			if !lab_decoded_argument(l, &call, at, slot, item) do return 0, false
 			if call.params[at] != .Void {
 				if call.params[at] == .Obj do held |= 1 << uint(j)

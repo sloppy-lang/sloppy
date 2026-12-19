@@ -68,7 +68,7 @@ lab_sql_driver :: proc(l: ^Lab_Lowering, e: ^Expr, pkg: ^Package, op: string, ar
 	if f.pkg != pkg || f.name != name || !f.decl.is_extern || f.decl.is_blocking ||
 	   f.decl.c_sig == nil || !f.decl.c_sig.checked || len(res.slots) != arity || res.receiver != nil {return res, false}
 	if l.gen.ir_only != nil do return res, lab_ir_bundle_signature(l.gen, f)
-	return res, l.gen.fc.lab_extern_names[e] == name
+	return res, gf.fc.lab_extern_names[e] == name
 }
 
 // SQLite's batched insert uses the driver's row-list entry point.
@@ -120,7 +120,7 @@ lab_sql_query :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 }
 
 lab_sql_run :: proc(l: ^Lab_Lowering, tail: []^Stmt) -> bool {
-	inst := l.gen.emitting
+	inst := gf.emitting
 	f := inst.f
 	if len(tail) < 3 do return false
 	rows, ok := tail[0].v.(Let_Stmt)
@@ -181,7 +181,7 @@ lab_stream_type :: proc(t: ^Type) -> bool {
 }
 
 lab_db_stream :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
-	return !l.early && l.gen.emitting.f.pkg == c.sql_pkg && lab_stream_type(t)
+	return !l.early && gf.emitting.f.pkg == c.sql_pkg && lab_stream_type(t)
 }
 
 // $as changes the layout key, not the SlHandle or its drop. Use the
@@ -230,7 +230,7 @@ lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: 
 		stmt := Stmt{pos = e.pos, v = Expr_Stmt{e}}
 		return lab_cleanup(l, e, &Block{stmts = {&stmt}})
 	}
-	f := l.gen.emitting.f
+	f := gf.emitting.f
 	if l.gen.ir_only != nil || !is_sql_pkg(f.pkg) || f.pkg == c.sql_pkg do return lab_cleanup(l, e, block.block)
 	// The driver captures the mutable predicate by reference and borrows
 	// the handle. The checked body decides when to arm and disarm.
@@ -262,7 +262,7 @@ lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: 
 	if !single do return
 	id := lab_sql_flag(l, neg.value, flag.binding) or_return
 	if nested >= 0 do return lab_sqlite_cut(l, undo.expr, nested, id)
-	inst := l.gen.fc.lab_calls[undo.expr]
+	inst := gf.fc.lab_calls[undo.expr]
 	if inst == nil || inst.f.pkg != f.pkg || inst.f.name != tprintf("%sUndo", engine_helper_prefix(f.pkg.engine)) || len(inst.params) != 2 ||
 	   !lab_db_handle(inst.params[0]) || !types_equal(inst.params[1], t_bool) || !param_borrowed(inst.f, 0) {
 		return
@@ -294,7 +294,7 @@ lab_sql_flag :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, s
 lab_sql_defer_rows_done :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: Lab_Op, success: bool) {
 	if len(res.slots) != 1 || res.slots[0] == nil || res.receiver != nil do return
 	f := res.f
-	name, reached := l.gen.fc.lab_extern_names[e]
+	name, reached := gf.fc.lab_extern_names[e]
 	if !reached do return
 	arg := res.slots[0]
 	t := prune(f.params[0].type)
@@ -302,9 +302,9 @@ lab_sql_defer_rows_done :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (r
 	if !bound || local.binding.is_var || local.binding.boxed || !types_equal(t, lab_body_type(l, arg)) do return
 	id, found := l.locals[local.binding]
 	if !found || l.fn.code[id].kind != .Obj do return
-	at := l.gen.written_at != nil ? l.gen.written_at^ : e.pos
-	key := aprintf("fn_extern_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	l.externs[key] = {f = f, name = name, location = source_location(l.gen.file, at), sql = .RowsDone, pos = at, deferred = true}
+	at := gf.written_at != nil ? gf.written_at^ : e.pos
+	key := aprintf("fn_extern_%s_%d", gf.fc.name, len(l.fn.calls))
+	l.externs[key] = {f = f, name = name, location = source_location(gf.file, at), sql = .RowsDone, pos = at, deferred = true}
 	call := Lab_Call{instance = key, symbol = key, deferred = true,
 	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", lab_record_key(t)}), args = slice.clone([]int{id})}
@@ -313,7 +313,7 @@ lab_sql_defer_rows_done :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (r
 }
 
 lab_sqlite_cut :: proc(l: ^Lab_Lowering, e: ^Expr, nested, flag: int) -> (result: Lab_Op, success: bool) {
-	res := lab_sql_driver(l, e, l.gen.emitting.f.pkg, "notify_cut", 2) or_return
+	res := lab_sql_driver(l, e, gf.emitting.f.pkg, "notify_cut", 2) or_return
 	db := lab_body_type(l, res.slots[0])
 	if res.f.ret.kind != .Void || !lab_db_handle(db) || db.info.pkg != res.f.pkg || db.info.name != "Db" ||
 	   !types_equal(lab_body_type(l, res.slots[1]), t_int) {
@@ -325,8 +325,8 @@ lab_sqlite_cut :: proc(l: ^Lab_Lowering, e: ^Expr, nested, flag: int) -> (result
 	}
 	handle := lab_expr(l, res.slots[0]) or_return
 	mark := lab_expr(l, res.slots[1]) or_return
-	name := aprintf("fn_sql_cut_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	l.externs[name] = {f = res.f, name = res.f.name, location = source_location(l.gen.file, e.pos), sql = .NotifyCut}
+	name := aprintf("fn_sql_cut_%s_%d", gf.fc.name, len(l.fn.calls))
+	l.externs[name] = {f = res.f, name = res.f.name, location = source_location(gf.file, e.pos), sql = .NotifyCut}
 	append(&l.fn.calls, Lab_Call{instance = name, symbol = name, deferred = true,
 	                            params = slice.clone([]Lab_Kind{.Obj, .I64, .Bool, .Obj}), takes = make([]bool, 4),
 	                            args = slice.clone([]int{handle, mark, nested, flag}),
@@ -346,6 +346,8 @@ lab_sqlite_set_flag :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 }
 
 lab_sqlite_bridge :: proc(out: ^strings.Builder, call: Lab_Call, site: Lab_Extern, tasks: bool) -> bool {
+	call := call
+	call.instance = lab_defer_ref_base(call.instance)
 	switch {
 	case call.instance == "fn_pool_watch":
 		strings.write_string(out, "return sl_alloc(sizeof(LabPoolWatch), lab_pool_watch_drop); }\n")
@@ -398,12 +400,12 @@ lab_sqlite_bridge :: proc(out: ^strings.Builder, call: Lab_Call, site: Lab_Exter
 // the wrapper's pointer intact for the driver's eventual drop.
 lab_db_op :: proc(l: ^Lab_Lowering, e: ^Expr, f: ^Fn_Info) -> Lab_Sql_Op {
 	pkg := f.pkg
-	if !is_sql_pkg(pkg) || pkg != l.gen.emitting.f.pkg && pkg != l.sql_pkg &&
-	   (l.gen.emitting.f.pkg == nil || pkg.engine == "" || l.gen.emitting.f.pkg.engine != pkg.engine) {
+	if !is_sql_pkg(pkg) || pkg != gf.emitting.f.pkg && pkg != l.sql_pkg &&
+	   (gf.emitting.f.pkg == nil || pkg.engine == "" || gf.emitting.f.pkg.engine != pkg.engine) {
 		return .None
 	}
 	if pkg == c.sql_pkg {
-		if len(f.params) == 0 || l.gen.fc.lab_extern_names[e] != f.name do return .None
+		if len(f.params) == 0 || gf.fc.lab_extern_names[e] != f.name do return .None
 		db := prune(f.params[0].type)
 		if !lab_db_handle(db) || db.info.pkg != pkg || db.info.name != "$DbAny" do return .None
 		switch f.name {
@@ -475,7 +477,7 @@ lab_db_op :: proc(l: ^Lab_Lowering, e: ^Expr, f: ^Fn_Info) -> Lab_Sql_Op {
 // The success edge takes the actual owner; no option copy can delay the
 // last release (and hence the release of SQLite's locks).
 lab_sql_open :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
-	pkg := l.gen.emitting.f.pkg
+	pkg := gf.emitting.f.pkg
 	if l.early || !is_sql_pkg(pkg) || b.is_var do return false
 	op, arity := "open", 4
 	if pkg.engine == "postgres" do op, arity = "connect", 7
@@ -548,7 +550,7 @@ lab_sql_drop :: proc(out: ^strings.Builder, site: Lab_Extern, written: ^map[stri
 }
 
 lab_sql_error_text :: proc(l: ^Lab_Lowering, f: ^Fn_Info) -> bool {
-	if l.gen.written_at == nil || !is_sql_pkg(f.pkg) || f.pkg.engine == "" || !types_equal(f.ret, t_string) do return false
+	if gf.written_at == nil || !is_sql_pkg(f.pkg) || f.pkg.engine == "" || !types_equal(f.ret, t_string) do return false
 	switch strings.trim_prefix(f.name, engine_c_prefix(f.pkg.engine)) {
 	case "error_message", "error_state", "error_violation_state", "error_constraint": return true
 	}

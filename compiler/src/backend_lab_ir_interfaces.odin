@@ -51,6 +51,13 @@ lab_ir_lookup :: proc(g: ^Gen, from, target: ^Type) -> string {
 	ask := new(Lab_IR_Lookup)
 	ask.target, ask.name = target, aprintf("lab_lookup_%d_%d", src.id, dst.id)
 	append(&it.lookups, ask)
+	lab_log_undo(proc(a, b: rawptr) {
+		it := (^Lab_IR_Interface)(a)
+		for x, i in it.lookups do if x == (^Lab_IR_Lookup)(b) {
+			ordered_remove(&it.lookups, i)
+			break
+		}
+	}, it, ask)
 	for table in it.tables do if !lab_ir_lookup_case(g, ask, table) do return ""
 	return ask.name
 }
@@ -66,7 +73,7 @@ lab_ir_codec_method :: proc(res: Res_Call, iface: ^Type) -> Res_Call {
 }
 
 lab_ir_dispatch :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
-	if res.receiver == nil || e in l.gen.fc.lab_dispatches do return
+	if res.receiver == nil || e in gf.fc.lab_dispatches do return
 	iface := lab_canon(lab_body_type(l, res.receiver))
 	if chain_is_optional(e) && lab_interface_option(iface) do iface = iface.args[0]
 	res := res
@@ -90,7 +97,7 @@ lab_ir_dispatch :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		site := slot.site
 		site.result_ret = said
 		lab_ir_dispatch_need(slot.node)
-		l.gen.fc.lab_dispatches[e] = site
+		gf.fc.lab_dispatches[e] = site
 	}
 	for slot in it.slots {
 		if slot.key != key do continue
@@ -113,6 +120,11 @@ lab_ir_dispatch :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	slot := Lab_IR_Slot{key, node, f.name, given, site}
 	for table in it.tables do if !lab_ir_fill_slot(g, table, slot) do return
 	append(&it.slots, slot)
+	// Its tables' entries name instances the function's log holds: see `lab_log_undo`.
+	lab_log_undo(proc(a, _: rawptr) {
+		it := (^Lab_IR_Interface)(a)
+		pop(&it.slots)
+	}, it, nil)
 	use(l, e, slot, said)
 }
 
@@ -135,6 +147,11 @@ lab_ir_fill_slot :: proc(g: ^Gen, table: Lab_IR_Table, slot: Lab_IR_Slot) -> boo
 	for t, i in site.params do if !types_equal(t, inst.params[i+1]) do return false
 	entry := aprintf("lab_method_%s", inst.name)
 	if !lab_ir_may_write() do return false
+	if entry not_in g.ir_only.methods {
+		lab_log_undo(proc(a, b: rawptr) {
+			delete_key(&(^Lab_IR_Program)(a).methods, (^string)(b)^)
+		}, g.ir_only, new_clone(entry))
+	}
 	g.ir_only.methods[entry] = inst
 	self := lab_ir_layout(g, from)
 	if !self.heap || !types_equal(inst.ret, site.ret) || len(inst.params) > 1+len(site.params) {
@@ -171,6 +188,9 @@ lab_ir_fill_slot :: proc(g: ^Gen, table: Lab_IR_Table, slot: Lab_IR_Slot) -> boo
 	}
 	data := &g.ir_only.const_data[table.data]
 	append(&data.refs, Lab_Datum_Ref{8*site.slot, entry, 0})
+	lab_log_undo(proc(a, b: rawptr) {
+		pop(&(^Lab_IR_Program)(a).const_data[int(uintptr(b))].refs)
+	}, g.ir_only, rawptr(uintptr(table.data)))
 	return true
 }
 
@@ -178,9 +198,13 @@ lab_ir_vtable :: proc(g: ^Gen, name: string, from: ^Type, src, dst: ^C_Type) -> 
 	if from.kind != .Named && from.kind != .Prim || from.info == nil || len(from.args) != len(from.info.params) do return ""
 	if !src.heap && src.held == "" {
 		if src.rc do return ""
+		lab_door(.Layout_Memo, src)
+		defer lab_door_close()
 		src.held = src.lab_id
 	}
 	it := lab_ir_interface(g, dst)
+	// The table is numbered by its place among the constants: see `Lab_Taint`.
+	lab_log_taint(.Constant)
 	table := Lab_IR_Table{from, len(g.ir_only.const_data), name}
 	data := Lab_Datum{name = aprintf("vt_%s", name), fixed = true}
 	conv := lab_con_as_interface(g, name, src, dst, data.name)

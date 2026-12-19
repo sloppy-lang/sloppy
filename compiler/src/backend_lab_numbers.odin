@@ -94,9 +94,9 @@ lab_number_operand :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (resu
 
 lab_number_rule :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type, value: int) -> (result: int, success: bool) {
 	t := prune(expected)
-	if l.early || !lab_nominal_int(t) || rule_of(t.info) == nil || e.rule_proved || l.gen.in_decoder do return value, true
+	if l.early || !lab_nominal_int(t) || rule_of(t.info) == nil || e.rule_proved || gf.in_decoder do return value, true
 	if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
-	if l.gen.fc.lab_rules[e].why == "" do return 0, false
+	if gf.fc.lab_rules[e].why == "" do return 0, false
 	return lab_check_rule(l, e, t, value)
 }
 
@@ -141,7 +141,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 				name := l.gen.lets[b]
 				if l.gen.ir_only != nil do name = lab_ir_global(b)
 				if name == "" do return 0, false
-				call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = .I64}
+				call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64}
 				l.globals[call.instance] = name
 				return lab_text_call(l, e, call), true
 			}
@@ -305,7 +305,7 @@ lab_number_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Conv
 	if len(res.args) != 0 {
 		if len(res.args) != len(target.args) do return 0, false
 		for a, i in res.args {
-			if !lab_same_literal_layout(subst(a, l.gen.fc.from, l.gen.fc.to), target.args[i]) do return 0, false
+			if !lab_same_literal_layout(subst(a, gf.fc.from, gf.fc.to), target.args[i]) do return 0, false
 		}
 	}
 	arg := v.args[0].value
@@ -356,7 +356,7 @@ lab_number_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Conv
 lab_numeric_cast :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, from: Prim, target: ^Type) -> int {
 	// One checked cast per site, using the original location. Commit the C
 	// expression only after the whole body succeeds, just like lab_math_call.
-	name := aprintf("fn_convert_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_convert_%s_%d", gf.fc.name, len(l.fn.calls))
 	append(&l.conversions, Lab_Conversion{name, from, target, e.pos})
 	call := Lab_Call{instance = name, symbol = name, result = .I64, params = slice.clone([]Lab_Kind{l.fn.code[id].kind}),
 	                 takes = make([]bool, 1), args = slice.clone([]int{id})}

@@ -35,6 +35,14 @@ runs := map[string]Run {
 	".sleep"                   = {"sl_sleep_ns", "0", .Nothing, ""},
 	".yield"                   = {"sl_yield", "", .Nothing, ""},
 	".$clockNanos"             = {"sl_now_ns", "", .Word, ""},
+	".$anyRefused"             = {"sl_any_refused", "", .Word, ""},
+	".$anySize"                = {"sl_any_size", "", .Word, ""},
+	".$anyDraw"                = {"sl_any_draw", "0", .Word, ""},
+	".$anyDrawAs"              = {"sl_any_draw_as", "0 1", .Word, ""},
+	".$anyLabel"               = {"sl_any_label", "", .Word, ""},
+	".$anyTelling"             = {"sl_any_telling", "", .Word, ""},
+	".$anyTell"                = {"sl_any_tell", "0 1", .Nothing, "01"},
+	".$anyGaveUp"              = {"sl_any_gave_up", "", .Nothing, ""},
 	".$holdStill"              = {"sl_hold_still", "0", .Nothing, ""},
 	".$panicHeld"              = {"sl_panic_held", "0", .Nothing, ""},
 	".$intRadix"               = {"sl_int_radix", "0 1", .Word, ""},
@@ -304,6 +312,19 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		}
 		if c.params[0].ct != ret do return false
 		lab_con_return(c, c.params[0])
+	case ".$ruleBound":
+		// What a type's rule says of its `field`th field, by `which`, as builtin_body's switch has it: what nothing says, unless the rule does.
+		if len(c.params) != 2 || len(inst.to) != 1 do return false
+		nothing := rule_bound_words(no_bounds())
+		word := num(c, nothing[7])
+		for which := 6; which >= 0; which -= 1 do word = lab_con_pick(c, lab_con_is(c, second, which), num(c, nothing[which]), word)
+		for bounds, i in fields_bounds(canon(inst.to[0])) {
+			for n, which in rule_bound_words(bounds) {
+				if n == nothing[which] do continue
+				word = lab_con_pick(c, lab_con_is(c, first, i), lab_con_pick(c, lab_con_is(c, second, which), num(c, n), word), word)
+			}
+		}
+		answer(c, word)
 	case ".nameOfValue":
 		out := lab_mem_op(&c.b, .Slot, .Slot, num(c, 0))
 		lab_con_named(c, out, inst.params[0], c.params[0])
@@ -426,9 +447,10 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		if self < 0 do return false
 		append(&c.texts, "sl_share_loudly")
 		share := lab_mem_op(&c.b, .Symbol, .Obj, len(c.texts) - 1)
-		none := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, lab_mem_op(&c.b, .Read, .I64, share, width = 8), 0))
+		// Atomic, as C reads it: the runtime sets it while other threads run (ThreadSanitizer saw that in tests/cache).
+		none := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, lab_mem_op(&c.b, .Read, .I64, share, 1, width = 8), 0))
 		// Once it's set it stays.
-		if _, ok := lab_con_call(c, "", {as_word(self)}, nil, lab_mem_op(&c.b, .Read, .Obj, share, width = 8)); !ok do return false
+		if _, ok := lab_con_call(c, "", {as_word(self)}, nil, lab_mem_op(&c.b, .Read, .Obj, share, 1, width = 8)); !ok do return false
 		lab_mem_land(&c.b, none)
 		free(c, self)
 		answer(c, num(c, 0))
@@ -554,6 +576,9 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		if !lab_testing do return false
 		lab_con_words(c, "sl_lab_host_skip", {first}, .I64)
 		give_arm(c, 1, first)
+	case ".bench":
+		if !lab_testing || len(c.params) != 2 do return false
+		lab_con_bench(c, inst, first, second) or_return
 	case ".catchPanic":
 		if self < 0 do return false
 		held := lab_box_ctype(inst.ret.args[0])
@@ -937,4 +962,48 @@ lab_con_arms :: proc(c: ^Lab_Con, choice: Builtin_Choice, ret: ^C_Type) -> ^Lab_
 	} else if ret.name == "SlUnit" || ret.heap do answer(c, num(c, 0)) // it's one of those
 	else do lab_con_return(c, lab_con_settle(c, lab_con_zeros(c, ret)))
 	return c.ok ? lab_con_end(c) : nil
+}
+
+// `bench(label) { work }`: in a test, `work` once. In `sloppy test --bench`'s program, runtime/counters.c's loop, as the C backend writes it:
+// `while (sl_bench_more(b)) { run once }`, with sl_bench_more's look at the runs left before the clock written here, so a run costs what it
+// does there. A run that panics ends it, and the test then fails.
+@(private = "file")
+lab_con_bench :: proc(c: ^Lab_Con, inst: ^Instance, label, work: int) -> bool {
+	held := lab_box_ctype(canon(inst.params[1]).ret)
+	// The closure is read through, as the label is.
+	c.fn.params[work], c.fn.code[work].kind = .Obj, .Obj
+	run :: proc(c: ^Lab_Con, work: int, held: ^C_Type) -> bool {
+		v := lab_con_call(c, "", {as_word(work)}, held, lab_mem_op(&c.b, .Read, .Obj, work, value = 16, width = 8)) or_return // SlClosure.fn
+		lab_con_count(c, v, false)
+		return true
+	}
+	if !test_bench {
+		run(c, work, held) or_return
+	} else {
+		b := lab_con_words(c, "sl_bench_start", {lab_mem_op(&c.b, .Read, .I64, label, value = STRING_BYTES, width = 8), length_of(c, label)}, .Obj)
+		finished := lab_mem_op(&c.b, .Slot, .Slot, num(c, 1))
+		head := lab_mem_op(&c.b, .Loop)
+		left := lab_mem_op(&c.b, .Read, .I64, b, value = 0, width = 8) // SlBench.left
+		turn := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, left, 0))
+		lab_mem_op(&c.b, .Write, .Void, b, lab_mem_op(&c.b, .Offset, .I64, left, num(c, -1), 1), 0, 8)
+		running := lab_mem_op(&c.b, .Jump)
+		lab_mem_land(&c.b, turn)
+		more := lab_mem_op(&c.b, .And, .I64, lab_con_words(c, "sl_bench_turn", {b}, .I64), num(c, 0xff))
+		done := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, more, 0))
+		lab_mem_land(&c.b, running)
+		run(c, work, held) or_return
+		fine := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, lab_con_unwinding(c), 0))
+		lab_mem_op(&c.b, .Store, .Void, finished, num(c, 0))
+		cut := lab_mem_op(&c.b, .Jump)
+		lab_mem_land(&c.b, fine)
+		back := lab_mem_op(&c.b, .Jump)
+		c.fn.code[back].target = head
+		lab_mem_land(&c.b, done)
+		lab_mem_land(&c.b, cut)
+		lab_con_words(c, "sl_bench_end", {b, lab_mem_op(&c.b, .Load, .I64, finished)})
+	}
+	free(c, work)
+	free(c, label)
+	answer(c, num(c, 0))
+	return true
 }

@@ -28,7 +28,7 @@ lab_caller_safe :: proc(l: ^Lab_Lowering) -> bool {
 			continue
 		}
 		switch name {
-		case "fn_text_char", "fn_text_float", "fn_text_compare", "fn_text_ne", "fn_bool_equal", "fn_ir_lab_print", LAB_COVER_ENTER:
+		case "fn_text_char", "fn_text_float", "fn_text_uint", "fn_text_f32", "fn_text_compare", "fn_text_ne", "fn_bool_equal", "fn_ir_lab_print", LAB_COVER_ENTER:
 		case: return false
 		}
 	}

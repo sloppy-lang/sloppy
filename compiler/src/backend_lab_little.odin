@@ -143,7 +143,7 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 		if p.wide != 8 do r = lab_mem_op(&c.b, .Extend, .I64, r, value = p.wide < 0 ? 1 : 0, width = abs(p.wide))
 		return give(&c, r)
 	}
-	if cell, ok := cells[name]; ok {
+	if cell, ok := cells[lab_defer_ref_base(name)]; ok {
 		switch cell.op {
 		case .New:
 			made := lab_con_words(&c, "sl_alloc", {num(&c, 24), lab_entry_symbol(&c.b, cell.drop)}, .Obj)

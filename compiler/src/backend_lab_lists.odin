@@ -477,8 +477,8 @@ lab_list_length :: proc(l: ^Lab_Lowering, key: string, a: int, pos: Pos) -> int 
 
 lab_list_index :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, a, b: int, pos: Pos) -> int {
 	if lab_boxed_number(t) do append(&l.held_types, t)
-	at := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(l.gen.file, pos)
-	if lab_callers_place(l.gen.emitting.f) {
+	at := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(gf.file, pos)
+	if lab_callers_place(gf.emitting.f) {
 		// Keep the caller's line from the saved sl_at, just as the ordinary
 		// caller-place entry uses it for its index check.
 		at = ""
@@ -497,7 +497,7 @@ lab_collection_load :: proc(l: ^Lab_Lowering, site: Lab_List, name: string, kind
 	n := word < 0 ? 1 : 2
 	call := Lab_Call{instance = aprintf("fn_%s_%s", name, site.key), result = kind,
 	                 params = make([]Lab_Kind, n), takes = make([]bool, n), records = make([]string, n+1), args = make([]int, n)}
-	if site.at != "" do call.instance = aprintf("%s_%s_%d", call.instance, l.gen.fc.name, int(pos.line))
+	if site.at != "" do call.instance = aprintf("%s_%s_%d", call.instance, gf.fc.name, int(pos.line))
 	if kind == .Obj do call.records[0] = lab_record_key(site.item)
 	call.params[0], call.records[1], call.args[0] = .Obj, site.key, owner
 	if word >= 0 do call.params[1], call.args[1] = .I64, word

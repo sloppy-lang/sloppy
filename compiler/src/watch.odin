@@ -815,6 +815,8 @@ child_command :: proc(verb: string, path: string, options: Options) -> [dynamic]
 	append(&command, os.args[0], verb)
 	if options.release do append(&command, "--release")
 	if options.sanitize do append(&command, "--sanitize")
+	if options.tsan do append(&command, "--tsan")
+	if options.symbols do append(&command, "-g")
 	if options.show_time do append(&command, "--time")
 	if verb == "test" {
 		if test_filter != "" do append(&command, "--only", test_filter)

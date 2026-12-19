@@ -13,7 +13,7 @@ Lab_IR_Worker :: struct {
 	bodies:  ^map[string]^Lab_Function,
 	made:    ^map[string]bool,
 	next:    ^int,
-	arena:   Bump,
+	using lab: Lab_Worker, // its arena; it lowers no function, so it keeps the `gf` it's started with
 	worker:  ^thread.Thread,
 }
 
@@ -37,8 +37,7 @@ lab_ir_helpers :: proc(p: ^Lab_IR_Program, jobs: []Lab_IR_Job, bodies: ^map[stri
 	next := 0
 	workers := make([]Lab_IR_Worker, threads, context.temp_allocator)
 	run :: proc(w: ^Lab_IR_Worker) {
-		context.allocator = bump_allocator(&w.arena)
-		context.temp_allocator = context.allocator
+		context = lab_worker_context(&w.lab)
 		for {
 			from := sync.atomic_add(w.next, LAB_IR_HELPER_CHUNK)
 			if from >= len(w.jobs) do break
@@ -52,7 +51,7 @@ lab_ir_helpers :: proc(p: ^Lab_IR_Program, jobs: []Lab_IR_Job, bodies: ^map[stri
 	}
 	for &w in workers {
 		w = {p = p, jobs = jobs, bodies = bodies, made = made, next = &next}
-		w.worker = thread.create_and_start_with_poly_data(&w, run)
+		w.worker = start_thread(&w, run)
 	}
 	for &w in workers {
 		thread.join(w.worker)

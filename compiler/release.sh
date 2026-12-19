@@ -9,6 +9,10 @@
 # it's on, and `zig cc` compiles SQLite and libpg_query and links. A Linux one runs on glibc 2.28 or newer, and a macOS one on 11 or newer.
 #
 # Only one that this machine can run is tried here. What's built still needs clang where it runs, as any `sloppy` does.
+#
+# There's no kit in what's built, so `--backend native` and `--backend llvm` need one built where the compiler runs (kit/build.sh, which
+# install.sh runs). A kit can't be copied to another machine yet: its link command names that machine's linker, crt files and libgcc, and
+# llvm.so links that machine's libLLVM.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 

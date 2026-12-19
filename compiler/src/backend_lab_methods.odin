@@ -469,10 +469,15 @@ lab_con_walked :: proc(c: ^Lab_Con, w: Lab_Con_Walk) {
 	lab_mem_land(&c.b, w.done)
 }
 
-// sl_is_unique: one owner, and no flags.
-@(private = "file")
+// sl_is_unique: one owner, and no flags. As in C, the count is read only when there are no flags: another thread may be changing a
+// shared object's count, atomically, and one read of both would race with it (ThreadSanitizer saw that in tests/run/parallel_shared).
 lab_con_unique :: proc(c: ^Lab_Con, object: int) -> int {
-	return lab_con_is(c, lab_mem_op(&c.b, .And, .I64, lab_mem_op(&c.b, .Read, .I64, object, width = 8), lab_mem_const(&c.b, 1 << 48 - 1)), 1)
+	owners := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
+	flags := lab_mem_op(&c.b, .Read, .I64, object, value = 4, width = 2) // SlObj.flags
+	flagged := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(c, flags, 0))
+	lab_mem_op(&c.b, .Store, .Void, owners, lab_mem_op(&c.b, .Read, .I64, object, width = 4)) // SlObj.rc
+	lab_mem_land(&c.b, flagged)
+	return lab_con_is(c, lab_mem_op(&c.b, .Load, .I64, owners), 1)
 }
 
 @(private = "file")

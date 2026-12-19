@@ -231,8 +231,8 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
 		if res, ok := e.res.(Res_Call); ok && res.f.decl != nil && res.f.decl.is_extern do return lab_extern_call(l, e, res)
 		if !l.early {
-			if site, ok := l.gen.fc.lab_dispatches[e]; ok do return lab_dispatch_call(l, e, site)
-			if e in l.gen.fc.lab_calls {
+			if site, ok := gf.fc.lab_dispatches[e]; ok do return lab_dispatch_call(l, e, site)
+			if e in gf.fc.lab_calls {
 				op := lab_call(l, e, false) or_return
 				return lab_invoke(l, op), true
 			}

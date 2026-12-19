@@ -15175,6 +15175,9 @@ make_wire_methods :: proc(info: ^Named_Info) {
 	if info == nil || info.is_prelude || info.type_decl == nil || info.pkg == nil || info.pkg.ast == nil || info in c.wire_made do return
 	d := info.type_decl
 	if !on_the_wire_unasked(d) do return
+	// The door before anything's written: a function lowered ahead stops here, with nothing half made (`lab_abandon`).
+	lab_door(.Checker)
+	defer lab_door_close()
 	c.wire_made[info] = true
 	saved_pkg, saved_file, saved_prelude := c.pkg, c.file, c.in_prelude
 	defer c.pkg, c.file, c.in_prelude = saved_pkg, saved_file, saved_prelude
@@ -15195,6 +15198,9 @@ make_fact_methods :: proc(info: ^Named_Info) {
 	// `json.Value` and `json.Numeral` are the prelude's, with their methods in `json`'s file.
 	library := prelude_qualifier(info)
 	if info == nil || info.is_prelude && library == "" || info.type_decl == nil || info.pkg == nil || info.pkg.ast == nil || info in c.facts_made do return
+	// As `make_wire_methods`.
+	lab_door(.Checker)
+	defer lab_door_close()
 	c.facts_made[info] = true
 	d := info.type_decl
 	saved_pkg, saved_file, saved_prelude := c.pkg, c.file, c.in_prelude
@@ -15223,6 +15229,8 @@ lazy_bodies := true
 // A function of the prelude that nothing has called yet is checked when code generation first reaches it, in the prelude.
 ready_body :: proc(f: ^Fn_Info) {
 	if f == nil || f.state != .Unchecked || f.decl == nil || f.decl.body == nil do return
+	lab_door(.Checker)
+	defer lab_door_close()
 	if f.decl.is_generated && f.owner != nil && is_wire_method(f.name) {
 		ready_wire_method(f)
 		return

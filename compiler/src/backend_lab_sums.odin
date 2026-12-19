@@ -14,9 +14,9 @@ Lab_Sum :: struct {
 }
 
 lab_sum_at :: proc(gen: ^Gen, pos: Pos) -> string {
-	if gen.ir_only != nil do return aprintf("%s:%d", path_at(gen.file, pos.offset), pos.line)
-	if gen.no_text || gen.fc != nil && gen.fc.callers_place do return ""
-	return strings.clone(source_location(gen.file, gen.written_at != nil ? gen.written_at^ : pos))
+	if gen.ir_only != nil do return aprintf("%s:%d", path_at(gf.file, pos.offset), pos.line)
+	if gen.no_text || gf.fc != nil && gf.fc.callers_place do return ""
+	return strings.clone(source_location(gf.file, gf.written_at != nil ? gf.written_at^ : pos))
 }
 
 // How many bytes a whole number takes, and whether it has a sign.

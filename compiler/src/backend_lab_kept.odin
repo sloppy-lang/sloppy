@@ -322,7 +322,7 @@ lab_keep_note :: proc(l: ^Lab_Lowering) {
 			strings.write_byte(b, '\n')
 		}
 	}
-	file := l.gen.file
+	file := gf.file
 	each(b, file, "math", l.math[:])
 	each(b, file, "conversion", l.conversions[:])
 	each(b, file, "decimal", l.decimals[:])

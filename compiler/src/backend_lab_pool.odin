@@ -65,7 +65,7 @@ lab_pool_option :: proc(t: ^Type) -> bool {
 }
 
 lab_pool_watch :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr) -> bool {
-	f := l.gen.emitting.f
+	f := gf.emitting.f
 	if l.early || f.pkg == nil || f.pkg != c.sql_pkg || f.name != "$poolReady" && f.name != "$poolAsk" ||
 	   b == nil || b.boxed || !b.is_var || l.sql_watch != nil || !types_equal(lab_binding_type(l, b), lab_body_type(l, e)) {
 		return false
@@ -104,7 +104,7 @@ lab_defer_ref_new :: proc(l: ^Lab_Lowering, read: ^Expr, b: ^Binding) -> (int, b
 	key := lab_record_key(t)
 	value := lab_join_value(l, slot, .Obj)
 	l.owned[at] = -1
-	cell := lab_text_call(l, read, {instance = "fn_defer_ref", result = .Obj,
+	cell := lab_text_call(l, read, {instance = lab_defer_ref_instance("fn_defer_ref", key), result = .Obj,
 	    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{lab_defer_key(), key}),
 	    takes = slice.clone([]bool{true}), args = slice.clone([]int{value})})
 	lab_take(l, cell)
@@ -119,15 +119,15 @@ lab_defer_ref_new :: proc(l: ^Lab_Lowering, read: ^Expr, b: ^Binding) -> (int, b
 // Borrow the original bindings, then run the whole block under one shield
 // before the parent releases those bindings on either exit.
 lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_Op, success: bool) {
-	f := l.gen.emitting.f
-	frame := l.gen.ir_only != nil && lab_local_frame_body(l.gen.emitting)
+	f := gf.emitting.f
+	frame := l.gen.ir_only != nil && lab_local_frame_body(gf.emitting)
 	if l.early || l.gen.ir_only == nil && l.fn.name != "" || about_caller(f) || l.private_owner != nil && !frame do return
-	parent := l.gen.fc.name
+	parent := gf.fc.name
 	name := aprintf("fn_cleanup_%s_%d", parent, len(l.fn.calls))
 	cleanup := new(Lab_Lowering)
 	cleanup.gen, cleanup.gap = l.gen, l.gap
 	if frame do cleanup.private_owner = l.private_owner
-	cleanup.fn = {name = aprintf("lab_%s", name), result = .I64, file = path_at(l.gen.file, e.pos.offset), line = int(e.pos.line)}
+	cleanup.fn = {name = aprintf("lab_%s", name), result = .I64, file = path_at(gf.file, e.pos.offset), line = int(e.pos.line)}
 	args: [dynamic]int
 	keys: [dynamic]string
 	append(&keys, "")
@@ -232,8 +232,8 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 	}
 	cleanup.fn.records = keys[:]
 	// Keep site-local bridges distinct from the enclosing function's.
-	l.gen.fc.name = name
-	defer l.gen.fc.name = parent
+	gf.fc.name = name
+	defer gf.fc.name = parent
 	for b in flags {
 		cleanup.locals[b] = lab_text_call(cleanup, e, {instance = "fn_sql_flag_get", result = .Bool,
 			params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),

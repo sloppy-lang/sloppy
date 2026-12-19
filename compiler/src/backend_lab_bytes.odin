@@ -52,7 +52,7 @@ lab_bytes_cast :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (result: int, success
 	call := Lab_Call{takes = slice.clone([]bool{true}), records = make([]string, 2)}
 	if lab_bytes(to) && types_equal(from, t_string) {
 		call.instance, call.records[0] = "fn_bytes_wrap", lab_record_key(to)
-	} else if lab_bytes(from) && types_equal(to, t_string) && l.gen.emitting.f.library == "prelude" {
+	} else if lab_bytes(from) && types_equal(to, t_string) && gf.emitting.f.library == "prelude" {
 		call.instance, call.records[1] = "fn_bytes_raw", lab_record_key(from)
 	} else do return 0, false
 	id := lab_expr(l, arg) or_return
@@ -137,7 +137,7 @@ lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int,
 		unchecked = data_ok && at_ok && data_name && at_name && data.binding == l.byte_run[0] && at.binding == l.byte_run[1]
 	}
 	a, b: int
-	if !l.early && base in l.gen.fc.lab_lent {
+	if !l.early && base in gf.fc.lab_lent {
 		b = lab_expr(l, index) or_return
 		a = lab_expr(l, base) or_return
 	} else {
@@ -154,7 +154,7 @@ lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index :=
 	call.params[0], call.records[1], call.args[0] = .Obj, key, a
 	if index >= 0 {
 		call.params[1], call.args[1] = .I64, index
-		call.instance = unchecked ? "fn_bytes_byte" : aprintf("fn_bytes_at_%s_%d", l.gen.fc.name, len(l.fn.calls))
+		call.instance = unchecked ? "fn_bytes_byte" : aprintf("fn_bytes_at_%s_%d", gf.fc.name, len(l.fn.calls))
 	} else if l.gen.ir_only != nil {
 		// Bytes and MutBytes have different checked argument layouts.
 		call.instance = aprintf("fn_bytes_length_%s", key)
@@ -178,7 +178,7 @@ lab_bytes_set :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	a := lab_expr(l, res.receiver) or_return
 	at := lab_expr(l, res.slots[0]) or_return
 	value := lab_expr(l, res.slots[1]) or_return
-	call := Lab_Call{instance = aprintf("fn_bytes_set_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = .I64,
+	call := Lab_Call{instance = aprintf("fn_bytes_set_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64,
 	                 params = slice.clone([]Lab_Kind{.Obj, .I64, .I64}), takes = make([]bool, 3),
 	                 records = slice.clone([]string{"", lab_record_key(res.receiver.type), "", ""}),
 	                 args = slice.clone([]int{a, at, value})}

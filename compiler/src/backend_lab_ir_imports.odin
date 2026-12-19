@@ -248,7 +248,14 @@ Lab_IR_Prepared :: struct {
 }
 
 lab_ir_prepared_root :: proc(runtime: string) -> string {
-	if dir, set := os.lookup_env("SLOPPY_LAB_IR_PREPARED", context.temp_allocator); set && dir != "" do return strings.clone(dir)
+	// The kit beside the compiler is read-only: what a build prepares of a package's C is the user's, in the cache.
+	if kit_beside do return kit_prepared_root()
+	// A sanitized or simulated build's runtime is the kit's asan/, tsan/, sim/ or KIND-sim/, with packages of its own; an explicit directory has them
+	// under the same names in it.
+	if dir, set := os.lookup_env("SLOPPY_LAB_IR_PREPARED", context.temp_allocator); set && dir != "" {
+		if variant := lab_kit_variant(); variant != "" do return aprintf("%s/%s", dir, variant)
+		return strings.clone(dir)
+	}
 	return aprintf("%s/packages", runtime)
 }
 
@@ -298,9 +305,12 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	if system do source = tprintf("<%s>", l.path)
 	p.dir = aprintf("%s/%s", prepared, system ? lab_ir_prepared_key(source, "", "", nil) : lab_ir_prepared_key(source, dir, root, l.defines))
 	how := strings.builder_make(context.temp_allocator)
-	if system do sbprintf(&how, "prepare31.py %s --system '%s'", prepared, l.path)
+	strings.write_string(&how, "prepare31.py ")
+	if lab_sanitizer != "" do sbprintf(&how, "--sanitize %s ", lab_sanitizer == "thread" ? "tsan" : "asan")
+	if lab_sim do strings.write_string(&how, "--sim ")
+	if system do sbprintf(&how, "%s --system '%s'", prepared, l.path)
 	else {
-		sbprintf(&how, "prepare31.py %s %s", prepared, source)
+		sbprintf(&how, "%s %s", prepared, source)
 		for h in headers do sbprintf(&how, " %s", h)
 		if dir != root do sbprintf(&how, " --package %s --root %s", dir, root)
 		for d in l.defines do sbprintf(&how, " --define '%s'", d)
@@ -376,6 +386,7 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	for d, i in defines do if d != l.defines[i] do return p, stale(pkg, l, "prepared with other defines", again)
 	expected := make([dynamic]string, context.temp_allocator)
 	append(&expected, ..LAB_IR_PREPARED_FLAGS)
+	append(&expected, ..lab_ir_prepared_sanitized())
 	if !system do append(&expected, tprintf("-iquote%s", dir), tprintf("-I%s", root))
 	for d in l.defines do append(&expected, tprintf("-D%s", d))
 	same := len(flags) == len(expected)
@@ -499,6 +510,8 @@ lab_ir_sloppy_kind :: proc(t: ^Type, c_type: string) -> Lab_IR_Want {
 lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, result: bool, typedefs: map[string]string) -> (through: string, why: string) {
 	kind := lab_ir_sloppy_kind(t, c_type)
 	shown := fact.spelled != fact.canon ? tprintf("%s (%s)", fact.spelled, fact.canon) : fact.canon
+	// `Bytes` lent to C as its bytes and how many: see `SlBytes` in sloppy.h.
+	if plain := prune(t); !result && plain.kind == .Named && plain.info == bytes_info && fact.canon == "struct SlBytes" do return "", ""
 	switch kind {
 	case .Unsupported:
 		return "", tprintf("is %s, but strict imports don't take `%s` there yet", shown, type_name(t))
@@ -541,6 +554,11 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 		return "", tprintf("is %s; declared as `%s`", shown, type_name(t))
 	case .Bool:
 		if fact.canon == "bool" do return "", ""
+		// An unchecked block converts a C integer it's given back as C would, so anything but 0 is true.
+		if n, known := lab_ir_c_int(fact.canon); known && !checked && result {
+			spellings := [2][4]string{{"unsigned char", "unsigned short", "unsigned int", "uint64_t"}, {"signed char", "short", "int", "int64_t"}}
+			return spellings[n.signed ? 1 : 0][n.wide == 1 ? 0 : n.wide == 2 ? 1 : n.wide == 4 ? 2 : 3], ""
+		}
 		return "", tprintf("is %s; expected bool", shown)
 	case .F64:
 		if fact.canon == "double" do return "", ""
@@ -761,7 +779,10 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 	first := len(ready)
 	for l in ast.links {
 		if (strings.has_suffix(l.path, ".c") || strings.has_suffix(l.path, ".h")) && !strings.has_prefix(l.path, "pkg:") {
-			p, why := lab_ir_prepared(runtime, pkg, l, dir, root, declared[:], kit = kit)
+			p: Lab_IR_Prepared
+			why: string
+			if kit_beside do p, why = kit_prepare_link(runtime, pkg, l, dir, root, declared[:], kit)
+			else do p, why = lab_ir_prepared(runtime, pkg, l, dir, root, declared[:], kit = kit)
 			if why != "" do return nil, why
 			p.read = facts
 			append(ready, p)
@@ -778,6 +799,9 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		source := declared[i]
 		if whole, abs_err := absolute_path(source); abs_err == nil do source = whole
 		key := lab_ir_prepared_key(source, dir, root, nil)
+		if kit_beside && path_exists(declared[i]) {
+			if why := kit_prepare_header(runtime, pkg, h, source, dir, root, false); why != "" do return nil, why
+		}
 		if !path_exists(aprintf("%s/%s/manifest.txt", lab_ir_prepared_root(runtime), key)) do continue
 		at: Pos
 		for d in ast.fns do if d.is_extern && d.c_header == h do at = d.pos
@@ -790,6 +814,9 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 	for h, i in ast.includes {
 		if path_exists(declared[i]) do continue
 		key := lab_ir_prepared_key(tprintf("<%s>", h), "", "", nil)
+		if kit_beside {
+			if why := kit_prepare_header(runtime, pkg, h, h, dir, root, true); why != "" do return nil, why
+		}
 		if !path_exists(aprintf("%s/%s/manifest.txt", lab_ir_prepared_root(runtime), key)) do continue
 		at: Pos
 		for d in ast.fns do if d.is_extern && (d.c_header == h || d.c_header == "" && d.c_sig != nil && d.c_sig.header == h) do at = d.pos

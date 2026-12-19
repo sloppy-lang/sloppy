@@ -29,7 +29,7 @@ lab_weak_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		if kind != .Str && kind != .Obj do return 0, false
 		id := lab_expr(l, arg) or_return
 		if l.fn.code[id].kind != kind do return 0, false
-		name := aprintf("fn_weak_new_%s_%d", l.gen.fc.name, len(l.fn.calls))
+		name := aprintf("fn_weak_new_%s_%d", gf.fc.name, len(l.fn.calls))
 		call := Lab_Call{instance = name, result = .Obj, params = slice.clone([]Lab_Kind{kind}),
 		                 takes = slice.clone([]bool{false}), args = slice.clone([]int{id}),
 		                 records = slice.clone([]string{lab_record_key(t), kind == .Obj ? lab_record_key(actual) : ""})}
@@ -88,7 +88,7 @@ lab_ir_callback_owner :: proc(l: ^Lab_Lowering, slot: ^Expr) {
 	if some, ok := slot.res.(Res_Variant_Call); ok && some.info == option_info && len(some.slots) == 1 {
 		arg = some.slots[0]
 	}
-	if arg == nil || !arg.moves do return
+	if arg == nil || !lab_moves(l, arg) do return
 	local, ok := arg.res.(Res_Local)
 	if !ok || local.binding.boxed || local.binding.no_move do return
 	t := lab_binding_type(l, local.binding)
@@ -137,7 +137,7 @@ lab_weak_bridge :: proc(out: ^strings.Builder, call: Lab_Call) -> bool {
 }
 
 lab_weak_get :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, t, weak: ^Type) -> int {
-	name := aprintf("fn_weak_get_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_weak_get_%s_%d", gf.fc.name, len(l.fn.calls))
 	call := Lab_Call{instance = name, result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
 	                 takes = slice.clone([]bool{false}), args = slice.clone([]int{id}),
 	                 records = slice.clone([]string{lab_record_key(t), lab_record_key(weak)})}

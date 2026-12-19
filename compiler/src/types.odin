@@ -315,6 +315,7 @@ Fn_Info :: struct {
 	self_binding: ^Binding,
 	bindings:     []^Binding,
 	analyzed:     bool,
+	ahead:        bool, // a strict pass has asked, ahead of lowering it, what its body asks: see `lab_ir_analyze_ahead`
 	check_moves:  bool, // whether deciding which values move can affect what `check` reaches
 	borrow_state: Fn_State,
 	borrows:      []bool, // by parameter, self first: this one is only read, so a caller keeps its reference and lends it

@@ -2841,10 +2841,19 @@ static int sl_first_object(struct dl_phdr_info *info, size_t size, void *base) {
     return 1; /* the program is the first */
 }
 
-/* `fn_123_f_total_lent` is `total`, and a closure's `lambda_fn_123_f_total_4` is one in `total`. */
-static void sl_print_frame(const char *symbol) {
+/* `fn_123_f_total_lent` is `total`, and a closure's `lambda_fn_123_f_total_4` is one in `total`. A strict build's functions have the
+   source's names in its debug information, `Order.total` and `closure in total`, which addr2line gives with a place in a `.slop` file, or
+   in the prelude for one of its functions. Either is said as stock says it, without the type a method is of. */
+static void sl_print_frame(const char *symbol, const char *place) {
     const char *name = strstr(symbol, "_f_");
-    if (!name) return; /* the runtime's, or C's, which are nothing to do with what the program was doing */
+    if (!name) {
+        if (!strstr(place, ".slop:") && !strstr(place, "<prelude>:")) return; /* the runtime's, or C's, which are nothing to do with what the program was doing */
+        const bool closure = strncmp(symbol, "closure in ", 11) == 0;
+        name = closure ? symbol + 11 : symbol;
+        const char *dot = strrchr(name, '.');
+        fprintf(stderr, "  in %s%s\n", closure ? "a closure in " : "", dot ? dot + 1 : name);
+        return;
+    }
     name += 3;
     size_t length = strlen(name);
     if (length > 5 && strcmp(name + length - 5, "_lent") == 0) length -= 5;
@@ -2866,15 +2875,17 @@ void sl_print_trace(void) {
     const ssize_t size = readlink("/proc/self/exe", self, sizeof self - 1);
     if (size <= 0 || memchr(self, '\'', (size_t)size)) return;
     self[size] = 0;
-    char command[64 * 24 + sizeof self + 64];
+    char command[64 * 24 + sizeof self + 80];
     int used = snprintf(command, sizeof command, "addr2line -f -i -e '%s'", self); /* `-i`, as a release build has inlined most of what's interesting */
     for (int i = 0; i < count; i++) used += snprintf(command + used, sizeof command - (size_t)used, " 0x%llx", (unsigned long long)((uintptr_t)frames[i] - base - 1));
+    /* binutils' addr2line complains of DWARF 5's file 0, which clang's line tables use, and answers anyway */
+    snprintf(command + used, sizeof command - (size_t)used, " 2>/dev/null");
     FILE *lines = popen(command, "r");
     if (!lines) return;
     char symbol[512], place[1024];
     while (fgets(symbol, sizeof symbol, lines) && fgets(place, sizeof place, lines)) {
         symbol[strcspn(symbol, "\n")] = 0;
-        sl_print_frame(symbol);
+        sl_print_frame(symbol, place);
     }
     pclose(lines);
 }

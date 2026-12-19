@@ -13,6 +13,9 @@ lab_ir_metadata :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: i
 	d := t.kind == .Named ? t.info.type_decl : nil
 	text := ""
 	switch name {
+	case "$anyNearest":
+		// Which of a union's variants a value can end soonest in, as builtin_body says.
+		return lab_add(l, {op = .Const, kind = .I64, value = i64(any_nearest(lab_canon(t)))}), true
 	case "$mark":
 		lab_ir_mark(res)
 		return lab_add(l, {op = .Const, kind = .I64}), true
@@ -52,6 +55,7 @@ lab_ir_metadata :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: i
 		for v, i in t.info.variants do names[i] = v.name
 		if len(names) > 12 do text = aprintf("%d names, from %s to %s", len(names), names[0], names[len(names)-1])
 		else do text = strings.join(names, ", ")
+	case "$ruleWritten": text = strings.clone(rule_written(lab_canon(t)))
 	case "nameOf": text = strings.clone(lab_described(t))
 	case "docOf": text = strings.clone(type_doc(lab_canon(t)))
 	case: return 0, false
@@ -62,12 +66,12 @@ lab_ir_metadata :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: i
 // The predicate on a checked constructor or arithmetic result is an
 // ordinary checked function. A failed predicate panics at the operation.
 lab_ir_check_value :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, value: int) -> (int, bool) {
-	if l.gen.fc.callers_place do return 0, false
+	if gf.fc.callers_place do return 0, false
 	rule := rule_of(t.info)
 	if rule == nil || len(rule.tparams) != len(t.args) do return 0, false
 	ready_body(rule)
-	l.gen.at = e
-	l.gen.fc.lab_rules[e] = {instance = lab_ir_instance(rule, rule.tparams, t.args), why = lab_ir_rule_message(t.info)}
+	gf.at = e
+	gf.fc.lab_rules[e] = {instance = lab_ir_instance(rule, rule.tparams, t.args), why = lab_ir_rule_message(t.info)}
 	return lab_check_rule(l, e, t, value)
 }
 

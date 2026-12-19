@@ -8,7 +8,7 @@ lab_ir_static :: proc(l: ^Lab_Lowering, e, value: ^Expr, t: ^Type) -> (int, bool
 	name, data, ok := lab_ir_const_make(l.gen, value, t, 0)
 	if !ok || name == "" || data.kind != .Name || data.add != 0 do return 0, false
 	l.gen.ir_only.const_objects[name] = true
-	call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)),
+	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)),
 	                 result = .Obj, records = slice.clone([]string{lab_record_key(t)})}
 	l.globals[call.instance] = name
 	return lab_text_call(l, e, call), true
@@ -62,7 +62,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Ki
 			}
 		}
 		if name == "" do return 0, false
-		call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = kind}
+		call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = kind}
 		if kind == .Obj {
 			call.records = make([]string, 1)
 			call.records[0] = lab_record_key(b.type)
@@ -97,6 +97,8 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Ki
 lab_ir_const_add :: proc(g: ^Gen, def: Lab_Const_Def, what := "data") -> (string, bool) {
 	def := def
 	if !lab_ir_may_write() do return "", false
+	// Numbered by how many there are, and the number is in the function's own code: see `Lab_Taint`.
+	lab_log_taint(.Constant)
 	def.name = aprintf("lab_const_%s_%d", what, len(g.ir_only.const_data))
 	datum, fits := lab_const_layout(g, def)
 	if !fits do return "", false
@@ -110,8 +112,7 @@ lab_ir_refusal :: proc(g: ^Gen, info: ^Named_Info) -> (string, bool) {
 	t := named_type(refusal_info, nil)
 	if !lab_ir_require(g, t) do return "", false
 	text :: proc(g: ^Gen, s: string) -> Lab_Const {
-		id := lab_data_id(g, s)
-		return {kind = .Name, name = g.lab_data[id].symbol, add = 8}
+		return {kind = .Name, name = lab_data_symbol(g, s), add = 8}
 	}
 	d := info.type_decl
 	parts := make([]Lab_Const_Part, len(refusal_info.fields), context.temp_allocator)
@@ -213,7 +214,10 @@ lab_ir_const_unit :: proc(g: ^Gen, t: ^Type, index: int) -> string {
 	ct := lab_ir_layout(g, t)
 	name := aprintf("unit_%d_%d", ct.id, index)
 	for unit in g.lab_units do if unit.name == name do return name
-	if lab_ir_may_write() do append(&g.lab_units, Lab_Unit{name = name, tag = index})
+	if lab_ir_may_write() {
+		lab_log_taint(.Unit)
+		append(&g.lab_units, Lab_Unit{name = name, tag = index})
+	}
 	return name
 }
 
@@ -249,8 +253,7 @@ lab_ir_const_make :: proc(g: ^Gen, e: ^Expr, want: ^Type, depth: int) -> (name: 
 	case String_Lit:
 		if len(node.parts) != 0 || len(node.segments) != 1 do return
 		if !types_equal(t, t_string) do return
-		id := lab_data_id(g, strings.clone(node.segments[0]))
-		symbol := g.lab_data[id].symbol
+		symbol := lab_data_symbol(g, strings.clone(node.segments[0]))
 		// The literal symbol is its pointer slot; the SlString object follows.
 		return symbol, {kind = .Name, name = symbol, add = 8}, true
 	case List_Lit:

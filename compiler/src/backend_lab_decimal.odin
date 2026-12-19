@@ -39,7 +39,7 @@ Lab_Decimal :: struct {
 // The primitive borrows them (own = 0) and returns an independent value.
 lab_decimal_call :: proc(l: ^Lab_Lowering, e: ^Expr, site: Lab_Decimal, args: []int, kind := Lab_Kind.Obj) -> int {
 	site := site
-	site.name = aprintf("fn_decimal_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	site.name = aprintf("fn_decimal_%s_%d", gf.fc.name, len(l.fn.calls))
 	site.pos, site.kind = e.pos, kind
 	key := lab_record_key(t_decimal)
 	call := Lab_Call{instance = site.name, result = kind, args = slice.clone(args), records = make([]string, len(args)+1),
@@ -141,7 +141,7 @@ lab_decimal_rule :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, value: int, skip 
 		return value, true
 	}
 	if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
-	if l.gen.fc.lab_rules[e].instance == nil do return value, true
+	if gf.fc.lab_rules[e].instance == nil do return value, true
 	return lab_check_rule(l, e, t, value)
 }
 

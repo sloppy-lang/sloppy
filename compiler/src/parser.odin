@@ -371,6 +371,8 @@ is_plain :: proc(file: ^Source_File, value: ^Expr) -> bool {
 // Declarations the compiler writes for a program. They all sit where their type was written, so that's where errors about them point, and
 // a name in them means what it means in that file. Text with `${...}` in it would need more than this.
 parse_generated :: proc(file: ^Source_File, text: string, at: Pos, end: int, ast: ^File_AST) {
+	lab_door(.Checker)
+	defer lab_door_close()
 	was := parsing_made
 	parsing_made = true
 	defer parsing_made = was

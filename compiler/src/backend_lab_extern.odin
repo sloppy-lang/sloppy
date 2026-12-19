@@ -107,13 +107,13 @@ lab_last_fs_job :: proc(res: Res_Call) -> bool {
 // a moved aggregate or value without a transfer path falls back to C.
 lab_handle_fallback :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	if local, ok := e.res.(Res_Local); ok {
-		if !e.moves do return false
+		if !lab_moves(l, e) do return false
 		t := lab_body_type(l, e)
 		if !lab_handle_owner(t) do return false
 		if lab_movable_owner(t) && lab_db_local(l, e) do return false
 		id, found := l.locals[local.binding]
-		if !l.early && e not_in l.gen.fc.lab_moves do return false
-		if !l.early && found && e in l.gen.fc.lab_moves && lab_move_slot_type(t) do return false
+		if !l.early && e not_in gf.fc.lab_moves do return false
+		if !l.early && found && e in gf.fc.lab_moves && lab_move_slot_type(t) do return false
 		return lab_aggregate_arg(t) || found && slice.contains(l.owned[:], id)
 	}
 	return false
@@ -148,12 +148,12 @@ lab_defer_extern :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: 
 	}
 	t := f.params[0].type
 	arg := res.slots[0]
-	name, reached := l.gen.fc.lab_extern_names[e]
+	name, reached := gf.fc.lab_extern_names[e]
 	if !reached || !types_equal(t, lab_body_type(l, arg)) do return
 	if !closes_handle(f) || !lab_extern_handle(t) do return
 	if _, local := arg.res.(Res_Local); !local do return
 	id := lab_extern_borrow(l, arg) or_return
-	key := aprintf("fn_extern_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	key := aprintf("fn_extern_%s_%d", gf.fc.name, len(l.fn.calls))
 	l.externs[key] = {f = f, name = name, pos = e.pos, deferred = true}
 	call := Lab_Call{instance = key, symbol = key, deferred = true, params = slice.clone([]Lab_Kind{lab_kind(t)}),
 	                 takes = make([]bool, 1), args = slice.clone([]int{id})}
@@ -229,7 +229,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	   n > LAB_MAX_PARAMS || n != len(f.params) || !types_equal(f.ret, lab_body_type(l, e)) {
 		return 0, false
 	}
-	name, reached := l.gen.fc.lab_extern_names[e]
+	name, reached := gf.fc.lab_extern_names[e]
 	if !reached && l.gen.ir_only != nil {
 		if lab_ir_bundle_signature(l.gen, f) {
 			// Only the query's counted owner crosses IR, never a raw DbRows.
@@ -245,7 +245,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		// such as `if let` on a nullable string, still uses its checked name.
 		if symbol := l.gen.ir_only.imports[f.decl]; symbol != "" {
 			name, reached = symbol, true
-			l.gen.fc.lab_extern_names[e] = symbol
+			gf.fc.lab_extern_names[e] = symbol
 		}
 	}
 	if !reached do return 0, false
@@ -258,8 +258,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		return 0, false
 	}
 	ret := prune(f.ret)
-	pool := !adapted && f.pkg != nil && f.pkg == c.sql_pkg && f.pkg == l.gen.emitting.f.pkg && name == f.name
-	log := f.library == "log" && f.pkg == l.gen.emitting.f.pkg && name == f.name
+	pool := !adapted && f.pkg != nil && f.pkg == c.sql_pkg && f.pkg == gf.emitting.f.pkg && name == f.name
+	log := f.library == "log" && f.pkg == gf.emitting.f.pkg && name == f.name
 	kind := lab_kind(ret)
 	mode := sql
 	if mode == .None && !adapted do mode = lab_db_op(l, e, f)
@@ -403,9 +403,9 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			call.args[i] = lab_expr(l, arg) or_return
 		}
 	}
-	call.instance = aprintf("fn_extern_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	at := l.gen.written_at != nil ? l.gen.written_at^ : e.pos
-	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, at) : source_location(l.gen.file, at)
+	call.instance = aprintf("fn_extern_%s_%d", gf.fc.name, len(l.fn.calls))
+	at := gf.written_at != nil ? gf.written_at^ : e.pos
+	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, at) : source_location(gf.file, at)
 	l.externs[call.instance] = {f = f, name = name, location = location, sql = mode, pos = at}
 	if mode == .Count {
 		call.symbol = call.instance

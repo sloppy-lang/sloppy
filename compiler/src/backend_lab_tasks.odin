@@ -371,7 +371,7 @@ lab_atom_unlock :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 		field, projection := res.slots[0].v.(Field_Expr)
 		if !projection || field.name != "cell" do return false
 		base, self := field.base.res.(Res_Local)
-		if !self || base.binding != l.gen.emitting.f.self_binding do return false
+		if !self || base.binding != gf.emitting.f.self_binding do return false
 	}
 	shared, valid := lab_expr(l, branch.cond)
 	if !valid do return false
@@ -393,7 +393,7 @@ lab_atom_unlock :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 // and the callback still calls the concrete $changed or $undoInside.
 lab_atom_held :: proc(l: ^Lab_Lowering, deferred: ^Expr, rest: []^Stmt) -> bool {
 	if l.early || !l.gen.tasks || !lab_atom_unlock(l, deferred) do return false
-	method := l.gen.emitting.f.name
+	method := gf.emitting.f.name
 	modify := method == "modify"
 	if lab_shared_map(l.private_owner) {
 		if len(rest) != 1 || method != "update" && method != "change" do return false
@@ -412,10 +412,10 @@ lab_atom_held :: proc(l: ^Lab_Lowering, deferred: ^Expr, rest: []^Stmt) -> bool 
 	if !called || res.f.library != "prelude" || res.f.name != "$holdStill" || len(res.slots) != 1 do return false
 	arg := res.slots[0]
 	lambda, literal := arg.res.(Res_Lambda)
-	env, made := l.gen.fc.lab_lambdas[arg]
+	env, made := gf.fc.lab_lambdas[arg]
 	if !literal || !made || len(lambda.captures) > LAB_MAX_ENTRY do return false
 	n := len(lambda.captures)
-	name := aprintf("fn_atom_hold_%s", l.gen.fc.name)
+	name := aprintf("fn_atom_hold_%s", gf.fc.name)
 	out: ^Binding
 	if modify {
 		init, declared := rest[1].v.(Let_Stmt)
@@ -515,13 +515,13 @@ lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 	state, closure := res.slots[0], res.slots[1]
 	if state == nil || closure == nil do return false
 	lambda, literal := closure.res.(Res_Lambda)
-	env, made := l.gen.fc.lab_lambdas[closure]
+	env, made := gf.fc.lab_lambdas[closure]
 	work := inst.f.bindings[0]
 	if l.gen.ir_only != nil {
 		fn := inst.params[1]
 		if !lab_ir_signature(l.gen, fn) || len(fn.params) != 0 || !types_equal(fn.ret, t.args[0]) ||
 		   !lab_ir_require(l.gen, t) {return false}
-		env.entry, made = aprintf("lab_cancel_work_%s", l.gen.fc.name), true
+		env.entry, made = aprintf("lab_cancel_work_%s", gf.fc.name), true
 	}
 	if !literal || !made || len(lambda.captures) != 2 || lambda.captures[0] != out || lambda.captures[1] != work ||
 	   !lab_erased(lab_body_type(l, state)) {
@@ -534,7 +534,7 @@ lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 	l.cancel_out, l.locals[out] = out, box
 	cancel, valid := lab_expr(l, state)
 	if !valid do return false
-	name := aprintf("fn_cancel_run_%s", l.gen.fc.name)
+	name := aprintf("fn_cancel_run_%s", gf.fc.name)
 	env.options = slice.clone([]^Type{t})
 	l.closures[name] = env
 	keys := []string{"", lab_record_key(lab_body_type(l, state)), lab_record_key(inst.params[1]), lab_record_key(t)}
@@ -582,7 +582,7 @@ lab_bounded :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, 
 		return 0, false
 	}
 	capacity := lab_expr(l, res.slots[0]) or_return
-	name := aprintf("fn_channel_new_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	name := aprintf("fn_channel_new_%s_%d", gf.fc.name, len(l.fn.calls))
 	call := Lab_Call{instance = name, result = .Obj, args = slice.clone([]int{capacity}),
 	                 params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{lab_record_key(t), ""})}

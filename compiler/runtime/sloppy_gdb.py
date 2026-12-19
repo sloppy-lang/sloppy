@@ -1,6 +1,7 @@
 # What gdb needs to show a Sloppy program as its source has it: values as the language writes them, and frames by their names in the source.
-# A `-g` build carries this in its `.debug_gdb_scripts` section, followed by a call to `sloppy_load` with that program's C types and functions,
-# so there's nothing to install. gdb runs it when it loads the program, if the program is on its `auto-load safe-path`; `sloppy debug` sees to that.
+# A `-g` build carries this in its `.debug_gdb_scripts` section, followed by a call to `sloppy_load` with that program's types and functions,
+# so there's nothing to install. A type is known by the name its debug information gives it: C's in a build from C (`sl_T12`), and the
+# source's in a strict build (`Order`, `List<Line>`), which lays its values out as C does and names their parts the same. gdb runs it when it loads the program, if the program is on its `auto-load safe-path`; `sloppy debug` sees to that.
 import datetime
 import re
 import sys
@@ -10,17 +11,27 @@ from gdb.FrameDecorator import FrameDecorator
 
 SLOPPY_TYPES = {}  # a C type's name: its kind, what the source calls it, and what else that kind needs
 SLOPPY_FUNCTIONS = {}  # a C function's name: what the source calls it
+SLOPPY_SQUEEZED = {}  # a type's name without its spaces: the name the table has
+SLOPPY_PASSING = []  # how the names of the frames that only pass a call on start, in a strict build
 SLOPPY_ITEMS = 8  # how much of a list, map or set is written out
 SLOPPY_CHILDREN = 1000  # and how many of them are given as parts, for an editor to open
 SLOPPY_TEXT = 200  # and of a string, in bytes
 
 
+def sloppy_key(name):
+    # A type's name as the table has it. gdb writes a name with `<` in it as C++ would, `Map<string, List<int> >`, so it's found again
+    # without its spaces.
+    if name is None or name in SLOPPY_TYPES:
+        return name
+    return SLOPPY_SQUEEZED.get(name.replace(" ", ""), name)
+
+
 def sloppy_struct_name(type):
     # What a struct is called, whether that's a typedef or its tag.
     if type.name:
-        return type.name
+        return sloppy_key(type.name)
     stripped = type.strip_typedefs()
-    return stripped.name or stripped.tag
+    return sloppy_key(stripped.name or stripped.tag)
 
 
 def sloppy_fields(value):
@@ -198,9 +209,9 @@ def sloppy_object(obj, depth):
 
 
 def sloppy_kind(type):
-    # How a value of this C type is shown, or None if it's gdb's to show: "distinct", "string", "pointer", "closure" or "struct".
-    if type.code == gdb.TYPE_CODE_TYPEDEF and type.name in SLOPPY_TYPES and SLOPPY_TYPES[type.name][0] == "distinct":
-        return "distinct"
+    # How a value of this C type is shown, or None if it's gdb's to show: "distinct", "nullable", "string", "pointer", "closure" or "struct".
+    if type.code == gdb.TYPE_CODE_TYPEDEF and sloppy_key(type.name) in SLOPPY_TYPES and SLOPPY_TYPES[sloppy_key(type.name)][0] in ("distinct", "nullable"):
+        return SLOPPY_TYPES[sloppy_key(type.name)][0]
     stripped = type.strip_typedefs()
     if stripped.code == gdb.TYPE_CODE_PTR:
         target = sloppy_struct_name(stripped.target())
@@ -223,7 +234,10 @@ def sloppy_show(value, depth=0):
     kind = sloppy_kind(type)
     try:
         if kind == "distinct":
-            return sloppy_distinct(SLOPPY_TYPES[type.name][1], value, depth)
+            return sloppy_distinct(SLOPPY_TYPES[sloppy_key(type.name)][1], value, depth)
+        if kind == "nullable":  # an option of an object, as a strict build has it: the object's address, or null for None
+            inner = value.cast(type.strip_typedefs())
+            return "None" if int(inner) == 0 else "Some(%s)" % sloppy_show(value.cast(type.target()), depth)
         if kind in ("string", "closure", "pointer"):
             if int(value) == 0:
                 return "<moved, or not set yet>"  # a last use moves a value out and leaves this behind; it's also what a local holds before its line has run
@@ -248,6 +262,8 @@ def sloppy_children(value):
     # A value's parts, by name, for something that shows a tree of them, as an editor does.
     kind = sloppy_kind(value.type)
     try:
+        if kind == "nullable":
+            return [] if int(value.cast(value.type.strip_typedefs())) == 0 else [("0", value.cast(value.type.target()))]
         if kind in ("pointer", "string", "closure"):
             if kind != "pointer" or int(value) == 0:
                 return []
@@ -332,7 +348,8 @@ class SloppyFrame(FrameDecorator):
 
 
 class SloppyFrames:
-    # A backtrace with the functions' names from the source, leaving out the frame that only passes a call on to the function of the same name.
+    # A backtrace with the functions' names from the source, leaving out the frame that only passes a call on to the function of the same name,
+    # and in a strict build those of the adapters a call through a closure goes by.
     def __init__(self):
         self.name = "sloppy"
         self.priority = 100
@@ -342,15 +359,17 @@ class SloppyFrames:
         inner = None
         for frame in frames:
             name = FrameDecorator(frame).function()
-            if isinstance(name, str) and inner == name + "_lent":
+            if isinstance(name, str) and (inner == name + "_lent" or name.startswith(tuple(SLOPPY_PASSING))):
                 continue
             inner = name if isinstance(name, str) else None
             yield SloppyFrame(frame)
 
 
-def sloppy_load(types, functions):
+def sloppy_load(types, functions, passing=()):
     SLOPPY_TYPES.update(types)
+    SLOPPY_SQUEEZED.update((name.replace(" ", ""), name) for name in types)
     SLOPPY_FUNCTIONS.update(functions)
+    SLOPPY_PASSING.extend(p for p in passing if p not in SLOPPY_PASSING)
     global sloppy_expanding
     if "sloppy_expanding" not in globals():
         sloppy_expanding = SloppyExpanding()

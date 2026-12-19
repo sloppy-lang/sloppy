@@ -72,4 +72,15 @@ fi
 
 is "without being asked for, there's no backtrace" "" "$("$work/debug" index 2>&1 >/dev/null | grep '^  in ')"
 is "a stripped build has none to give" "" "$(trace stripped index | grep '^  in ')"
+
+# The compiler itself, on a package big enough that its files are read on several threads (`parse_parts`), with a mistake in each: a mistake
+# found on one of those threads is said as on the main thread, where it once read state only the main thread had and crashed.
+mkdir -p "$work/big"
+printf 'fn main() {\n  print("${p0n1(1)}")\n}\n' >"$work/big/main.slop"
+for part in 0 1 2 3; do
+    awk -v part=$part 'BEGIN { for (i = 0; i < 2600; i++) print (i == 1300 ? "fn broken" part "( {" : "fn p" part "n" i "(x: int): int { return x + " i " }") }' >"$work/big/part$part.slop"
+done
+got=$("$sloppy" check "$work/big" 2>&1; echo "exit=$?")
+is "a mistake in a big package read on several threads, by the compiler's exit code" "exit=1" "$(printf '%s\n' "$got" | tail -1)"
+check "and it says each" bash -c 'for part in 0 1 2 3; do grep -q "part$part.slop:1301:[0-9]*: error: a \`}\` is probably missing" <<<"$1" || exit 1; done' _ "$got"
 finish_tests

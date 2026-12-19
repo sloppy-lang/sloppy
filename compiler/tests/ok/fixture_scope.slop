@@ -1,0 +1,48 @@
+// Fixtures that provide from inside a `scope`: what they give is held while the test runs, and then the scope's body goes on to its end, so its
+// tasks are waited for rather than cancelled, and the fixture's defers run after them.
+
+type Client = { outbox: Channel<string>, name: string }
+
+fn connect(s: Scope): Client {
+  let c = Client { outbox: Channel.bounded(16), name: "bus" }
+  s.spawn(() => {
+    while let m = c.outbox.recv() { print("got ${m}") }
+    print("drained")
+  })
+  s.onEnd(() => c.outbox.close())
+  return c
+}
+
+fixture bus(): Client {
+  print("start")
+  defer print("stop")
+  scope s {
+    provide connect(s)
+  }
+}
+
+fixture count(): int {
+  defer print("count done")
+  scope s {
+    s.spawn(() => sleep(Duration.millis(5)))
+    provide 41
+  }
+}
+
+fixture shared(lifetime: .Run): int {
+  defer print("shared done")
+  scope s {
+    s.spawn(() => print("shared's task"))
+    provide 1
+  }
+}
+
+test "a client from a fixture" {
+  let c = try use(bus)
+  c.outbox.send("hello")
+  assert c.name == "bus"
+}
+
+test "a number" {
+  assert try use(count) + try use(shared) == 42
+}

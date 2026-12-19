@@ -51,7 +51,7 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 	if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface {
 		lab_ir_dispatch(l, e, res)
 	}
-	if site, ok := l.gen.fc.lab_dispatches[e]; ok do return lab_dispatch_call(l, e, site)
+	if site, ok := gf.fc.lab_dispatches[e]; ok do return lab_dispatch_call(l, e, site)
 	if lab_interface_option(t) {
 		// Only the Some constructor below can convert a concrete value.
 		// Other paths must already carry a nullable pair.
@@ -109,17 +109,17 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 			                            records = slice.clone([]string{key, lab_watch_key()}), takes = make([]bool, 1),
 			                            args = slice.clone([]int{l.locals[res.binding]})}), true
 		}
-		if res.binding in l.gen.fc.dropped {
+		if res.binding in gf.fc.dropped {
 			return lab_ref_none(l, e, key), true
 		}
 		if cell, held := l.defer_refs[res.binding]; held {
-			return lab_text_call(l, e, {instance = "fn_defer_ref_get", result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
+			return lab_text_call(l, e, {instance = lab_defer_ref_instance("fn_defer_ref_get", key), result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
 			                            records = slice.clone([]string{key, lab_defer_key()}), takes = make([]bool, 1),
 			                            args = slice.clone([]int{cell})}), true
 		}
 		id, found := l.locals[res.binding]
 		if found && l.fn.code[id].kind == .Obj_Slot && types_equal(lab_binding_type(l, res.binding), t) {
-			if l.gen.ir_only != nil && e in l.gen.fc.lab_moves && l.fn.code[id].op == .Slot {
+			if l.gen.ir_only != nil && e in gf.fc.lab_moves && l.fn.code[id].op == .Slot {
 				return lab_move_slot_local(l, e, id, .Obj), true
 			}
 			return lab_local_read(l, id, .Obj), true
@@ -185,7 +185,7 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 			return lab_lifted_slice(l, e, res)
 		}
 		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
-		inst := l.gen.fc.lab_calls[e]
+		inst := gf.fc.lab_calls[e]
 		if inst == nil || !lab_nullable(inst.ret) || lab_record_key(inst.ret) != key do return 0, false
 		if res.receiver != nil && chain_is_optional(res.receiver) do return 0, false
 		op := lab_call(l, e, false) or_return
@@ -197,11 +197,11 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 // A presence test or pattern reads the option and leaves its owner in the
 // enclosing scope; last use alone doesn't make that a consuming move.
 lab_ref_borrow_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
-	local, bound := e.res.(Res_Local)
-	saved := e.moves
-	if bound && saved do e.moves = false
+	_, bound := e.res.(Res_Local)
+	lent := bound && lab_moves(l, e)
+	if lent do lab_lend(l, e)
 	value, ok := lab_ref_value(l, e)
-	if bound && saved do e.moves = saved
+	if lent do lab_lent_end(l, e)
 	return value, ok
 }
 

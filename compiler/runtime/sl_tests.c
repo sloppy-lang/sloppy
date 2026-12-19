@@ -43,6 +43,19 @@ typedef struct {
 /* What a row's flags say. */
 enum { SL_TEST_SKIPS = 1 /* the program can skip a test, so its totals say how many it did */ };
 enum { SL_TEST_FEATURE = 2 /* a scenario of a `.feature` file, which says the line it failed at */ };
+enum { SL_TEST_SIM = 4 /* a `sim test`, which runs once for each seed: see sl_sim_test */ };
+enum { SL_TEST_BENCHES = 8 /* it calls `bench`, which is what `sloppy test --bench` runs */ };
+/* And the program's, beside SL_TEST_SKIPS. */
+enum { SL_TESTS_BENCH = 2 /* the program is `sloppy test --bench`'s: it runs only the tests that benchmark, and links runtime/counters.c */ };
+enum { SL_TESTS_COUNTERS = 4 /* `sloppy test --counters`'s: what the CPU's counters saw while each test ran is said after it, by runtime/counters.c */ };
+
+/* runtime/counters.c's, which only a program that measures links. */
+extern FILE *sl_counters_out __attribute__((weak));
+extern bool sl_counters_machine __attribute__((weak));
+extern const char *sl_counters_test __attribute__((weak));
+void sl_counters_test_begin(void) __attribute__((weak));
+void sl_counters_test_end(void) __attribute__((weak));
+void sl_counters_test_say(void) __attribute__((weak));
 
 extern const SlTestRow sl_test_rows[];
 extern const int64_t sl_test_count;
@@ -468,6 +481,17 @@ static void sl_fixture_provide(SlFixture *f) {
     sl_chan_recv(f->finish, &nothing);
 }
 
+/* provide as the last statement of a scope: the same, but a panic among that scope's tasks doesn't end it while the test is still using what it gave. That panic
+ * comes out at the scope's end, and fails the test. */
+static void sl_fixture_hold(SlFixture *f) {
+    char nothing;
+    sl_fixture_ready(f, true);
+    SlDefer held = sl_defer_begin();
+    sl_chan_recv(f->finish, &nothing);
+    sl_defer_end(held);
+    if (sl_task_interrupted()) f->tasks_panicked = true;
+}
+
 /* Once its function has returned: whether what it returned is what it gives, because it ended without saying provide. */
 static bool sl_fixture_returned(SlFixture *f) {
     if (sl_unwinding == SL_UNWIND_PANIC) {
@@ -569,6 +593,20 @@ int64_t sl_lab_fixture_provide(void *value) {
     run->f.value = value;
     sl_fixture_provide(&run->f);
     return 0;
+}
+
+/* `provide x` as the last of a scope: held until the test is over, and then the scope's body goes on. */
+int64_t sl_lab_fixture_hold(void *value) {
+    SlFixtureRun *run = sl_fixture_here();
+    sl_retain(value);
+    run->f.value = value;
+    sl_fixture_hold(&run->f);
+    return 0;
+}
+
+/* What such a fixture's function returns at its end: nothing, as the runner holds what it provided. For one for the whole run, that's its Ok(). */
+void *sl_lab_fixture_held(void) {
+    return NULL;
 }
 
 /* `skip "why"` in a fixture: what a test that uses it says instead of how it went. */
@@ -808,15 +846,53 @@ static int sl_test_host(const char *key) {
 
 static const SlTestRow *sl_test_now;
 
-/* Its body, and then whether it panicked, which is how a test fails. One whose snapshot differed where nothing looked has failed too. */
-static bool sl_test_plain(void) {
+/* Its body, and then whether it panicked, which is how a test fails. */
+static bool sl_test_run(void) {
     sl_test_now->run();
     bool failed = sl_test_failed;
     sl_test_failed = false;
     bool passed = sl_fixtures_ended(!failed);
     bool panicked = sl_tasks_finish();
-    return sl_snapshot_checked(passed && !panicked);
+    return passed && !panicked;
 }
+
+/* --- `sim test` ------------------------------------------------------------------------------------------------------------------------------ */
+
+#ifdef SL_SIM
+/* runtime/any.c, which the kit has as any.o, linked only into a program that calls `any`, as stock writes it into only such a program. Its
+ * `sl_any_test` runs the seeds in place of `sl_sim_test`, and shrinks what a failing one made. */
+bool sl_any_test(bool (*test)(void)) __attribute__((weak));
+extern const char *sl_any_called_as __attribute__((weak));
+extern long long sl_any_deadline_ms __attribute__((weak));
+
+static char *sl_test_any_at;
+
+/* What the call of `any` about to be made is bound to, or how it's written, which stock's call sets `sl_any_called_as` to, and where it is: kept
+ * until the next. */
+void sl_test_any_called_as(SlString *label, SlString *place) {
+    static char *kept;
+    if (!&sl_any_called_as) return;
+    free(kept);
+    kept = strndup(label->bytes, (size_t)label->len);
+    sl_any_called_as = kept;
+    free(sl_test_any_at);
+    sl_test_any_at = strndup(place->bytes, (size_t)place->len);
+}
+
+/* Where a panic of `any`'s helpers is said: at the call of `any` that asked, as stock's helpers keep their caller's place. */
+const char *sl_test_any_place(void) { return sl_test_any_at ? sl_test_any_at : sl_where; }
+
+/* A `sim test` once for each seed, each run being the test and its cleanup, as stock's `sl_sim_test(test_N_seed)`. */
+static bool sl_test_seeded(void) {
+    if (!(sl_test_now->flags & SL_TEST_SIM)) return sl_test_run();
+    return sl_any_test ? sl_any_test(sl_test_run) : sl_sim_test(sl_test_run);
+}
+#else
+static bool sl_test_seeded(void) { return sl_test_run(); }
+#endif
+
+/* One whose snapshot differed where nothing looked has failed too. */
+static bool sl_test_plain(void) { return sl_snapshot_checked(sl_test_seeded()); }
 
 /* What a skip says, which has to get back from a child a test runs in: memory the parent and its children share. */
 static char *sl_said_page(void) {
@@ -856,6 +932,10 @@ static bool sl_timed_test(long long limit_ms, const char *limit) {
     if (child == 0) {
         sl_tasks_after_fork();
         if (sl_machine) sl_machine_name = NULL;
+#ifdef SL_SIM
+        /* So shrinking stops in time to say what it found. */
+        if (&sl_any_deadline_ms) sl_any_deadline_ms = sl_timed_now() + limit_ms;
+#endif
         bool passed = sl_test_plain();
         if (sl_skip_reason) strncpy(said, sl_skip_reason, 4095);
         fflush(stdout);
@@ -995,6 +1075,8 @@ int main(int argc, char **argv) {
         if (argc == 3 && strcmp(argv[1], "--fixture") == 0) return sl_test_host(argv[2]);
     }
     const bool skips = (sl_test_flags & SL_TEST_SKIPS) != 0;
+    const bool bench = (sl_test_flags & SL_TESTS_BENCH) != 0 && &sl_counters_test != NULL;
+    const bool counting = !bench && (sl_test_flags & SL_TESTS_COUNTERS) != 0 && sl_counters_test_begin != NULL;
     int failed = 0, ran = 0, chosen = 0, shard = 0, shards = 1, skipped = 0, flaky = 0;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (strcmp(argv[i], "--shard") == 0 && (sscanf(argv[i + 1], "%d/%d", &shard, &shards) != 2 || shards < 1 || shard < 0)) shard = 0, shards = 1;
@@ -1004,6 +1086,10 @@ int main(int argc, char **argv) {
     sl_test_skips = skips || sl_machine;
     const bool repeating = sl_repeats > 1;
     if (sl_machine) sl_machine_start();
+    if (sl_machine && (bench || counting)) {
+        sl_counters_out = sl_machine_out;
+        sl_counters_machine = true;
+    }
     /* What ran before the first test is what every test starts from. */
     if (cover) {
         for (int i = 1; i + 1 < argc; i += 2) if (strcmp(argv[i], "--leave") == 0) sl_cover_leave(argv[i + 1]);
@@ -1011,17 +1097,23 @@ int main(int argc, char **argv) {
     }
     for (int64_t t = 0; t < sl_test_count; t++) {
         const SlTestRow *row = &sl_test_rows[t];
+        /* `--bench` runs only what measures something. */
+        if (bench && !(row->flags & SL_TEST_BENCHES)) continue;
         if (!(sl_test_chosen(argc, argv, row->name, row->file, row->tags) && !(cover && sl_cover_left(row->name)) && chosen++ % shards == shard)) continue;
         ran++;
+        if (bench || counting) sl_counters_test = row->name;
         int failed_before = failed, skipped_before = skipped;
         sl_test_source = row->source;
         sl_test_now = row;
         if (repeating) sl_repeat_ran = sl_repeat_failures = 0;
         if (sl_machine) sl_machine_begin(row->name, row->path, (int)row->line);
         bool passed;
+        /* Counted from just before the test to just after, so what's said about it doesn't count. */
+        if (counting) sl_counters_test_begin();
         if (row->skipped) passed = sl_tag_skipped(row->skipped);
         else passed = repeating ? sl_repeated() : sl_test_once();
         if (skips || sl_machine) passed = sl_skip_checked(passed);
+        if (counting) sl_counters_test_end();
         if (sl_machine) {
             if (passed && sl_skip_reason) skipped++;
             if (repeating) {
@@ -1060,6 +1152,7 @@ int main(int argc, char **argv) {
             }
             fflush(stdout);
         }
+        if (counting) sl_counters_test_say();
         if (cover) sl_cover_dump("test", row->name, failed == failed_before && skipped == skipped_before);
         sl_clock_release();
         sl_program_stop_release();
