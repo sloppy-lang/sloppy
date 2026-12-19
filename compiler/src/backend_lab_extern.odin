@@ -169,7 +169,20 @@ lab_extern_struct :: proc(t: ^Type) -> bool {
 	return c_struct_of(t) != nil && lab_heap_record(prune(t))
 }
 
+// An `f32`, or a one-value type over one, which is held as the `f32` is, as lab_float_word has it for `float`.
 lab_f32_type :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if lab_f32_prim(t) do return true
+	// Only in a strict build. Stock C keeps one in a box, unlike one over `float`, which is its `double`, so a build that mixes lowered functions
+	// with stock C's would have to unbox it at every crossing; there, it isn't lowered.
+	if !ir_only_build do return false
+	if t == nil || t.kind != .Named || !is_one_value(t) || t.info.is_prelude || t.info.type_decl == nil || t.info.literal_checker != nil do return false
+	base := lab_wrapper_base(t)
+	return base != nil && lab_f32_prim(base)
+}
+
+// Only `f32` itself, which is what C is passed and gives back.
+lab_f32_prim :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	return t != nil && t.kind == .Prim && t.prim == .F32
 }
@@ -177,7 +190,7 @@ lab_f32_type :: proc(t: ^Type) -> bool {
 lab_float_array :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	return t != nil && t.kind == .Named && t.info == list_info && len(t.args) == 1 &&
-	       (lab_float_type(t.args[0]) || lab_f32_type(t.args[0]))
+	       (lab_float_type(t.args[0]) || lab_f32_prim(t.args[0]))
 }
 
 // Keep floating lists local to extern fields. In particular a projection
@@ -197,7 +210,7 @@ lab_extern_array :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: b
 lab_extern_float_field :: proc(l: ^Lab_Lowering, e: ^Expr, v: Field_Expr) -> (result: int, success: bool) {
 	if l.early || field_optional(v) do return 0, false
 	base, t := lab_body_type(l, v.base), lab_body_type(l, e)
-	if !lab_extern_struct(base) || !lab_float_type(t) && !lab_f32_type(t) do return 0, false
+	if !lab_extern_struct(base) || !lab_float_type(t) && !lab_f32_prim(t) do return 0, false
 	for field, i in base.info.fields {
 		if field.name != v.name || !types_equal(field.type, t) do continue
 		return lab_float_field(l, e, v, base, i)
@@ -310,7 +323,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	           adapted && (lab_bytes(ret.args[0]) || (f.library == "crypto" || f.library == "process") && lab_mut_bytes(ret.args[0])) ||
 	           sig.runtime && (lab_bytes(ret.args[0]) || lab_mut_bytes(ret.args[0]))) {
 		kind = .Obj
-	} else if ret.kind == .Void || lab_float_type(ret) || lab_f32_type(ret) || adapted && (lab_narrow_int(ret) || lab_u64_type(ret)) || adapted && lab_raw_pointer(ret) {
+	} else if ret.kind == .Void || lab_float_type(ret) || lab_f32_prim(ret) || adapted && (lab_narrow_int(ret) || lab_u64_type(ret)) || adapted && lab_raw_pointer(ret) {
 		kind = .I64
 		if l.sql_pkg != nil && f.pkg == l.sql_pkg && ret.kind == .Void {
 			if _, valid := lab_sql_driver(l, e, f.pkg, "param", 3); valid {
@@ -391,7 +404,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		} else if lab_float_type(t) {
 			call.params[i] = .I64
 			call.args[i] = lab_float_value(l, arg) or_return
-		} else if lab_f32_type(t) || adapted && (lab_narrow_int(t) || lab_u64_type(t)) {
+		} else if lab_f32_prim(t) || adapted && (lab_narrow_int(t) || lab_u64_type(t)) {
 			call.params[i] = .I64
 			call.args[i] = lab_number_value(l, arg, t) or_return
 		} else if adapted && lab_raw_pointer(t) {

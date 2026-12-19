@@ -115,6 +115,9 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	if v.op != .Set && item != .I64 do return false
 	key, known := lab_list_key(list)
 	if !known do return false
+	if once, read_once := lab_read_once_of(l, target.base); read_once && !deferred && item == .I64 && types_equal(list, lab_binding_type(l, once.list)) {
+		if _, word := lab_list_word_item(l, list, item); word do return lab_mutlist_put(l, v, target, list, key, once, floating)
+	}
 	base, found := -1, true
 	if !deferred do base, found = lab_expr(l, target.base)
 	if !found do return false
@@ -124,6 +127,8 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(gf.file, pos)
 
 	if v.op != .Set {
+		// An item of a ruled float type isn't asked its rule here.
+		if lab_float_ruled(list.args[0]) do return false
 		value: int
 		ok: bool
 		if floating do value, ok = lab_float_value(l, v.value)
@@ -198,6 +203,51 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	call.records[0] = call.records[3]
 	call.instance = aprintf("fn_list_exchange_%s_%d", gf.fc.name, len(l.fn.calls))
 	lab_list_call(l, {.Exchange, key, location, list.args[0]}, call, int(pos.line))
+	lab_end_expr(l)
+	return true
+}
+
+// `xs[i] = value` or `xs[i] += value` of a list of numbers a loop read once (lab_read_lists_once): through the address of its items, in
+// stock's order, the position, then the value, then the check.
+lab_mutlist_put :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr, list: ^Type, key: string, once: Lab_Read_Once, floating: bool) -> bool {
+	index := lab_expr(l, target.index) or_return
+	pos := v.target.pos
+	value: int
+	ok: bool
+	if floating do value, ok = lab_float_value(l, v.value)
+	else do value, ok = lab_expr(l, v.value)
+	if !ok || l.fn.code[value].kind != .I64 do return false
+	known := lab_in_range(l, target.base, target.index)
+	if v.op != .Set {
+		old := lab_list_at(l, key, .I64, list.args[0], once, index, known, pos)
+		op := Binary_Op.Add
+		#partial switch v.op {
+		case .Add: op = .Add
+		case .Sub: op = .Sub
+		case .Mul: op = .Mul
+		case .Div: op = .Div
+		case .Rem: op = .Rem
+		case .Bit_And: op = .Bit_And
+		case .Bit_Or: op = .Bit_Or
+		case .Bit_Xor: op = .Bit_Xor
+		case .Shl: op = .Shl
+		case .Shr: op = .Shr
+		case: return false
+		}
+		if floating {
+			name, format := lab_float_arithmetic(op)
+			if name == "" do return false
+			value = lab_float_call(l, pos, name, format, .I64, {old, value})
+		} else do #partial switch v.op {
+		case .Add, .Sub, .Mul:
+			name := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul
+			value = lab_add(l, {op = name, kind = .I64, a = old, b = value, line = int(pos.line)})
+		case:
+			value = lab_math_call(l, op, old, value, pos)
+		}
+		known = true // the read checked it
+	}
+	lab_list_put(l, key, list.args[0], once, index, value, known, pos)
 	lab_end_expr(l)
 	return true
 }

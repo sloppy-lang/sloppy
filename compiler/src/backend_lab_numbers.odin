@@ -43,7 +43,7 @@ lab_nominal_int :: proc(t: ^Type) -> bool {
 // In particular f32 travels as its 32 bits, zero-extended.
 lab_number_prim :: proc(t: ^Type) -> bool {
 	t := prune(t)
-	return t != nil && t.kind == .Prim && (t.prim != .Int && is_int_prim(t.prim) || t.prim == .F32)
+	return t != nil && t.kind == .Prim && (t.prim != .Int && is_int_prim(t.prim) || t.prim == .F32) || lab_f32_type(t)
 }
 
 lab_number_type :: proc(t: ^Type) -> bool {return lab_nominal_int(t) || lab_number_prim(t)}
@@ -57,7 +57,7 @@ lab_numeric_option :: proc(t: ^Type) -> bool {
 }
 
 lab_numeric_payload :: proc(t: ^Type) -> bool {
-	return lab_decimal_type(t) || lab_float_type(t) || lab_number_prim(t)
+	return lab_decimal_type(t) || lab_float_word(t) || lab_number_prim(t)
 }
 
 lab_boxed_number :: proc(t: ^Type) -> bool {return lab_decimal_type(t) || lab_numeric_option(t)}
@@ -176,6 +176,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 	case Field_Expr:
 		if l.early || field_optional(v) do return 0, false
 		base := lab_body_type(l, v.base)
+		if base != nil && prune(base).kind == .Named && lab_f32_type(base) && reads_held(base, v.name) do return lab_number_value(l, v.base, base)
 		if base != nil && lab_nominal_int(base) {
 			if reads_held(base, v.name) do return lab_number_value(l, v.base, base)
 			inner := prune(lab_wrapper_base(base))
@@ -328,6 +329,13 @@ lab_number_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Conv
 			return lab_number_value(l, arg, actual)
 		}
 		return 0, false
+	}
+	// A one-value type over `f32` holds it as it is, and one with a rule asks it, as one over `float` does.
+	if target.kind == .Named && lab_f32_type(target) {
+		if rule_of(target.info) != nil do return lab_wrapper(l, e, v, res)
+		actual := lab_body_type(l, arg)
+		if !lab_f32_type(actual) do return 0, false
+		return lab_number_value(l, arg, actual)
 	}
 	if target.kind != .Prim || !is_int_prim(target.prim) && !is_float_prim(target.prim) do return 0, false
 	source := lab_body_type(l, arg)

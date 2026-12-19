@@ -49,7 +49,7 @@ lab_ir_show :: proc(g: ^Gen, t: ^Type, seen: ^map[^Type]bool, inside := false) -
 		return true
 	}
 	if t.info == bytes_info do return false
-	if lab_nominal_int(t) || lab_string_wrapper(t) || lab_decimal_type(t) || lab_float_word(t) do return true
+	if lab_nominal_int(t) || lab_string_wrapper(t) || lab_decimal_type(t) || lab_float_word(t) || lab_f32_type(t) do return true
 	g.ir_only.shows[lab_ir_helper_id(t)] = t
 	if hides_its_insides(t) || lab_channel(t) do return true
 	if is_list(t.info) || is_table(t.info) || is_by_value_union(t.info) {
@@ -109,6 +109,7 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 		case lab_decimal_type(t): lab_con_words(c, "sl_ir_dec_show", {b, lab_con_room(c, v)})
 		case t.kind == .Prim: lab_con_show_prim(c, b, prim_shown(ct, t), v)
 		case lab_float_word(t): lab_con_show_prim(c, b, prim_shown(ct, t_float), v)
+		case lab_f32_type(t): lab_con_show_prim(c, b, prim_shown(ct, lab_wrapper_leaf(t)), v)
 		case lab_nominal_int(t) && t.info.kind != .Prim:
 			base := lab_nominal_int_base(t)
 			lab_con_show_prim(c, b, base != nil ? prim_shown(ct, base) : "sl_b_int", v)
@@ -299,11 +300,12 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 		case t.info.kind == .Interface: lab_con_say(&c, b, aprintf("<%s>", t.info.name))
 		case:
 			tuple, row, rest := t.info.is_tuple, is_query_row(t.info), is_c_whole(t)
-			if self < 0 || rest do return nil
+			// What a struct keeps of C's is shown as it's declared: `Status { .. }`.
+			if self < 0 || rest && g.ir_only == nil do return nil
 			if tuple do lab_con_say(&c, b, "(")
 			else {
 				if !row do lab_con_say(&c, b, t.info.name)
-				if len(t.info.fields) > 0 do lab_con_say(&c, b, row ? "{ " : " { ")
+				if len(t.info.fields) > 0 || rest do lab_con_say(&c, b, row ? "{ " : " { ")
 			}
 			for f, i in t.info.fields {
 				if i > 0 do lab_con_say(&c, b, ", ")
@@ -313,8 +315,9 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 				lab_con_show(&c, b, subst(f.type, t.info.params, t.args), lab_con_load(&c, self, at, held))
 				if !c.ok do return nil
 			}
+			if rest do lab_con_say(&c, b, len(t.info.fields) > 0 ? ", .." : "..")
 			if tuple do lab_con_say(&c, b, ")")
-			else if len(t.info.fields) > 0 do lab_con_say(&c, b, " }")
+			else if len(t.info.fields) > 0 || rest do lab_con_say(&c, b, " }")
 		}
 	case: return nil
 	}

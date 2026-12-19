@@ -1,0 +1,25 @@
+// C's constants read from its header: a macro of each kind, an enum's, a `static const`, and a variable, which is read each time, as C has
+// it then.
+link "support/c_constants.c"
+
+extern "support/c_constants.h" checked {
+  const CC_COUNT: cint
+  const CC_MASK: cuint
+  const CC_NEGATIVE: i32
+  const CC_NAME: string
+  const CC_RATIO: float
+  const CC_HIGH: cint
+  const cc_third: float
+  const cc_big: int
+  const cc_counter: cint
+  fn cc_bump()
+}
+
+fn main() {
+  print("${CC_COUNT} ${CC_MASK} ${CC_NEGATIVE} ${CC_NAME} ${CC_RATIO}") // expect: 12 4294967280 -7 constants 2.5
+  print("${CC_HIGH} ${cc_third} ${cc_big}") // expect: 40 0.3333333333333333 5000000000
+  let before = cc_counter
+  cc_bump()
+  cc_bump()
+  print("${before} ${cc_counter}") // expect: 3 23
+}

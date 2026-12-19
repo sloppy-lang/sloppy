@@ -13,7 +13,7 @@ lab_float_type :: proc(t: ^Type) -> bool {
 }
 
 lab_float_option :: proc(t: ^Type) -> bool {
-	return lab_numeric_option(t) && lab_float_type(prune(t).args[0])
+	return lab_numeric_option(t) && lab_float_word(prune(t).args[0])
 }
 
 // A concrete Arithmetic argument can be a distinct double. Only a type
@@ -21,8 +21,7 @@ lab_float_option :: proc(t: ^Type) -> bool {
 lab_float_word :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if lab_float_type(t) do return true
-	if t == nil || !is_one_value(t) || t.info.is_prelude || t.info.type_decl == nil ||
-	   t.info.type_decl.rule != nil || t.info.literal_checker != nil {
+	if t == nil || !is_one_value(t) || t.info.is_prelude || t.info.type_decl == nil || t.info.literal_checker != nil {
 		return false
 	}
 	base := lab_wrapper_base(t)
@@ -193,8 +192,14 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 	// A qualified constant such as math.PI has a package, not a
 	// record, to the left of the dot. Only inline literal initializers.
 	if ref, ok := e.res.(Res_Const); ok {
+		// A C constant is the extern read of C's name at each use, as lab_global_literal has it.
+		if b := ref.binding; b.at_start != nil && b.at_start.extern_const != nil {
+			if l.early || b.at_start.value == nil || !types_equal(b.type, t) do return 0, false
+			return lab_float_value(l, b.at_start.value)
+		}
 		if v := ref.binding.const_value; v != nil && ref.binding.at_start == nil {
-			if l.gen.ir_only != nil && v != e && lab_float_type(v.type) do return lab_float_value(l, v)
+			// A float type of one's own, as `let HALF = Ratio(0.5)`, is made again where it's read, as a float is.
+			if l.gen.ir_only != nil && v != e && lab_float_word(v.type) do return lab_float_value(l, v)
 			if literal := lab_float_digits(v); literal != "" && lab_float_type(v.type) {
 				return lab_float_constant(l, e.pos, literal), true
 			}
@@ -219,7 +224,7 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		base := lab_body_type(l, v.base)
 		if base == nil do return 0, false
 		if !field_optional(v) && lab_float_word(base) && reads_held(base, v.name) do return lab_float_value(l, v.base)
-		if !lab_float_type(t) do return 0, false
+		if !lab_float_word(t) do return 0, false
 		if !lab_extern_struct(base) && base.kind == .Named && base.info.kind == .Record do return lab_option_field(l, e, v)
 		if lab_atom_cell(base, l.private_owner) do return lab_option_field(l, e, v)
 		if lab_union(base) do return lab_variant_field(l, e, v, base)
@@ -241,7 +246,10 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 			if prune(t).kind == .Prim do return lab_number_conversion(l, e, v, conv)
 			// As in gen_conversion, cast the signed value once before any
 			// arithmetic. Unsigned 64-bit values require a different cast.
-			if len(v.args) != 1 || call_made(v) != nil || v.asks || v.unchecked do return 0, false
+			if len(v.args) != 1 || call_made(v) != nil || v.asks do return 0, false
+			// One with a rule asks it, unless it's been proved or isn't to be.
+			if is_one_value(t) && rule_of(prune(t).info) != nil do return lab_wrapper(l, e, v, conv)
+			if v.unchecked do return 0, false
 			arg := v.args[0].value
 			if is_one_value(t) && lab_float_type(lab_body_type(l, arg)) do return lab_float_value(l, arg)
 			if lab_kind(lab_body_type(l, arg)) != .I64 do return 0, false
@@ -260,6 +268,8 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		// An immutable list loop may lend its slot directly to a callback.
 		// A comparison (as in List.min/max) needs the actual double bits.
 		if slot, found := l.list_slots[local.binding]; found && types_equal(t, lab_binding_type(l, local.binding)) {
+			// The slot is the loop's own position in the list it holds, so a release build reads it with no check (lab_list_walk_item).
+			if ir_only_release && l.gen.ir_only != nil do return lab_list_walk_item(l, slot.key, .I64, t, slot.holder, slot.index, e.pos, false), true
 			return lab_list_index(l, slot.key, .I64, t, slot.holder, slot.index, e.pos), true
 		}
 		id, bound := l.floats[local.binding]
@@ -269,7 +279,7 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 	case Unary:
 		if v.op != .Neg do return 0, false
 		a := lab_float_value(l, v.value) or_return
-		return lab_float_call(l, e.pos, "fn_f64_neg", "-x0", .I64, {a}), true
+		return lab_float_rule(l, e, t, lab_float_call(l, e.pos, "fn_f64_neg", "-x0", .I64, {a}))
 	case Binary:
 		if !l.early && v.op == .Coalesce {
 			if res, call := v.right.res.(Res_Call); call && res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "panic" {
@@ -288,9 +298,22 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		}
 		a := lab_float_value(l, v.left) or_return
 		b := lab_float_value(l, v.right) or_return
-		return lab_float_call(l, e.pos, name, format, .I64, {a, b}), true
+		return lab_float_rule(l, e, t, lab_float_call(l, e.pos, name, format, .I64, {a, b}))
 	}
 	return 0, false
+}
+
+// A one-value float type with a rule, as `type Ratio(float): Arithmetic where ...`: what arithmetic makes of one is asked, as a ruled int's is.
+lab_float_ruled :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	return lab_float_word(t) && !lab_float_type(t) && rule_of(t.info) != nil
+}
+
+// What arithmetic made of a ruled float type, asked its rule, which panics where it's broken: see `lab_number_rule`.
+lab_float_rule :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, value: int) -> (result: int, success: bool) {
+	if !lab_float_ruled(t) || e.rule_proved || gf.in_decoder do return value, true
+	if l.gen.ir_only == nil do return 0, false
+	return lab_ir_check_value(l, e, prune(t), value)
 }
 
 lab_float_arithmetic :: proc(op: Binary_Op) -> (name, format: string) {
@@ -342,6 +365,7 @@ lab_float_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int) -> bool {
 		old := lab_add(l, {op = .Load, kind = .I64, a = slot})
 		name, format := lab_float_arithmetic(op)
 		value = lab_float_call(l, v.target.pos, name, format, .I64, {old, value})
+		value = lab_float_rule(l, v.target, lab_body_type(l, v.target), value) or_return
 	}
 	lab_add(l, {op = .Store, a = slot, b = value})
 	lab_end_expr(l)

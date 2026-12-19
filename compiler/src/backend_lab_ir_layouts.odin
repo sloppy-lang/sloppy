@@ -40,7 +40,7 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 		ct.held, ct.held_drop = ct.lab_id, aprintf("lab_drop_%s", ct.lab_id)
 		g.uses_decimal = true
 	case t.kind == .Void, t.kind == .Never, t.kind == .Prim:
-	case lab_nominal_int(t), lab_float_word(t):
+	case lab_nominal_int(t), lab_float_word(t), lab_f32_type(t):
 		if ct.name == "" do return false
 	case lab_closure_type(t):
 		ct.heap, ct.rc, ct.name = true, true, "SlClosure *"
@@ -116,14 +116,21 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 		info := t.info
 		// A C struct is a record here. The import's adapter alone knows C's
 		// layout, which strict builds take from the prepared header facts.
-		if len(info.params) != len(t.args) || c_struct_of(t) != nil && c_struct_of(t).rest do return false
+		if len(info.params) != len(t.args) do return false
+		// With `..`, C's struct is kept whole after the fields, in words, as the prepared header lays it out. See lab_whole_words.
+		whole := 0
+		if is_c_whole(t) {
+			use, known := lab_ir_struct_use(g.ir_only.facts, t)
+			if !known || use.facts.align > 8 do return false
+			whole = lab_mem_round(max(use.facts.size, 1), 8) / 8
+		}
 		ct.root = is_cycle_root(t)
 		ct.heap, ct.rc = true, true
 		ct.name, ct.drop_fn = aprintf("sl_%s *", ct.lab_id), aprintf("lab_drop_%s", ct.lab_id)
 		shape := Lab_Mem_Shape{header = ct.root ? 24 : 16, root = ct.root}
 		if info.kind == .Record {
 			shape.kind = .Fields
-			shape.slots = make([]Lab_Mem_Slot, len(info.fields))
+			shape.slots = make([]Lab_Mem_Slot, len(info.fields) + whole)
 			for field, i in info.fields {
 				s, ok := slot(g, subst(field.type, info.params, t.args), depth)
 				if !ok do return false
@@ -131,6 +138,8 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 				s.label = aprintf(".%s", field.name)
 				shape.slots[i] = s
 			}
+			word := lab_ir_layout(g, t_int)
+			for i in len(info.fields) ..< len(shape.slots) do shape.slots[i] = lab_mem_slot_of(word, t_int, "", "..")
 		} else {
 			shape.kind = .Union
 			shape.arms = make([][]Lab_Mem_Slot, len(info.variants))
@@ -150,6 +159,15 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	}
 	g.ir_only.ready[ct] = true
 	return true
+}
+
+// In a strict build, where a record that keeps C's struct whole with `..` has it in words after its fields: the first of them, and how many.
+lab_whole_words :: proc(g: ^Gen, t: ^Type) -> (first, count: int, ok: bool) {
+	t := canon(t)
+	if g.ir_only == nil || !is_c_whole(t) do return
+	shape := lab_con_shape_of(g, lab_box_ctype(t)) or_return
+	if shape.kind != .Fields || len(shape.slots) <= len(t.info.fields) do return
+	return len(t.info.fields), len(shape.slots) - len(t.info.fields), true
 }
 
 // Conversions move only the selected payload. A set's tags follow the
@@ -332,7 +350,8 @@ lab_ir_equality :: proc(g: ^Gen, ct: ^C_Type, entries: ^[dynamic]Lab_Function) -
 	// A TaskLocal is a key. Two keys with the same name can hash alike
 	// but must never compare equal. Channels also compare by address.
 	t := ct.type
-	identity := t.kind == .Fn || lab_interface(t) || lab_erased(t) || lab_weak(t) || lab_channel(t) ||
+	// And one that keeps C's struct whole, as what it keeps of C's can't be compared from here, as stock has it.
+	identity := t.kind == .Fn || lab_interface(t) || lab_erased(t) || lab_weak(t) || lab_channel(t) || is_c_whole(t) ||
 	            t.kind == .Named && (t.info.is_mutable || t.info.is_prelude && t.info.name == "TaskLocal")
 	fn := lab_con_equality(g, ct, lab_ir_layout(g, t_bool), shape, identity)
 	if fn == nil do return false
@@ -347,7 +366,7 @@ lab_ir_hash :: proc(g: ^Gen, key: ^C_Type, hashed: ^map[^C_Type]bool, entries: ^
 	if hashed^[key] do return true
 	hashed^[key] = true
 	shape := lab_ir_value_shape(g, key)
-	identity := key.type.kind == .Fn || lab_interface(key.type) || lab_erased(key.type) || lab_weak(key.type) || key.type.kind == .Named && key.type.info.is_mutable
+	identity := key.type.kind == .Fn || lab_interface(key.type) || lab_erased(key.type) || lab_weak(key.type) || is_c_whole(key.type) || key.type.kind == .Named && key.type.info.is_mutable
 	if !identity {
 		// A keyed hash may compare a part to itself to detect a NaN.
 		for s in shape.slots do if !lab_ir_hash(g, s.ct, hashed, entries) do return false

@@ -594,9 +594,14 @@ cc_call_of :: proc(g: ^CC_Code, n: ^CC_Node) -> int {
 	}
 	callee := n.sym == nil ? cc_value_of(g, n.a) : 0
 	if n.sym != nil && n.sym.weak do callee = cc_symbol(g, n.sym)
-	for a in n.list {
+	t := n.a.type
+	if t.kind == .Ptr do t = t.base
+	// How many of the signature's parameters come before a variadic one's `...`: those of the parameters it names.
+	named := len(kinds)
+	for a, i in n.list {
 		v := cc_value_of(g, a)
 		words := cc_pass(c, &passing, a.type, &kinds)
+		if i < len(t.params) do named = len(kinds)
 		if cc_is_big(a.type) do append(&args, ..cc_words(g, v, a.type.size))
 		else do append(&args, v)
 		if c.bad != "" do return 0
@@ -610,14 +615,12 @@ cc_call_of :: proc(g: ^CC_Code, n: ^CC_Node) -> int {
 		cc_fail(c, "this many arguments")
 		return 0
 	}
-	t := n.a.type
-	if t.kind == .Ptr do t = t.base
 	sig := new(Lab_ABI_Sig)
 	sig.result, sig.count = cc_result_kind(n.type), u8(len(args))
 	copy(sig.params[:], kinds[:])
 	through := n.sym == nil || n.sym.weak
 	if !through do sig.name = strings.clone_to_cstring(n.sym.body != nil ? cc_inline_name(c, n.sym) : n.sym.link)
-	id := cc_op(g, through ? .Call_Ptr : .Call, callee, value = t.variadic || t.unspecified ? 1 : 0, kind = sig.result == .Void ? .Void : .I64)
+	id := cc_op(g, through ? .Call_Ptr : .Call, callee, value = t.variadic || t.unspecified ? 1 + i64(named) : 0, kind = sig.result == .Void ? .Void : .I64)
 	if c.bad != "" do return 0
 	call := &g.code[id]
 	call.callee = sig

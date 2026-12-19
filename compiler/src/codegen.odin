@@ -1094,6 +1094,7 @@ lab_ir_layout_of :: proc(g: ^Gen, t: ^Type) -> ^C_Type {
 		ct.heap, ct.rc = t.prim == .String, t.prim == .String
 	} else if t.kind == .Void || t.kind == .Never do ct.name = "SlUnit"
 	else if lab_float_word(t) do ct.name = PRIM_NAMES[.Float]
+	else if lab_f32_type(t) do ct.name = PRIM_NAMES[.F32]
 	else if lab_nominal_int(t) {
 		base := lab_nominal_int_base(t)
 		if base != nil do ct.name = PRIM_NAMES[base.prim]
@@ -1352,7 +1353,7 @@ lab_result_project :: proc(out: ^strings.Builder, inst: ^Instance) {
 // tag of an empty option. Both interpolation and assertions use it.
 lab_format_input :: proc(t: ^Type) -> string {
 	value := "sl_a0"
-	if lab_float_type(t) {
+	if lab_float_word(t) {
 		return "double v; memcpy(&v, &sl_a0, sizeof v);"
 	} else if lab_f32_type(t) {
 		return "uint32_t bits = (uint32_t)sl_a0; float v; memcpy(&v, &bits, sizeof v);"
@@ -1421,7 +1422,7 @@ lab_extern_abi :: proc(f: ^Fn_Info, pos: Pos, nullable_handle := false, deferred
 		case lab_narrow_int(t), lab_u64_type(t):
 			// A macro or variadic function sees the original C type.
 			args[i] = tprintf("(%s)sl_a%d", ctype(t).name, i)
-		case lab_float_type(t):
+		case lab_float_word(t):
 			args[i] = local_name("t")
 			w("double %s; memcpy(&%s, &sl_a%d, sizeof(double));", args[i], args[i], i)
 		case lab_f32_type(t):
@@ -1447,7 +1448,7 @@ lab_extern_abi :: proc(f: ^Fn_Info, pos: Pos, nullable_handle := false, deferred
 	if deferred && g.tasks do w("sl_defer_end(saved);")
 	pop_frame()
 	if deferred do return strings.to_string(ctx.b)
-	if lab_float_type(f.ret) || lab_u64_type(f.ret) {
+	if lab_float_word(f.ret) || lab_u64_type(f.ret) {
 		w("int64_t sl_b0; memcpy(&sl_b0, &%s, sizeof sl_b0); return sl_b0;", value)
 	} else if lab_f32_type(f.ret) {
 		w("uint32_t sl_b0; memcpy(&sl_b0, &%s, sizeof sl_b0); return (int64_t)sl_b0;", value)
@@ -1521,14 +1522,14 @@ lab_callback_bridge :: proc(out: ^strings.Builder, closure: Lab_Closure) {
 		strings.write_string(out, "; return 0; }\n")
 		return
 	}
-	if pair || ref || boxed != nil || lab_float_type(t.ret) || lab_f32_type(t.ret) {
+	if pair || ref || boxed != nil || lab_float_word(t.ret) || lab_f32_type(t.ret) {
 		sbprintf(out, "%s r = ", ctype(t.ret).name)
 	} else do strings.write_string(out, "return ")
 	lab_callback_call(out, t, list != "")
 	strings.write_string(out, "; ")
 	if boxed != nil {
 		sbprintf(out, "%s *b = sl_alloc(sizeof(*b), %s); b->v = r; return b; ", boxed.held, boxed.rc ? boxed.held_drop : "NULL")
-	} else if lab_float_type(t.ret) do strings.write_string(out, "int64_t bits; memcpy(&bits, &r, sizeof bits); return bits; ")
+	} else if lab_float_word(t.ret) do strings.write_string(out, "int64_t bits; memcpy(&bits, &r, sizeof bits); return bits; ")
 	else if lab_f32_type(t.ret) do strings.write_string(out, "uint32_t bits; memcpy(&bits, &r, sizeof bits); return bits; ")
 	else do lab_option_result(out, pair, ref)
 	strings.write_string(out, "}\n")
@@ -1770,7 +1771,7 @@ lab_projection :: proc(out: ^strings.Builder, t: ^Type, lift: bool) {
 		lab_interface_field(out, t)
 	} else if lab_result_abi(t) || lab_reply_set(t) || lab_task_held(t) || lab_json_box(t) || lab_held_wrapper(t) {
 		lab_result_extract(out, t, "v")
-	} else if lab_float_type(t) {
+	} else if lab_float_word(t) {
 		strings.write_string(out, "int64_t bits; memcpy(&bits, &v, sizeof bits); return bits; ")
 	} else if lab_f32_type(t) {
 		strings.write_string(out, "uint32_t bits; memcpy(&bits, &v, sizeof bits); return bits; ")
@@ -1980,7 +1981,7 @@ lab_shape_body :: proc(out: ^strings.Builder, shape: Lab_Shape, file: string, ca
 				// The IR tested Some. Copy the exact C field, retaining any
 				// references independently of the borrowed option's lifetime.
 				lab_copy_decoded(out, ft, tprintf("r->%s", c_field(field.name)), i)
-			} else if lab_float_type(ft) || lab_f32_type(ft) || lab_option_type(ft) || lab_ref_option(ft) || lab_wrapped_option(ft) != nil || lab_set_option(ft) ||
+			} else if lab_float_word(ft) || lab_f32_type(ft) || lab_option_type(ft) || lab_ref_option(ft) || lab_wrapped_option(ft) != nil || lab_set_option(ft) ||
 			          shape.type.info.is_prelude && shape.type.info.name == "$AtomCell" && lab_result_option(ft) {
 				lab_inline_store(out, ft, tprintf("r->%s", c_field(field.name)), i, bit)
 				if lab_option_type(ft) do bit += 1
@@ -2014,7 +2015,7 @@ lab_shape_body :: proc(out: ^strings.Builder, shape: Lab_Shape, file: string, ca
 			inner := ctype(ft.args[0])
 			sbprintf(out, "%s r = sl_a0; %s old = r->%s.tag ? NULL : r->%s.as.v_f_Some.sl_p0; r->%s = (%s){{.tag = sl_a1 == NULL}}; if (sl_a1) r->%s.as.v_f_Some.sl_p0 = (%s)sl_a1; return old; ",
 			         ct.name, inner.name, field, field, field, ctype(ft).name, field, inner.name)
-		} else if lab_float_type(ft) {
+		} else if lab_float_word(ft) {
 			sbprintf(out, "%s r = sl_a0; int64_t old; memcpy(&old, &r->%s, sizeof old); memcpy(&r->%s, &sl_a1, sizeof old); return old; ", ct.name, field, field)
 		} else if w := lab_wrapped_option(ft); w != nil {
 			sbprintf(out, "%s r = sl_a0; %s old = r->%s; r->%s = (%s){{.tag = sl_a1 == NULL, .as.v_f_Some.sl_p0 = sl_a1}}; return old.tag ? NULL : old.as.v_f_Some.sl_p0; ", ct.name, ctype(w).name, field, field, ctype(w).name)
@@ -11728,6 +11729,9 @@ check_line :: proc(pkg: ^Package, pos: Pos) -> string {
 	return tprintf("#line %d %s\n", pos.line, c_string(whole))
 }
 
+// The same, for a strict build's macro entries: see kit_macro_entries.
+extern_check_line :: proc(pkg: ^Package, pos: Pos) -> string {return check_line(pkg, pos)}
+
 // A package the compiler has in it: the prelude, SQL's, or a library's.
 @(private = "file")
 is_compilers_own :: proc(pkg: ^Package) -> bool {
@@ -12018,20 +12022,29 @@ extern_check :: proc(parts: ^Extern_Parts, pkg: ^Package, d: ^Fn_Decl, count: ^i
 	call := tprintf("%s(%s)", name, strings.join(passed[:], ", ", context.temp_allocator))
 	takes := strings.join(params[:], ", ", context.temp_allocator)
 	// Each part is a function of its own, as `extern_checks` writes each kind together: see `Extern_Part`.
-	out := &parts[.Calls]
-	sbprintf(out, "%sstatic inline void sl_extern_check_%d(%s) {{\n", line, id, takes)
-	sbprintf(out, "%s(void)%s;\n", line, call)
-	// What frees takes a `void *`, so no sign matters to it.
-	for free in frees do sbprintf(out, "%s(void)%s(sl_freed);\n", line, free)
-	sbprintf(out, "%s}}\n", line)
+	extern_call_check(&parts[.Calls], line, id, takes, call, frees[:])
 	if second {
-		out = &parts[.Signs]
+		out := &parts[.Signs]
 		sbprintf(out, "%sstatic inline void sl_extern_signs_%d(%s) {{\n", line, id, takes)
 		sbprintf(out, "%s(void)%s(%s);\n", line, name, strings.join(signed[:], ", ", context.temp_allocator))
 		sbprintf(out, "%s}}\n", line)
 	}
 	// The call again, for its type alone: gcc says nothing of a conversion in a `__typeof__`, so the one above is what's held to them.
-	out = &parts[.Returns]
+	extern_returns_check(&parts[.Returns], line, id, takes, call, name, sig.header, returns)
+}
+
+// A `checked` function's call, as `extern_check` writes it under `STRICT_CALL`, and as a strict build writes it for a macro it calls through an
+// entry of its own: see kit_macro_entries.
+extern_call_check :: proc(out: ^strings.Builder, line: string, id: int, takes, call: string, frees: []string) {
+	sbprintf(out, "%sstatic inline void sl_extern_check_%d(%s) {{\n", line, id, takes)
+	sbprintf(out, "%s(void)%s;\n", line, call)
+	// What frees takes a `void *`, so no sign matters to it.
+	for free in frees do sbprintf(out, "%s(void)%s(sl_freed);\n", line, free)
+	sbprintf(out, "%s}}\n", line)
+}
+
+// And what that call gives, compared with what the declaration returns, as one of `returns`.
+extern_returns_check :: proc(out: ^strings.Builder, line: string, id: int, takes, call, name, header: string, returns: []string) {
 	sbprintf(out, "%sstatic inline void sl_extern_returns_%d(%s) {{\n", line, id, takes)
 	sbprintf(out, "%stypedef __typeof__(%s) sl_extern_returned;\n", line, call)
 	// What it returns. `void` isn't a type a `_Generic` can name, so for that the C compiler is asked about a pointer to it.
@@ -12044,7 +12057,7 @@ extern_check :: proc(parts: ^Extern_Parts, pkg: ^Package, d: ^Fn_Decl, count: ^i
 		sbprintf(&generic, nothing ? ", %s *: 1" : ", %s: 1", type)
 	}
 	makes := nothing ? "return nothing, and the next error says what the header has it return, as a pointer to one" : tprintf("return `%s`, and the next error says what the header has", returns[0])
-	why := tprintf("`%s` doesn't return what %s has it return. This `extern` makes it %s. Write C's own types where they differ, as `csize` for a `size_t`.", name, sig.header, makes)
+	why := tprintf("`%s` doesn't return what %s has it return. This `extern` makes it %s. Write C's own types where they differ, as `csize` for a `size_t`.", name, header, makes)
 	sbprintf(out, "%s_Static_assert(%s, %s); enum {{ sl_extern_said = %s) }};\n", line, strings.to_string(compatible), c_string(why), strings.to_string(generic))
 	sbprintf(out, "%s}}\n", line)
 }
@@ -17363,7 +17376,7 @@ lab_ir_program :: proc(file: ^Source_File, program: ^Lab_IR_Program, roots: []Ru
 			if start.until != "" && (len(pending_rules) != 0 || len(comptime_uses) != 0 || program_has_errors(file)) do return problem
 		}
 		if !retry do return problem
-		program^ = {imports = program.imports}
+		program^ = {imports = program.imports, facts = program.facts} // what the headers say holds for the retry too
 	}
 }
 

@@ -1,0 +1,44 @@
+// A one-value type over `f32` holds it as an `f32`: made, with its rule asked, shown, passed, read with `.value`, kept in a record and made
+// an option, in a list and in a set, compared, and written and read as JSON and YAML.
+import std/json
+import std/yaml
+import std/collections { MutSet }
+
+type Real32(f32) where float(self).isFinite()
+type Plain32(f32)
+type Holder = { r: Real32, n: int }
+type Wide = { d: Real32, p: Plain32, ds: List<Real32>, o: Real32? }
+
+fn half(x: Real32): Real32 { return Real32(f32(float(x.value) / 2.0)).expect("finite") }
+
+fn main() {
+  let a = Real32(f32(1.5))
+  let b = half(a)
+  print("${a} ${b} ${float(b.value)}") // expect: 1.5 0.75 0.75
+  let h = Holder { r: b, n: 2 }
+  print("${h}") // expect: Holder { r: 0.75, n: 2 }
+  let p = Plain32(f32(0.1))
+  print("${p == Plain32(f32(0.1))} ${a == b}") // expect: true false
+  let o: Real32? = Some(b)
+  print("${o ?? a}") // expect: 0.75
+
+  let xs = [a, b, Real32(f32(0.25))]
+  print("${xs[1]} ${xs.length}") // expect: 0.75 3
+  for x in xs { print("${x}") }
+  // expect: 1.5
+  // expect: 0.75
+  // expect: 0.25
+  let ps = [Plain32(f32(3.0)), Plain32(f32(1.0))]
+  print("${ps.map(x => float(x.value) * 2.0)} ${ps.sortedBy(x => float(x.value))}") // expect: [6.0, 2.0] [1.0, 3.0]
+  let seen: MutSet<Real32> = MutSet.empty()
+  for r in [Real32(f32(1.0)), Real32(f32(1.0)), Real32(f32(-0.0)), Real32(f32(0.0))] { seen.add(r) }
+  print("${seen.length}") // expect: 2
+
+  let w = Wide { d: Real32(f32(2.5)), p: Plain32(f32(0.5)), ds: xs, o: None }
+  let text = json.encode(w)
+  print(text) // expect: {"d":2.5,"p":0.5,"ds":[1.5,0.75,0.25],"o":null}
+  print("${json.decode<Wide>(text) == Ok(w)} ${json.encode(xs)}") // expect: true [1.5,0.75,0.25]
+  print(debug(json.decode<Wide>("{\"d\": 1e39, \"p\": 1, \"ds\": [], \"o\": 3}"))) // expect: Err(d: this is too big to be a number here)
+  print(debug(json.decode<List<Real32>>("[1.5, 2]"))) // expect: Ok([1.5, 2.0])
+  print("${yaml.decode<Wide>(yaml.encode(w)) == Ok(w)}") // expect: true
+}

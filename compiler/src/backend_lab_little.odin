@@ -244,8 +244,15 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 		lab_con_set_where(&c, g.ir_only != nil ? lab_ir_site(fn, site) : lab_con_site(fn, site))
 		return give(&c, num(&c, 0))
 	case strings.has_prefix(name, "fn_text_format_"):
-		b := builder(&c)
+		// An adopting one starts from the text it's given, which `sl_b_adopt` takes: see `lab_adopt_text`.
+		adopt := strings.has_prefix(name, "fn_text_format_adopt_")
+		b: int
+		if adopt {
+			b = lab_mem_op(&c.b, .Room, .Obj, value = LAB_BUILDER_SIZE)
+			lab_con_words(&c, "sl_b_adopt", {b, 0})
+		} else do b = builder(&c)
 		for kind, i in call.params {
+			if adopt && i == 0 do continue
 			// Where an argument is may be an object or the number of one here, which are the same to what's called.
 			if kind == .Bool do lab_con_words(&c, "sl_b_bool", {b, low(&c, i)})
 			else do lab_con_words(&c, kind == .Str ? "sl_b_string" : "sl_b_int", {b, i})

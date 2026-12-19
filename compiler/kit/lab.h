@@ -49,7 +49,8 @@ typedef struct {
 // OFFSET:   a + b * value, without an overflow check.
 // SYMBOL:   the address of the symbol text[0], a function or a table. With value 1 it's weak and can be null, and with 2 it's this thread's.
 // TEXT:     the address of a C string with the bytes of text[0].
-// CALL_PTR: calls the address in a. Its callee has a signature and no name. With value 1 it, or a CALL, calls a variadic function.
+// CALL_PTR: calls the address in a. Its callee has a signature and no name. With a value of 1 + n it, or a CALL, calls a variadic
+//           function, whose `...` comes after the first n of the signature's parameters (from 11).
 // AND:      a & b.
 // ROOM:     the address of value bytes of the function's frame, aligned to 8.
 // PAIR:     returns the words a and b.
@@ -131,7 +132,8 @@ typedef struct {
 } LabType;
 
 typedef struct {
-    uint32_t version, inst_size; // 10 (types; 9 has lines; 8 has all of C's operations), sizeof(LabInst). A LabFn before 9 had no file or lines.
+    uint32_t version, inst_size; // 11 (a variadic call says where its `...` starts; 10 has types; 9 has lines; 8 has all of C's operations),
+                                 // sizeof(LabInst). A LabFn before 9 had no file or lines.
     const LabFn *functions;
     size_t count;
     const LabType *types;  // 10: type_count of them, or none

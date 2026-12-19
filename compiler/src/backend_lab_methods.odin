@@ -131,6 +131,7 @@ lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, cho
 		}
 		for at in outside do lab_mem_land(&c.b, at)
 		lab_entry_call(&c.b, "sl_index_unfit", {lab_con_where(&c), index, length}, .Void)
+		lab_con_never_back(&c)
 		if removes {
 			lab_con_return(&c, lab_con_settle(&c, lab_con_zeros(&c, item)))
 		} else {
@@ -220,6 +221,7 @@ lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, cho
 		lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 		for at in outside do lab_mem_land(&c.b, at)
 		lab_entry_call(&c.b, "sl_index_unfit", {lab_con_where(&c), index, length}, .Void)
+		lab_con_never_back(&c)
 		lab_con_count(&c, c.params[2], false)
 		lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 	case "MutList.freeze", "MutMap.freeze", "MutSet.freeze":

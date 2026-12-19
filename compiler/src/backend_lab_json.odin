@@ -28,7 +28,7 @@ lab_json_opaque :: proc(t: ^Type) -> bool {
 	if t.kind == .Prim do return t.prim == .Decimal
 	if t.kind == .Set do return len(lab_result_members(t)) > 1
 	if t.kind != .Named do return false
-	if is_one_value(t) do return !lab_nominal_int(t) && !lab_string_wrapper(t) && !lab_float_word(t) && !lab_char_type(t) && lab_kind(t) == .Void
+	if is_one_value(t) do return !lab_nominal_int(t) && !lab_string_wrapper(t) && !lab_float_word(t) && !lab_f32_type(t) && !lab_char_type(t) && lab_kind(t) == .Void
 	return lab_field_option(t) || t.info.is_prelude && t.info.name == "Map" && !lab_table(t)
 }
 
@@ -77,7 +77,7 @@ lab_json_member :: proc(l: ^Lab_Lowering, field: Field_Expr, t, base: ^Type, pos
 // reached only on the successful edge of lab_option_pass.
 lab_json_payload :: proc(l: ^Lab_Lowering, id: int, base, t: ^Type, pos: Pos) -> (result: int, success: bool) {
 	kind := lab_kind(t)
-	if lab_float_type(t) || lab_number_type(t) || lab_char_type(t) do kind = .I64
+	if lab_float_word(t) || lab_number_type(t) || lab_char_type(t) do kind = .I64
 	if lab_ref_option(t) || lab_json_opaque(t) do kind = .Obj
 	if kind == .Void do return 0, false
 	if lab_json_box(t) do append(&l.held_types, t)
@@ -93,7 +93,7 @@ lab_json_payload :: proc(l: ^Lab_Lowering, id: int, base, t: ^Type, pos: Pos) ->
 // constructors) to lab_call. Only project values of the exact checked type.
 lab_json_value :: proc(l: ^Lab_Lowering, arg: ^Expr, t: ^Type) -> (result: int, success: bool) {
 	opaque := lab_json_opaque(t)
-	number := lab_number_prim(t) || lab_float_type(t) || lab_char_type(t)
+	number := lab_number_prim(t) || lab_float_word(t) || lab_char_type(t)
 	if opaque && lab_item_type(t) == nil do return 0, false
 	if local, ok := arg.res.(Res_Local); ok {
 		if slot, found := l.list_slots[local.binding]; found && types_equal(lab_binding_type(l, local.binding), t) {
@@ -110,7 +110,7 @@ lab_json_value :: proc(l: ^Lab_Lowering, arg: ^Expr, t: ^Type) -> (result: int, 
 		base := lab_body_type(l, field.base)
 		if lab_json_opaque(base) && is_one_value(base) do return lab_json_member(l, field, t, base, arg.pos)
 		if base != nil && lab_heap_record(base) && c_struct_of(base) == nil {
-			if lab_json_box(t) || lab_float_type(t) || lab_f32_type(t) {
+			if lab_json_box(t) || lab_float_word(t) || lab_f32_type(t) {
 				if lab_json_box(t) do append(&l.held_types, t)
 				return lab_option_field(l, arg, field)
 			}
@@ -334,8 +334,8 @@ lab_field_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 // Numeric readers return Some(n) or Some(T(n)). Keep the original checked
 // conversions; only the Some adapter interprets a word as its payload.
 lab_field_word :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (result: int, success: bool) {
-	if lab_float_type(t) do return lab_float_value(l, e)
-	if lab_number_type(t) && (lab_field_reader(gf.emitting) || t.kind == .Prim || lab_nominal_int(t)) do return lab_number_value(l, e, t)
+	if lab_float_word(t) do return lab_float_value(l, e)
+	if lab_number_type(t) && (lab_field_reader(gf.emitting) || t.kind == .Prim || lab_nominal_int(t) || lab_f32_type(t)) do return lab_number_value(l, e, t)
 	// A reflected f.default can be a scalar literal even when Option<F>
 	// normally travels boxed. Keep the rule selected during discovery.
 	if !lab_reflected_fields(gf.emitting.f) do return 0, false
@@ -527,14 +527,18 @@ lab_json_int_op :: proc(name: string) -> bool {
 // call; an owned one precedes the reader in the reverse-order cleanup list.
 lab_json_input :: proc(l: ^Lab_Lowering, arg: ^Expr, index: int) -> bool {
 	f := gf.emitting.f
-	if arg == nil || f.owner != nil || index >= len(f.bindings) do return false
-	if f.library == "prelude" {
-		if f.name != "$decodeSpelled" && (index != 0 || f.name != "$decodeJson") do return false
-	} else if index != 0 || f.library != "json" || f.name != "decodeList" do return false
+	if arg == nil || index >= len(f.bindings) || !lab_json_reads_param(f, index) do return false
 	local, ok := arg.res.(Res_Local)
 	if !ok || local.binding == nil || local.binding != f.bindings[index] || local.binding.boxed || local.binding.is_var do return false
 	id, found := l.locals[local.binding]
 	return found && l.fn.code[id].op == .Arg && types_equal(lab_binding_type(l, local.binding), t_string)
+}
+
+// Whether this parameter of this function is what a JSON reader reads, and so stays its parameter, never moved: see `lab_json_input`.
+lab_json_reads_param :: proc(f: ^Fn_Info, index: int) -> bool {
+	if f.owner != nil do return false
+	if f.library == "prelude" do return f.name == "$decodeSpelled" || index == 0 && f.name == "$decodeJson"
+	return index == 0 && f.library == "json" && f.name == "decodeList"
 }
 
 // gen_extern_call has already reached these checked runtime declarations.

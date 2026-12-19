@@ -24,6 +24,8 @@ Backend :: enum u8 {
 }
 
 backend: Backend
+// What starts a strict build's problem that stock's build has too, as a C compiler's error: it isn't `--backend c`'s to build either.
+LAB_IR_WRONG :: "wrong: "
 // Whether the kit is the one found beside the compiler, rather than the lab's variables: a package's own C is then prepared by the build itself.
 kit_beside: bool
 // The kit's directory, when it was found.
@@ -41,7 +43,9 @@ BACKEND_NAMES := [Backend]string {
 // What the user sees of a strict build's refusal. Through the lab's variables, it's as the lab's tools read it. Through `--backend`, it says what
 // to do in the words of someone who installed the compiler: what can't be built yet is `--backend c`'s, and a kit that's out of date is built again.
 backend_problem :: proc(prefix, why: string) -> string {
-	if !kit_beside && backend == .Default do return fmt.tprintf("%s: %s", prefix, why)
+	if !kit_beside && backend == .Default do return fmt.tprintf("%s: %s", prefix, strings.trim_prefix(why, LAB_IR_WRONG))
+	// What's wrong for stock as much, as a call with too few arguments: no backend builds it.
+	if strings.has_prefix(why, LAB_IR_WRONG) do return fmt.tprintf("sloppy: %s", why[len(LAB_IR_WRONG):])
 	name := BACKEND_NAMES[backend == .Default ? .Native : backend]
 	text := why
 	// The kit's own checks name the lab's tools.

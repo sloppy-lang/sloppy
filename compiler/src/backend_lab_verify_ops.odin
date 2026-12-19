@@ -140,7 +140,7 @@ lab_verify_op :: proc(v: ^Lab_Verifier) -> string {
 		if call.deferred {
 			if state.defers == nil || state.defers.site != a do return "wrong defer order"
 			state.defers = state.defers.prev
-		} else if v.tasks && (next >= len(code) || code[next].op != .Guard) {
+		} else if v.tasks && (next >= len(code) || code[next].op != .Guard) && !lab_cannot_unwind(call.instance) {
 			return "missing unwind guard"
 		}
 		if err := lab_verify_args(v, call); err != "" do return err
@@ -149,12 +149,14 @@ lab_verify_op :: proc(v: ^Lab_Verifier) -> string {
 			if result != .Obj || call.deferred do return "bad immortal result"
 			v.borrowed[pc], v.immortal[pc] = true, true
 		} else if lab_reference(result) && call.lent {
-			if result != .Obj || call.deferred || len(call.args) != 1 || call.takes[0] do return "bad lent result"
+			// Its first argument's, which holds it; any other is a word, as a position.
+			if call.deferred || len(call.args) < 1 || call.takes[0] do return "bad lent result"
+			for p, i in call.params[1:] do if lab_reference(p) || call.takes[i + 1] do return "bad lent result"
 			v.borrowed[pc] = true
 		} else if lab_reference(result) {
 			state.owned[pc] = 1
 		}
-		state.pending = v.tasks && !state.failed
+		state.pending = v.tasks && !state.failed && (call.deferred || !lab_cannot_unwind(call.instance))
 	case .Payload:
 		if pc == 0 || a != pc - 1 || code[a].op != .Call || f.calls[code[a].a].result != .Optional {
 			return "invalid call payload"

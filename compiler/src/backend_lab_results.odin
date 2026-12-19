@@ -107,7 +107,7 @@ lab_result_abi :: proc(t: ^Type) -> bool {return lab_result_type(t) || lab_held_
 lab_result_value_kind :: proc(t: ^Type) -> Lab_Kind {
 	// Generated keys and checked wrappers with an int base travel as words.
 	if t != nil && prune(t).kind == .Never do return .I64
-	if lab_number_type(t) || lab_float_type(t) || lab_char_type(t) do return .I64
+	if lab_number_type(t) || lab_float_word(t) || lab_char_type(t) do return .I64
 	if lab_ref_option(t) || lab_result_inner(t) do return .Obj
 	if lab_option_type(t) do return .Optional
 	return lab_kind(t)
@@ -443,12 +443,21 @@ lab_wrapper :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion) -
 		t = prune(t.args[0])
 	}
 	if conv.info != t.info do return 0, false
-	if !lab_string_wrapper(t) && !lab_nominal_int(t) && !lab_heap_wrapper(t) do return 0, false
+	if !lab_string_wrapper(t) && !lab_nominal_int(t) && !lab_heap_wrapper(t) && !lab_float_word(t) && !lab_f32_type(t) do return 0, false
 	base := lab_wrapper_base(t)
 	if base == nil do return 0, false
 	arg := v.args[0].value
 	value: int
-	if lab_closure_type(base) {
+	if lab_f32_type(t) {
+		// An `f32`'s word is its bits too.
+		actual := lab_body_type(l, arg)
+		if !lab_f32_type(actual) do return 0, false
+		value = lab_number_value(l, arg, actual) or_return
+	} else if lab_float_word(t) {
+		// A float's word is its bits, which the rule and the Result take as they are.
+		if !lab_float_type(lab_body_type(l, arg)) do return 0, false
+		value = lab_float_value(l, arg) or_return
+	} else if lab_closure_type(base) {
 		actual := lab_body_type(l, arg)
 		if !lab_closure_type(actual) do return 0, false
 		value = lab_expr(l, arg) or_return
@@ -626,7 +635,7 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 			id := lab_expr(l, arg) or_return
 			return lab_result_part(l, e, .Ok, id), true
 		}
-		if res.index == 0 && lab_float_type(payload) {
+		if res.index == 0 && lab_float_word(payload) {
 			id := lab_float_value(l, arg) or_return
 			return lab_result_part(l, e, .Ok, id), true
 		}

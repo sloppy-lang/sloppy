@@ -629,13 +629,14 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             (work / f"{name}.abi").write_text("".join(header_abi(clang, options, header, p, exported) for p in prefixes))
             prepared.extend((f"{name}.o", f"{name}.abi", f"{name}.id"))
         for source, obj, extra in (("sloppy.c", "runtime.o", ["-DSL_TRACE"]),  # as stock compiles it: without lines, which a debugger then steps over
-                                    ("sloppy.c", "runtime-release.o", []),
+                                    ("sloppy.c", "runtime-release.o", ["-DSL_LAB_RELEASE", "-Dsl_alloc=sl_alloc_plain", "-Dsl_retain_slow=sl_retain_plain_slow",
+                                                                           "-Dsl_b_bytes=sl_b_bytes_plain", "-Dsl_b_string=sl_b_string_plain", "-Dsl_alloc_more=sl_alloc_more_plain"]),  # sl_alloc, sl_alloc_more, sl_retain_slow and the builder's appends to inline: see the end of sloppy.c
                                     ("tasks.c", "tasks.o", ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]),
                                     # For C a program links that asks `sl_cancelled`, as stock's tasks_blocking.
                                     ("tasks.c", "tasks-blocking.o", ["-DSLOPPY_USES_TASKS", "-DSL_BLOCKING_C", "-fstack-clash-protection"]),
                                    ("sl_unicode.c", "unicode.o", [])):
             if obj == "runtime-release.o" and llvm:
-                promote_runtime(llvm, clang, flags, sources / source, work)
+                promote_runtime(llvm, clang, [*flags, *extra], sources / source, work)
                 continue
             subprocess.run([clang, *flags, *extra, "-c", sources / source, "-o", obj], cwd=work, check=True)
         # And without tasks, where it's always false, as stock's sl_cancelled_false.

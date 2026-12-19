@@ -1,0 +1,44 @@
+// A one-value float type with a rule: made, asked, read, kept in records, options and lists, passed, compared, shown, written as JSON and
+// read back, and what arithmetic makes of one asked again, as a value of its own.
+import std/json
+type Ratio(float): Arithmetic where self >= 0.0 && self <= 1.0
+type Finite(float) where self.isFinite()
+type Mixed: Marshal = { name: string, ratio: Ratio, maybe: Ratio? }
+let HALF = Ratio(0.5)
+fn half(r: Ratio): Ratio { return Ratio(r.value / 2.0).expect("smaller") }
+fn biggest(rs: List<Ratio>): Ratio? {
+  var best: Ratio? = None
+  for r in rs { if r.value > (best?.value ?? -1.0) { best = Some(r) } }
+  return best
+}
+fn clamp(x: float): Ratio {
+  let made = Ratio(x) else { return Ratio(0.0) }
+  return made
+}
+fn main(args: List<string>) {
+  let zero = float(args.length)
+  print("${HALF.value} ${Ratio(0.25).value}") // expect: 0.5 0.25
+  print(debug(Ratio(zero + 0.75))) // expect: Ok(0.75)
+  print(debug(Ratio(zero + 2.0))) // expect: Err("this isn't a valid `Ratio`, which has to satisfy `self >= 0.0 && self <= 1.0`")
+  print("${Finite(zero / 0.0).isErr()} ${Finite(zero + 1.5).isOk()}") // expect: true true
+  let r = Ratio(zero + 0.5).expect("a ratio")
+  print("${half(r).value} ${half(half(r)).value} ${clamp(zero + 3.0).value}") // expect: 0.25 0.125 0.0
+  let all = [Ratio(0.1), r, Ratio(0.3)]
+  print("${biggest(all)?.value ?? -1.0} ${biggest([])?.value ?? -1.0}") // expect: 0.5 -1.0
+  let m = Mixed { name: "m", ratio: r, maybe: Some(Ratio(0.25)) }
+  print(debug(m)) // expect: Mixed { name: "m", ratio: 0.5, maybe: Some(0.25) }
+  print("${m.ratio.value} ${r == HALF} ${all[0] == r} ${m.maybe?.value ?? -1.0}") // expect: 0.5 true false 0.25
+  let f = (x: Ratio) => x.value * 4.0
+  print("${f(r)}") // expect: 2.0
+  var sum = Ratio(zero + 0.25).expect("a quarter")
+  sum += Ratio(0.25)
+  print("${(sum + Ratio(0.25)).value}") // expect: 0.75
+  print(json.encode(m)) // expect: {"name":"m","ratio":0.5,"maybe":0.25}
+  for text in ["{\"name\":\"a\",\"ratio\":1}", "{\"name\":\"b\",\"ratio\":2.5}", "{\"name\":\"c\",\"ratio\":0,\"maybe\":7}"] {
+    match json.decode<Mixed>(text) {
+      Ok(back) => print("${back.name} ${back.ratio.value} ${back == m}") // expect: a 1.0 false
+      Err(e) => print("${e}") // expect: ratio: this value isn't valid
+                              // expect: maybe: this value isn't valid
+    }
+  }
+}

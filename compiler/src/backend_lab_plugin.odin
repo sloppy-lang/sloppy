@@ -16,7 +16,7 @@ import "core:time"
 // obligations have been checked; the writer needs ordinary ABI calls.
 // Version 9 gives each function its source file and each instruction its line,
 // and 10 a `-g` build's names their types, from a table of the module's.
-LAB_ABI :: 10
+LAB_ABI :: 11
 Lab_ABI_Kind :: enum u8 {Void, Bool, I64, Str, Obj, Optional, Slot, Addr, F64, Stack, Pair_F64, F64_I64, F64_F64}
 Lab_ABI_Opcode :: enum u8 {
 	Arg, Const, Literal, Slot, Load, Store, Loop, Jump,
@@ -802,6 +802,8 @@ lab_pack_memory :: proc(f: ^Lab_Function, packed: ^Lab_ABI_Fn) {
 		case .Shr:    dst.op = .Shr
 		case .Sar:    dst.op = .Sar
 		case .Wmul:   dst.op = .Wmul
+		case .Div:    dst.op = .Div // signed, by neither 0 nor -1: lab_con_sum checks both first
+		case .Rem:    dst.op = .Rem
 		case .Ult:    dst.op = .Ult
 		case .Extend: dst.op, dst.few[0] = .Extend, u16(op.line)
 		case .Float:  dst.op, dst.few[0] = .Float, u16(op.line)

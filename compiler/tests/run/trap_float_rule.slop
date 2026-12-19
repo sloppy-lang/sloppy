@@ -1,0 +1,9 @@
+// What arithmetic makes of a one-value float type with a rule is asked its rule, and breaking it panics where it's made.
+type Ratio(float): Arithmetic where self >= 0.0 && self <= 1.0
+fn main(args: List<string>) {
+  let r = Ratio(float(args.length) + 0.5).expect("a ratio")
+  print("${(r + r).value}") // expect: 1.0
+  print("${(r + r + r).value}")
+}
+// expect-exit: 101
+// expect-stderr: this isn't a valid `Ratio`, which has to satisfy `self >= 0.0 && self <= 1.0`

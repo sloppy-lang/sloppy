@@ -1,0 +1,28 @@
+// `Atom.modify` whose callback says an option: `modify` keeps it in an option of its own until the callback has finished, so the
+// value it gives back is an option inside an option, of a number, a string or a tuple.
+import std/tasks { Atom }
+type Line = { next: int, keys: List<(string, int)> }
+fn main() {
+  let n = Atom.new(5)
+  let some = n.modify(x => (x + 1, if x > 3 { Some(x) } else { None }))
+  let none = n.modify(x => (x + 1, if x > 30 { Some(x) } else { None }))
+  print("${some ?? -1} ${none ?? -1} ${n.get()}") // expect: 5 -1 7
+  let names = Atom.new(["ada", "bo"])
+  let first = names.modify(xs => (if xs.length > 0 { xs.slice(1) } else { xs }, xs.first()))
+  let second = names.modify(xs => (if xs.length > 0 { xs.slice(1) } else { xs }, xs.first()))
+  let third = names.modify(xs => (if xs.length > 0 { xs.slice(1) } else { xs }, xs.first()))
+  print("${first ?? "-"} ${second ?? "-"} ${third ?? "-"}") // expect: ada bo -
+  let line = Atom.new(Line { next: 0, keys: [] })
+  for key in ["a", "b"] {
+    let _ = line.modify(l => (Line { next: l.next + 1, keys: l.keys.add((key, l.next)) }, l.next))
+  }
+  for _ in [1, 2, 3] {
+    let (oldest, at) = line.modify(l => (if l.keys.length > 0 { l with { keys: l.keys.slice(1) } } else { l }, l.keys.first())) else {
+      print("empty")
+      break
+    }
+    print("${oldest} ${at}") // expect: a 0
+                             // expect: b 1
+                             // expect: empty
+  }
+}

@@ -268,7 +268,8 @@ lab_con_shape_of :: proc(g: ^Gen, ct: ^C_Type) -> (shape: Lab_Mem_Shape, ok: boo
 // Where a record's field is, or one of an active variant's parts.
 lab_con_part :: proc(g: ^Gen, t: ^Type, index: int) -> (at: int, ct: ^C_Type, ok: bool) {
 	t := canon(t)
-	if is_c_whole(t) do return
+	// One that keeps C's struct whole has it after its fields, in a strict build. See lab_whole_words.
+	if is_c_whole(t) && g.ir_only == nil do return
 	shape := lab_con_shape_of(g, lab_box_ctype(t)) or_return
 	slots := shape.slots
 	start := shape.header
@@ -600,12 +601,15 @@ lab_con_record :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape) -> ^Lab_Funct
 	t := canon(shape.type)
 	ct := lab_box_ctype(t)
 	known, ok := lab_con_shape_of(g, ct)
-	if !ok || known.kind != .Fields || is_c_whole(t) || len(known.slots) != len(t.info.fields) do return nil
+	// One that keeps C's struct whole has it in words after its fields, in a strict build: zeros in one made here, and a `with` copies them.
+	whole, words, kept := lab_whole_words(g, t)
+	if !ok || known.kind != .Fields || is_c_whole(t) && !kept || len(known.slots) != len(t.info.fields) + words do return nil
 	offsets := make([]int, len(known.slots), context.temp_allocator)
 	if _, _, fits := lab_mem_fields(g, known.slots, known.header, offsets); !fits do return nil
 	// What stays the same comes from a record with other type arguments, where it may be somewhere else.
 	from, from_at := known, offsets
 	if shape.op == .With && call.records[1] != call.records[0] {
+		if kept do return nil
 		there: bool
 		if from, there = g.lab_mem_shapes[tprintf("sl_%s", call.records[1])]; !there || from.kind != .Fields || len(from.slots) != len(known.slots) do return nil
 		from_at = make([]int, len(from.slots), context.temp_allocator)
@@ -665,6 +669,9 @@ lab_con_record :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape) -> ^Lab_Funct
 		} else do lab_con_put(&c, made, offsets[at], ft, i)
 		if !c.ok do return nil
 		i += 1
+	}
+	if shape.op == .With do for k in whole ..< whole + words {
+		lab_mem_op(&c.b, .Write, .Void, made, lab_mem_op(&c.b, .Read, .I64, 0, value = i64(from_at[k]), width = 8), i64(offsets[k]), 8)
 	}
 	lab_mem_op(&c.b, .Return, a = made)
 	return lab_con_end(&c)
@@ -948,6 +955,38 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 	case .Reserve:
 		made := lab_con_new_list(&c, layout.owner, 0)
 		lab_mem_op(&c.b, .Return, a = made)
+	case .Items:
+		if len(c.fn.params) != 1 do return nil
+		lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at + 16), width = 8))
+	case .At, .AtKnown, .Put, .PutKnown:
+		// Through the address of the items, as a word, that a loop read once (see lab_read_lists_once), checked against the length read with it.
+		put, checked := list.op == .Put || list.op == .PutKnown, list.op == .At || list.op == .Put
+		rep, as := lab_con_kept_rep(g, list.item)
+		if as != layout.item || rep != .Word || put && as.heap || len(c.fn.params) != 2 + int(put) + int(checked) do return nil
+		length := 2 + int(put)
+		outside: [2]int
+		if checked do outside = lab_con_outside(&c, 1, length)
+		layout_of, fits := lab_mem_layout(g, as)
+		if !fits || layout_of.size == 0 do return nil
+		items := lab_mem_op(&c.b, .Offset, .Obj, lab_mem_op(&c.b, .Const, .Obj), 0, 1)
+		place := lab_mem_op(&c.b, .Offset, .Obj, items, 1, i64(lab_mem_round(layout_of.size, layout_of.align)))
+		if put {
+			lab_con_put(&c, place, 0, list.item, 2)
+			lab_con_zero(&c)
+		} else do lab_con_take(&c, place, 0, list.item, call.result)
+		if !c.ok do return nil
+		if checked {
+			for branch in outside do lab_mem_land(&c.b, branch)
+			lab_con_words(&c, "sl_index_unfit", {lab_con_location(&c, list.at), 1, length})
+			lab_con_never_back(&c)
+			lab_con_zero(&c)
+		}
+	case .Item:
+		rep, as := lab_con_kept_rep(g, list.item)
+		if as != layout.item || rep != .Word || len(c.fn.params) != 2 || call.lent && call.result != .Obj && call.result != .Str do return nil
+		place := lab_con_item(&c, 0, i64(at), 1, as)
+		if !c.ok do return nil
+		lab_con_take(&c, place, 0, list.item, call.result, moves = call.lent)
 	case .Index, .Exchange:
 		exchange := list.op == .Exchange
 		rep, as := lab_con_kept_rep(g, list.item, !exchange && g.ir_only != nil && lab_interface_option(list.item))
@@ -962,10 +1001,14 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 			lab_con_put(&c, place, 0, list.item, 2)
 			if !c.ok do return nil
 			lab_con_give_ir(&c, old, rep)
-		} else do lab_con_take(&c, place, 0, list.item, call.result)
+		} else {
+			if call.lent && (rep != .Word || call.result != .Obj) do return nil
+			lab_con_take(&c, place, 0, list.item, call.result, moves = call.lent)
+		}
 		for branch in outside do lab_mem_land(&c.b, branch)
 		where_at := placed ? lab_con_place(&c, len(c.fn.params) - 1) : list.at != "" ? lab_con_location(&c, list.at) : lab_con_where(&c)
 		lab_con_words(&c, "sl_index_unfit", {where_at, 1, length})
+		lab_con_never_back(&c)
 		if exchange do lab_mem_op(&c.b, .Return, a = 2)
 		else do lab_con_zero(&c)
 	case .Make, .Append:

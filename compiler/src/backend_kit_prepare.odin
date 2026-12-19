@@ -583,20 +583,20 @@ kit_describe :: proc(k: ^Kit_Prep, f: Kit_Found, typedefs: map[string]string, pa
 	return out[:], true
 }
 
-// The records a typedef names, through any sugar.
+// The records a typedef names, through any sugar, or its enums with `kind` "EnumDecl".
 @(private = "file")
-kit_record_ids :: proc(node: Kit_JSON, found: ^[dynamic]string) {
+kit_record_ids :: proc(node: Kit_JSON, found: ^[dynamic]string, kind := "RecordDecl") {
 	#partial switch node.kind {
 	case .Object:
-		if decl, ok := kit_get(node, "decl"); ok && decl.kind == .Object && kit_str(decl, "kind") == "RecordDecl" {
+		if decl, ok := kit_get(node, "decl"); ok && decl.kind == .Object && kit_str(decl, "kind") == kind {
 			append(found, kit_str(decl, "id"))
 		}
 		for key, i in node.keys {
 			value := node.items[i]
-			if key == "inner" || key == "type" || value.kind == .Object || value.kind == .Array do kit_record_ids(value, found)
+			if key == "inner" || key == "type" || value.kind == .Object || value.kind == .Array do kit_record_ids(value, found, kind)
 		}
 	case .Array:
-		for item in node.items do kit_record_ids(item, found)
+		for item in node.items do kit_record_ids(item, found, kind)
 	}
 }
 
@@ -622,6 +622,49 @@ Kit_Row :: struct {
 	fields:              []Kit_Field,
 }
 
+// One struct's row and its probes, and then one for each struct with no name that's defined in it for a field, as `struct { ... } impl;`,
+// which is known by the field's type and laid out through the field. As prepare31.py has it.
+@(private = "file")
+kit_struct_row :: proc(k: ^Kit_Prep, node: Kit_JSON, key, probe, at: string, typedefs: map[string]string, rows: ^[dynamic]Kit_Row, probes: ^[dynamic]string, depth := 0) {
+	Nested :: struct {
+		node: Kit_JSON,
+		key, field: string,
+	}
+	fields := make([dynamic]Kit_Field, context.temp_allocator)
+	nested := make([dynamic]Nested, context.temp_allocator)
+	last: Kit_JSON
+	has_last := false
+	node_inner, _ := kit_get(node, "inner")
+	for f in node_inner.items {
+		if kit_str(f, "kind") == "RecordDecl" {
+			has_last = kit_true(f, "completeDefinition") && kit_str(f, "name") == ""
+			if has_last do last = f
+			continue
+		}
+		if kit_str(f, "kind") != "FieldDecl" do continue
+		qual, plain := kit_type(f), kit_plain_type(f)
+		bound := "0"
+		if element, digits, is_array := kit_array(qual); is_array {
+			qual, bound = element, digits != "" ? digits : "flexible"
+			if _, _, nested := kit_array(qual); nested do bound = "nested"
+			if element, _, plain_array := kit_array(plain); plain_array do plain = element
+		}
+		name := kit_str(f, "name")
+		field_kind := kit_true(f, "isBitfield") ? "bits" : name == "" ? "anonymous" : "field"
+		append(&fields, Kit_Field{name, qual, plain, bound, field_kind})
+		if has_last && field_kind == "field" && bound == "0" && depth < 8 && (strings.contains(qual, "(unnamed at ") || strings.contains(qual, "(anonymous at ")) {
+			append(&nested, Nested{last, kit_canonical(k, plain, typedefs), name})
+		}
+		has_last = false
+	}
+	append(rows, Kit_Row{key, probe, at, kit_str(node, "tagUsed"), fields[:]})
+	append(probes, fmt.tprintf("printf(\"%%zu %%zu\\n\", sizeof(%s), _Alignof(%s));", probe, probe))
+	for f in fields {
+		append(probes, f.kind == "field" ? fmt.tprintf("printf(\"%%zu\\n\", offsetof(%s, %s));", probe, f.name) : "printf(\"0\\n\");")
+	}
+	for n in nested do kit_struct_row(k, n.node, n.key, fmt.tprintf("__typeof__(((%s *)0)->%s)", probe, n.field), at, typedefs, rows, probes, depth + 1)
+}
+
 // Each complete struct a wanted header defines: its size, alignment, and each field's offset, C type and array bound, as the C compiler lays them out
 // for this machine. Read from the headers alone, by a probe compiled with the same flags and run here.
 @(private = "file")
@@ -629,6 +672,7 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 	typedefs := make(map[string]string, context.temp_allocator)
 	names := make(map[string][dynamic][2]string, context.temp_allocator)
 	records := make([dynamic]Kit_Found, context.temp_allocator)
+	enums := make([dynamic]Kit_Found, context.temp_allocator)
 	state: Kit_Where
 	inner, _ := kit_get(tu, "inner")
 	for node in inner.items {
@@ -644,6 +688,7 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 			ids := make([dynamic]string, context.temp_allocator)
 			node_inner, _ := kit_get(node, "inner")
 			kit_record_ids(node_inner, &ids)
+			kit_record_ids(node_inner, &ids, "EnumDecl")
 			if len(ids) > 0 {
 				list := names[ids[0]]
 				append(&list, [2]string{kit_str(node, "name"), kit_type(node)})
@@ -651,6 +696,13 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 			}
 		}
 		if kind == "RecordDecl" && kit_true(node, "completeDefinition") && file_at in wanted do append(&records, Kit_Found{node, file_at, line})
+		if kind == "EnumDecl" && file_at in wanted {
+			// One with its constants, which an `enum X;` alone hasn't.
+			constants, _ := kit_get(node, "inner")
+			complete := false
+			for c in constants.items do complete ||= kit_str(c, "kind") == "EnumConstantDecl"
+			if complete do append(&enums, Kit_Found{node, file_at, line})
+		}
 		node_inner, _ := kit_get(node, "inner")
 		kit_walk_locations(node_inner, &state)
 	}
@@ -668,28 +720,23 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 			// An anonymous one is known by its typedef, which is what clang calls it.
 			key, probe = named[0][1], named[0][0]
 		} else do continue
-		fields := make([dynamic]Kit_Field, context.temp_allocator)
-		node_inner, _ := kit_get(node, "inner")
-		for f in node_inner.items {
-			if kit_str(f, "kind") != "FieldDecl" do continue
-			qual, plain := kit_type(f), kit_plain_type(f)
-			bound := "0"
-			if element, digits, is_array := kit_array(qual); is_array {
-				qual, bound = element, digits != "" ? digits : "flexible"
-				if _, _, nested := kit_array(qual); nested do bound = "nested"
-				if element, _, plain_array := kit_array(plain); plain_array do plain = element
-			}
-			name := kit_str(f, "name")
-			field_kind := kit_true(f, "isBitfield") ? "bits" : name == "" ? "anonymous" : "field"
-			append(&fields, Kit_Field{name, qual, plain, bound, field_kind})
-		}
-		append(&rows, Kit_Row{key, probe, fmt.tprintf("%s:%s", kit_shown(r.file_at, package_dir), r.line != "" ? r.line : "None"), kit_str(node, "tagUsed"), fields[:]})
-		append(&probes, fmt.tprintf("printf(\"%%zu %%zu\\n\", sizeof(%s), _Alignof(%s));", probe, probe))
-		for f in fields {
-			append(&probes, f.kind == "field" ? fmt.tprintf("printf(\"%%zu\\n\", offsetof(%s, %s));", probe, f.name) : "printf(\"0\\n\");")
-		}
+		kit_struct_row(k, node, key, probe, fmt.tprintf("%s:%s", kit_shown(r.file_at, package_dir), r.line != "" ? r.line : "None"), typedefs, &rows, &probes)
 	}
-	if len(rows) == 0 do return lines, true
+	// Each enum's size and whether it has a sign, which C leaves to the compiler, so a number type can be one.
+	enum_rows := make([dynamic][2]string, context.temp_allocator)
+	for r in enums {
+		named := names[kit_str(r.node, "id")]
+		key, probe: string
+		if tag := kit_str(r.node, "name"); tag != "" {
+			key = fmt.tprintf("enum %s", tag)
+			probe = key
+		} else if len(named) > 0 {
+			key, probe = named[0][1], named[0][0]
+		} else do continue
+		append(&enum_rows, [2]string{key, fmt.tprintf("%s:%s", kit_shown(r.file_at, package_dir), r.line != "" ? r.line : "None")})
+		append(&probes, fmt.tprintf("printf(\"%%zu %%d\\n\", sizeof(%s), (%s)-1 < 0);", probe, probe))
+	}
+	if len(rows) == 0 && len(enum_rows) == 0 do return lines, true
 	source := fmt.tprintf("%s/layouts.c", k.work)
 	text := fmt.tprintf("#include <stdio.h>\n#include <stddef.h>\n%sint main(void) {{\n%s\nreturn 0;\n}}\n", prelude, strings.join(probes[:], "\n", context.temp_allocator))
 	if os.write_entire_file(source, transmute([]u8)text) != nil {
@@ -717,6 +764,12 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 			next += 1
 			append(&lines, fmt.aprintf("field\t%s\t%s\t%s\t%s\t%s|%s\t%s", row.key, f.name, f.kind, offset, f.qual, kit_canonical(k, f.plain, typedef_view), f.bound))
 		}
+	}
+	for e in enum_rows {
+		if next >= len(numbers) do return
+		size, _, signed := strings.partition(numbers[next], " ")
+		next += 1
+		append(&lines, fmt.aprintf("enum\t%s\t%s\t%s\t%s", e[0], e[1], size, signed == "1" ? "signed" : "unsigned"))
 	}
 	return lines, true
 }
@@ -818,6 +871,115 @@ kit_write :: proc(k: ^Kit_Prep, path: string, lines: []string) -> bool {
 		return false
 	}
 	return true
+}
+
+// The macros that take no arguments, the enum constants and the variables the wanted headers declare: what a constant can be.
+@(private = "file")
+kit_constant_names :: proc(k: ^Kit_Prep, flags: []string, unit, bare: string, tu: Kit_JSON, wanted: map[string]bool) -> (names: [dynamic]string, ok: bool) {
+	object_macros :: proc(k: ^Kit_Prep, flags: []string, unit: string) -> (found: map[string]bool, ok: bool) {
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, k.clang)
+		append(&command, ..flags)
+		append(&command, "-E", "-dM", unit)
+		text := kit_run(k, command[:]) or_return
+		found = make(map[string]bool, context.temp_allocator)
+		for line in strings.split_lines(text, context.temp_allocator) {
+			words := strings.fields(line, context.temp_allocator)
+			if len(words) >= 2 && words[0] == "#define" && !strings.contains(words[1], "(") do found[words[1]] = true
+		}
+		return found, true
+	}
+	seen := make(map[string]bool, context.temp_allocator)
+	in_unit := object_macros(k, flags, unit) or_return
+	in_bare := object_macros(k, flags, bare) or_return
+	// Not a reserved name, which is the C library's or the compiler's, from a system header the package's include.
+	reserved :: proc(name: string) -> bool {return strings.has_prefix(name, "__") || len(name) > 1 && name[0] == '_' && name[1] >= 'A' && name[1] <= 'Z'}
+	for m in in_unit do if m not_in in_bare && !reserved(m) do seen[m] = true
+	state: Kit_Where
+	inner, _ := kit_get(tu, "inner")
+	for node in inner.items {
+		loc, _ := kit_get(node, "loc")
+		kit_walk_locations(loc, &state)
+		file_at := state.file != "" ? kit_realpath(state.file) : ""
+		rng, _ := kit_get(node, "range")
+		kit_walk_locations(rng, &state)
+		if file_at in wanted {
+			switch kit_str(node, "kind") {
+			case "VarDecl":
+				if name := kit_str(node, "name"); name != "" do seen[name] = true
+			case "EnumDecl":
+				constants, _ := kit_get(node, "inner")
+				for c in constants.items do if kit_str(c, "kind") == "EnumConstantDecl" do seen[kit_str(c, "name")] = true
+			}
+		}
+		node_inner, _ := kit_get(node, "inner")
+		kit_walk_locations(node_inner, &state)
+	}
+	for name in seen do if name != "" do append(&names, name)
+	slice.sort(names[:])
+	return names, true
+}
+
+// An entry for each constant of the headers' that C can give back as a value, as prepare31.py's constant_entries makes it: `(NAME)+0`, so a
+// variable is read each time. What doesn't compile so isn't one and is left out, as a macro that's empty or names a type. Each comes back as a
+// `fn` row of linkage `const`, with its entry, and `source` is what to compile into the archive.
+@(private = "file")
+kit_constants :: proc(k: ^Kit_Prep, flags: []string, unit_text, work, key: string, candidates: []string, typedefs: map[string]string) -> (rows: [dynamic][]string, entries: [dynamic][2]string, source: string, ok: bool) {
+	names := make([dynamic]string, context.temp_allocator)
+	append(&names, ..candidates)
+	source = fmt.tprintf("%s/constants.c", work)
+	prefix := fmt.tprintf("sloppy_const_%s_", key[:12])
+	head := strings.concatenate({strings.trim_right(unit_text, "\n"), "\n"}, context.temp_allocator)
+	first := strings.count(head, "\n") + 1
+	compiled := false
+	for _ in 0 ..< 4 {
+		if len(names) == 0 do return rows, entries, "", true
+		text := strings.builder_make(context.temp_allocator)
+		strings.write_string(&text, head)
+		// A variable of the type too, never defined, as clang's dump says what that is, and not what the function's result is.
+		for n in names do fmt.sbprintf(&text, "extern __typeof__((%s)+0) %stype_%s; __typeof__((%s)+0) %s%s(void) {{ return (%s)+0; }}\n", n, prefix, n, n, prefix, n, n)
+		if os.write_entire_file(source, transmute([]u8)strings.to_string(text)) != nil do return rows, entries, "", false
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, k.clang)
+		append(&command, ..flags)
+		// Warnings on, as an implicit `int` is an error only while they are, and so is the archive's compile.
+		append(&command, "-fsyntax-only", source)
+		said := run_child(command[:], capture = true)
+		if said.cant_start != "" {
+			k.problem = fmt.aprintf("can't run %s: %s", k.clang, said.cant_start)
+			return rows, entries, "", false
+		}
+		if said.code == 0 {
+			compiled = true
+			break
+		}
+		bad := make(map[int]bool, context.temp_allocator)
+		at := strings.concatenate({source, ":"}, context.temp_allocator)
+		for line in strings.split_lines(string(said.stderr), context.temp_allocator) {
+			if !strings.has_prefix(line, at) || !strings.contains(line, ": error") do continue
+			number, _, _ := strings.partition(line[len(at):], ":")
+			if n, n_ok := strconv.parse_int(number); n_ok do bad[n - first] = true
+		}
+		if len(bad) == 0 do return rows, entries, "", true
+		kept := make([dynamic]string, context.temp_allocator)
+		for n, i in names do if i not_in bad do append(&kept, n)
+		names = kept
+	}
+	if !compiled do return rows, entries, "", true
+	tu := kit_translation_unit(k, flags, source, fmt.tprintf("%s/constants.d", work)) or_return
+	inner, _ := kit_get(tu, "inner")
+	for node in inner.items {
+		name := kit_str(node, "name")
+		if kit_str(node, "kind") != "VarDecl" || !strings.has_prefix(name, strings.concatenate({prefix, "type_"}, context.temp_allocator)) do continue
+		result := kit_plain_type(node)
+		if strings.contains(result, "(") do continue
+		constant := name[len(prefix) + len("type_"):]
+		row := make([]string, 5)
+		row[0], row[1], row[2], row[3], row[4] = strings.clone(constant), "constant", "const", "fixed", fmt.aprintf("%s|%s", result, kit_canonical(k, result, typedefs))
+		append(&rows, row)
+		append(&entries, [2]string{constant, fmt.tprintf("%s%s", prefix, constant)})
+	}
+	return rows, entries, source, true
 }
 
 @(private = "file")
@@ -1023,6 +1185,24 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		append(&wrappers, fmt.tprintf("%s %s(%s) {{ %s }}", spelled[0], symbol, formal_text, body))
 		append(&entries, [2]string{name, symbol})
 	}
+	candidates, candidates_ok := kit_constant_names(k, with_includes[:], unit, bare, tu, wanted)
+	if !candidates_ok do return fail(k)
+	const_rows, const_entries, const_source, const_ok := kit_constants(k, with_includes[:], strings.to_string(unit_text), work, key, candidates[:], typedefs)
+	if !const_ok do return fail(k)
+	if const_source != "" {
+		for archive, n in ([]string{"object.a", "object-tasks.a"}) {
+			if !path_exists(fmt.tprintf("%s/%s", work, archive)) do continue
+			made := fmt.tprintf("%s/constants-%s.o", work, archive)
+			extra: []string = n == 1 ? {"-DSLOPPY_USES_TASKS"} : {}
+			if !kit_compile(k, flags[:], extra, includes, {"-Wno-everything", "-c", const_source, "-o", made}) do return fail(k)
+			if _, ok := kit_run(k, {ar, "rsD", fmt.tprintf("%s/%s", work, archive), made}); !ok do return fail(k)
+			more := make(map[string]bool)
+			needs := make(map[string]bool)
+			if !kit_symbols(k, made, &more, &needs) do return fail(k)
+			for name in more do defined[name] = true
+			for name in needs do if name not_in defined do undefined[name] = true
+		}
+	}
 	if len(entries) > 0 {
 		entries_c := fmt.tprintf("%s/entries.c", work)
 		text := strings.concatenate({strings.to_string(unit_text), strings.join(wrappers[:], "\n"), "\n"})
@@ -1043,6 +1223,11 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	lines := make([dynamic]string)
 	append(&lines, LAB_IR_FACTS_FORMAT)
 	for row in facts do append(&lines, strings.concatenate({"fn\t", strings.join(row, "\t")}))
+	// A constant's row and entry, unless a function of the headers has its name.
+	for row, i in const_rows do if row[0] not_in seen {
+		append(&lines, strings.concatenate({"fn\t", strings.join(row, "\t")}))
+		append(&entries, const_entries[i])
+	}
 	struct_lines, struct_ok := kit_struct_facts(k, with_includes[:], strings.to_string(unit_text), tu, wanted, package_real)
 	if !struct_ok do return fail(k)
 	append(&lines, ..struct_lines[:])
@@ -1056,6 +1241,34 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		text := typedefs[name]
 		if strings.contains_any(text, "\t\n") do continue
 		append(&lines, fmt.tprintf("typedef\t%s\t%s", name, kit_canonical(k, text, typedefs)))
+	}
+	// What the system headers they include declare and the C library defines, as `tmpfile` beside a package's own: the program links the C
+	// library anyway. As prepare31.py has it.
+	_, in_libraries, libs_ok := kit_c_libraries(k)
+	if !libs_ok do return fail(k)
+	{
+		state: Kit_Where
+		inner, _ := kit_get(tu, "inner")
+		at := 1
+		for node in inner.items {
+			loc, _ := kit_get(node, "loc")
+			kit_walk_locations(loc, &state)
+			file_at := state.file != "" ? kit_realpath(state.file) : ""
+			line := state.line
+			rng, _ := kit_get(node, "range")
+			kit_walk_locations(rng, &state)
+			node_inner, _ := kit_get(node, "inner")
+			defer kit_walk_locations(node_inner, &state)
+			name := kit_str(node, "name")
+			if kit_str(node, "kind") != "FunctionDecl" || file_at == "" || file_at in wanted || name in seen || name not_in in_libraries do continue
+			row, ok := kit_describe(k, Kit_Found{node, file_at, line}, typedefs, package_real)
+			if k.problem != "" do return fail(k)
+			if !ok || row[2] != "extern" do continue
+			seen[name] = row
+			inject_at(&lines, at, strings.concatenate({"fn\t", strings.join(row, "\t")}))
+			at += 1
+			defined[name] = true
+		}
 	}
 	for s in kit_sorted_keys(defined) do append(&lines, fmt.tprintf("export\t%s", s))
 	for s in kit_sorted_keys(undefined) do append(&lines, fmt.tprintf("undefined\t%s", s))
@@ -1284,4 +1497,139 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, r
 		return lab_ir_import_error(pkg, at, header, tprintf("can't prepare it: %s", problem))
 	}
 	return ""
+}
+
+// A function-like macro the program declares, `fn shout(a: int): int` for `#define shout(a) ...`, has no symbol to call. As stock's C calls it
+// by its name, a strict build calls an entry of the program's own that does: a C function with the parameters and result the declaration
+// gives, `int64_t sloppy_macro_0_shout(int64_t a0) { return shout(a0); }`, after the headers its preparation read, compiled as preparation
+// compiles a package's C (LAB_IR_PREPARED_FLAGS, a sanitizer's, the package's directory, root and defines, and `-g` for `-g`) into an archive
+// for the program. A `checked` block's has the checks stock's C has for it (see extern_check) before it, so what stock's C compiler refuses
+// this one does, in the same words. The archive is in the cache's `macros`, named for a hash of all it's made from: the entries' text, each
+// preparation's manifest, which names every file its headers read, clang and the flags. A build whose macros haven't changed runs no C
+// compiler. One that declares no macro makes nothing here. Preparation itself doesn't change: it reads the headers alone, for every program.
+//
+// The entry is a call, even in a release build, whose LLVM writer inlines from the runtime's bitcode alone.
+kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, names: ^map[^Fn_Decl]string) -> (made: Lab_IR_Prepared, why: string) {
+	Unit :: struct {
+		p:     ^Lab_IR_Prepared,
+		flags: [dynamic]string,
+		text:  strings.Builder,
+	}
+	units := make([dynamic]Unit, context.temp_allocator)
+	runtime := false
+	for m, i in macros {
+		d := m.decl
+		sig := d.c_sig
+		name := d.c_name != "" ? d.c_name : d.name
+		at := -1
+		for u, j in units do if u.p.dir == m.prepared do at = j
+		if at < 0 {
+			p: ^Lab_IR_Prepared
+			for &q in prepared do if q.dir == m.prepared do p = &q
+			if p == nil do return made, lab_ir_import_error(m.pkg, d.pos, name, "its preparation went missing")
+			u := Unit{p = p, flags = make([dynamic]string, context.temp_allocator), text = strings.builder_make(context.temp_allocator)}
+			if !p.system {
+				append(&u.flags, fmt.tprintf("-iquote%s", p.package_dir), fmt.tprintf("-I%s", p.root))
+				for define in p.defines do append(&u.flags, fmt.tprintf("-D%s", define))
+			}
+			strings.write_string(&u.text, KIT_PRELUDE)
+			if p.runtime do strings.write_string(&u.text, "#include \"sloppy.h\"\n")
+			// A system header's is the name the block gives, wherever the sysroot has it.
+			if p.system do fmt.sbprintf(&u.text, "#include <%s>\n", p.source)
+			else do for h in p.headers do fmt.sbprintf(&u.text, "#include \"%s\"\n", h)
+			runtime ||= p.runtime
+			append(&units, u)
+			at = len(units) - 1
+		}
+		u := &units[at]
+		symbol := fmt.aprintf("sloppy_macro_%d_%s", i, name)
+		names[d] = symbol
+		result, _ := lab_ir_macro_spelling(sig.ret_resolved, sig.ret_c_type, u.p.typedefs, true)
+		formal := make([dynamic]string, context.temp_allocator)
+		actual := make([dynamic]string, context.temp_allocator)
+		for x, n in sig.params {
+			spelled, _ := lab_ir_macro_spelling(x.resolved, x.c_type, u.p.typedefs, false)
+			append(&formal, fmt.tprintf("%s sl_a%d", spelled, n))
+			append(&actual, fmt.tprintf("sl_a%d", n))
+		}
+		line := extern_check_line(m.pkg, d.pos)
+		call := fmt.tprintf("%s(%s)", name, strings.join(actual[:], ", ", context.temp_allocator))
+		if sig.checked {
+			// As stock's: each argument held to taking what's passed with nothing lost, and the result to being what's declared.
+			takes := make([dynamic]string, context.temp_allocator)
+			append(&takes, ..formal[:])
+			append(&takes, "void *sl_freed")
+			returns := make([dynamic]string, context.temp_allocator)
+			append(&returns, result)
+			if strings.has_suffix(result, "*") && !strings.has_prefix(result, "const ") do append(&returns, fmt.tprintf("const %s", result))
+			if result == "const char *" do append(&returns, "char *")
+			check := strings.builder_make(context.temp_allocator)
+			returned := strings.builder_make(context.temp_allocator)
+			takes_text := strings.join(takes[:], ", ", context.temp_allocator)
+			extern_call_check(&check, line, i, takes_text, call, nil)
+			extern_returns_check(&returned, line, i, takes_text, call, name, sig.header, returns[:])
+			fmt.sbprintf(&u.text, "#pragma GCC diagnostic push\n%s#pragma GCC diagnostic ignored \"-Wpointer-sign\"\n%s%s%s#pragma GCC diagnostic pop\n",
+			             STRICT_CALL, strings.to_string(check), QUIET_CALL, strings.to_string(returned))
+		}
+		formal_text := len(formal) > 0 ? strings.join(formal[:], ", ", context.temp_allocator) : "void"
+		fmt.sbprintf(&u.text, "%s%s %s(%s) {{ %s%s; }}\n", line, result, symbol, formal_text, result == "void" ? "" : "return ", call)
+	}
+	clang := kit_find_program("clang")
+	if clang == "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, "is a macro, which a strict build calls through an entry it compiles, once, with clang, and there's no clang on the PATH")
+	base := cache_dir(context.temp_allocator)
+	if base == "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, "is a macro, which a strict build calls through an entry it keeps in the cache, and there's no cache directory: set HOME or XDG_CACHE_HOME")
+	dir := fmt.tprintf("%s/macros", base)
+	flags := make([dynamic]string, context.temp_allocator)
+	append(&flags, ..LAB_IR_PREPARED_FLAGS)
+	append(&flags, ..lab_ir_prepared_sanitized())
+	if ir_only_symbols do append(&flags, "-g")
+	digest := strings.builder_make(context.temp_allocator)
+	stat: posix.stat_t
+	_ = posix.stat(strings.clone_to_cstring(clang, context.temp_allocator), &stat)
+	fmt.sbprintf(&digest, "sloppy-macros 1\x00%s\x00%d\x00%d.%d\x00", clang, stat.st_size, stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec)
+	for f in flags do fmt.sbprintf(&digest, "%s\x00", f)
+	for u in units {
+		fmt.sbprintf(&digest, "\x01%s\x00", u.p.manifest)
+		for f in u.flags do fmt.sbprintf(&digest, "%s\x00", f)
+		fmt.sbprintf(&digest, "%s\x00", strings.to_string(u.text))
+	}
+	key := sha256_hex(transmute([]u8)strings.to_string(digest))[:24]
+	archive := fmt.aprintf("%s/%s.a", dir, key)
+	tasks := runtime ? fmt.aprintf("%s/%s-tasks.a", dir, key) : ""
+	made = Lab_IR_Prepared{source = "macros", archive = archive, archive_tasks = tasks, manifest = strings.clone(key), runtime = runtime}
+	if path_exists(archive) && (tasks == "" || path_exists(tasks)) {
+		// Used now, which pruning goes by.
+		posix.utimes(strings.clone_to_cstring(archive, context.temp_allocator), nil)
+		if tasks != "" do posix.utimes(strings.clone_to_cstring(tasks, context.temp_allocator), nil)
+		return made, ""
+	}
+	k, begun := kit_prep_begin(fmt.tprintf("%s/made", dir))
+	defer kit_prep_end(&k)
+	if begun != "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, fmt.tprintf("can't compile the program's macro entries: %s", begun))
+	posix.utimes(strings.clone_to_cstring(k.headers, context.temp_allocator), nil)
+	if ir_only_symbols do append(&k.flags, "-g")
+	ar := kit_tool("ar")
+	for variant, n in ([]string{archive, tasks}) {
+		if variant == "" do continue
+		objects := make([dynamic]string, context.temp_allocator)
+		for u, j in units {
+			source := fmt.tprintf("%s/macros-%d.c", k.work, j)
+			if os.write_entire_file(source, transmute([]u8)strings.to_string(u.text)) != nil do return made, fmt.aprintf("can't write %s", source)
+			object := fmt.tprintf("%s/macros-%d-%d.o", k.work, j, n)
+			extra: []string = n == 1 && u.p.runtime ? {"-DSLOPPY_USES_TASKS"} : {}
+			if !kit_compile(&k, k.flags[:], u.flags[:], extra, {fmt.tprintf("-I%s", k.headers), "-c", source, "-o", object}) {
+				// What stock's C compiler says of the same call: the declaration is wrong for every backend.
+				said := strings.trim_prefix(k.problem, "clang failed:\n")
+				return made, fmt.aprintf("%sthe C compiler refuses the program's call of a C macro:\n%s", LAB_IR_WRONG, said)
+			}
+			append(&objects, object)
+		}
+		unfinished := fmt.tprintf("%s/%s", k.work, filepath.base(variant))
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, ar, "rcsD", unfinished)
+		append(&command, ..objects[:])
+		if _, ok := kit_run(&k, command[:]); !ok do return made, fmt.aprintf("can't make the program's macro entries: %s", k.problem)
+		if err := os.rename(unfinished, variant); err != nil do return made, fmt.aprintf("can't rename %s to %s: %s", unfinished, variant, os.error_string(err))
+	}
+	return made, ""
 }

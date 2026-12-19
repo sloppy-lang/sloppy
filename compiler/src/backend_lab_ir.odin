@@ -197,7 +197,8 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 			continue
 		}
 		if (lab_extern_handle(ct.type) || lab_json_in(ct.type) || lab_json_out(ct.type) || lab_db_handle(ct.type)) && (lab_ir_bundled(ct.type.info.drops) || lab_ir_own_import(p.gen, ct.type.info.drops)) {
-			drop := lab_con_close(p.gen, ct.drop_fn, ct.type.info.drops.name)
+			drops := ct.type.info.drops
+			drop := lab_con_close(p.gen, ct.drop_fn, drops.decl != nil && drops.decl.drops_only ? p.gen.ir_only.imports[drops.decl] : drops.name)
 			if drop == nil do return aprintf("unsupported handle cleanup for `%s`", type_name(ct.type))
 			append(entries, drop^)
 			if p.gen.needs_shares && !is_shared_handle(ct.type.info) {
@@ -285,8 +286,10 @@ lab_ir_count_inline :: proc(b: ^Lab_Mem_Builder, release: bool) -> (done: [2]int
 	changed := lab_mem_op(b, .Offset, .I64, count, lab_mem_const(b, 1), value = release ? -1 : 1)
 	lab_mem_op(b, .Write, .Void, 0, changed, 0, 4)
 	if release {
-		// Freed when that was the last owner.
-		done[1] = lab_mem_op(b, .Unless, .Void, lab_mem_op(b, .Eq, .Bool, changed, lab_mem_const(b, 0)))
+		// Freed when that was the last owner. The count read before the change is compared with 1, which
+		// is what `--o->rc == 0` says of a 4-byte count: compared after, as an 8-byte word, LLVM keeps the
+		// change in 8 bytes (a load, `dec` and store) where clang writes `decl (%rdi)` for sloppy.h's.
+		done[1] = lab_mem_op(b, .Unless, .Void, lab_mem_op(b, .Eq, .Bool, count, lab_mem_const(b, 1)))
 		lab_entry_call_kinds(b, "sl_free", LAB_ONE_ADDRESS[:], {0}, .Void)
 	}
 	done[0] = lab_mem_op(b, .Jump)
@@ -674,7 +677,9 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 			ret := canon(f.ret)
 			copied := !runtime && (ret.kind == .Prim && ret.prim == .String ||
 			                       ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim)
-			thunk := lab_con_blocking(p.gen, aprintf("lab_blocking_%s", f.name), f, ext.name, copied, runtime)
+			// `T.f` and `f` can both be the same C function, with a thunk each.
+			thunk_name := f.decl.owner != "" ? aprintf("lab_blocking_%s_%s", f.decl.owner, f.name) : aprintf("lab_blocking_%s", f.name)
+			thunk := lab_con_blocking(p.gen, thunk_name, f, ext.name, copied, runtime)
 			if thunk == nil do return aprintf("unsupported blocking import `%s`", f.name)
 			append(entries, thunk^)
 			p.gen.lab_blocking[f] = thunk.name
@@ -1041,7 +1046,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if len(lines) == 0 || !strings.has_prefix(lines[0], "/") ||
 	   !(strings.has_suffix(lines[0], "/ld.lld") || strings.has_suffix(lines[0], "/ld")) {return "expected an absolute linker in link.txt"}
 	imports, archives, prepared, err := lab_ir_imports(runtime, kit)
-	if err != "" do return aprintf("unsupported: %s", err)
+	if err != "" do return strings.has_prefix(err, LAB_IR_WRONG) ? err : aprintf("unsupported: %s", err)
 	// A test program's results depend on all it links, which `--since` keeps its records by and a watcher watches.
 	if lab_testing {
 		since_kit = lab_kit_identity(kit, plugin, prepared)
