@@ -1,0 +1,13 @@
+// Bytes C says it made, where it gave back NULL, is a panic where it's called.
+link "support/made_by_c.c"
+
+extern "support/made_by_c.h" {
+  fn made_bytes(n: int): Bytes
+}
+
+fn main(args: List<string>) {
+  print("${made_bytes(args.length + 2).length}") // expect: 2
+  print("${made_bytes(args.length - 1).length}")
+}
+// expect-exit: 101
+// expect-stderr: made_bytes returned NULL

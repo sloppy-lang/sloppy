@@ -1,0 +1,14 @@
+// C's `float` where an unchecked block says `float`, which is a double here, is converted as C's own call would, each way, and a function
+// the header links under another name with `__asm__` is called by that name.
+link "support/extern_headers.c"
+
+extern "support/extern_headers.h" {
+  fn half(a: float): float
+  fn from_float(a: float): int
+  fn widen(a: int): float
+  fn renamed(a: int): int
+}
+
+fn main() {
+  print("${half(5.0)} ${from_float(2.5)} ${from_float(0.1)} ${widen(3)} ${renamed(4)}") // expect: 2.5 10 0 3.25 44
+}

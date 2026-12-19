@@ -19,6 +19,17 @@ Lab_Gap :: struct {
 lab_gap_expr :: proc(gap: ^Lab_Gap, e: ^Expr) {
 	if gap.reason != "" do return
 	gap.pos = e.pos
+	// What has no strict layout at all is said by its type, wherever it's first met: in what failed, or in a part of it, as a number's
+	// lowering doesn't say where it stopped.
+	found: ^Type
+	visit := Tree_Visit{data = &found, expr = proc(v: ^Tree_Visit, e: ^Expr) {
+		if found := (^^Type)(v.data); found^ == nil && lab_f32_wrapper(e.type) do found^ = prune(e.type)
+	}}
+	tree_visit_expr(&visit, e)
+	if found != nil {
+		gap.reason, gap.detail = "type", aprintf("`%s`: a one-value type over `f32`, which strict lowering doesn't take yet", type_name(found))
+		return
+	}
 	if call, ok := e.res.(Res_Call); ok && call.f != nil {
 		gap.reason, gap.detail = "call", call.f.name
 		if call.f.owner != nil do gap.detail = aprintf("%s.%s", call.f.owner.name, call.f.name)
@@ -59,4 +70,12 @@ lab_report_gap :: proc(row: Lab_Fallback) {
 	data, err := json.marshal(row)
 	if err != nil do fmt.panicf("backend gap: %v", err)
 	fmt.eprintfln("backend gap: %s", string(data))
+}
+
+// A one-value type over `f32`, as `type Band(f32)`, with a rule or not. Strict lowering takes `f32` itself and one-value types over `float`
+// (`lab_float_word`), not these.
+lab_f32_wrapper :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if t == nil || t.kind != .Named || !is_one_value(t) || t.info.is_prelude do return false
+	return lab_f32_type(lab_wrapper_leaf(t))
 }

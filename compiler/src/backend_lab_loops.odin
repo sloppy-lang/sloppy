@@ -187,7 +187,8 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 			return lab_update_local(l, slot, lab_binding_type(l, local.binding), call, field)
 		}
 	}
-	value, valid := lab_expr(l, v.value)
+	value, adopted, valid := lab_adopt_text(l, v, slot)
+	if !adopted do value, valid = lab_expr(l, v.value)
 	if !valid do return false
 	if bt := lab_binding_type(l, local.binding); v.op == .Set && lab_closure_type(bt) &&
 	   !types_equal(bt, lab_body_type(l, v.value)) {

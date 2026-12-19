@@ -864,6 +864,8 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 		sig := f.decl.c_sig
 		adapt := sig.ret_c_type != "" || sig.ret_resolved != t_int || f.decl.is_blocking
 		for p in sig.params do adapt ||= p.c_type != "" || p.resolved != t_int
+		// And one that takes `...`, whose call says so. See lab_con_extern.
+		if facts := l.gen.ir_only.facts; facts != nil do adapt ||= f.decl in facts.variadic
 		if adapt {
 			gf.fc.lab_extern_names[e] = symbol
 			return lab_extern_call(l, e, res)
@@ -886,5 +888,5 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 // header: it holds and closes its own handles and NULL checks results as
 // stock's extern_call does, with the actual C signature in c_sig.
 lab_ir_own_import :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
-	return g.ir_only != nil && f.library == "" && f.decl != nil && f.decl.c_sig != nil && g.ir_only.imports[f.decl] != ""
+	return g.ir_only != nil && f.library == "" && f.decl != nil && (f.decl.c_sig != nil || f.decl.drops_only) && g.ir_only.imports[f.decl] != ""
 }

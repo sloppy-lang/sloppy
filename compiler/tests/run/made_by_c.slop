@@ -1,0 +1,29 @@
+// Bytes C makes with `sl_bytes_alloc` become the `Bytes` itself, NULL being None or a panic, and a string C leaves in an `out` is copied: one of C's own
+// stays its, and one it made for the caller goes back through what `frees` names once it's copied. This runs with leak checking.
+link "support/made_by_c.c"
+
+extern "support/made_by_c.h" {
+  fn made_bytes(n: int): Bytes
+  fn made_maybe(n: int): Bytes?
+  fn left_own(which: int, said: out string): int
+  fn left_made(from: string, said: out string frees made_free, length: out int)
+  fn made_free(made: string?)
+  fn made_freed(): int
+}
+
+fn main(args: List<string>) {
+  let n = args.length
+  let b = made_bytes(n + 5)
+  print("${b.length} ${b.at(0)} ${b.at(4)}") // expect: 5 1 5
+  print("${made_bytes(n).length}") // expect: 0
+  print("${made_maybe(n + 3)?.length ?? -1} ${made_maybe(n - 1)?.length ?? -1}") // expect: 3 -1
+  let (ten, one) = left_own(n + 1)
+  let (_, none) = left_own(n + 7)
+  print("${ten} ${one ?? "-"} ${none ?? "-"}") // expect: 10 one -
+  let (said, length) = left_made("ada")
+  let (nothing, less) = left_made("")
+  print("${said ?? "-"} ${length} ${nothing ?? "-"} ${less} ${made_freed()}") // expect: <ada> 5 - -1 1
+  var all = 0
+  for i in 0..100 { all += made_bytes(n + i).length }
+  print("${all}") // expect: 4950
+}

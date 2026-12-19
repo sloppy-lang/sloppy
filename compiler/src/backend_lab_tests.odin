@@ -186,11 +186,13 @@ lab_ir_test_table :: proc(p: ^Lab_IR_Program) {
 	}
 	skips := false
 	for d, i in tests {
+		skips = skips || lab_test_skips(d)
 		// SL_TEST_FEATURE, SL_TEST_SIM and SL_TEST_BENCHES
 		word(&rows, i * ROW + 80, (d.from_feature ? 2 : 0) | (d.is_sim ? 4 : 0) | (lab_test_benches(d) ? 8 : 0))
 		at := i * ROW
 		append(&rows.refs, Lab_Datum_Ref{at, fmt.aprintf("lab_%s", lab_test_roots[i].inst.name), 0})
-		source := path_at(gf.file, d.pos.offset)
+		// After the last function there's no `gf` to read (none at all under SLOPPY_LAB_STATE_CHECK=1): the program's own file is the generator's.
+		source := path_at(p.gen.fn_state.file, d.pos.offset)
 		whole := source
 		if abs, err := absolute_path(source, context.temp_allocator); err == nil do whole = abs
 		text(p, &rows, at + 8, d.name, &texts)
@@ -211,7 +213,7 @@ lab_ir_test_table :: proc(p: ^Lab_IR_Program) {
 	word(&count, 0, i64(len(tests)))
 	append(&p.const_data, count)
 	flags := Lab_Datum{name = "sl_test_flags", bytes = make([]u8, 8), fixed = true}
-	word(&flags, 0, (skips || p.gen.test_skips || c.fixtures_used ? 1 : 0) | (test_bench ? 2 : 0) | (test_counters ? 4 : 0))
+	word(&flags, 0, (skips || c.fixtures_used ? 1 : 0) | (test_bench ? 2 : 0) | (test_counters ? 4 : 0))
 	append(&p.const_data, flags)
 }
 
@@ -222,6 +224,17 @@ lab_test_benches :: proc(d: ^Test_Decl) -> bool {
 	visit := Tree_Visit{data = &found, expr = proc(v: ^Tree_Visit, e: ^Expr) {
 		res, is_call := e.res.(Res_Call)
 		if is_call && res.f != nil && res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "bench" do (^bool)(v.data)^ = true
+	}}
+	tree_visit_block(&visit, d.body)
+	return found
+}
+
+// Whether a test says `skip`, which goes only directly in its body. Found from the tree, as `lab_test_benches` is, rather than while its body is
+// lowered, which would write to what every function's lowering shares.
+lab_test_skips :: proc(d: ^Test_Decl) -> bool {
+	found := false
+	visit := Tree_Visit{data = &found, stmt = proc(v: ^Tree_Visit, s: ^Stmt) {
+		if ret, is_return := s.v.(Return_Stmt); is_return && ret.is_skip do (^bool)(v.data)^ = true
 	}}
 	tree_visit_block(&visit, d.body)
 	return found

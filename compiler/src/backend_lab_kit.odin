@@ -207,6 +207,7 @@ lab_kit_identity :: proc(kit: ^Lab_Kit, plugin: string, prepared: []Lab_IR_Prepa
 lab_kit_watched :: proc(kit: ^Lab_Kit, plugin: string, prepared: []Lab_IR_Prepared) -> []string {
 	paths := make([dynamic]string, context.temp_allocator)
 	append(&paths, fmt.tprintf("%s/artifacts.sha256", kit.runtime), plugin)
-	for p in prepared do append(&paths, fmt.tprintf("%s/manifest.txt", p.dir))
+	// The program's macro entries have none, and are made from what's watched anyway.
+	for p in prepared do if p.dir != "" do append(&paths, fmt.tprintf("%s/manifest.txt", p.dir))
 	return paths[:]
 }

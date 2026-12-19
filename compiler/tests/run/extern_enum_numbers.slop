@@ -1,0 +1,38 @@
+// A number type can be a C `enum`, which is the integer C chose for it: its size and whether it has a sign are the header's, so what's
+// passed is held to that and what comes back is read as that, as for any number type a header names.
+link "support/extern_enum_numbers.c"
+import std/tasks { catchPanic }
+
+extern "support/extern_enum_numbers.h" checked {
+  type Shade = int "enum Shade"
+  type Sign = int "enum Sign"
+  type SignAgain = int "sign_t"
+  type Tiny = int "enum Tiny"
+  type Level = int "level_t"
+  fn shade_next(s: Shade): Shade
+  fn sign_flip(s: Sign): Sign
+  fn sign_again(s: SignAgain): SignAgain
+  fn tiny_echo(t: Tiny): Tiny
+  fn level_up(l: Level): Level
+  fn shade_out(s: out Shade, n: cint)
+  fn sign_bump(s: inout Sign)
+}
+
+// An unchecked block converts as C would, and an enum of 64 bits is one too.
+extern "support/extern_enum_numbers.h" {
+  type Wide = int "enum Wide"
+  fn wide_twice(w: Wide): Wide
+}
+
+fn main() {
+  print("${shade_next(0)} ${shade_next(7)}") // expect: 7 0
+  print("${sign_flip(-3)} ${sign_flip(3)} ${sign_again(-4)}") // expect: 3 -3 -8
+  print("${tiny_echo(199)} ${level_up(1)} ${level_up(9)}") // expect: 200 9 1
+  print("${wide_twice(5_000_000_000)}") // expect: 10000000000
+  print("${shade_out(1)} ${shade_out(0)} ${sign_bump(-2)}") // expect: 7 0 -3
+
+  // What doesn't fit the enum's integer is a panic, as for any C number.
+  print(debug(catchPanic(() => tiny_echo(300)))) // expect: Err("300 doesn't fit `t` of `tiny_echo`, which is a C `enum Tiny`")
+  print(debug(catchPanic(() => shade_next(-1)))) // expect: Err("-1 doesn't fit `s` of `shade_next`, which is a C `enum Shade`")
+  print(debug(catchPanic(() => sign_flip(3_000_000_000)))) // expect: Err("3000000000 doesn't fit `s` of `sign_flip`, which is a C `enum Sign`")
+}

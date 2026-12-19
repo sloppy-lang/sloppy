@@ -1,0 +1,40 @@
+// A C macro that takes arguments is declared as a function and called by its name, as C calls it: with what the declaration passes, and
+// giving back what it says. One a function of the same name is behind is the macro, as in C. A checked block's are held to the header as
+// a function's call is.
+link "support/extern_macros.c"
+
+extern "support/extern_macros.h" {
+  type Box drops box_free
+  fn box_new(v: int): Box?
+  fn shout(a: int): int
+  fn scaled(a: int): int
+  fn pick(s: string, n: int): string
+  fn half(x: float): float
+  fn third(x: float): f32
+  fn is_even(n: int): bool
+  fn BOX_TWICE(b: Box): int
+  fn BOX_BUMP(b: Box, v: int)
+  fn COUNT(n: cint)
+  fn counted(): int
+}
+
+extern "support/extern_macros.h" checked {
+  fn CLAMP8(x: cint): cuchar
+  fn SIGNED_HALF(x: cint): cshort
+  fn WIDE(x: cint): culong
+  blocking fn SLOW_ADD(a: clong, b: clong): clong
+}
+
+fn main() {
+  print("${shout(4)} ${scaled(4)} ${pick("yes", 1)} ${pick("yes", 0)}") // expect: 1004 50 yes none
+  print("${half(5.0)} ${third(4.5)} ${is_even(4)} ${is_even(7)}") // expect: 2.5 1.5 true false
+  if let b = box_new(21) {
+    BOX_BUMP(b, 4)
+    print("${BOX_TWICE(b)}") // expect: 50
+  }
+  COUNT(3)
+  COUNT(4)
+  print("${counted()}") // expect: 7
+  print("${CLAMP8(300)} ${CLAMP8(-5)} ${CLAMP8(17)} ${SIGNED_HALF(-9)} ${WIDE(1)}") // expect: 255 0 17 -4 8589934592
+  print("${SLOW_ADD(40, 2)}") // expect: 42
+}

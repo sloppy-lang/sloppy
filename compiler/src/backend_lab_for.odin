@@ -1,5 +1,7 @@
 package sloppy
 
+import "core:strings"
+
 // An immutable list and its in-range loop index can stand for an item.
 // A typed callback can take its own copy directly from the holder.
 Lab_List_Slot :: struct {
@@ -50,6 +52,12 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	changes, ordinal: int
 	run_data: ^Binding
 	run_read: ^Expr
+	// What the loop read once, and the positions it goes through, for its body only.
+	read_once, in_range := 0, 0
+	defer {
+		resize(&l.read_once, len(l.read_once) - read_once)
+		resize(&l.in_range, len(l.in_range) - in_range)
+	}
 	if r, ok := v.iterable.v.(Range_Expr); ok {
 		if for_index_name(v) != "" do return false
 		inclusive = r.inclusive
@@ -58,6 +66,18 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		limit, ok = lab_value_operand(l, r.to, .I64)
 		if !ok do return false
 		if !inclusive do run_data, run_read = lab_byte_run(l, v.body, binding)
+		read_once = lab_read_lists_once(l, v.body, pos)
+		// `for i in 0..xs.length` only goes through positions of `xs`, a `List` or one read once, as stock's `in_range` has it.
+		from, literal := r.from.v.(Int_Lit)
+		f, field := r.to.v.(Field_Expr)
+		if ir_only_release && l.gen.ir_only != nil && !inclusive && literal && !strings.has_prefix(from.text, "-") && field && !field_optional(f) && f.name == "length" {
+			list := lab_fixed_list(l, f.base)
+			if once, found := lab_read_once_of(l, f.base); list == nil && found do list = once.list
+			if list != nil {
+				append(&l.in_range, [2]^Binding{list, binding})
+				in_range = 1
+			}
+		}
 	} else if iterable.kind == .Named && iterable.info == range_info {
 		if for_index_name(v) != "" do return false
 		holder, ok = lab_expr(l, v.iterable)
@@ -193,6 +213,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	lab_add(l, {op = .Store, a = slot, b = next})
 	if endpoint >= 0 do l.fn.code[endpoint].target = len(l.fn.code)
 	value := i
+	lent_item := false
 	if item != .Void || by_slot {
 		if set {
 			// Skip a hole before advancing the user-visible index.
@@ -209,6 +230,11 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 				lab_add(l, {op = .Store, a = ordinal, b = after})
 				l.locals[index] = n
 			} else do l.locals[index] = i
+			// `i` in `for i, x in xs` is a position of `xs`.
+			if list := lab_fixed_list(l, v.iterable); list != nil && ir_only_release && l.gen.ir_only != nil && !index.is_var {
+				append(&l.in_range, [2]^Binding{list, index})
+				in_range += 1
+			}
 		}
 		if v.name == "_" && iterable.kind == .Named && iterable.info == list_info {
 			// No projection or retain is needed to count immutable slots.
@@ -219,9 +245,14 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 			value = lab_bytes_load(l, v.iterable, key, holder, i)
 		} else if set {
 			value = lab_collection_load(l, {.SetItem, key, "", element}, "set_item", item, pos, holder, i)
+		} else if unchecked, lent := lab_list_item_read(l, iterable, element, item, binding); unchecked {
+			value = lab_list_walk_item(l, key, item, element, holder, i, pos, lent)
+			lent_item = lent
 		} else do value = lab_list_index(l, key, item, element, holder, i, pos)
 	}
-	if !by_slot do lab_bind_item(l, binding, element, item, value)
+	// A lent item is the list's, which the loop holds: nothing to take or let go of.
+	if lent_item do l.locals[binding] = value
+	else if !by_slot do lab_bind_item(l, binding, element, item, value)
 	saved_run := l.byte_run
 	if run_data != nil do l.byte_run = {run_data, binding}
 	defer l.byte_run = saved_run

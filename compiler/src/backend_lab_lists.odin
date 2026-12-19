@@ -220,7 +220,7 @@ lab_list_matches :: proc(list, actual: ^Type, item: Lab_Kind) -> bool {
 // Only the adapter needs the layout and the C spelling of the check's
 // location. Publish these with the finished body, never on a failed probe.
 Lab_List :: struct {
-	op: enum {Length, Index, Make, Reserve, Append, Checked, Exchange, SetChanges, SetUsed, SetLive, SetItem, PushHeld, PushNone},
+	op: enum {Length, Index, Make, Reserve, Append, Checked, Exchange, SetChanges, SetUsed, SetLive, SetItem, PushHeld, PushNone, Item, Items, At, AtKnown, Put, PutKnown},
 	key, at: string,
 	item: ^Type,
 }
@@ -459,8 +459,11 @@ lab_list_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, 
 	a := lab_expr(l, base) or_return
 	key := lab_list_key(list) or_return
 	t := lab_body_type(l, e)
+	once, read_once := lab_read_once_of(l, base)
+	read_once &&= types_equal(list, lab_binding_type(l, once.list))
 	if index == nil {
 		if lab_kind(t) != .I64 do return 0, false
+		if read_once do return once.length, true
 		return lab_list_length(l, key, a, e.pos), true
 	}
 	if lab_kind(lab_body_type(l, index)) != .I64 do return 0, false
@@ -468,6 +471,10 @@ lab_list_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, 
 		if !types_equal(t, list.args[0]) do return 0, false
 	} else if !lab_list_matches(list, t, item) do return 0, false
 	b := lab_expr(l, index) or_return
+	if _, word := lab_list_word_item(l, list, item); word && ir_only_release && l.gen.ir_only != nil {
+		if read_once do return lab_list_at(l, key, item, t, once, b, lab_in_range(l, base, index), e.pos), true
+		if lab_fixed_list(l, base) != nil && lab_in_range(l, base, index) do return lab_list_walk_item(l, key, item, t, a, b, e.pos, false), true
+	}
 	return lab_list_index(l, key, item, t, a, b, e.pos), true
 }
 
@@ -475,7 +482,7 @@ lab_list_length :: proc(l: ^Lab_Lowering, key: string, a: int, pos: Pos) -> int 
 	return lab_collection_load(l, {.Length, key, "", nil}, "list_length", .I64, pos, a)
 }
 
-lab_list_index :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, a, b: int, pos: Pos) -> int {
+lab_list_index :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, a, b: int, pos: Pos, lent := false) -> int {
 	if lab_boxed_number(t) do append(&l.held_types, t)
 	at := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(gf.file, pos)
 	if lab_callers_place(gf.emitting.f) {
@@ -487,7 +494,221 @@ lab_list_index :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, 
 		                             args = slice.clone([]int{l.caller})})
 		lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(pos.line)})
 	}
+	if lent {
+		// Checked, with no reference of its own: see lab_list_lend_read.
+		call := Lab_Call{instance = aprintf("fn_list_lend_index_%s_%s_%d", key, gf.fc.name, int(pos.line)), result = item, lent = true,
+		                 params = slice.clone([]Lab_Kind{.Obj, .I64}), takes = make([]bool, 2), records = make([]string, 3), args = slice.clone([]int{a, b})}
+		call.records[0], call.records[1] = lab_record_key(t), key
+		return lab_list_call(l, {.Index, key, at, t}, call, int(pos.line))
+	}
 	return lab_collection_load(l, {.Index, key, at, t}, "list_index", item, pos, a, b)
+}
+
+// `xs[i]` given to a call that only borrows it, in a strict release build, when stock's lends_in_place reads it in place there
+// (`gf.fc.lab_lent`): `xs` is a `List` local that can't be given another, so it holds the item through the call, and the item is lent
+// as stock's C lends `xs->items[i]`, checked but with no reference of its own. False, with nothing lowered, where it can't be.
+lab_list_lend_read :: proc(l: ^Lab_Lowering, e: ^Expr, v: Index_Expr) -> (result: int, success: bool) {
+	if !ir_only_release || l.gen.ir_only == nil || l.early || v.optional || v.index == nil || lab_fixed_list(l, v.base) == nil do return 0, false
+	list := lab_body_type(l, v.base)
+	if list == nil || list.kind != .Named || list.info != list_info || len(list.args) != 1 do return 0, false
+	element := list.args[0]
+	t := lab_body_type(l, e)
+	if !types_equal(t, element) || lab_kind(lab_body_type(l, v.index)) != .I64 do return 0, false
+	if lab_boxed_number(element) || lab_interface(element) || lab_json_box(element) || lab_result_inner(element) do return 0, false
+	item := lab_list_item(list, l.private_owner)
+	rep, ct := lab_con_kept_rep(l.gen, element)
+	if item != .Obj || rep != .Word || ct == nil || !ct.heap || !lab_list_matches(list, t, item) do return 0, false
+	key, known := lab_list_key(list)
+	if !known do return 0, false
+	a := lab_expr(l, v.base) or_return
+	b := lab_expr(l, v.index) or_return
+	if lab_in_range(l, v.base, v.index) do return lab_list_walk_item(l, key, item, t, a, b, e.pos, true), true
+	return lab_list_index(l, key, item, t, a, b, e.pos, true), true
+}
+
+// An item of a `List` that a loop goes through, at a position the loop knows is one of it: with no check, as the loop holds the list, which
+// can't change, as in stock's C. With `lent` it has no reference of its own, but the list's, as when the body only reads it (`lent_item`).
+lab_list_walk_item :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, a, b: int, pos: Pos, lent: bool) -> int {
+	if lab_boxed_number(t) do append(&l.held_types, t)
+	call := Lab_Call{instance = aprintf("fn_list_%s_%s", lent ? "lend" : "item", key), result = item, lent = lent,
+	                 params = slice.clone([]Lab_Kind{.Obj, .I64}), takes = make([]bool, 2), records = make([]string, 3), args = slice.clone([]int{a, b})}
+	if item == .Obj do call.records[0] = lab_record_key(t)
+	call.records[1] = key
+	return lab_list_call(l, {.Item, key, "", t}, call, int(pos.line))
+}
+
+// Whether a loop's item can be `lab_list_walk_item`'s, and lent: a strict release build's, from a `List`, kept in memory as a word.
+lab_list_item_read :: proc(l: ^Lab_Lowering, iterable, element: ^Type, item: Lab_Kind, b: ^Binding) -> (unchecked, lent: bool) {
+	if !ir_only_release || l.gen.ir_only == nil || iterable == nil || iterable.kind != .Named || iterable.info != list_info do return false, false
+	if lab_boxed_number(element) || lab_interface(element) || lab_json_box(element) || lab_result_inner(element) do return false, false
+	rep, ct := lab_con_kept_rep(l.gen, element)
+	if rep != .Word || item != .I64 && item != .Obj && item != .Str do return false, false
+	// Stock's `lend_loop_item` lends any item of a `List`, a string too.
+	return true, (item == .Obj || item == .Str) && ct != nil && ct.heap && b.lent_item && !b.boxed && !b.is_var
+}
+
+// A list whose length and where its items are a loop read once, before it, in locals, as stock's `read_lists_once` does.
+Lab_Read_Once :: struct {
+	list: ^Binding,
+	length, items: int, // the items' address as a word
+}
+
+// Before a `for` over a range in a strict release build: the length of each list its body indexes, and where its items are, read once, when
+// nothing in the body can change them, as stock's `read_lists_once` does. Read through the list each time, LLVM has to take a store to an item
+// as perhaps a change to where the items are, and can't tell how far the loop reaches into them. Returns how many it read, for the loop to
+// take back after.
+lab_read_lists_once :: proc(l: ^Lab_Lowering, body: ^Block, pos: Pos) -> int {
+	if !ir_only_release || l.gen.ir_only == nil || l.early do return 0
+	lists := make([dynamic]^Binding, context.temp_allocator)
+	if !lab_leaves_lists_alone(l, body, &lists) do return 0
+	start := len(l.read_once)
+	outer: for list in lists {
+		for r in l.read_once do if r.list == list do continue outer
+		t := lab_binding_type(l, list)
+		id, held := l.locals[list]
+		if !held || t == nil || t.kind != .Named || !is_list(t.info) || len(t.args) != 1 || l.fn.code[id].kind != .Obj || l.fn.code[id].op == .Slot do continue
+		item := lab_mutlist(t) ? lab_collection_item(t.args[0]) : lab_list_item(t, l.private_owner)
+		if lab_float_list(t) do item = .I64 // its items' bits, as lab_list_read has them
+		if _, word := lab_list_word_item(l, t, item); !word do continue
+		key, known := lab_list_key(t)
+		if !known do continue
+		length := lab_list_length(l, key, id, pos)
+		items := lab_collection_load(l, {.Items, key, "", nil}, "list_items", .I64, pos, id)
+		append(&l.read_once, Lab_Read_Once{list, length, items})
+	}
+	return len(l.read_once) - start
+}
+
+// stock's `leaves_lists_alone`, for lowering: whether a loop's body can't change a list's length or where its items are. It calls no function,
+// and its only operators, conversions and comparisons are on numbers and the like. Notes in `lists` each local list it indexes.
+lab_leaves_lists_alone :: proc(l: ^Lab_Lowering, b: ^Block, lists: ^[dynamic]^Binding) -> bool {
+	if b == nil do return true
+	for s in b.stmts {
+		#partial switch v in s.v {
+		case Let_Stmt:
+			if v.otherwise != nil || let_pattern(v) != nil || !lab_leaves_lists_alone_expr(l, v.value, lists) do return false
+		case Assign_Stmt:
+			if !lab_leaves_lists_alone_expr(l, v.target, lists) || !lab_leaves_lists_alone_expr(l, v.value, lists) do return false
+		case Expr_Stmt:
+			if !lab_leaves_lists_alone_expr(l, v.expr, lists) do return false
+		case Jump_Stmt:
+		case:
+			return false
+		}
+	}
+	return true
+}
+
+lab_leaves_lists_alone_expr :: proc(l: ^Lab_Lowering, e: ^Expr, lists: ^[dynamic]^Binding) -> bool {
+	if e == nil do return true
+	plain :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
+		t := lab_body_type(l, e)
+		return t != nil && canon(t).kind == .Prim
+	}
+	#partial switch v in e.v {
+	case Int_Lit, Float_Lit, Bool_Lit, Char_Lit:
+		return true
+	case Ident:
+		_, is_local := e.res.(Res_Local)
+		return is_local
+	case Field_Expr:
+		return !field_optional(v) && lab_leaves_lists_alone_expr(l, v.base, lists)
+	case Binary:
+		return plain(l, e) && plain(l, v.left) && plain(l, v.right) && lab_leaves_lists_alone_expr(l, v.left, lists) && lab_leaves_lists_alone_expr(l, v.right, lists)
+	case Unary:
+		return plain(l, e) && lab_leaves_lists_alone_expr(l, v.value, lists)
+	case If_Expr:
+		return v.let_name == "" && len(if_clauses(v)) == 0 && lab_leaves_lists_alone_expr(l, v.cond, lists) && lab_leaves_lists_alone(l, v.then, lists) && lab_leaves_lists_alone_expr(l, v.otherwise, lists)
+	case Block_Expr:
+		return lab_leaves_lists_alone(l, v.block, lists)
+	case Call:
+		res, is_conversion := e.res.(Res_Conversion)
+		return is_conversion && res.info.kind == .Prim && !v.asks && len(v.args) == 1 && plain(l, v.args[0].value) && lab_leaves_lists_alone_expr(l, v.args[0].value, lists)
+	case Index_Expr:
+		t := lab_body_type(l, v.base)
+		if t != nil do t = canon(t)
+		if v.optional || t == nil || t.kind != .Named || !t.info.is_prelude || t.info.name != "List" && t.info.name != "MutList" do return false
+		if !lab_leaves_lists_alone_expr(l, v.base, lists) || !lab_leaves_lists_alone_expr(l, v.index, lists) do return false
+		if _, is_name := v.base.v.(Ident); is_name {
+			res := v.base.res.(Res_Local)
+			if !res.binding.is_var && !res.binding.boxed && res.binding in l.locals && !slice.contains(lists[:], res.binding) do append(lists, res.binding)
+		}
+		return true
+	}
+	return false
+}
+
+// What a loop read of a list once, if `e` names one.
+lab_read_once_of :: proc(l: ^Lab_Lowering, e: ^Expr) -> (Lab_Read_Once, bool) {
+	if _, is_name := e.v.(Ident); !is_name do return {}, false
+	res, is_local := e.res.(Res_Local)
+	if !is_local do return {}, false
+	for r in l.read_once do if r.list == res.binding do return r, true
+	return {}, false
+}
+
+// Whether `xs[i]` is at a position of `xs` that a loop around it goes through, so it can't be out of range: `xs` is a `List`, which never
+// changes, or one the loop read once, and neither `xs` nor `i` can be given another, as stock's `loop_in_range` has it.
+lab_in_range :: proc(l: ^Lab_Lowering, base, index: ^Expr) -> bool {
+	if index == nil do return false
+	if _, is_name := base.v.(Ident); !is_name do return false
+	if _, is_name := index.v.(Ident); !is_name do return false
+	list, is_list := base.res.(Res_Local)
+	at, is_local := index.res.(Res_Local)
+	if !is_list || !is_local do return false
+	for r in l.in_range do if r[0] == list.binding && r[1] == at.binding do return true
+	return false
+}
+
+// A `List` local that can't be given another, as stock's `fixed_list`.
+lab_fixed_list :: proc(l: ^Lab_Lowering, e: ^Expr) -> ^Binding {
+	if _, is_name := e.v.(Ident); !is_name do return nil
+	res, is_local := e.res.(Res_Local)
+	if !is_local || res.binding.is_var || res.binding.boxed do return nil
+	t := lab_binding_type(l, res.binding)
+	if t == nil || t.kind != .Named || t.info != list_info do return nil
+	return res.binding
+}
+
+// Whether a list's items are kept as a word each, which the adapters that read and write through the address of the items take.
+lab_list_word_item :: proc(l: ^Lab_Lowering, t: ^Type, item: Lab_Kind) -> (rep: Lab_Con_Rep, ok: bool) {
+	if t == nil || len(t.args) != 1 do return .Unknown, false
+	element := t.args[0]
+	if lab_boxed_number(element) || lab_interface(element) || lab_json_box(element) || lab_result_inner(element) || lab_ref_option(element) do return .Unknown, false
+	rep, _ = lab_con_kept_rep(l.gen, element)
+	return rep, rep == .Word && (item == .I64 || item == .Obj)
+}
+
+// `xs[i]` of a list a loop read once: through the address of its items, checked against the length read with it, or with no check when
+// it's at the loop's own position.
+lab_list_at :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, r: Lab_Read_Once, index: int, known: bool, pos: Pos) -> int {
+	n := known ? 2 : 3
+	call := Lab_Call{instance = aprintf("fn_list_%s_%s", known ? "at_known" : "at", key), result = item,
+	                 params = make([]Lab_Kind, n), takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
+	at := ""
+	if !known {
+		at = lab_sum_at(l.gen, pos)
+		call.instance = aprintf("%s_%s_%d", call.instance, gf.fc.name, int(pos.line))
+		call.params[2], call.args[2] = .I64, r.length
+	}
+	call.params[0], call.args[0], call.params[1], call.args[1] = .I64, r.items, .I64, index
+	if item == .Obj do call.records[0] = lab_record_key(t)
+	return lab_list_call(l, {known ? .AtKnown : .At, key, at, t}, call, int(pos.line))
+}
+
+// `xs[i] = value` of a list a loop read once, the same way. Its items are numbers, so nothing is let go of.
+lab_list_put :: proc(l: ^Lab_Lowering, key: string, t: ^Type, r: Lab_Read_Once, index, value: int, known: bool, pos: Pos) {
+	n := known ? 3 : 4
+	call := Lab_Call{instance = aprintf("fn_list_%s_%s", known ? "put_known" : "put", key), result = .I64,
+	                 params = make([]Lab_Kind, n), takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
+	at := ""
+	if !known {
+		at = lab_sum_at(l.gen, pos)
+		call.instance = aprintf("%s_%s_%d", call.instance, gf.fc.name, int(pos.line))
+		call.params[3], call.args[3] = .I64, r.length
+	}
+	call.params[0], call.args[0], call.params[1], call.args[1], call.params[2], call.args[2] = .I64, r.items, .I64, index, .I64, value
+	lab_list_call(l, {known ? .PutKnown : .Put, key, at, t}, call, int(pos.line))
 }
 
 // Borrow one concrete holder and optionally pass a slot or change counter.
@@ -638,7 +859,7 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 		strings.write_string(out, "return xs->used; ")
 	case .SetLive:
 		sbprintf(out, "return !(((sl_%s *)sl_a0)->entries[sl_a1].hash & SL_ENTRY_DEAD); ", list.key)
-	case .Index, .Exchange, .SetItem:
+	case .Index, .Exchange, .SetItem, .Item:
 		// On a failed exchange the guard owns the uninstalled reference.
 		// On success the old item moves out; a read takes its own copy.
 		pair, ref := call.result == .Optional, lab_ref_option(list.item)
@@ -650,8 +871,9 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 			sbprintf(out, "%s r = xs->entries[sl_a1].k; ", ct)
 		} else {
 			at := list.at != "" ? list.at : "sl_where"
-			sbprintf(out, "if ((uint64_t)sl_a1 >= (uint64_t)xs->f_length) {{ sl_index_unfit(%s, sl_a1, xs->f_length); return %s; }} ", at, failed)
-			if list.op == .Index && lab_float_word(list.item) {
+			// An `Item` is at the loop's own position: see lab_list_walk_item.
+			if list.op != .Item do sbprintf(out, "if ((uint64_t)sl_a1 >= (uint64_t)xs->f_length) {{ sl_index_unfit(%s, sl_a1, xs->f_length); return %s; }} ", at, failed)
+			if (list.op == .Index || list.op == .Item) && lab_float_word(list.item) {
 				strings.write_string(out, "int64_t bits; memcpy(&bits, &xs->items[sl_a1], sizeof bits); return bits; ")
 				return
 			}
@@ -659,12 +881,12 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 				strings.write_string(out, "int64_t bits; memcpy(&bits, &xs->items[sl_a1], sizeof bits); memcpy(&xs->items[sl_a1], &sl_a2, sizeof bits); return bits; ")
 				return
 			}
-			if list.op == .Index && (lab_interface(list.item) || lab_json_box(list.item) ||
+			if (list.op == .Index || list.op == .Item) && (lab_interface(list.item) || lab_json_box(list.item) ||
 			   lab_result_inner(list.item) && !lab_boxed_number(list.item)) {
 				lab_result_extract(out, list.item, "xs->items[sl_a1]")
 				return
 			}
-			if list.op == .Index && (lab_boxed_number(list.item) || lab_float_type(list.item) || lab_f32_type(list.item)) {
+			if (list.op == .Index || list.op == .Item) && (lab_boxed_number(list.item) || lab_float_type(list.item) || lab_f32_type(list.item)) {
 				sbprintf(out, "%s v = xs->items[sl_a1]; ", lab_option_c_type(list.item))
 				lab_projection(out, list.item, false)
 				return
@@ -677,9 +899,27 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 			strings.write_string(out, "; ")
 		} else if ref {
 			strings.write_string(out, "if (r.tag == 0) sl_retain(r.as.v_f_Some.sl_p0); ")
-		} else if lab_reference(call.result) do strings.write_string(out, "sl_retain(r); ")
+		} else if lab_reference(call.result) && !call.lent do strings.write_string(out, "sl_retain(r); ")
 		if pair || ref do lab_option_result(out, pair, ref)
 		else do strings.write_string(out, "return r; ")
+	case .Items:
+		sbprintf(out, "return (int64_t)(intptr_t)((sl_%s *)sl_a0)->items; ", list.key)
+	case .At, .AtKnown, .Put, .PutKnown:
+		// Through the address of the items a loop read once: see lab_read_lists_once. Only items kept as a word come here.
+		put, checked := list.op == .Put || list.op == .PutKnown, list.op == .At || list.op == .Put
+		length := put ? 3 : 2
+		sbprintf(out, "__typeof__(((sl_%s *)0)->items[0]) *items = (void *)(intptr_t)sl_a0; ", list.key)
+		if checked do sbprintf(out, "if ((uint64_t)sl_a1 >= (uint64_t)sl_a%d) {{ sl_index_unfit(%s, sl_a1, sl_a%d); return 0; }} ", length, list.at, length)
+		if put {
+			if lab_float_word(list.item) do strings.write_string(out, "memcpy(&items[sl_a1], &sl_a2, sizeof sl_a2); return 0; ")
+			else do strings.write_string(out, "items[sl_a1] = (__typeof__(items[0]))sl_a2; return 0; ")
+		} else if lab_float_word(list.item) {
+			strings.write_string(out, "int64_t bits; memcpy(&bits, &items[sl_a1], sizeof bits); return bits; ")
+		} else {
+			sbprintf(out, "%s r = items[sl_a1]; ", lab_c_type(call.result))
+			if lab_reference(call.result) do strings.write_string(out, "sl_retain(r); ")
+			strings.write_string(out, "return r; ")
+		}
 	case .Reserve:
 		sbprintf(out, "return list_new_%s(sl_a0); ", list.key[1:])
 	case .Make, .Append:

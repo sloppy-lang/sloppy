@@ -34,6 +34,10 @@ int by_table(const Op *table, int at, int x); int walk(int n); int choose(int x)
 void converts(double d, uint64_t u, int64_t i, float f); void logic(int a, int b); void deep(int n); int sum_of(int n, ...);
 __attribute__((noinline, preserve_most)) int keeps_is_for_clang(int a); void updates(void); void overflows(int64_t a, int32_t b); int big_frame(int n); void texts(void);
 int counted(int by); int on_this_thread(int by); int64_t together(void); void atomics(void); int wide_shifts(int64_t a, int by);
+// Enums named by their tag alone are what their definitions make them: one with a negative constant is an `int`, and a packed one the smallest that holds them.
+enum Shade { SHADE_DARK, SHADE_LIGHT = 7 }; enum Sign { SIGN_NEG = -3, SIGN_POS = 3 }; enum __attribute__((packed)) Tiny { TINY_ZERO, TINY_TOP = 200 };
+enum Small16 { SMALL_LOW = -200, SMALL_HIGH = 200 } __attribute__((packed)); enum __attribute__((__packed__)) Fits8 { FITS_LOW = -100, FITS_HIGH = 100 };
+void enum_casts(int64_t x);
 /* --- */
 _Thread_local int here_unused_marker_is_for_clang;
 /* --- */
@@ -172,6 +176,11 @@ void atomics(void) {
 /* --- */
 int wide_shifts(int64_t a, int by) { uint32_t u = (uint32_t)a; int32_t i = (int32_t)a; int8_t c = (int8_t)a; return (int)((a >> by) ^ (a << by)) + (int)(u >> (by & 31)) - (i >> (by & 31)) + (c * i) % 1000 + (int)(u / 7u) + i / -3; }
 /* --- */
+void enum_casts(int64_t x) {
+    printf("%d %d %d %d %d ", (int64_t)(enum Tiny)x == x, (int64_t)(enum Sign)x == x, (int64_t)(enum Shade)x == x, (int64_t)(enum Small16)x == x, (int64_t)(enum Fits8)x == x);
+    printf("%d %d %d %d %d %d %d\n", ((enum Tiny)x < 0) != (x < 0), ((enum Sign)x < 0) != (x < 0), ((enum Shade)x < 0) != (x < 0), (int)sizeof(enum Tiny), (int)sizeof(enum Small16), (int)sizeof(enum Fits8), (int)(enum Sign)x);
+}
+/* --- */
 int main(void) {
     Mixed m = mixed(1.5, 3, (Mixed){2, 10}); Floats f = floats((Floats){1, 2, 3}, 4); Small s = small((Small){{1, 100, 3}}, 1); Big b = {{1, 2, 3, 4, 5}, true};
     printf("%g %d %g %g %g %d %d %d\n", m.d, m.i, (double)f.x, (double)f.y, (double)f.z, s.c[0], s.c[1], s.c[2]);
@@ -187,5 +196,6 @@ int main(void) {
     overflows(9223372036854775807ll, 2147483647); overflows(3, -2147483647 - 1);
     printf("%d %d %d %d\n", counted(1), counted(2), on_this_thread(3), on_this_thread(3)); printf("%lld\n", (long long)together()); atomics();
     for (int i = 0; i < 40; i += 7) printf("%d ", wide_shifts(0x123456789abcdefll * (i - 9), i)); printf("\n");
+    for (int i = 0; i < 6; i++) enum_casts((int64_t[]){300, -1, 3000000000ll, 199, -150, 70000}[i]);
     printf("%d %d\n", big_frame(1), big_frame(0)); texts(); printf("%lld\n", (long long)(numbers[0] + numbers[1] + numbers[2] + numbers[3]));
 }

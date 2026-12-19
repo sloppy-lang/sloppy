@@ -226,7 +226,7 @@ lab_con_equality :: proc(g: ^Gen, ct, boolean: ^C_Type, shape: Lab_Mem_Shape, id
 	case g.ir_only != nil && ct.name == "SlDecimal":
 		cmp := lab_con_words(&c, "sl_ir_dec_cmp", {lab_con_room(&c, x), lab_con_room(&c, y)}, .I64)
 		lab_con_same(&c, cmp, lab_mem_const(&c.b, 0), &no)
-	case ct.type != nil && ct.type.kind == .Prim:
+	case ct.type != nil && (ct.type.kind == .Prim || g.ir_only != nil && (lab_float_word(ct.type) && ct.name == "double" || lab_f32_type(ct.type) && ct.name == "float")):
 		if ct.name == "SlDecimal" do return nil // whose functions are only in a header, for C to write in
 		if ct.name == "double" || ct.name == "float" {
 			append(&no, lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Float, .Bool, x.words[0], y.words[0], LAB_FLOAT_EQ, ct.name == "float" ? 4 : 8)))

@@ -169,6 +169,13 @@ lab_con_byte_at :: proc(g: ^Gen, call: ^Lab_Call, at: string) -> ^Lab_Function {
 	return lab_con_end(&c)
 }
 
+// After the call that says a check failed, where stock's C has `__builtin_unreachable()`: without tasks no soft panic hook is ever set, so the
+// call never returns. In a release build saying so lets a loop that checks keep no call on any path that goes round again, so what the check
+// reads can be read once before the loop, and the loop can be vectorized. A debug build is left as it was.
+lab_con_never_back :: proc(b: ^Lab_Mem_Builder) {
+	if !b.g.tasks && ir_only_release do lab_mem_op(b, .Trap)
+}
+
 // A float worked out from others that were written out, as C has it: `((double)1.0) / ((double)3.0)`.
 lab_float_worth :: proc(text: string) -> (value: f64, ok: bool) {
 	Reader :: struct {text: string, at: int, bad: bool}

@@ -67,8 +67,38 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 		// quotient can still overflow its own type after that check.
 		if g.ir_only == nil || sum.to == .U64 do return nil
 		b := lab_con_cast(&c, 1, sum.to)
-		fn := sum.op == .Div ? "lab_div" : "lab_rem"
-		made := lab_con_words(&c, fn, {lab_con_location(&c, sum.at), a, b}, .I64)
+		made: int
+		if ir_only_release {
+			// In a release build the checks of lab_div and lab_rem are made here, where the call is, as stock's SL_DIV and SL_REM are
+			// in its C: LLVM then sees what it divides by, and a constant divisor becomes a multiplication, as it does for stock.
+			// lab_div and lab_rem are written once, in one part, and every other part has to call them.
+			by_zero := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, b, 0))
+			lab_con_panic(&c, sum.at, sum.op == .Div ? "division by zero" : "remainder by zero")
+			lab_con_zero(&c)
+			lab_mem_land(&c.b, by_zero)
+			by_minus := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, b, -1))
+			if sum.op == .Rem do lab_con_zero(&c)
+			else {
+				fits := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, a, min(i64)))
+				lab_con_panic(&c, sum.at, "integer overflow in /")
+				lab_con_zero(&c)
+				lab_mem_land(&c.b, fits)
+				turned := lab_mem_op(&c.b, .Offset, .I64, lab_mem_const(&c.b, 0), a, -1)
+				out := lab_con_cast(&c, turned, sum.to)
+				if size < 8 {
+					narrow := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, turned, out))
+					lab_con_panic(&c, sum.at, "integer overflow in /")
+					lab_con_zero(&c)
+					lab_mem_land(&c.b, narrow)
+				}
+				lab_mem_op(&c.b, .Return, a = out)
+			}
+			lab_mem_land(&c.b, by_minus)
+			made = lab_mem_op(&c.b, sum.op == .Div ? .Div : .Rem, .I64, a, b)
+		} else {
+			fn := sum.op == .Div ? "lab_div" : "lab_rem"
+			made = lab_con_words(&c, fn, {lab_con_location(&c, sum.at), a, b}, .I64)
+		}
 		out := lab_con_cast(&c, made, sum.to)
 		if size < 8 && sum.op == .Div {
 			fits := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, made, out))

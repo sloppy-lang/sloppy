@@ -1,0 +1,41 @@
+// A buffer lent to C for a call with `pointer`, and how long it is, which the caller doesn't pass: as a number, in a slot C changes, and on
+// the pool; twelve arguments, past what registers hold, with strings lent to `char *` as the block's check allows. And a handle's drop
+// called by hand, which gives back C's number once, and zero after. The block is `checked`.
+link "support/extern_out.c"
+
+extern "support/extern_out.h" checked {
+  type Handle = "out_handle" drops out_close
+  const out_live: cint
+  fn out_open(n: cint): Handle
+  fn out_close(h: Handle): cint
+  fn out_fill(into: pointer MutBytes, length: inout csize = lengthOf into): cint
+  fn out_sum(data: pointer Bytes, n: csize = lengthOf data): clong
+  fn out_join(a: string, b: string, c: string, d: string, e: string, f: string, g: pointer Bytes, h: pointer Bytes, i: pointer Bytes, j: string, k: pointer MutBytes, l: pointer MutBytes): cint
+  blocking fn out_slow_fill(into: pointer MutBytes, n: culong = lengthOf into, written: out cint): cint
+}
+
+fn main() {
+  let room = MutBytes.zeroed(8)
+  let (status, written) = out_fill(room)
+  print("${status} ${written} ${room.at(4)} ${room.at(5)}") // expect: 0 5 101 0
+  room.truncate(written)
+  print("${out_sum(room.freeze())} ${out_sum(Bytes.new([]))}") // expect: 495 0
+  let short = MutBytes.zeroed(2)
+  let (_, two) = out_fill(short)
+  print("${two} ${short.freeze().toText() ?? "not text"}") // expect: 2 ab
+
+  let one = Bytes.new([1])
+  let k = MutBytes.zeroed(2)
+  print("${out_join("a", "b", "c", "d", "e", "f", one, one, one, "j", k, MutBytes.zeroed(1))} ${k.at(1)}") // expect: 10 107
+
+  // On the pool, C writes into the buffer while another task runs.
+  let slow = MutBytes.zeroed(3)
+  scope s {
+    s.spawn(() => print("meanwhile")) // expect: meanwhile
+    let (done, count) = out_slow_fill(slow)
+    print("${done} ${count} ${slow.at(2)}") // expect: 0 3 120
+  }
+
+  let h = out_open(7)
+  print("${out_live} ${out_close(h)} ${out_close(h)} ${out_live}") // expect: 1 3 0 0
+}

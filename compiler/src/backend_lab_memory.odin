@@ -391,12 +391,13 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 			ok = (op.kind == .Obj || op.kind == .I64) && want(f, at, op.a, op.kind) && want(f, at, op.b, .I64) && (op.value > 0 && op.value <= 1 << 30 || op.value == -1 && op.kind == .I64) // -1 takes one from the other
 			kind = op.kind
 		case op.op == .Eq && want(f, at, op.a, .Obj) && want(f, at, op.b, .Obj): kind = .Bool
-		case op.op == .And || op.op == .Or || op.op == .Xor || op.op == .Shl || op.op == .Shr || op.op == .Sar || op.op == .Wmul: ok, kind = want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .I64
+		case op.op == .And || op.op == .Or || op.op == .Xor || op.op == .Shl || op.op == .Shr || op.op == .Sar || op.op == .Wmul || op.op == .Div || op.op == .Rem: ok, kind = want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .I64
 		case op.op == .Call:
 			ok = op.a >= 0 && op.a < len(f.calls)
 			if ok {
 				call := &f.calls[op.a]
-				ok = lab_verify_name(call.symbol, "") && len(call.args) == len(call.params) && len(call.args) <= LAB_MAX_PARAMS
+				// A variadic one's value is 1 + how many of its parameters come before the `...`.
+				ok = lab_verify_name(call.symbol, "") && len(call.args) == len(call.params) && len(call.args) <= LAB_MAX_PARAMS && op.value >= 0 && op.value <= 1 + i64(len(call.params))
 				kind = call.result
 				if kind == .Optional || kind == .Pair_F64 {
 					kind = .I64

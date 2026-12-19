@@ -1228,6 +1228,12 @@ lab_option_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, tag_only
 				return lab_ref_cast(l, e, base, t, owner), true
 			}
 		}
+		// `Ratio?.value` for a one-value type over a float: both options are a tag and a double, so the box is shared as the other.
+		if l.gen.ir_only != nil && lab_float_option(base) && lab_float_option(t) && !lab_float_type(prune(base.args[0])) &&
+		   reads_held(prune(base.args[0]), field.name) && lab_float_type(prune(t.args[0])) {
+			owner := lab_expr(l, field.base) or_return
+			return lab_ref_cast(l, e, base, t, owner), true
+		}
 		// `union?` with a field every member has, as `either(true)?.name`.
 		if lab_set_option(base) && lab_ref_option(t) {
 			if l.gen.ir_only != nil do return lab_set_field(l, e, field, base)
@@ -1312,7 +1318,7 @@ lab_option_projection :: proc(l: ^Lab_Lowering, pos: Pos, owner: int, base: ^Typ
 		append(&l.held_types, t)
 		kind, layout = .Obj, lab_record_key(t)
 	}
-	if lab_float_type(t) || lab_f32_type(t) do kind = .I64
+	if lab_float_word(t) || lab_f32_type(t) do kind = .I64
 	call := Lab_Call{instance = aprintf("fn_%s_field_%s_%d", lift ? "lift" : "option", key, index), result = kind,
 	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{layout, key}), args = slice.clone([]int{owner})}

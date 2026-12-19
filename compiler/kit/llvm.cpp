@@ -11,6 +11,7 @@
 #include <llvm/IR/DIBuilder.h>
 #include <llvm/IR/DebugInfoMetadata.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/LLVMRemarkStreamer.h>
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LegacyPassManager.h>
@@ -30,6 +31,7 @@
 #include <llvm/Support/FileSystem.h>
 #include <llvm/Support/MemoryBuffer.h>
 #include <llvm/Support/Path.h>
+#include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Transforms/Instrumentation/AddressSanitizer.h>
@@ -455,6 +457,10 @@ struct Writer {
     // Saying so leaves out unwind tables, as stock release builds do.
     bool nounwind = false;
     bool unwind = false; // but every function has one anyway: see Mode::unwind
+    // An optimized build's OFFSET by a constant scale is a GEP over items of that size, as clang writes `items[i]`, not over bytes
+    // by `i << 3`: LLVM's cost of a loop then counts the scaling as the address mode it becomes, and unrolls a sum of floats as far
+    // as it does stock's C (8, not 4).
+    bool scaled = false;
 
     Type *type(uint8_t kind) {
         switch (kind) {
@@ -556,16 +562,29 @@ struct Writer {
             }
         }
         CallInst *result;
-        // A symbol whose address was taken first is there already, without a type.
+        // A variadic function's type names the parameters before its `...`, and LLVM passes the rest as C passes them, with how many
+        // float registers they use in %al.
         const bool variadic = ins.value && (ins.op == OP_CALL || ins.op == OP_CALL_PTR);
+        FunctionType *callee = FunctionType::get(type(sig.result), to.types, false);
+        if (variadic) {
+            const unsigned named = unsigned(std::clamp<int64_t>(ins.value - 1, 0, sig.count)); // the compiler checked it
+            callee = FunctionType::get(type(sig.result), ArrayRef<Type *>(to.types).take_front(named ? to.at[named - 1].arg + 1 : 0), true);
+        }
+        // A symbol whose address was taken first is there already, without a type.
         Value *target = ins.op == OP_CALL_PTR ? as(values[ins.a], LAB_OBJ) : module.getNamedValue(sig.name);
+        if (!target && variadic) {
+            auto *fn = Function::Create(callee, Function::ExternalLinkage, sig.name, module);
+            if (nounwind)
+                fn->setDoesNotThrow();
+            target = fn;
+        }
         if (!target)
             target = declare(sig);
         if (ins.op != OP_CALL_PTR && !variadic)
             if (const LabSig *own = defined.lookup(sig.name); own && !same(*own, sig))
                 if (Value *made = agree(*own, sig, args, target))
                     return made;
-        result = ir.CreateCall(FunctionType::get(type(sig.result), to.types, variadic), target, args);
+        result = ir.CreateCall(callee, target, args);
         to.attributes(result, sig);
         if (nounwind)
             result->setDoesNotThrow();
@@ -721,6 +740,10 @@ struct Writer {
             }
             case OP_OFFSET: {
                 Value *by = as(values[ins.b], LAB_I64);
+                if (scaled && ins.kind != LAB_I64 && ins.value > 1 && !isa<ConstantPointerNull>(values[ins.a])) {
+                    v = ir.CreateGEP(ArrayType::get(ir.getInt8Ty(), uint64_t(ins.value)), values[ins.a], by);
+                    break;
+                }
                 if (ins.value == -1) by = ir.CreateNeg(by);
                 else if (ins.value != 1) by = ir.CreateMul(by, ir.getInt64(ins.value));
                 // A zero base converts an address word back to a pointer.
@@ -892,10 +915,76 @@ struct Writer {
 
 } // namespace
 
-// The default pipeline at `mode`, then machine code into `output`.
+// For the lab, what's in a module after optimization, beside what LAB_LLVM_DUMP=DIR keeps of it before:
+//   LAB_LLVM_DUMP=DIR       also DIR/<object name>.opt.bc, the module as optimized, before machine code
+//   LAB_LLVM_REMARKS=DIR    what LLVM's passes say of each module as they optimize it, as YAML in DIR/<object name>.remarks.yaml:
+//                           the passes LAB_LLVM_REMARKS_PASSES names (a regular expression; by default loop-vectorize), with each
+//                           remark's function, and its file and line where the build has line tables (`-g`)
+// A part kept from an earlier build isn't optimized again, so it says nothing: these want an empty cache.
+static std::string lab_file(const char *setting, StringRef object, StringRef suffix) {
+    const char *dir = std::getenv(setting);
+    if (!dir || !*dir || object.empty())
+        return "";
+    return std::string(dir) + "/" + sys::path::filename(object).str() + suffix.str();
+}
+
+// In an optimized build, lab_retain and lab_release of nothing, or of a literal (each lab_str_ global points to an immortal SlString),
+// change nothing. sloppy.h's sl_retain and sl_release are inlined into stock's C, where clang folds a null test away and a literal's
+// flags test is one compare, but these are calls to another part, which LLVM can't see into: an `x = None` or a moved-from slot that's
+// released after, or a literal given where a string is owned, is a call that only returns. Each phi or select is followed a few deep.
+struct DropIdleCounts : PassInfoMixin<DropIdleCounts> {
+    static bool idle(Value *v, unsigned depth) {
+        v = v->stripPointerCasts();
+        if (isa<ConstantPointerNull>(v))
+            return true;
+        if (auto *cast = dyn_cast<IntToPtrInst>(v))
+            v = cast->getOperand(0);
+        if (auto *load = dyn_cast<LoadInst>(v)) {
+            auto *global = dyn_cast<GlobalVariable>(load->getPointerOperand()->stripPointerCasts());
+            return global && global->getName().starts_with("lab_str_");
+        }
+        if (depth == 0)
+            return false;
+        if (auto *phi = dyn_cast<PHINode>(v)) {
+            for (Value *in : phi->incoming_values())
+                if (in == phi || !idle(in, depth - 1))
+                    return false;
+            return true;
+        }
+        if (auto *select = dyn_cast<SelectInst>(v))
+            return idle(select->getTrueValue(), depth - 1) && idle(select->getFalseValue(), depth - 1);
+        return false;
+    }
+    PreservedAnalyses run(Function &f, FunctionAnalysisManager &) {
+        bool changed = false;
+        for (BasicBlock &block : f)
+            for (Instruction &i : make_early_inc_range(block))
+                if (auto *call = dyn_cast<CallInst>(&i))
+                    if (Function *callee = call->getCalledFunction())
+                        if (call->arg_size() == 1 && (callee->getName() == "lab_retain" || callee->getName() == "lab_release") &&
+                            idle(call->getArgOperand(0), 3)) {
+                            call->eraseFromParent();
+                            changed = true;
+                        }
+        return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
+// The default pipeline at `mode`, then machine code into `output`. `object` names it, for the lab's files above.
 static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pwrite_stream &output,
-                  std::string &error, double *optimizing, function_ref<void(Module &)> optimized = nullptr) {
+                  std::string &error, double *optimizing, function_ref<void(Module &)> optimized = nullptr,
+                  StringRef object = "") {
     auto clock = std::chrono::steady_clock::now();
+    LLVMRemarkFileHandle remarks;
+    if (std::string file = lab_file("LAB_LLVM_REMARKS", object, ".remarks.yaml"); !file.empty() && mode != "none") {
+        const char *passes = std::getenv("LAB_LLVM_REMARKS_PASSES");
+        auto made = setupLLVMOptimizationRemarks(module.getContext(), file, passes && *passes ? passes : "loop-vectorize", "yaml", false);
+        if (!made) {
+            error = "LAB_LLVM_REMARKS: " + toString(made.takeError());
+            return false;
+        }
+        remarks = std::move(*made);
+    }
     if (mode != "none") {
         LoopAnalysisManager loops;
         FunctionAnalysisManager functions;
@@ -916,10 +1005,22 @@ static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pw
                 return false;
             }
         } else {
+            if (mode == "O2")
+                builder.registerPeepholeEPCallback([](FunctionPassManager &passes, OptimizationLevel) { passes.addPass(DropIdleCounts()); });
             pipeline = builder.buildPerModuleDefaultPipeline(
                 mode == "O1" ? OptimizationLevel::O1 : OptimizationLevel::O2);
         }
         pipeline.run(module, modules);
+    }
+    if (remarks) {
+        remarks->keep();
+        remarks.finalize();
+    }
+    if (std::string file = lab_file("LAB_LLVM_DUMP", object, ".opt.bc"); !file.empty()) {
+        std::error_code dumped;
+        raw_fd_ostream kept(file, dumped);
+        if (!dumped)
+            WriteBitcodeToFile(module, kept);
     }
     if (optimized)
         optimized(module);
@@ -941,7 +1042,7 @@ static int emitModule(const LabModule *input, const char *path, char *error, siz
             std::snprintf(error, capacity, "LLVM: %s", detail.c_str());
         return 1;
     };
-    if (!input || input->version != 10 || input->inst_size != sizeof(LabInst))
+    if (!input || input->version != 11 || input->inst_size != sizeof(LabInst))
         return fail("incompatible lab ABI");
 
     bool optimized = mode == "O1" || mode == "O2";
@@ -992,7 +1093,7 @@ static int emitModule(const LabModule *input, const char *path, char *error, siz
     if (mode == "bitcode") {
         // Let lld see the C adapters and their callers in the same optimization.
         WriteBitcodeToFile(writer.module, output);
-    } else if (!lower(writer.module, *target.machine, mode, output, detail, &optimizing)) {
+    } else if (!lower(writer.module, *target.machine, mode, output, detail, &optimizing, nullptr, path)) {
         return fail(detail);
     }
     output.close();
@@ -1977,14 +2078,15 @@ std::string import_runtime(Module &module, const Runtime &runtime, const StringS
         if (Error e = f->materialize())
             return toString(std::move(e));
         // A slow path, as the runtime names one, stays out of line, as it
-        // does in stock builds.
+        // does in stock builds, unless the runtime marks it always_inline.
         if (f->isDeclaration() || f->hasFnAttribute(Attribute::NoInline) || f->hasFnAttribute(Attribute::Cold) ||
-            f->getName().ends_with("_slow"))
+            (f->getName().ends_with("_slow") && !f->hasFnAttribute(Attribute::AlwaysInline)))
             continue;
         bool plain = true;
         for (const Argument &arg : f->args())
             plain &= !arg.hasByValAttr() && !arg.hasStructRetAttr() && !arg.hasInAllocaAttr() && !arg.hasPreallocatedAttr();
-        if (!plain || f->getInstructionCount() > room)
+        // What the runtime marks always_inline is imported whatever its size: the kit's sl_alloc, for one (see the end of sloppy.c).
+        if (!plain || (f->getInstructionCount() > room && !f->hasFnAttribute(Attribute::AlwaysInline)))
             continue;
         chosen.insert(f);
         for (Instruction &ins : instructions(*f))
@@ -2340,6 +2442,7 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
     writer.module.setDataLayout(target.machine->createDataLayout());
     writer.nounwind = setting("LAB_LLVM_NOUNWIND", 1) != 0;
     writer.unwind = mode.unwind;
+    writer.scaled = mode.level != CodeGenOptLevel::None;
     if (DebugLines::wanted(input, plan.own[p]))
         writer.lines = std::make_unique<DebugLines>(writer.module, input);
     out.own = plan.own[p].size();
@@ -2435,7 +2538,7 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
     raw_svector_ostream stream(object);
     if (!mode.sanitizer.empty() ? !lower_sanitized(writer.module, *target.machine, mode.sanitizer, stream, out.error, &out.optimizing)
                                 : !lower(writer.module, *target.machine, mode.pipeline, stream, out.error, &out.optimizing,
-                                         mode.align ? function_ref<void(Module &)>(align_functions) : nullptr))
+                                         mode.align ? function_ref<void(Module &)>(align_functions) : nullptr, path))
         return;
     if (!save(path, object, out.error))
         return;
@@ -2456,7 +2559,7 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
             std::snprintf(error, capacity, "LLVM: %s", detail.c_str());
         return 1;
     };
-    if (!input || input->version != 10 || input->inst_size != sizeof(LabInst))
+    if (!input || input->version != 11 || input->inst_size != sizeof(LabInst))
         return fail("incompatible lab ABI");
     if (count == 0)
         return fail("no objects to write");

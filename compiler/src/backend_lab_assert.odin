@@ -58,8 +58,16 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 	if !ok || l.fn.code[cond].kind != .Bool do return false
 	if l.gen.ir_only != nil {
 		ok: bool
-		lines, ok = lab_ir_assert_lines(l, e, whole, lefts[:])
-		if !ok do return lab_assert_gap(l, e, "what it would show of its pieces")
+		unshown: ^Type
+		lines, ok, unshown = lab_ir_assert_lines(l, e, whole, lefts[:])
+		if !ok {
+			// A one-value type over `f32` anywhere in what it would show has no layout yet, which is said by name.
+			seen := make(map[^Type]bool, context.temp_allocator)
+			if f32 := lab_f32_wrapper_within(unshown, &seen); f32 != nil {
+				return lab_assert_gap(l, e, aprintf("what it would show of its pieces: `%s` is a one-value type over `f32`, which strict lowering doesn't take yet", type_name(f32)))
+			}
+			return lab_assert_gap(l, e, "what it would show of its pieces")
+		}
 	}
 	if cases != nil do lines = lab_test_case_lines(lines, cases, e)
 	pass := lab_add(l, {op = .When, a = cond})
@@ -117,7 +125,7 @@ lab_assert_gap :: proc(l: ^Lab_Lowering, e: ^Expr, why: string) -> bool {
 	return false
 }
 
-lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -> ([]Lab_Assert_Line, bool) {
+lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -> ([]Lab_Assert_Line, bool, ^Type) {
 	lines := make([dynamic]Lab_Assert_Line, context.temp_allocator)
 	shown := make(map[string]bool, context.temp_allocator)
 	label :: proc(l: ^Lab_Lowering, part: ^Expr) -> string {
@@ -181,8 +189,24 @@ lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -
 		append(&lines, Lab_Assert_Line{part, t, aprintf("  %s = ", name)})
 	}
 	seen := make(map[^Type]bool, context.temp_allocator)
-	for line in lines do if !lab_ir_show(l.gen, line.type, &seen, true) do return nil, false
-	return lines[:], true
+	for line in lines do if !lab_ir_show(l.gen, line.type, &seen, true) do return nil, false, line.type
+	return lines[:], true, nil
+}
+
+// A one-value type over `f32` that `t` is or holds, through records, variants and type arguments.
+lab_f32_wrapper_within :: proc(t: ^Type, seen: ^map[^Type]bool) -> ^Type {
+	t := prune(t)
+	if t == nil || t.kind != .Named || seen[t] do return nil
+	seen[t] = true
+	if lab_f32_wrapper(t) do return t
+	for a in t.args do if found := lab_f32_wrapper_within(a, seen); found != nil do return found
+	if len(t.args) != len(t.info.params) do return nil
+	for field in t.info.fields do if found := lab_f32_wrapper_within(subst(field.type, t.info.params, t.args), seen); found != nil do return found
+	for arm in t.info.variants {
+		for field in arm.fields do if found := lab_f32_wrapper_within(subst(field.type, t.info.params, t.args), seen); found != nil do return found
+		for item in arm.payload do if found := lab_f32_wrapper_within(subst(item, t.info.params, t.args), seen); found != nil do return found
+	}
+	return nil
 }
 
 // Whether a value shown in an assertion is counted, as a C type that's `rc`: the kinds lab_assert_show passes as references.
@@ -225,6 +249,8 @@ lab_assert_live :: proc(l: ^Lab_Lowering, id: int, first := false) -> bool {
 	if op.op == .Field && l.fn.fields[op.b].mutable && !(first && l.gen.ir_only != nil) && !l.assert_still do return false
 	if slice.contains(l.temps[:], id) || slice.contains(l.owned[:], id) do return true
 	if op.op == .Field do return lab_assert_live(l, op.a, first)
+	// A loop's item lent from the `List` it holds, which can't change (lab_list_walk_item).
+	if op.op == .Call && l.fn.calls[op.a].lent && strings.has_prefix(l.fn.calls[op.a].instance, "fn_list_lend_") do return true
 	return op.op == .Literal || op.op == .Arg && !l.fn.takes[op.a] || lab_immortal(l, id)
 }
 
@@ -246,7 +272,7 @@ lab_assert_show :: proc(l: ^Lab_Lowering, builder: int, line: Lab_Assert_Line, j
 	}
 	kind := lab_kind(t)
 	if lab_ref_option(t) || lab_result_inner(t) do kind = .Obj
-	if lab_char_type(t) || lab_float_type(t) || lab_number_type(t) do kind = .I64
+	if lab_char_type(t) || lab_float_word(t) || lab_number_type(t) do kind = .I64
 	label := lab_literal(l, line.label)
 	call := Lab_Call{result = .I64}
 	if kind == .Optional {

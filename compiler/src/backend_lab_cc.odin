@@ -486,7 +486,10 @@ cc_index :: proc(sh: ^CC_Shared, from, to: int) {
 		next := toks[i+1].text
 		if depth == 0 {
 			switch t.text {
-			case "enum": enums = true
+			case "enum":
+				enums = true
+				// `enum Tag {`, with attributes before the tag or not, which `enum Tag` alone reads: see cc_enum.
+				if tag, ok := cc_enum_tag(toks[i+1:]); ok do sh.at[strings.concatenate({"enum ", tag})] = {from, to}
 			case "__attribute__", "__asm__", "__typeof__", "_Alignas", "_Static_assert": continue
 			}
 			switch next {
@@ -501,6 +504,28 @@ cc_index :: proc(sh: ^CC_Shared, from, to: int) {
 			sh.at[t.text] = {from, to}
 		}
 	}
+}
+
+// The tag of an enum that's defined here, after `enum` and any attributes.
+cc_enum_tag :: proc(toks: []CC_Token) -> (tag: string, ok: bool) {
+	at := 0
+	for {
+		for at < len(toks) && (toks[at].text == "__attribute__" || toks[at].text == "__attribute") {
+			depth := 0
+			for at += 1; at < len(toks); at += 1 {
+				if toks[at].text == "(" do depth += 1
+				else if toks[at].text == ")" do depth -= 1
+				if depth == 0 {
+					at += 1
+					break
+				}
+			}
+		}
+		if tag != "" || at >= len(toks) || toks[at].kind != .Name do break
+		tag = toks[at].text
+		at += 1
+	}
+	return tag, tag != "" && at < len(toks) && toks[at].text == "{"
 }
 
 // --- names ---
@@ -873,29 +898,89 @@ cc_struct :: proc(c: ^CC) -> ^CC_Type {
 	return t
 }
 
+// An enum is the integer the C compiler makes it, which a definition says and a use of its tag alone, `enum Tag`, finds again: an `unsigned
+// int` with no negative constant and an `int` with one, or with `packed`, the smallest that holds every constant, as gcc and clang have it.
 cc_enum :: proc(c: ^CC) -> ^CC_Type {
 	c.i += 1
+	packed := cc_packed(c)
 	cc_attributes(c)
-	if cc_next_kind(c) == .Name do c.i += 1
+	tag := ""
+	if cc_next_kind(c) == .Name {
+		tag = cc_peek(c)
+		c.i += 1
+	}
+	packed ||= cc_packed(c)
+	cc_attributes(c)
+	key := tag != "" ? strings.concatenate({"enum ", tag}) : ""
+	if !cc_take(c, "{") {
+		if key == "" do return c.basic[.U32]
+		if known, ok := c.tags[key]; ok do return known
+		// Its definition, in the headers, read now.
+		span: [2]int
+		found := false
+		if c.shared != nil do span, found = c.shared.at[key]
+		if found {
+			place := cc_place('i', span[0])
+			if !c.busy[place] {
+				c.busy[place] = true
+				cc_visit(c, c.shared.toks[span[0]:span[1]])
+				if c.bad != "" do delete_key(&c.busy, place)
+			}
+		}
+		if known, ok := c.tags[key]; ok do return known
+		// Which integer it is can't be guessed: `unsigned int` is wrong for a packed one or one with a negative constant.
+		cc_fail(c, strings.concatenate({"an enum that isn't defined: ", key}))
+		return c.basic[.U32]
+	}
 	negative, wide := false, false
-	if cc_take(c, "{") {
-		value: i64
-		for c.bad == "" && !cc_take(c, "}") {
-			name := cc_peek(c)
-			c.i += 1
-			cc_attributes(c)
-			if cc_take(c, "=") do value = cc_constant(c, cc_cond(c))
-			s := new(CC_Sym)
-			s.name, s.kind, s.type, s.value = name, .Const, c.basic[.I32], value
-			// The type of one that isn't an `int` depends on the others.
-			if value != i64(i32(value)) do s.odd, wide = true, true
-			cc_declare(c, s)
-			if value < 0 do negative = true
-			value += 1
-			if !cc_take(c, ",") && cc_peek(c) != "}" do cc_fail(c, "an enum")
+	low, high: i64
+	value: i64
+	for c.bad == "" && !cc_take(c, "}") {
+		name := cc_peek(c)
+		c.i += 1
+		cc_attributes(c)
+		if cc_take(c, "=") do value = cc_constant(c, cc_cond(c))
+		s := new(CC_Sym)
+		s.name, s.kind, s.type, s.value = name, .Const, c.basic[.I32], value
+		// The type of one that isn't an `int` depends on the others.
+		if value != i64(i32(value)) do s.odd, wide = true, true
+		cc_declare(c, s)
+		if value < 0 do negative = true
+		low, high = min(low, value), max(high, value)
+		value += 1
+		if !cc_take(c, ",") && cc_peek(c) != "}" do cc_fail(c, "an enum")
+	}
+	// `enum { ... } __attribute__((packed))`, which the declaration after it reads too.
+	packed ||= cc_packed(c)
+	kind: CC_Kind = negative ? .I32 : .U32
+	switch {
+	case wide: kind = .Odd
+	case packed && negative: kind = low >= -128 && high <= 127 ? .I8 : low >= -32768 && high <= 32767 ? .I16 : .I32
+	case packed: kind = high <= 255 ? .U8 : high <= 65535 ? .U16 : .U32
+	}
+	t := c.basic[kind]
+	if key != "" && c.bad == "" do c.tags[key] = t
+	return t
+}
+
+// Whether the attributes at this point, if any, say `packed`. Reads nothing.
+cc_packed :: proc(c: ^CC) -> bool {
+	at := c.i
+	for at < len(c.toks) && (c.toks[at].text == "__attribute__" || c.toks[at].text == "__attribute") {
+		depth := 0
+		for at += 1; at < len(c.toks); at += 1 {
+			switch c.toks[at].text {
+			case "(": depth += 1
+			case ")": depth -= 1
+			case "packed", "__packed__": if depth == 2 do return true
+			}
+			if depth == 0 {
+				at += 1
+				break
+			}
 		}
 	}
-	return c.basic[wide ? .Odd : negative ? .I32 : .U32]
+	return false
 }
 
 cc_declare :: proc(c: ^CC, s: ^CC_Sym) {

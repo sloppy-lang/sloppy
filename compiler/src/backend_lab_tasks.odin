@@ -309,7 +309,8 @@ lab_atom_write :: proc(inst: ^Instance) -> bool {
 	case "modify":
 		return lab_callback(inst.params[1]) &&
 		       (lab_instance_type(inst.ret) || lab_float_type(inst.ret) || lab_f32_type(inst.ret) ||
-		        lab_number_type(inst.ret) || lab_char_type(inst.ret) || lab_unit_param(inst.ret))
+		        lab_number_type(inst.ret) || lab_char_type(inst.ret) || lab_unit_param(inst.ret) ||
+		        lab_option_type(inst.ret) || lab_ref_option(inst.ret))
 	}
 	return false
 }

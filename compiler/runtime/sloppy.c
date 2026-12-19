@@ -5120,3 +5120,94 @@ uint64_t sl_map_hash_int(uint64_t x) {
     SL_SIP_ROUND(v0, v1, v2, v3);
     return v0 ^ v1 ^ v2 ^ v3;
 }
+
+#ifdef SL_LAB_RELEASE
+/*
+ * The kit's release runtime, which a strict release build's writer inlines from. It inlines functions of about 30 instructions, and
+ * those marked always_inline, and sl_alloc_more is more than twice that, so every allocation would be a call. These sl_alloc and
+ * sl_alloc_more are the usual path, a block off its size's free list, which the writer inlines: with a constant size the clearing is a
+ * few stores, as where stock's C inlines them, ThinLTO giving clang the runtime. For sl_alloc_more, another block, a refill or the chunk's,
+ * is a call that gives the block, so the clearing and the header stay here, where LLVM sees what they write (a list's length, say) on
+ * either path; sl_alloc doing the same made records19 2% slower, so it calls the plain one for that. The
+ * kit compiles this file with -Dsl_alloc=sl_alloc_plain and -Dsl_alloc_more=sl_alloc_more_plain, so the runtime's own calls keep the
+ * plain ones, and it's at the end, so no line moves.
+ */
+__attribute__((noinline)) SlObj *sl_new_block_called(size_t size) { return sl_new_block(size); }
+
+/* sl_start_object without the count of objects made, which these make before they write to the object: the writer's parts see
+ * sl_alloc_count as anyone's, so a store to it among or after the object's would keep LLVM from merging those and make it read the
+ * object's fields again, where clang, seeing the whole runtime, knows they're what was just written. */
+static inline void *sl_start_counted(SlObj *o, size_t size, void (*drop)(SlObj *)) {
+    memset((char *)o + sizeof(SlObj), 0, size - sizeof(SlObj));
+    o->rc = 1;
+    o->flags = 0;
+    o->drop = drop;
+    return o;
+}
+
+#undef sl_alloc_more
+void *sl_alloc_more(size_t size, size_t more, void (*drop)(SlObj *));
+__attribute__((always_inline)) void *sl_alloc_more(size_t size, size_t more, void (*drop)(SlObj *)) {
+    SL_COUNT_ONE(sl_alloc_count);
+    size_t size_class = (size + more + 15) / 16;
+    SlFreeBlock *block = size_class < SL_SIZE_CLASSES ? sl_free_lists[size_class] : NULL;
+    SlObj *o;
+    if (!SL_UNLIKELY(!block)) {
+        sl_free_lists[size_class] = block->next;
+        sl_free_counts[size_class]--;
+        o = (SlObj *)block;
+        o->size_class = (uint16_t)size_class;
+    } else {
+        o = sl_new_block_called(size + more);
+    }
+    return sl_start_counted(o, size, drop);
+}
+
+#undef sl_alloc
+void *sl_alloc(size_t size, void (*drop)(SlObj *));
+__attribute__((always_inline)) void *sl_alloc(size_t size, void (*drop)(SlObj *)) {
+    size_t size_class = (size + 15) / 16;
+    SlFreeBlock *block = size_class < SL_SIZE_CLASSES ? sl_free_lists[size_class] : NULL;
+    if (SL_UNLIKELY(!block)) return sl_alloc_more_plain(size, 0, drop);
+    SL_COUNT_ONE(sl_alloc_count);
+    sl_free_lists[size_class] = block->next;
+    sl_free_counts[size_class]--;
+    SlObj *o = (SlObj *)block;
+    o->size_class = (uint16_t)size_class;
+    return sl_start_counted(o, size, drop);
+}
+
+/* sl_retain's other path, whose test for a literal or a singleton the writer inlines, as clang inlines it into stock's C, with what another core has
+ * left to a call. The kit compiles this file with -Dsl_retain_slow=sl_retain_plain_slow, for the runtime's own. sl_release_slow stays out of line, as in stock's C. */
+__attribute__((noinline)) void sl_retain_counted_slow(SlObj *o) {
+    if (o->flags & SL_SHARED) {
+        __atomic_add_fetch(&o->rc, 1, __ATOMIC_RELAXED);
+    } else {
+        o->rc++;
+    }
+}
+#undef sl_retain_slow
+void sl_retain_slow(SlObj *o);
+__attribute__((always_inline)) void sl_retain_slow(SlObj *o) {
+    /* Read again, not the value sl_retain tested, which would cost the usual path a separate load and test. */
+    if (__atomic_load_n(&o->flags, __ATOMIC_RELAXED) & SL_IMMORTAL) return;
+    sl_retain_counted_slow(o);
+}
+
+/* Text added to a builder, which clang inlines into stock's C, as interpolation and JSON writing do several times a value: what fits is copied
+ * here, the writer inlining it, and only growing the buffer is a call. The kit compiles this file with -Dsl_b_bytes=sl_b_bytes_plain and
+ * -Dsl_b_string=sl_b_string_plain, for the runtime's own. */
+#undef sl_b_bytes
+#undef sl_b_string
+void sl_b_bytes(SlBuilder *b, const char *bytes, int64_t len);
+void sl_b_string(SlBuilder *b, const SlString *s);
+__attribute__((always_inline)) void sl_b_bytes(SlBuilder *b, const char *bytes, int64_t len) {
+    if (SL_UNLIKELY(b->len + len + 1 > b->cap)) {
+        sl_b_bytes_plain(b, bytes, len);
+        return;
+    }
+    if (len > 0) sl_copy_bytes(b->bytes + b->len, bytes, (size_t)len);
+    b->len += len;
+}
+__attribute__((always_inline)) void sl_b_string(SlBuilder *b, const SlString *s) { sl_b_bytes(b, s->bytes, s->len); }
+#endif

@@ -414,6 +414,7 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		length := length_of(c, self)
 		inside := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Ult, .Bool, second, length))
 		lab_con_words(c, "sl_bytes_index_unfit", {lab_con_where(c), second, length})
+		lab_con_never_back(c)
 		answer(c, num(c, 0))
 		lab_mem_land(&c.b, inside)
 		value := c.params[2].words[0]
@@ -511,6 +512,7 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		case "string.charAt": answer(c, lab_con_narrow(c, ret, lab_con_words(c, "sl_string_char_at", {self, second}, .I64)))
 		case:
 			lab_con_words(c, "sl_bytes_index_unfit", {lab_con_where(c), second, length})
+			lab_con_never_back(c)
 			answer(c, num(c, 0))
 		}
 	case "string.checkOffset":
@@ -905,6 +907,7 @@ sorted_by :: proc(c: ^Lab_Con, inst: ^Instance, ret: ^C_Type, self: int) -> bool
 fits_a_byte :: proc(c: ^Lab_Con, value: int) {
 	fits := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Ult, .Bool, value, num(c, 256)))
 	lab_con_words(c, "sl_byte_unfit", {lab_con_where(c), value})
+	lab_con_never_back(c)
 	answer(c, num(c, 0))
 	lab_mem_land(&c.b, fits)
 }

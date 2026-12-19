@@ -1,0 +1,25 @@
+// What else goes to C's `...` as it would to a parameter the header names: a buffer lent for the call, as its bytes' address, a
+// number's or a string's slot, `out` or `inout`, as its own, and a C struct, by value or lent.
+link "support/extern_variadic.c"
+
+extern "support/extern_variadic.h" checked {
+  type VPair = struct { a: int, b: float }
+  fn vlent(how: string, a: pointer Bytes, an: int = lengthOf a, b: pointer MutBytes, bn: int = lengthOf b): int
+  fn vslots(how: string, a: inout int, b: out cint, c: inout cint): cint
+  fn vnames(how: string, a: out string, b: out string frees vfree): cint
+  fn vfree(made: string?)
+  fn vpairs(how: string, a: VPair, b: pointer VPair, c: VPair, e: VPair, f: VPair, g: VPair): float
+}
+
+fn main() {
+  let data = Bytes.new([1, 2, 3])
+  let room = MutBytes.zeroed(4)
+  print("${vlent("rw", data, room)} ${room.at(3)}") // expect: 16 4
+  let (n, a, b, c) = vslots("lii", 20, -2)
+  print("${n} ${a} ${b} ${c}") // expect: 3 41 7 1
+  let (k, kept, made) = vnames("sm")
+  print("${k} ${kept ?? "none"} ${made ?? "none"}") // expect: 2 kept made
+  // Past the registers too, on the stack: the last two.
+  let one = VPair { a: 1, b: 1.0 }
+  print("${vpairs("vpvvvv", VPair { a: 2, b: 1.5 }, VPair { a: 3, b: 2.0 }, VPair { a: -1, b: 4.0 }, VPair { a: 10, b: 0.25 }, one, VPair { a: 4, b: 0.5 })}") // expect: 10.5
+}

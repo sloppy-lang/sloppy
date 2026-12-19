@@ -19,6 +19,8 @@ Lab_Con :: struct {
 	ret:     ^C_Type,
 	into:    int, // where the caller wants a large result, or -1
 	params:  []Lab_Con_Value,
+	variadic: string, // the C function this calls that takes `...`, after the first `named` words it's passed
+	named:    int,
 }
 
 // Which of a value's words holds something other than a float, or false if its C isn't known.

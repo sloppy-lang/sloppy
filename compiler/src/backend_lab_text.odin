@@ -248,20 +248,27 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 
 // Evaluate parts in source order. The builder borrows its arguments, so a
 // later failure uses ordinary IR cleanup, including for earlier projections.
-lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := false) -> (result: int, success: bool) {
+// `adopt`, when it's given, is the text the first part names, already moved out of its `var` and owned here: see `lab_adopt_text`.
+lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := false, adopt := -1) -> (result: int, success: bool) {
 	if l.early || lab_kind(e.type) != .Str || len(v.segments) != len(v.parts) + 1 do return 0, false
-	if call := gf.fc.lab_shown[e]; call != nil && call in gf.fc.lab_calls do return lab_expr(l, call)
+	if call := gf.fc.lab_shown[e]; adopt < 0 && call != nil && call in gf.fc.lab_calls do return lab_expr(l, call)
 	n := len(v.parts)
 	for segment in v.segments do if segment != "" do n += 1
 	if n > LAB_VERIFY_LIMIT do return 0, false
 	args := make([]int, n)
 	at := 0
+	fresh := false // the one part is text made for it, as `"${c}"` of a `Char` is
 	for segment, i in v.segments {
 		if segment != "" {
 			args[at] = lab_literal(l, segment)
 			at += 1
 		}
 		if i == len(v.parts) do break
+		if i == 0 && adopt >= 0 {
+			args[at] = adopt
+			at += 1
+			continue
+		}
 		part := v.parts[i]
 		t := lab_body_type(l, part)
 		if l.gen.ir_only != nil {
@@ -294,7 +301,8 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 				}
 				seen := make(map[^Type]bool, context.temp_allocator)
 				if !lab_ir_show(l.gen, t, &seen, debug) do return 0, false
-				gf.fc.lab_parts[part] = true
+				// A float type of one's own with no show of its own is shown as its float, below.
+				if !lab_float_word(t) && !lab_f32_type(t) do gf.fc.lab_parts[part] = true
 			} else if t.kind != .Prim && t.info != error_info do return 0, false
 		}
 		kind := lab_kind(t)
@@ -310,7 +318,7 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 			if lab_char_type(t) {
 				id = lab_char_value(l, part) or_return
 				name = "fn_text_char"
-			} else if lab_float_type(t) {
+			} else if lab_float_word(t) {
 				id = lab_float_value(l, part) or_return
 				name = "fn_text_float"
 			} else if lab_u64_type(t) || lab_f32_type(t) {
@@ -319,25 +327,49 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 			} else do return 0, false
 			args[at] = lab_text_call(l, part, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.I64}),
 			                                    takes = make([]bool, 1), args = slice.clone([]int{id})})
+			fresh = n == 1
 		}
 		at += 1
 	}
-	return lab_format_parts(l, e, args), true
+	// That text is new and this expression's own, as stock's one builder for `"${c}"` makes it: copying it again would make two.
+	if fresh do return args[0], true
+	return lab_format_parts(l, e, args, adopt >= 0), true
 }
 
 // Reduce wide strings in groups, rather than repeatedly copying a growing
 // prefix or passing more than six arguments to any one adapter.
-lab_format_parts :: proc(l: ^Lab_Lowering, e: ^Expr, args: []int) -> int {
+// With `adopt`, the first argument is given to the call, which starts from its bytes (`fn_text_format_adopt_*`).
+lab_format_parts :: proc(l: ^Lab_Lowering, e: ^Expr, args: []int, adopt := false) -> int {
 	n := len(args)
 	if n > 6 {
 		parts := make([]int, (n + 5) / 6)
-		for &part, i in parts do part = lab_format_parts(l, e, args[i*6:min(n, i*6+6)])
-		return lab_format_parts(l, e, parts)
+		for &part, i in parts do part = lab_format_parts(l, e, args[i*6:min(n, i*6+6)], adopt && i == 0)
+		return lab_format_parts(l, e, parts, adopt)
 	}
 	call := Lab_Call{result = .Str, params = make([]Lab_Kind, n), takes = make([]bool, n), args = args}
 	for id, i in args do call.params[i] = l.fn.code[id].kind
-	call.instance = aprintf("fn_text_format_%s", strings.join(lab_kind_texts(call.params, context.temp_allocator), "_", context.temp_allocator))
+	call.takes[0] = adopt
+	call.instance = aprintf("fn_text_format_%s%s", adopt ? "adopt_" : "", strings.join(lab_kind_texts(call.params, context.temp_allocator), "_", context.temp_allocator))
 	return lab_text_call(l, e, call)
+}
+
+// Stock's `appends_to_itself` (codegen.odin), the same conditions: `out = "${out}${c}"`, whose first part is the last read of the `var`
+// it replaces, gives that text to the builder (`sl_b_adopt`), so text nothing else holds grows in place instead of being copied whole,
+// and the `var` is neither retained nor released for it. Here the part is moved out of its slot, which is left empty as stock leaves the
+// local NULL, and `fn_text_format_adopt_*` takes it. Returns false, having lowered nothing, where it doesn't apply.
+lab_adopt_text :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int) -> (result: int, adopted, success: bool) {
+	text, is_text := v.value.v.(String_Lit)
+	if l.early || v.op != .Set || !is_text || len(text.parts) == 0 || len(text.segments) != len(text.parts) + 1 || len(text.segments[0]) > 0 do return
+	first := text.parts[0]
+	target, is_local := v.target.res.(Res_Local)
+	part, part_local := first.res.(Res_Local)
+	if _, is_name := first.v.(Ident); !is_name || !is_local || !part_local || target.binding != part.binding || target.binding.boxed do return
+	t := lab_canon(lab_body_type(l, first))
+	if t.kind != .Prim || t.prim != .String || !lab_moves(l, first) || lab_kind(v.value.type) != .Str do return
+	if l.fn.code[slot].op != .Slot || l.fn.code[slot].kind != .Str_Slot || slot+1 == l.updating do return
+	moved := lab_move_slot_local(l, first, slot, .Str)
+	result, success = lab_interpolate(l, v.value, text, adopt = moved)
+	return result, true, success
 }
 
 // Only for consumers that explicitly test the signed byte index for -1.
@@ -385,8 +417,9 @@ lab_text_bridge :: proc(out: ^strings.Builder, call: Lab_Call) -> bool {
 	case call.instance == "fn_text_float":
 		strings.write_string(out, "double x; memcpy(&x, &sl_a0, sizeof x); SlBuilder b; sl_b_init(&b); sl_b_float(&b, x); return sl_b_finish(&b); ")
 	case strings.has_prefix(call.instance, "fn_text_format_"):
-		strings.write_string(out, "SlBuilder b; sl_b_init(&b); ")
-		for kind, i in call.params do sbprintf(out, "sl_b_%s(&b, sl_a%d); ", kind == .Str ? "string" : kind == .Bool ? "bool" : "int", i)
+		adopt := strings.has_prefix(call.instance, "fn_text_format_adopt_")
+		strings.write_string(out, adopt ? "SlBuilder b; sl_b_adopt(&b, sl_a0); " : "SlBuilder b; sl_b_init(&b); ")
+		for kind, i in call.params do if !adopt || i > 0 do sbprintf(out, "sl_b_%s(&b, sl_a%d); ", kind == .Str ? "string" : kind == .Bool ? "bool" : "int", i)
 		strings.write_string(out, "return sl_b_finish(&b); ")
 	case strings.has_prefix(call.instance, "fn_text_slice_"):
 		strings.write_string(out, "return sl_string_slice(sl_a0, sl_a1, sl_a2 ? sl_a3 : INT64_MAX); ")

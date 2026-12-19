@@ -1,0 +1,32 @@
+// A C function that takes `...` is declared with what a call passes, and called as C calls one: what goes to the `...` is promoted as C
+// promotes it, a float to a double and a bool or a narrow number to an `int`, and it's told how many floats it was given.
+link "support/extern_variadic.c"
+
+extern "support/extern_variadic.h" checked {
+  fn vcount(n: cint): cint
+  fn vsum(n: cint, a: int, b: int, c: int): int
+  fn vmean(n: cint, a: float, b: float): float
+}
+
+// The same functions, declared again under other names to pass more, and in an unchecked block, which converts as C would.
+type More = { n: int }
+type Mixed = { n: int }
+
+extern "support/extern_variadic.h" {
+  fn More.vsum(n: cint, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int): int
+  fn More.vmean(n: int, a: float, b: float, c: float, d: float, e: float, f: float, g: float, h: float, i: float, j: float): float
+  fn vmix(how: string, a: int, b: cint, c: float, d: string, e: bool, f: f32, g: cshort, h: cuint, i: bool): float
+  fn Mixed.vmix(how: string, a: f32, b: f32): float
+  fn vpick(n: int, a: string, b: string, c: string): string
+}
+
+fn main() {
+  print("${vcount(3)} ${vsum(3, 1, 2, 3)} ${vmean(2, 1.5, 2.5)}") // expect: 3 14 2.0
+  // Past the six registers for integers and the eight for floats, on the stack.
+  print("${More.vsum(8, 1, 1, 1, 1, 1, 1, 1, 10)} ${More.vmean(10, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0)}") // expect: 108 5.5
+  let small: f32 = 0.5
+  print("${vmix("lidsbdiub", 1, 2, 3.0, "four", e: true, f: small, g: -3, h: 3_000_000_000, i: false)}") // expect: 29999999997064320.0
+  print("${vmix("lidsb", 7, -1, 0.0, "", e: false, f: small, g: 0, h: 0, i: true)}") // expect: -3.0
+  print("${Mixed.vmix("dd", small, 0.25)}") // expect: 3.0
+  print("${vpick(2, "a", "b", "c")} ${vpick(0, "a", "b", "c")}") // expect: c a
+}

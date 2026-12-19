@@ -13,8 +13,8 @@ import "core:time"
 
 // What's kept in `cache_dir()`: a directory for each build of the compiler and set of flags, named for a hash of what's built into it, with the runtime and the
 // libraries compiled for it, and in its `programs`, a directory for each program built, with its C, its objects and its binary unless `-o` put it elsewhere.
-// Beside them are `rule-runner`, the programs checks ask rules of, `mapper`, what makes the packages a build makes, and `source-*`, the libraries' text for an
-// editor to open.
+// Beside them are `rule-runner`, the programs checks ask rules of, `mapper`, what makes the packages a build makes, `macros`, the entries a strict build calls a
+// program's C macros through, and `source-*`, the libraries' text for an editor to open.
 //
 // None of it stays for ever. A build holds a shared lock on its compiler's directory and its program's for as long as it runs, and their times say when
 // each was last used, as do those of the rest. At most once a day, a build starts `sloppy __prune` beside it, which removes what nothing has used for
@@ -166,7 +166,7 @@ prune_cache :: proc(base: string, unused_for: time.Duration) -> (freed: i64, hel
 				else if !unused(p, cutoff) do freed += remove_unfinished(p.fullpath)
 				else if !remove_unheld(p, &freed) do held += 1
 			}
-		case e.name == "rule-runner" || e.name == "mapper" || e.name == "passes" || e.name == "bodies":
+		case e.name == "rule-runner" || e.name == "mapper" || e.name == "passes" || e.name == "bodies" || e.name == "macros":
 			inside, _ := read_directory(e.fullpath, context.temp_allocator)
 			for f in inside {
 				if unused(f, cutoff) do freed += remove_tree(f.fullpath)

@@ -494,6 +494,8 @@ Lab_Lowering :: struct {
 	cover: string, // a lambda's byte, by what `lab_cover_lambda` knows it by
 	loop: ^Lab_Loop, // innermost enclosing runtime loop, for break/continue in value arms
 	byte_run: [2]^Binding, // the bytes and the counter of a loop that only runs where `bytes.at(i)` is in range: see lab_byte_run
+	read_once: [dynamic]Lab_Read_Once, // lists the loops around read the length and items of once: see lab_read_lists_once
+	in_range: [dynamic][2]^Binding, // a list and a position the loops around go through: see lab_in_range
 	early: bool,
 	settled: [32]struct{source, result: ^Type}, // only for this body's substitutions
 	caller: int, // saved sl_at, valid only when about_caller is set
@@ -935,6 +937,19 @@ lab_bridge_place :: proc(name: string, lists: map[string]Lab_List, externs: map[
 	return .None
 }
 
+// Text built of strings, numbers, bools and chars, and nothing made for an empty slot: these only call the runtime's builder, which
+// can't start an unwinding panic. Stock's `gen_string` checks for one only after a part that isn't a primitive, whose `toString` may
+// run Sloppy, so these need no guard after them, as stock's C has no check there.
+lab_cannot_unwind :: proc(instance: string) -> bool {
+	// Every call a program with tasks lowers asks, and its verifier asks again: most names are told apart by their fourth byte.
+	if len(instance) < len("fn_text_f32") || instance[3] != 't' && instance[3] != 's' do return false
+	if !strings.has_prefix(instance, "fn_text_") do return instance == "fn_str_none"
+	switch instance[len("fn_text_"):] {
+	case "char", "uint", "float", "f32": return true
+	}
+	return strings.has_prefix(instance[len("fn_text_"):], "format_")
+}
+
 lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	call := l.fn.calls[op.a]
 	if l.gen.ir_only == nil && op.op == .Call && lab_bridge_place(call.symbol, l.lists, l.externs) != .None {
@@ -953,7 +968,7 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	// Capture the second result before a guard can clobber return registers.
 	if call.result == .Optional do lab_add(l, {op = .Payload, kind = .I64, a = id})
 	if lab_reference(op.kind) && !lab_immortal(l, id) && !call.lent do append(&l.temps, id)
-	if l.gen.tasks && op.op == .Call do lab_add(l, {op = .Guard})
+	if l.gen.tasks && op.op == .Call && !lab_cannot_unwind(call.instance) do lab_add(l, {op = .Guard})
 	// The guard's cold edge already owes these temporaries. On success
 	// release them before evaluating even the next operand of this expression.
 	for db in l.sql_lends[op.a] {
@@ -1475,6 +1490,15 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			} else if bound_local.binding != nil && lab_handle_owner(body_type) && slice.contains(l.owned[:], l.locals[bound_local.binding]) {
 				lab_move_local(l, arg)
 				lent = true // moved already
+			}
+		}
+		if !lent && borrowed && k == .Obj && arg in gf.fc.lab_lent {
+			if v, is_index := arg.v.(Index_Expr); is_index {
+				if id, read := lab_list_lend_read(l, arg, v); read {
+					info.params[index], info.args[index] = k, id
+					index += 1
+					continue
+				}
 			}
 		}
 		if lent do lab_lend(l, arg)
@@ -2356,7 +2380,8 @@ lab_begin_body :: proc(l: ^Lab_Lowering, g: ^Gen, at: Pos, early := false) {
 // Where the plan gave up, the IR walk keeps no C and so recorded no moves. Take the last reads the checker marked that give a call, a
 // constructor or a `with` the reference it keeps, as the ordinary C moves them, so the callee gets the only one: `MutMap.freeze` then keeps
 // its table instead of copying it. Only a `let` that's moved this way gets a slot; one only read, or moved where nothing keeps it, stays a
-// value released at the end of its block, which costs less than a slot. Parameters, assertions and closures keep their own handling.
+// value released at the end of its block, which costs less than a slot. A `var` is a slot already, and an owned parameter gets one, as
+// stock moves those last reads too. Parameters the function is lent, assertions and closures keep their own handling.
 lab_ir_last_reads :: proc(l: ^Lab_Lowering, f: ^Fn_Info) {
 	if f.decl.body == nil || l.assert_values != nil do return
 	// An assertion reads its locals where they are, to show them: a body with one keeps the C walk's places.
@@ -2375,7 +2400,9 @@ lab_kept_block :: proc(l: ^Lab_Lowering, f: ^Fn_Info, b: ^Block, moves: ^[dynami
 	for s in b.stmts {
 		switch v in s.v {
 		case Let_Stmt:
-			lab_kept(l, f, v.value, true, moves) or_return
+			// `let x = option else { ... }` lends the option and takes its value out with a retain: moving the option into it
+			// would only add a release.
+			lab_kept(l, f, v.value, v.otherwise == nil, moves) or_return
 			lab_kept_block(l, f, v.otherwise, moves) or_return
 		case Assign_Stmt: lab_kept(l, f, v.value, true, moves) or_return
 		case Expr_Stmt: lab_kept(l, f, v.expr, false, moves) or_return
@@ -2402,8 +2429,18 @@ lab_kept :: proc(l: ^Lab_Lowering, f: ^Fn_Info, e: ^Expr, keeps: bool, moves: ^[
 	case Ident:
 		if !keeps || !lab_moves(l, e) do return true
 		local, ok := e.res.(Res_Local)
-		if !ok || local.binding == nil || local.binding.boxed || local.binding.no_move || local.binding.is_var do return true
-		if local.binding == f.self_binding || slice.contains(f.bindings[:], local.binding) do return true
+		if !ok || local.binding == nil || local.binding.boxed || local.binding.no_move do return true
+		// Stock's `gen_ident` moves the last read of any local the function owns: a `var` too, and a parameter it isn't lent. Such a
+		// parameter gets a slot at entry (see `lab_lower`), as a moved `let` does. Only in a release build: the slots and moves cost a
+		// debug build of a large program 1.5% more instructions to lower, for counts a debug build doesn't need to save.
+		param := local.binding == f.self_binding || slice.contains(f.bindings[:], local.binding)
+		if !ir_only_release && (local.binding.is_var || param) do return true
+		if param && local.binding == f.self_binding {
+			if param_borrowed(f, 0) do return true
+		} else if at, is_param := slice.linear_search(f.bindings[:], local.binding); is_param &&
+		          (param_borrowed(f, at + (f.has_self ? 1 : 0)) || lab_json_reads_param(f, at)) {
+			return true
+		}
 		if !lab_move_slot_type(lab_binding_type(l, local.binding)) do return true
 		append(moves, e)
 	case Call:
@@ -2493,6 +2530,12 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	if g.ir_only != nil && !early && len(gf.fc.lab_moves) == 0 && !f.decl.is_generated do lab_ir_last_reads(l, f)
 	l.gap = gap
 	if !early do l.private_owner = lab_private_owner(inst)
+	// `Atom.modify` reaches its cell through its owner, which only a result `lab_atom_write` takes gives it: any other is refused by its type
+	// here, not at the cell's first `$as`.
+	if !early && l.private_owner == nil && f.library == "prelude" && f.owner != nil && f.owner.is_prelude && f.owner.name == "Atom" && f.name == "modify" {
+		if gap != nil do gap.pos, gap.reason, gap.detail = f.decl.pos, "result", type_name(inst.ret)
+		return {}, false
+	}
 	if !early do lab_scan_defer_vars(l, f.decl.body)
 	l.fn.result = lab_kind(inst.ret, l.private_owner)
 	float_result := lab_float_word(inst.ret) || lab_f32_type(inst.ret)

@@ -50,7 +50,7 @@ lab_pattern_tag :: proc(l: ^Lab_Lowering, tag, index, base: int) {
 // own a reader result. Take just the leaves that survive the pattern.
 lab_pattern_bind :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, id: int, tag := -1) -> bool {
 	if id < 0 || b == nil || b.is_var || b.boxed || !types_equal(lab_binding_type(l, b), t) do return false
-	if lab_float_type(t) do l.floats[b] = id
+	if lab_float_word(t) do l.floats[b] = id
 	else if lab_number_type(t) do l.numbers[b] = id
 	else if lab_option_type(t) && tag >= 0 do l.options[b] = {tag, id}
 	else do lab_bind_item(l, b, t, lab_option_type(t) ? .Optional : l.fn.code[id].kind, id)

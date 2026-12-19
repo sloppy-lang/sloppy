@@ -57,6 +57,8 @@ lab_ir_box_update :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type, old, value
 	case: return 0, false
 	}
 	if lab_float_word(t) || lab_f32_type(t) {
+		// What a closure changes isn't asked its rule here.
+		if lab_float_ruled(t) do return 0, false
 		name, _ := lab_float_arithmetic(op)
 		if name == "" do return 0, false
 		if lab_f32_type(t) do return lab_single_call(l, v.target, name, "", {old, value}), true

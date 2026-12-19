@@ -772,6 +772,8 @@ struct Object {
                     local(value(a), 3);
                 }
                 if (ins.value && (ins.op == OP_CALL || ins.op == OP_CALL_PTR)) {
+                    if (ins.value < 1 || ins.value > 1 + int64_t(callee.count))
+                        throw std::runtime_error("invalid variadic call");
                     bytes("\xb8"); // how many floats a variadic function is given
                     word(int32_t(to.xmms));
                 }
@@ -1326,7 +1328,7 @@ struct Object {
 
 extern "C" int lab_emit(const LabModule *module, const char *path, char *error, size_t capacity) {
     try {
-        if (!module || module->version != 10 || module->inst_size != sizeof(LabInst))
+        if (!module || module->version != 11 || module->inst_size != sizeof(LabInst))
             throw std::runtime_error("native writer: incompatible LabModule ABI");
         Object obj;
         obj.emit(*module);

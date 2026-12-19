@@ -183,7 +183,6 @@ lab_test_show :: proc(l: ^Lab_Lowering, e: ^Expr, builder, id: int, t: ^Type) ->
 // `skip "why"`: said instead of how the test went, and it ends the test, which hasn't failed.
 lab_test_skip :: proc(l: ^Lab_Lowering, why: ^Expr) -> bool {
 	if l.early || l.gen.ir_only == nil || !gf.fc.in_test || why == nil do return false
-	l.gen.test_skips = true
 	text := lab_expr(l, why) or_return
 	if l.fn.code[text].kind != .Str do return false
 	lab_call_at(l, why.pos, {instance = "fn_assert_skip", result = .I64, records = slice.clone([]string{"", ""}),
