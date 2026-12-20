@@ -513,7 +513,7 @@ command_line_mistakes_say_what_was_meant :: proc(t: ^testing.T) {
 		{"check --since master x.slop", "sloppy: `check` has no flag `--since`. `sloppy help check` lists its flags."},
 		{"test --no-untested x.slop", "sloppy: `--no-untested` goes with `--since`, which says what to look for changes since, as `--since master --no-untested`."},
 		{"test --since master --watch x.slop", "sloppy: `--since` is for a run of the tests, and doesn't go with `--watch`, which already runs only what an edit affects."},
-		{"build --target sparc-solaris x.slop", "sloppy: `--target` is one of `aarch64-macos`, `aarch64-linux-musl`, `x86_64-linux-musl`, `x86_64-macos`, `wasm32-wasi`, and not `sparc-solaris`. `sloppy help build` says more."},
+		{"build --target sparc-solaris x.slop", "sloppy: `--target` is one of `aarch64-macos`, `aarch64-linux-musl`, `aarch64-linux-gnu`, `x86_64-linux-musl`, `x86_64-macos`, `wasm32-wasi`, and not `sparc-solaris`. `sloppy help build` says more."},
 	}
 	for each in cases {
 		code, output := sloppy_in(".", ..strings.fields(each[0]))

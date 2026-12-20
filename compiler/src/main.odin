@@ -302,6 +302,11 @@ main :: proc() {
 	if (timeout_given || jobs_given) && command != "test" do no_such_flag(command, timeout_given ? "--timeout" : "--jobs")
 	// Before anything starts another run of this compiler, which gets the same backend.
 	backend_plugin := os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
+	// What's reported is the release build's loops, and each says where it came from as it would for a debugger: LLVM's, strictly.
+	if command == "loops" {
+		if options.sanitize || options.tsan || options.static || cross_target != "" do usage()
+		options.release, options.symbols = true, true
+	}
 	choose_backend(command, &options, watch, &ir_runtime, &backend_plugin)
 	options.timeout_given = timeout_given
 	// Benchmarks running at once would measure each other, and how long they take is what they're for.
@@ -363,8 +368,9 @@ main :: proc() {
 	static_link = options.static
 	// Validate before starting the watcher or loading package makers.
 	// A strict build sanitizes and writes `-g` through the LLVM writer (see backend_lab_sanitize.odin), and a watcher gives its child those flags.
-	lab_supported := ODIN_OS == .Linux && ODIN_ARCH == .amd64 && cross_target == "" &&
-	                 (!options.release || ir_only_build) && (!options.symbols || ir_only_build) && (!options.sanitize && !options.tsan || ir_only_build) && !options.static
+	// Another target and `--static` are strict with the kit's runtime for them: see choose_backend.
+	lab_supported := ODIN_OS == .Linux && ODIN_ARCH == .amd64 && (cross_target == "" || lab_target.triple != "") &&
+	                 (!options.release || ir_only_build) && (!options.symbols || ir_only_build) && (!options.sanitize && !options.tsan || ir_only_build) && (!options.static || lab_static)
 	// As stock: `--tsan` is a build of its own, and wins over `--sanitize`.
 	if ir_only_build do lab_sanitizer = options.tsan ? "thread" : options.sanitize ? "address" : ""
 	// `--backend c` is the C generator alone, and the kit's backends write with the kit's writer.
@@ -404,12 +410,7 @@ main :: proc() {
 		}
 		options.lab_plugin, ir_only_symbols = writer, true
 	}
-	// What's reported is the release build's loops, and each says where it came from as it would for a debugger.
-	if command == "loops" {
-		if options.sanitize || options.tsan || options.static || cross_target != "" do usage()
-		options.release, options.symbols = true, true
-		options.output = start_loop_remarks()
-	}
+	if command == "loops" do options.output = start_loop_remarks()
 	options.tests = command == "test"
 	ir_only_release = ir_only_build && options.release
 	// A sanitized build has lines even with --release, as stock's does (-g1), for its reports.
@@ -469,6 +470,7 @@ main :: proc() {
 			}
 			if command == "run" do run_built(output, program_args)
 			else if command == "debug" do os.exit(debug_program(output, program_args))
+			else if command == "loops" do os.exit(report_loops(loops_ir_text))
 			else if options.output == "" do fmt.println(output)
 			return
 		}

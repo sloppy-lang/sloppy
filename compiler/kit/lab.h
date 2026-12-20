@@ -8,7 +8,7 @@
 // until the writer returns; text is NUL-terminated. IDs are instruction indices.
 enum { LAB_MAX_PARAMS = 32 };
 enum LabKind { LAB_VOID, LAB_BOOL, LAB_I64, LAB_STR, LAB_OBJ, LAB_OPTIONAL, LAB_SLOT, LAB_ADDR,
-    LAB_F64, LAB_STACK, LAB_PAIR_F64, LAB_F64_I64, LAB_F64_F64 };
+    LAB_F64, LAB_STACK, LAB_PAIR_F64, LAB_F64_I64, LAB_F64_F64, LAB_SRET };
 enum LabOpcode {
     OP_ARG, OP_CONST, OP_LITERAL, OP_SLOT, OP_LOAD, OP_STORE, OP_LOOP, OP_JUMP,
     OP_LT, OP_LE, OP_GT, OP_GE, OP_EQ, OP_NE, OP_ADD, OP_SUB, OP_MUL,
@@ -33,6 +33,9 @@ enum LabOpcode {
 //   LAB_PAIR_F64: the same, with the second in a float register.
 //   LAB_F64_I64:  the same, with the first in one.
 //   LAB_F64_F64:  the same, with both.
+//   LAB_SRET:     a parameter: the address a result of more than 16 bytes is written to, as C passes it, in x8 on AArch64.
+//                 Only a module for an AArch64 target has it, which only a writer with lab_target is given, so this isn't a
+//                 new ABI: there LAB_OBJ in its place is what's given first, as x86-64's C has it.
 
 // Function, runtime and field calls all use the same ABI. GUARD, BYTE_AT
 // and PANIC are calls with extra semantics. GUARD branches on true, BYTE_AT
@@ -172,6 +175,10 @@ typedef struct {
 } LabRelease;
 int lab_emit_release_parts_with(const LabModule *module, const char *const *paths, size_t count,
     const char *cache, const LabRelease *release, char *error, size_t capacity);
+// Optional. What the writer writes for until it's told again: a target's triple as `--target` names it
+// (x86_64-linux-musl, aarch64-linux-musl, aarch64-linux-gnu), or "" for x86-64 Linux, the default. The
+// compiler says it each time it loads the writer. A writer without it writes x86-64 Linux alone.
+int lab_target(const char *triple, char *error, size_t capacity);
 // Optional, for preparation. Reads the runtime as bitcode from clang, makes the names that are
 // local to it hidden ones, so a part can refer to them, and writes that as bitcode and as the
 // object it is linked as.

@@ -1145,6 +1145,11 @@ lab_asked_need :: proc(name: string) {needs(name)}
 lab_sizes :: proc(g: ^Gen) -> [5]int {
 	return {strings.builder_len(g.types), strings.builder_len(g.protos), strings.builder_len(g.funcs), len(g.reached), len(g.ids_taken)}
 }
+// For `sloppy loops`, once a strict build is written: `ctype` as the C path's, which `type_layout` reads, as a strict build lays out its values
+// as C does, with the text it writes as it goes, as which objects are roots for the cycle collector is only worked out then. Nothing is
+// built after it.
+c_layouts_after_a_strict_build :: proc() {g.ir_only, g.no_text = nil, false}
+
 lab_box_ctype :: proc(t: ^Type) -> ^C_Type {
 	if g.ir_only != nil do return lab_ir_layout(&g, t)
 	return ctype(t)

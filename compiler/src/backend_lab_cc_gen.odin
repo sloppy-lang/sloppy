@@ -1039,9 +1039,11 @@ cc_object :: proc(o: ^CC_Object) -> []u8 {
 		externals[s.name] = u32le(len(symbols))
 		append(&symbols, Lab_ELF_Symbol{name = lab_elf_string(&names, s.name), info = s.data == 3 ? 0x16 : 0x11, other = 2, section = s.data == 3 ? THREAD : u16le(RODATA + s.data), value = u64le(s.at), size = u64le(s.size)})
 	}
+	// A word's address: R_X86_64_64, or R_AARCH64_ABS64 for an AArch64 target, as a build's constants are written for it too.
+	ABS64 := u32le(lab_arm() ? 257 : 1)
 	in_data: [3][dynamic]Lab_ELF_Rela
 	for d, i in o.data do for r in d.relocs {
-		rela := Lab_ELF_Rela{offset = u64le(r.at), kind = 1, addend = i64le(r.add)} // 64
+		rela := Lab_ELF_Rela{offset = u64le(r.at), kind = ABS64, addend = i64le(r.add)}
 		switch r.kind {
 		case .Text: rela.symbol = RODATA
 		case .Data: rela.symbol = DATA
@@ -1053,7 +1055,7 @@ cc_object :: proc(o: ^CC_Object) -> []u8 {
 		append(&in_data[i], rela)
 	}
 	starts: [dynamic]Lab_ELF_Rela
-	for name, i in o.starts do append(&starts, Lab_ELF_Rela{u64le(i*8), 1, lab_elf_external(&symbols, &names, &externals, name), 0})
+	for name, i in o.starts do append(&starts, Lab_ELF_Rela{u64le(i*8), ABS64, lab_elf_external(&symbols, &names, &externals, name), 0})
 	sections := [?]Lab_ELF_Section{
 		{},
 		{name = lab_elf_string(&names, ".rodata"), kind = 1, flags = 2, alignment = 8},

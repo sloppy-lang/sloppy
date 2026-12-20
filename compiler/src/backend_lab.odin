@@ -63,7 +63,8 @@ Lab_Function :: struct {
 // library, which a debugger steps over, as stock's C marks those `nodebug`.
 lab_display_name :: proc(f: ^Fn_Info) -> string {
 	if f == nil || f.decl == nil || f.decl.body == nil || f.decl.is_generated || f.decl.written_at != nil do return ""
-	if f.library != "" || f.pkg != nil && f.pkg.lib != nil do return ""
+	// `sloppy loops --std` reports the libraries' loops too, which it finds by their lines.
+	if !lines_in_libraries && (f.library != "" || f.pkg != nil && f.pkg.lib != nil) do return ""
 	return f.owner != nil ? aprintf("%s.%s", f.owner.name, f.name) : f.name
 }
 
@@ -247,9 +248,42 @@ lab_record_names :: proc(l: ^Lab_Lowering) {
 		}
 	}
 	if len(gone) > 0 do for &n in names_now {
-		if list, ok := gone[n.op]; ok && len(n.more) == 0 && !n.boxed do n.gone = slice.clone(list[:])
+		list, ok := gone[n.op]
+		if !ok || len(n.more) > 0 || n.boxed do continue
+		// A local the body lets go of is also gone after its last use, as stock's C lets go of one there and leaves it empty for a debugger
+		// to find so: see `lab_last_use`. Not a parameter, which stock's C is lent where a strict build is given one to own.
+		if last := l.fn.code[n.op].op == .Arg ? -1 : lab_last_use(&l.fn, n.op); last >= 0 && !slice.contains(list[:], last) {
+			append(&list, last)
+			slice.sort(list[:])
+			gone[n.op] = list
+		}
+		n.gone = slice.clone(list[:])
 	}
 	l.fn.names = names_now
+}
+
+// The last instruction, in the order of the code, that reads `value` other than to count it, or -1 when a loop that starts after the value
+// is made can go back from below that to above it, where it's read again each time round, or when nothing reads it. Nothing reads the value
+// after it on any path, as only a loop's jump goes back. What it reads is taken widely: a read too many only leaves the value shown longer.
+lab_last_use :: proc(f: ^Lab_Function, value: int) -> int {
+	reads :: proc(f: ^Lab_Function, op: Lab_Op, value: int) -> bool {
+		call := -1
+		#partial switch op.op {
+		case .Retain, .Release, .Arg, .Const, .Literal, .Loop, .Jump, .Symbol, .Text, .Room, .Unset: return false
+		case .Call, .Defer_Call, .Defer_Push: call = op.a
+		case .Call_Ptr:
+			if op.a == value do return true
+			call = op.b
+		case: return op.a == value || op.b == value
+		}
+		if call < 0 || call >= len(f.calls) do return false
+		return slice.contains(f.calls[call].args, value)
+	}
+	last := -1
+	for op, pc in f.code[value + 1:] do if reads(f, op, value) do last = value + 1 + pc
+	if last < 0 do return -1
+	for op in f.code[last + 1:] do if op.target > value && op.target <= last do return -1
+	return last
 }
 
 // An integer from other C, as wide as its declaration says: which of `outside` it's from, and the op that gives it.
@@ -290,7 +324,9 @@ Lab_Opcode :: enum u8 {
 }
 
 // What an instruction's value, a parameter or a result is. `lab_kind_names` has the text each is written as, as for `Lab_Opcode`.
-Lab_Kind :: enum u8 {Void, I64, Bool, Str, Obj, Slot, Str_Slot, Obj_Slot, Optional, F64, Stack, Pair_F64}
+// Sret: where a result C writes goes, as C's call passes it, which on AArch64 is in x8 and not the first argument's register. Only an
+// AArch64 target's calls to C and from it have one, and its value is an Obj.
+Lab_Kind :: enum u8 {Void, I64, Bool, Str, Obj, Slot, Str_Slot, Obj_Slot, Optional, F64, Stack, Pair_F64, Sret}
 
 @(rodata)
 lab_kind_names := [Lab_Kind]string{
@@ -306,6 +342,7 @@ lab_kind_names := [Lab_Kind]string{
 	.F64 = "f64",
 	.Stack = "stack",
 	.Pair_F64 = "pair_f64",
+	.Sret = "sret",
 }
 
 @(rodata)
@@ -939,10 +976,25 @@ lab_bridge_place :: proc(name: string, lists: map[string]Lab_List, externs: map[
 
 // Text built of strings, numbers, bools and chars, and nothing made for an empty slot: these only call the runtime's builder, which
 // can't start an unwinding panic. Stock's `gen_string` checks for one only after a part that isn't a primitive, whose `toString` may
-// run Sloppy, so these need no guard after them, as stock's C has no check there.
+// run Sloppy, so these need no guard after them, as stock's C has no check there. Nor do the list reads and writes that check nothing, a
+// list's length and items and `+%`, `-%` and `*%`, which stock's C does in place: a guard after a write to a list's items is a read of
+// the task's flag that LLVM can't move out of the loop, as the write might be to it, so a loop that writes a list in a program with tasks
+// was never vectorized.
 lab_cannot_unwind :: proc(instance: string) -> bool {
 	// Every call a program with tasks lowers asks, and its verifier asks again: most names are told apart by their fourth byte.
-	if len(instance) < len("fn_text_f32") || instance[3] != 't' && instance[3] != 's' do return false
+	if len(instance) < len("fn_text_f32") do return false
+	switch instance[3] {
+	case 'l':
+		if !strings.has_prefix(instance, "fn_list_") do return false
+		rest := instance[len("fn_list_"):]
+		for unchecked in ([]string{"at_known_", "put_known_", "items_", "length_", "item_", "lend_"}) do if strings.has_prefix(rest, unchecked) {
+			return !strings.has_prefix(rest, "lend_index_")
+		}
+		return false
+	case 'w': return strings.has_prefix(instance, "fn_wrap_")
+	case 't', 's':
+	case: return false
+	}
 	if !strings.has_prefix(instance, "fn_text_") do return instance == "fn_str_none"
 	switch instance[len("fn_text_"):] {
 	case "char", "uint", "float", "f32": return true

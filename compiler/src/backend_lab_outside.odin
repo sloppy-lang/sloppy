@@ -49,9 +49,11 @@ enter :: proc(c: ^Lab_Con, name: string, args: []Passed, gives: string) -> int {
 	fmt.sbprintf(&says, "%s %s ", name, gives)
 	kinds, ids := make([]Lab_Kind, len(args)), make([]int, len(args))
 	for a, i in args {
-		strings.write_byte(&says, a.how)
+		strings.write_byte(&says, a.how == 'r' ? 'p' : a.how)
 		ids[i] = a.word
-		if a.how == 'd' || a.how == 's' || a.how == 'f' {
+		if a.how == 'r' {
+			kinds[i] = .Sret // `r` is where C writes a struct it gives back, on AArch64
+		} else if a.how == 'd' || a.how == 's' || a.how == 'f' {
 			kinds[i] = .F64 // `f` is a struct's eightbyte of floats
 		} else if a.how == 'k' {
 			kinds[i] = .Stack // and `k` one of a struct that's copied on the stack
@@ -191,8 +193,9 @@ C_Number :: struct {wide: int, signed: bool}
 @(private = "file")
 c_number :: proc(name: string, facts: ^Lab_IR_Facts = nil) -> (n: C_Number, ok: bool) #optional_ok {
 	switch name {
-	// A plain `char` is signed on x86-64, which is all a native build is for so far, as lab_ir_c_int has it.
-	case "char", "signed char", "int8_t": return {1, true}, true
+	// A plain `char` is signed on x86-64 and unsigned on AArch64, as lab_ir_c_int has it.
+	case "char": return {1, !lab_arm()}, true
+	case "signed char", "int8_t": return {1, true}, true
 	case "unsigned char", "uint8_t": return {1, false}, true
 	case "short", "int16_t": return {2, true}, true
 	case "unsigned short", "uint16_t": return {2, false}, true
@@ -216,7 +219,9 @@ Lab_IR_C_Type :: struct {
 
 lab_ir_c_int :: proc(canon: string) -> (Lab_IR_Int, bool) {
 	switch canon {
-	case "char", "signed char", "int8_t": return {1, true}, true
+	// A plain `char` is signed on x86-64 and unsigned on AArch64.
+	case "char": return {1, !lab_arm()}, true
+	case "signed char", "int8_t": return {1, true}, true
 	case "unsigned char", "uint8_t": return {1, false}, true
 	case "short", "int16_t": return {2, true}, true
 	case "unsigned short", "uint16_t": return {2, false}, true
@@ -355,14 +360,65 @@ lab_ir_struct_classes :: proc(all: map[string]^Lab_IR_Struct, s: ^Lab_IR_Struct,
 	return true
 }
 
+// What a struct of 16 bytes at most is made of, every field C has counted, for AAPCS64: how many doubles, floats and others. False for
+// what isn't known, as lab_ir_struct_classes has it.
+lab_ir_struct_leaves :: proc(all: map[string]^Lab_IR_Struct, s: ^Lab_IR_Struct, counts: ^[3]int, depth := 0) -> bool {
+	if depth > 16 || s.tag != "struct" || s.size > 16 do return false
+	for f in s.fields {
+		if f.kind != "field" do return false
+		count := lab_ir_bound(f) or_return
+		size, class, nested := lab_ir_leaf(all, f.type.canon)
+		if size == 0 do return false
+		for _ in 0 ..< count {
+			if nested != nil {
+				lab_ir_struct_leaves(all, nested, counts, depth + 1) or_return
+				continue
+			}
+			counts[class == .Int ? 2 : size == 8 ? 0 : 1] += 1
+		}
+	}
+	return true
+}
+
+// A struct of 16 bytes at most as AAPCS64 has it: with `floats` > 0 a homogeneous aggregate of that many doubles, which goes in float
+// registers, and otherwise one of words in integer registers, whatever they hold. False for one of floats but a lone one, which goes in
+// as many float registers as it has floats, not words, and for what isn't known.
+lab_ir_struct_arm :: proc(use: Lab_IR_Struct_Use) -> (doubles: int, ok: bool) {
+	counts: [3]int
+	lab_ir_struct_leaves(use.all, use.facts, &counts) or_return
+	if counts[2] > 0 do return 0, true
+	if counts[1] > 0 do return 0, counts[0] == 0 && counts[1] == 1
+	return counts[0], counts[0] > 0
+}
+
 // How a struct goes to C by value: the kind of each word, given the
 // registers left, or nothing where it can't. A struct of more than 16
 // bytes, or one with too few registers left, is copied on the stack.
+//
+// On AArch64 a struct of words goes in integer registers and a struct of doubles in float ones. One with registers left for only part of
+// it goes on the stack, and C passes nothing more in those registers: a word that's nothing (`z`, or `y` for a float) fills the one
+// that's left first. One of more than 16 bytes is copied, and the copy's address passed (`R`). See struct_args.
 lab_ir_struct_words :: proc(use: Lab_IR_Struct_Use, ints, floats: ^int) -> (kinds: []u8, ok: bool) {
 	s := use.facts
 	count := (s.size + 7) / 8
 	if count == 0 || s.align > 8 do return nil, false
 	kinds = make([]u8, count, context.temp_allocator)
+	if lab_arm() {
+		if s.size > 16 {
+			ints^ = max(ints^ - 1, 0)
+			kinds[0] = 'R'
+			return kinds[:1], true
+		}
+		doubles := lab_ir_struct_arm(use) or_return
+		if doubles > 0 && s.size == 4 do doubles = 1 // a lone float, in the low bits of its register
+		left := doubles > 0 ? floats : ints
+		need := doubles > 0 ? doubles : count
+		pad := left^ > 0 && left^ < need ? left^ : 0
+		left^ = max(left^ - pad - need, 0)
+		kinds = make([]u8, pad + need, context.temp_allocator)
+		for &k, i in kinds do k = i < pad ? (doubles > 0 ? 'y' : 'z') : doubles > 0 ? 'f' : 'i'
+		return kinds, true
+	}
 	if s.size <= 16 {
 		classes: [2]Lab_IR_Class
 		lab_ir_struct_classes(use.all, s, 0, &classes) or_return
@@ -382,8 +438,18 @@ lab_ir_struct_words :: proc(use: Lab_IR_Struct_Use, ints, floats: ^int) -> (kind
 // How C gives one back: in memory it's handed first (`m`), in one word
 // (`i`, `f`), or in two (`o` for two integers, `q` for an integer and then
 // a double). Nothing has two doubles, or a double and then an integer.
+//
+// On AArch64 one of more than 16 bytes is written where x8 says (`r` in place of `p`); one of words comes back in one or two integer
+// registers, and one double in a float register.
 lab_ir_struct_result :: proc(use: Lab_IR_Struct_Use) -> (how: u8, ok: bool) {
 	s := use.facts
+	if lab_arm() {
+		if s.size > 16 do return 'm', s.align <= 8
+		doubles := lab_ir_struct_arm(use) or_return
+		if doubles > 1 do return 0, false
+		if doubles == 1 || s.size == 4 && doubles > 0 do return 'f', true
+		return s.size <= 8 ? 'i' : 'o', true
+	}
 	if s.size > 16 do return 'm', s.align <= 8
 	classes: [2]Lab_IR_Class
 	lab_ir_struct_classes(use.all, s, 0, &classes) or_return
@@ -468,6 +534,30 @@ text_back :: proc(c: ^Lab_Con, left: int, frees: string) -> int {
 	if frees != "" do enter(c, frees, {{left, 'p'}}, "v")
 	lab_mem_land(&c.b, none)
 	return lab_mem_op(&c.b, .Load, .I64, at)
+}
+
+// A struct passed by value, in the words lab_ir_struct_words says, from `room`: each word read from it, a word that's nothing for `z`
+// or `y`, and for `R` its address, or a copy's when `copy`.
+@(private = "file")
+struct_args :: proc(c: ^Lab_Con, room: int, use: Lab_IR_Struct_Use, kinds: []u8, args: ^[dynamic]Passed, copy: bool) {
+	w := 0
+	for how in kinds {
+		switch how {
+		case 'z', 'y':
+			append(args, Passed{lab_mem_const(&c.b, 0), how == 'z' ? 'i' : 'f'})
+		case 'R':
+			at := room
+			if copy {
+				size := lab_mem_round(max(use.facts.size, 8), 8)
+				at = lab_mem_op(&c.b, .Room, .Obj, value = i64(size))
+				for k := 0; k < size; k += 8 do lab_mem_op(&c.b, .Write, .Void, at, lab_mem_op(&c.b, .Read, .I64, room, value = i64(k), width = 8), i64(k), 8)
+			}
+			append(args, Passed{at, 'p'})
+		case:
+			append(args, Passed{lab_mem_op(&c.b, .Read, .I64, room, value = i64(8*w), width = 8), how})
+			w += 1
+		}
+	}
 }
 
 // A C struct's room on the adapter's stack, all zeros, so what the record doesn't name is.
@@ -981,7 +1071,7 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 		gives_struct, passable = lab_ir_struct_result(ret_use)
 		if !passable do return nil
 		ret_room = lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at[last]), width = 8)
-		if gives_struct == 'm' do append(&args, Passed{ret_room, 'p'})
+		if gives_struct == 'm' do append(&args, Passed{ret_room, lab_arm() ? 'r' : 'p'})
 	}
 	for i, k in place {
 		if i >= len(f.params) {
@@ -1003,18 +1093,19 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 			// By value: in registers as lab_con_extern has them, counted from what's before.
 			use, known := lab_ir_struct_use(facts, p.type)
 			if !known do return nil
-			ints, floats := 6, 8
+			ints, floats := lab_c_registers()
 			for a in args {
 				switch a.how {
 				case 'd', 's', 'f': floats -= 1
-				case 'k':
+				case 'k', 'r': // on the stack, or in x8
 				case: ints -= 1
 				}
 			}
 			ints, floats = max(ints, 0), max(floats, 0)
 			kinds, passable := lab_ir_struct_words(use, &ints, &floats)
 			if !passable do return nil
-			for how, w in kinds do append(&args, Passed{lab_mem_op(&c.b, .Read, .I64, room, value = i64(8*w), width = 8), how})
+			// The record's own memory, which C mustn't change.
+			struct_args(&c, room, use, kinds, &args, true)
 			continue
 		}
 		if g.ir_only != nil && !runtime && is_c_bytes(p.type) {
@@ -1214,7 +1305,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		if !passable do return nil
 		returns_struct = true
 		ret_room = struct_room(&c, returned)
-		if gives_struct == 'm' && thunk == "" do append(&args, Passed{ret_room, 'p'})
+		if gives_struct == 'm' && thunk == "" do append(&args, Passed{ret_room, lab_arm() ? 'r' : 'p'})
 	}
 	// One that takes `...`: what's passed there is promoted as C promotes it, and the call says where it starts. See lab_ir_check_prepared.
 	named := -1
@@ -1250,18 +1341,18 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 				// A blocking one's is unpacked on the pool's thread. See lab_con_blocking.
 				append(&args, Passed{room, 'p'})
 			case:
-				ints, floats := 6, 8
+				ints, floats := lab_c_registers()
 				for a in args {
 					switch a.how {
 					case 'd', 's', 'f': floats -= 1
-					case 'k':
+					case 'k', 'r': // on the stack, or in x8
 					case: ints -= 1
 					}
 				}
 				ints, floats = max(ints, 0), max(floats, 0)
 				kinds, passable := lab_ir_struct_words(use, &ints, &floats)
 				if !passable do return nil
-				for how, k in kinds do append(&args, Passed{lab_mem_op(&c.b, .Read, .I64, room, value = i64(8*k), width = 8), how})
+				struct_args(&c, room, use, kinds, &args, false)
 			}
 			continue
 		}

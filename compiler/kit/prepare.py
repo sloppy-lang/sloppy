@@ -10,6 +10,14 @@ machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sani
 The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM) and runtime/any.c, as
 stock compiles a cache of its own for one; and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
 A program's own C (`link "x.c"`) isn't prepared here: the compiler prepares it on the first build that links it.
+
+With --target TRIPLE and --zig ZIG, the runtime for another target, one of TARGETS, into OUT (kit/build.sh --target puts it in
+build/kit/TRIPLE/runtime): compiled with this machine's clang for that target against the C library's headers that zig carries, which are
+copied beside OUT, in OUT/../include, for a package's own C, and linked against the C library, its startup files and compiler builtins that
+zig builds for it, which are copied into OUT. zig runs here and nowhere else: a build for the target starts neither zig nor clang, but to
+prepare a package's own C. Only what compiles with nothing but the C library is there: a library that needs one of this machine's (OpenSSL,
+SQLite, libpq, SDL) isn't, and a program that imports it isn't built strictly for the target, as stock's `--target` can't link it either.
+No sanitizer or simulation is prepared for a target, as stock builds neither for one.
 """
 import argparse
 import hashlib
@@ -17,6 +25,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -26,15 +35,72 @@ from concurrent.futures import ThreadPoolExecutor
 
 # The kit's own ld.lld, with --lld: the link recipe is then one for other machines too (portable_recipe).
 KIT_LLD = None
+# With --pg-query, the libpg_query a program that imports `pgparse` links: the one the compiler holds, which a compiler built for another
+# machine (release.sh) has built for that machine, and a kit checks against.
+PG_QUERY = None
+
+# With --target, what the runtime is prepared for: one of TARGETS, with `flags`, what clang compiles for it with, and `libc`, the C library's
+# files zig built, by name. None for this machine.
+TARGET = None
+
+# The targets a kit can hold besides this machine's: zig's name, which is `--target`'s, the linker's emulation, zig's directories of the C
+# library's headers in the order zig's driver searches them, and what else it defines. glibc's version is pinned, as zig's default would move.
+TARGETS = {
+    "x86_64-linux-musl": {"arch": "x86_64", "zig": "x86_64-linux-musl", "emulation": "elf_x86_64",
+                          "include": ["x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any"], "defines": []},
+    "aarch64-linux-musl": {"arch": "aarch64", "zig": "aarch64-linux-musl", "emulation": "aarch64linux",
+                           "include": ["aarch64-linux-musl", "generic-musl", "aarch64-linux-any", "any-linux-any"], "defines": []},
+    "aarch64-linux-gnu": {"arch": "aarch64", "zig": "aarch64-linux-gnu.2.31", "emulation": "aarch64linux",
+                          "include": ["aarch64-linux-gnu", "generic-glibc", "aarch64-linux-any", "any-linux-any"],
+                          "defines": ["-D__GLIBC_MINOR__=31"], "interpreter": "/lib/ld-linux-aarch64.so.1"},
+}
 
 
-def link_recipe(clang, work, sanitize=None):
+def target_setup(triple, zig, out):
+    """Copies zig's headers of the C library for `triple` to OUT/../include, has zig build the C library, its startup files and builtins, and
+    gives what TARGET holds. The files are found as zig's linker is given them (--verbose-link), and copied by name."""
+    if triple not in TARGETS:
+        raise SystemExit(f"no target {triple}; there's {', '.join(TARGETS)}")
+    spec = TARGETS[triple]
+    # `zig env` is ZON from 0.14 and JSON before.
+    found = re.search(r'[."]lib_dir"?\s*[:=]\s*"([^"]+)"', subprocess.check_output([zig, "env"], text=True))
+    if not found:
+        raise SystemExit(f"{zig} env says no lib_dir")
+    lib = Path(found.group(1))
+    include = out.parent / "include"
+    shutil.rmtree(include, ignore_errors=True)
+    for name in spec["include"]:
+        shutil.copytree(lib / "libc" / "include" / name, include / name)
+    flags = [f"--target={triple}", "-nostdlibinc", *(f"-isystem{include / name}" for name in spec["include"]), *spec["defines"]]
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        (work / "c.c").write_text("int main(void) { return 0; }\n")
+        said = subprocess.run([zig, "build-exe", "-lc", "-target", spec["zig"], "-OReleaseSmall", "--verbose-link",
+                               f"-femit-bin={work / 'c'}", str(work / "c.c")], cwd=work, capture_output=True, text=True)
+        if said.returncode:
+            raise SystemExit(f"zig couldn't build for {triple}:\n{said.stderr}")
+        line = next((l for l in said.stderr.splitlines() if f"{work / 'c'} " in l + " " and "ld.lld" in l), None)
+        if not line:
+            raise SystemExit(f"zig's link for {triple} wasn't seen:\n{said.stderr}")
+        files = [w for w in shlex.split(line) if os.path.isabs(w) and Path(w).is_file() and not Path(w).is_relative_to(work)
+                 and (w.endswith((".o", ".a")) or ".so" in Path(w).name)]
+        files = [w for w in files if Path(w).name != "c.o"]
+    names = [Path(f).name for f in files]
+    if len(set(names)) != len(names) or not {"crt1.o", "libcompiler_rt.a"} <= set(names):
+        raise SystemExit(f"unexpected files in zig's link for {triple}: {files}")
+    return {"triple": triple, "flags": flags, "libc": dict(zip(names, files)), "include_dir": include, **spec}
+
+
+def link_recipe(clang, work, sanitize=None, static=False):
     # Ask once for the local CRT, interpreter and library search paths. Use
     # the runtime object as the marker for all the inputs at application time.
     obj, output = str(work / "runtime.o"), str(work / "program")
     flags = ["-fuse-ld=lld", f"--ld-path={KIT_LLD}"] if KIT_LLD else ["-fuse-ld=lld"] if shutil.which("ld.lld") else []
     if sanitize:
         flags += SANITIZERS[sanitize]["link"]
+    if static:
+        # `--static`, as stock links it: -static-pie, with this machine's libc.a.
+        flags += ["-static-pie"]
     trace = subprocess.run([clang, *flags, "-###", "-o", output, obj, "-lm"],
                            check=True, capture_output=True, text=True)
     commands = [shlex.split(line) for line in trace.stderr.splitlines()
@@ -47,8 +113,8 @@ def link_recipe(clang, work, sanitize=None):
         raise SystemExit(f"expected ld.lld or ld, got {args[0]}")
     args[0] = linker
     names = {Path(arg).name for arg in args}
-    if (not {"elf_x86_64", "-lc", "-lm", "-dynamic-linker", "crti.o", "crtn.o"} <= names
-            or not names.intersection(("crt1.o", "Scrt1.o"))
+    if (not {"elf_x86_64", "-lc", "-lm", "--no-dynamic-linker" if static else "-dynamic-linker", "crti.o", "crtn.o"} <= names
+            or not names.intersection(("rcrt1.o",) if static else ("crt1.o", "Scrt1.o"))
             or args.count(obj) != 1 or args.count(output) != 1
             or args.count("-o") != 1 or args[args.index(output) - 1] != "-o"):
         raise SystemExit(f"unexpected Linux x86-64 link command: {args}")
@@ -66,8 +132,62 @@ def link_recipe(clang, work, sanitize=None):
     return "\n".join(args) + "\n"
 
 
+def target_recipe():
+    """The link for a target, from what zig linked its program with: a musl program is static, and a glibc one has its interpreter. The
+    C library's files are the kit's, as @RUNTIME@/NAME; libraries a program names (-lm) are found in the kit too, as musl's libc.a has
+    them all, and glibc's are there by the names zig gave them."""
+    linker = "@LLD@" if KIT_LLD else shutil.which("ld.lld")
+    if not linker:
+        raise SystemExit("a kit for another target is linked with ld.lld, and there's none here")
+    libc = TARGET["libc"]
+    args = [linker, "-m", TARGET["emulation"], "--build-id", "--eh-frame-hdr", "-z", "now"]
+    if "interpreter" in TARGET:
+        args += ["-dynamic-linker", TARGET["interpreter"]]
+    else:
+        args += ["-static"]
+    args += ["-o", "@OUTPUT@", "@RUNTIME@/crt1.o", "@OBJECTS@", "-L@RUNTIME@"]
+    shared = [name for name in libc if ".so" in name]
+    if shared:
+        args += ["--as-needed", *(f"@RUNTIME@/{name}" for name in shared), "--no-as-needed"]
+    archives = [name for name in libc if name.endswith(".a")]
+    args += ["--start-group", *(f"@RUNTIME@/{name}" for name in archives), "--end-group"]
+    return "\n".join(args) + "\n"
+
+
+def target_libc(work):
+    """The target's C library files, copied in, with what a program finds by -lNAME, and libc.functions: every function they define, which
+    a system header's prepared facts say a program can call."""
+    names = []
+    for name, path in TARGET["libc"].items():
+        if name == "crt1.o" or name.endswith(".a") or ".so" in name:
+            shutil.copyfile(path, work / name)
+            names.append(name)
+    # -lm, -lpthread, -ldl and -lrt are in musl's libc.a; with glibc, they're its stubs by their plain names.
+    for lib in ("m", "pthread", "dl", "rt"):
+        stub = next((n for n in names if n.startswith(f"lib{lib}.so.")), None)
+        target = work / f"lib{lib}.so" if stub else work / f"lib{lib}.a"
+        if stub:
+            target.write_text(f"INPUT({stub})\n")
+        else:
+            subprocess.run(["ar", "rcsD", target.name], cwd=work, check=True)
+        names.append(target.name)
+    defined = set()
+    for name in names:
+        if name.endswith(".a") and name not in ("libm.a", "libpthread.a", "libdl.a", "librt.a") or ".so." in name:
+            text = subprocess.check_output(["nm", "-D" if ".so" in name else "-g", "--defined-only", "-P", work / name], text=True,
+                                           stderr=subprocess.DEVNULL)
+            # A glibc stub's names have their version after an `@`, as c_libraries in the compiler drops it.
+            defined |= {w[0].split("@")[0] for w in map(str.split, text.splitlines()) if len(w) > 1 and w[1] in ("T", "W", "i")}
+    (work / "libc.functions").write_text("".join(f"{name}\n" for name in sorted(defined)))
+    # What a package's own C is prepared with for the target, with @INCLUDE@ for the kit's headers, wherever it is (lab_ir_target_flags).
+    # And _GNU_SOURCE, as stock compiles it with: glibc's headers declare most of what it adds without it, and musl's don't.
+    include = str(TARGET["include_dir"])
+    (work / "cflags.txt").write_text("".join(flag.replace(include, "@INCLUDE@") + "\n" for flag in [*TARGET["flags"], "-D_GNU_SOURCE"]))
+    return [*names, "libc.functions", "cflags.txt"]
+
+
 # What a portable recipe names by where it is on the machine that links (src/backend_kit_link.odin): the C library's startup files, and GCC's.
-LIBC_FILES = {"Scrt1.o", "crt1.o", "crti.o", "crtn.o"}
+LIBC_FILES = {"Scrt1.o", "crt1.o", "rcrt1.o", "crti.o", "crtn.o"}
 GCC_FILES = {"crtbeginS.o", "crtendS.o", "crtbegin.o", "crtend.o"}
 
 
@@ -375,18 +495,20 @@ def prepare_codecs(compiler, work, clang, flags, digests, tasks):
     brobjs = []
     src = lib / "sl_brotli.c"
     obj = parts / "sl_brotli.o"
-    compile_obj(src, obj, [*ON_TASKS, "-I", gen, "-I", sources])
+    # sl_brotli.c includes "brotli/decode.h", which this machine's compile finds in /usr/include when brotli is installed, and a target's
+    # finds among the copies.
+    compile_obj(src, obj, [*ON_TASKS, "-I", gen, "-I", sources, *(["-I", gen / "brotli"] if TARGET else [])])
     brobjs.append(obj)
     for rel in BROTLI_DECODER_C:
         src = gen / "brotli" / f"{rel}.c"
         copy_c(lib / "brotli" / f"{rel}.c", src)
         obj = parts / f"brotli_{rel.replace('/', '_')}.o"
-        compile_obj(src, obj, [*BROTLI_FLAGS, "-I", gen])
+        compile_obj(src, obj, [*BROTLI_FLAGS, "-I", gen, *(["-I", gen / "brotli"] if TARGET else [])])
         brobjs.append(obj)
     # Put the bytes and their x86-64 size_t directly in read-only data.
     shutil.copyfile(lib / "brotli" / "dictionary.gz", gen / "dictionary.gz")
     obj = parts / "dictionary_gz.o"
-    subprocess.run([clang, "-x", "assembler", "-c", "-", "-o", obj], cwd=gen, check=True, text=True, input="""
+    subprocess.run([clang, *([f"--target={TARGET['triple']}"] if TARGET else []), "-x", "assembler", "-c", "-", "-o", obj], cwd=gen, check=True, text=True, input="""
 .section .rodata
 .globl sl_brotli_dictionary_gz, sl_brotli_dictionary_gz_size
 sl_brotli_dictionary_gz:
@@ -396,7 +518,7 @@ sl_brotli_dictionary_gz:
 sl_brotli_dictionary_gz_size:
 .quad .Lend - sl_brotli_dictionary_gz
 .section .note.GNU-stack,"",@progbits
-""")
+""".replace("@progbits", "%progbits" if TARGET and TARGET["arch"] == "aarch64" else "@progbits"))
     brobjs.append(obj)
     subprocess.run([linker, "-r", "-o", "brotli.o", *map(str, brobjs)], cwd=work, check=True)
     brotli_digest = hashlib.sha256()
@@ -501,14 +623,116 @@ def prepare_gooey(compiler, work, clang, flags, digests, tasks):
 def promote_runtime(llvm, clang, flags, source, work):
     """The release runtime as bitcode a writer can inline from, and its object made from that."""
     import ctypes
-    subprocess.run([clang, *flags, "-emit-llvm", "-c", source, "-o", "runtime-release.clang.bc"], cwd=work, check=True)
+    # For this machine, the triple the writer writes for, which a clang configured for another vendor (LLVM's own release says `unknown`)
+    # doesn't default to: otherwise linking the two warns on every release build. A target's flags name its own.
+    triple = [] if TARGET else ["--target=x86_64-pc-linux-gnu"]
+    subprocess.run([clang, *flags, *triple, "-emit-llvm", "-c", source, "-o", "runtime-release.clang.bc"], cwd=work, check=True)
     writer = ctypes.CDLL(str(llvm))
+    if TARGET:
+        said = ctypes.create_string_buffer(256)
+        if writer.lab_target(TARGET["triple"].encode(), said, len(said) - 1):
+            raise SystemExit(f"the writer can't write for {TARGET['triple']}: {said.value.decode()}")
     writer.lab_prepare_runtime.argtypes = [ctypes.c_char_p] * 3 + [ctypes.c_char_p, ctypes.c_size_t]
     error = ctypes.create_string_buffer(1024)
     if writer.lab_prepare_runtime(str(work / "runtime-release.clang.bc").encode(), str(work / "runtime-release.bc").encode(),
                                   str(work / "runtime-release.o").encode(), error, len(error) - 1):
         raise SystemExit(f"preparing the runtime's bitcode: {error.value.decode()}")
     (work / "runtime-release.clang.bc").unlink()
+
+
+def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, on_tasks, name, prepared):
+    """One of the libraries' C, its stamp and header facts, added to `prepared`."""
+    stem = name if name in ("http", "fetch") else f"sl_{name}"
+    source, header = lib / f"{stem}.c", lib / f"{stem}.h"
+    inputs = [hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in (lib / f"{name}.slop", source, header)]
+    if name in ("crypto", "http", "fetch"):
+        inputs.append(hashlib.sha256((lib / "sl_sha1.h").read_bytes()).hexdigest())
+    if name in ("http", "fetch"):
+        inputs.append(hashlib.sha256((lib / "websocket.h").read_bytes()).hexdigest())
+    if name in ("fetch", "net"):
+        inputs.append(hashlib.sha256((lib / "sl_dial.h").read_bytes()).hexdigest())
+    extras = []
+    if name == "crypto":
+        extras.append("sl_crypto_openssl")
+        inputs.append(hashlib.sha256((lib / "sl_crypto_openssl.c").read_bytes()).hexdigest())
+        inputs.append(hashlib.sha256((lib / "sl_crypto_argon2.c").read_bytes()).hexdigest())
+    if name in ("http", "fetch"):
+        extras.append(f"{stem}_h2")
+        inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
+                      for path in ("h2.c", "h2.h", "hpack.c", "hpack.h", f"{stem}_h2.c"))
+    if name in ("http", "fetch", "net"):
+        extras.append(f"{stem}_tls")
+        inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
+                      for path in (f"{stem}_tls.c", "ktls.h" if name == "http" else "tls_client.h"))
+    if name in ("binary", "gzip"):
+        inputs.append(hashlib.sha256((lib / "sl_crc32.h").read_bytes()).hexdigest())
+    if name == "dynamicsql":
+        # The PostgreSQL part has the same shared inputs and its own stamp.
+        (work / "dynamicsql-postgres.id").write_text(":".join([*digests[:3], *tasks, *inputs, *(
+            hashlib.sha256(path.read_bytes()).hexdigest() for path in
+            (lib / "dynamicsql_postgres.slop", lib / "sl_dynamicsql_postgres.c", sources / "sloppy_pg.h"))]))
+        prepared.append("dynamicsql-postgres.id")
+        inputs.extend(hashlib.sha256(path.read_bytes()).hexdigest() for path in
+                      (lib / "dynamicsql_sqlite.slop", lib / "sl_dynamicsql_sqlite.c", sources / "sloppy_sqlite.h"))
+    if name == "pgparse":
+        archive = work / "libpg_query_runtime.a"
+        shutil.copyfile(PG_QUERY or compiler / "sql" / "lib" / archive.name, archive)
+        inputs.append(hashlib.sha256(archive.read_bytes()).hexdigest())
+        prepared.append(archive.name)
+    if name == "random":
+        # Export the header inlines once alongside the thread-local
+        # state. Still read ABI facts from the original header.
+        unit = work / "random.c"
+        unit.write_text(source.read_text().replace('#include "sl_random.h"',
+                        header.read_text().replace("\nstatic inline ", "\n")))
+        source = unit
+    (work / f"{name}.id").write_text(":".join([*digests[:3], *tasks, *inputs]))
+    extra = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"] if name in on_tasks else []
+    options = [*flags, *extra, "-I", sources]
+    if name == "http":
+        options.extend(("-DSLOPPY_HTTP_PREBUILT", "-include", "stdio.h", "-include", "string.h"))
+    prefixes = ("sl_time_", "sl_tz_") if name == "time" else (f"sl_{name}_",)
+    if name == "http":
+        prefixes += ("sl_ws_",)
+    if name == "gzip":
+        prefixes += ("sl_inflate_",)
+    if name == "crypto" and not TARGET:
+        prefixes += ("sl_openssl_",)
+    subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
+    exported = functions(work / f"{name}.o")
+    if name == "crypto" and not TARGET:
+        # Argon2id is OpenSSL's from 3.2 only. With an older one the kit has none, and a program that hashes a password is refused,
+        # as stock's says it needs 3.2.
+        made = subprocess.run([clang, *flags, *ON_TASKS, "-I", sources, "-c", lib / "sl_crypto_argon2.c", "-o", "sl_crypto_argon2.o"],
+                              cwd=work, capture_output=True)
+        if made.returncode == 0:
+            prepared.append("sl_crypto_argon2.o")
+            exported |= functions(work / "sl_crypto_argon2.o")
+    for unit in extras:
+        obj = f"{unit}.o"
+        # OpenSSL is this machine's, and a target's kit has none of what needs it: TLS and OpenSSL's hashes, which a program that doesn't
+        # reach them doesn't link (lab_ir_bundle_objects).
+        if TARGET and (unit == "sl_crypto_openssl" or unit.endswith("_tls")):
+            continue
+        # Only http.c provides the out-of-line header helpers.
+        unit_flags = ON_TASKS if unit == "sl_crypto_openssl" else extra
+        subprocess.run([clang, *flags, *unit_flags, "-I", sources, "-c", lib / f"{unit}.c", "-o", obj],
+                       cwd=work, check=True)
+        prepared.append(obj)
+        exported |= functions(work / obj)
+    if name == "dynamicsql":
+        # The connection driver and the engine-independent batch
+        # accessors share a header but are separate translation units.
+        for engine, pkg in (("sqlite", []), ("postgres", ["libpq"])):
+            obj = f"dynamicsql-{engine}.o"
+            cflags = subprocess.check_output(["pkg-config", "--cflags", *pkg], text=True).split() if pkg else []
+            subprocess.run([clang, *options, *cflags, "-c", lib / f"sl_dynamicsql_{engine}.c", "-o", obj], cwd=work, check=True)
+            exported |= functions(work / obj)
+            prepared.append(obj)
+        prefixes = ("sl_dyn_",)
+    (work / f"{name}.abi").write_text("".join(header_abi(clang, options, header, p, exported) for p in prefixes))
+    prepared.extend((f"{name}.o", f"{name}.abi", f"{name}.id"))
 
 
 def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
@@ -535,7 +759,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
         sources = compiler / "runtime"
         names = ("sloppy.c", "sloppy.h", "sloppy_vector.h", "sl_unicode.c", "sl_unicode.h")
         digests = [hashlib.sha256((sources / name).read_bytes()).hexdigest() for name in names]
-        (work / "runtime.id").write_text("linux-amd64-v4:" + ":".join(digests))
+        (work / "runtime.id").write_text((f"{TARGET['triple']}-v4:" if TARGET else "linux-amd64-v4:") + ":".join(digests))
         tasks = [hashlib.sha256((sources / name).read_bytes()).hexdigest()
                  for name in ("tasks.c", "tasks.h")]
         (work / "tasks.id").write_text(":".join([*digests[:3], *tasks]))
@@ -545,8 +769,11 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             flags += SANITIZERS[sanitize]["compile"]
         if sim:
             flags.append("-DSL_SIM")
+        if TARGET:
+            flags += TARGET["flags"]
         lib = compiler / "lib"
-        prepared = ["prelude.abi", *prepare_sqlite(compiler, work, clang, flags)]
+        # SQLite and PostgreSQL are this machine's libraries, which a target's kit has none of.
+        prepared = ["prelude.abi", *([] if TARGET else prepare_sqlite(compiler, work, clang, flags))]
         # The system linker recipe already includes libm. Only the checked
         # header declarations are needed here, not a generated wrapper.
         math = work / "math.c"
@@ -558,7 +785,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             *digests[:3], *tasks, hashlib.sha256((lib / "math.slop").read_bytes()).hexdigest(), empty, empty]))
         prepared.extend(("math.id", "math.abi"))
         prepared.extend(prepare_codecs(compiler, work, clang, flags, digests, tasks))
-        if gooey_available():
+        if not TARGET and gooey_available():
             prepared.extend(prepare_gooey(compiler, work, clang, flags, digests, tasks))
         cut = [hashlib.sha256((sources / name).read_bytes()).hexdigest()
                for name in ("sloppy.h", "cut.c", "cut_out.c")]
@@ -602,93 +829,18 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
         on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql", "dbus"}
         for name in ("process", "watch", "time", "crypto", "http", "fetch", "log",
                      "net", "gzip", "binary", "archive", "regex", "term", "mail", "pgparse", "random", "dynamicsql", "system", "dbus"):
-            stem = name if name in ("http", "fetch") else f"sl_{name}"
-            source, header = lib / f"{stem}.c", lib / f"{stem}.h"
-            inputs = [hashlib.sha256(path.read_bytes()).hexdigest()
-                      for path in (lib / f"{name}.slop", source, header)]
-            if name in ("crypto", "http", "fetch"):
-                inputs.append(hashlib.sha256((lib / "sl_sha1.h").read_bytes()).hexdigest())
-            if name in ("http", "fetch"):
-                inputs.append(hashlib.sha256((lib / "websocket.h").read_bytes()).hexdigest())
-            if name in ("fetch", "net"):
-                inputs.append(hashlib.sha256((lib / "sl_dial.h").read_bytes()).hexdigest())
-            extras = []
-            if name == "crypto":
-                extras.append("sl_crypto_openssl")
-                inputs.append(hashlib.sha256((lib / "sl_crypto_openssl.c").read_bytes()).hexdigest())
-                inputs.append(hashlib.sha256((lib / "sl_crypto_argon2.c").read_bytes()).hexdigest())
-            if name in ("http", "fetch"):
-                extras.append(f"{stem}_h2")
-                inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
-                              for path in ("h2.c", "h2.h", "hpack.c", "hpack.h", f"{stem}_h2.c"))
-            if name in ("http", "fetch", "net"):
-                extras.append(f"{stem}_tls")
-                inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
-                              for path in (f"{stem}_tls.c", "ktls.h" if name == "http" else "tls_client.h"))
-            if name in ("binary", "gzip"):
-                inputs.append(hashlib.sha256((lib / "sl_crc32.h").read_bytes()).hexdigest())
-            if name == "dynamicsql":
-                # The PostgreSQL part has the same shared inputs and its own stamp.
-                (work / "dynamicsql-postgres.id").write_text(":".join([*digests[:3], *tasks, *inputs, *(
-                    hashlib.sha256(path.read_bytes()).hexdigest() for path in
-                    (lib / "dynamicsql_postgres.slop", lib / "sl_dynamicsql_postgres.c", sources / "sloppy_pg.h"))]))
-                prepared.append("dynamicsql-postgres.id")
-                inputs.extend(hashlib.sha256(path.read_bytes()).hexdigest() for path in
-                              (lib / "dynamicsql_sqlite.slop", lib / "sl_dynamicsql_sqlite.c", sources / "sloppy_sqlite.h"))
-            if name == "pgparse":
-                archive = work / "libpg_query_runtime.a"
-                shutil.copyfile(compiler / "sql" / "lib" / archive.name, archive)
-                inputs.append(hashlib.sha256(archive.read_bytes()).hexdigest())
-                prepared.append(archive.name)
-            if name == "random":
-                # Export the header inlines once alongside the thread-local
-                # state. Still read ABI facts from the original header.
-                unit = work / "random.c"
-                unit.write_text(source.read_text().replace('#include "sl_random.h"',
-                                header.read_text().replace("\nstatic inline ", "\n")))
-                source = unit
-            (work / f"{name}.id").write_text(":".join([*digests[:3], *tasks, *inputs]))
-            extra = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"] if name in on_tasks else []
-            options = [*flags, *extra, "-I", sources]
-            if name == "http":
-                options.extend(("-DSLOPPY_HTTP_PREBUILT", "-include", "stdio.h", "-include", "string.h"))
-            prefixes = ("sl_time_", "sl_tz_") if name == "time" else (f"sl_{name}_",)
-            if name == "http":
-                prefixes += ("sl_ws_",)
-            if name == "gzip":
-                prefixes += ("sl_inflate_",)
-            if name == "crypto":
-                prefixes += ("sl_openssl_",)
-            subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
-            exported = functions(work / f"{name}.o")
-            if name == "crypto":
-                # Argon2id is OpenSSL's from 3.2 only. With an older one the kit has none, and a program that hashes a password is refused,
-                # as stock's says it needs 3.2.
-                made = subprocess.run([clang, *flags, *ON_TASKS, "-I", sources, "-c", lib / "sl_crypto_argon2.c", "-o", "sl_crypto_argon2.o"],
-                                      cwd=work, capture_output=True)
-                if made.returncode == 0:
-                    prepared.append("sl_crypto_argon2.o")
-                    exported |= functions(work / "sl_crypto_argon2.o")
-            for unit in extras:
-                obj = f"{unit}.o"
-                # Only http.c provides the out-of-line header helpers.
-                unit_flags = ON_TASKS if unit == "sl_crypto_openssl" else extra
-                subprocess.run([clang, *flags, *unit_flags, "-I", sources, "-c", lib / f"{unit}.c", "-o", obj],
-                               cwd=work, check=True)
-                prepared.append(obj)
-                exported |= functions(work / obj)
-            if name == "dynamicsql":
-                # The connection driver and the engine-independent batch
-                # accessors share a header but are separate translation units.
-                for engine, pkg in (("sqlite", []), ("postgres", ["libpq"])):
-                    obj = f"dynamicsql-{engine}.o"
-                    cflags = subprocess.check_output(["pkg-config", "--cflags", *pkg], text=True).split() if pkg else []
-                    subprocess.run([clang, *options, *cflags, "-c", lib / f"sl_dynamicsql_{engine}.c", "-o", obj], cwd=work, check=True)
-                    exported |= functions(work / obj)
-                    prepared.append(obj)
-                prefixes = ("sl_dyn_",)
-            (work / f"{name}.abi").write_text("".join(header_abi(clang, options, header, p, exported) for p in prefixes))
-            prepared.extend((f"{name}.o", f"{name}.abi", f"{name}.id"))
+            if TARGET:
+                # What compiles for the target with nothing but its C library. libpg_query is this machine's archive.
+                if name == "pgparse":
+                    continue
+                had = len(prepared)
+                try:
+                    prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, on_tasks, name, prepared)
+                except subprocess.CalledProcessError:
+                    print(f"kit: {name} doesn't compile for {TARGET['triple']} with only its C library, so its kit leaves it out", flush=True)
+                    del prepared[had:]
+                continue
+            prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, on_tasks, name, prepared)
         for source, obj, extra in (("sloppy.c", "runtime.o", ["-DSL_TRACE"]),  # as stock compiles it: without lines, which a debugger then steps over
                                     ("sloppy.c", "runtime-release.o", ["-DSL_LAB_RELEASE", "-Dsl_alloc=sl_alloc_plain", "-Dsl_retain_slow=sl_retain_plain_slow",
                                                                            "-Dsl_b_bytes=sl_b_bytes_plain", "-Dsl_b_string=sl_b_string_plain", "-Dsl_alloc_more=sl_alloc_more_plain"]),  # sl_alloc, sl_alloc_more, sl_retain_slow and the builder's appends to inline: see the end of sloppy.c
@@ -721,7 +873,14 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             header_abi(clang, flags, sources / "sloppy.h", p, core)
             for p in ("sl_fs_job_", "sl_json_", "sl_out_base", "sl_out_hex", "sl_out_unbase",
                       "sl_uuid_", "sl_task_core", "sl_cpus", "sl_colors_for")))
-        (work / "link.txt").write_text(link_recipe(clang, work, sanitize))
+        (work / "link.txt").write_text(target_recipe() if TARGET else link_recipe(clang, work, sanitize))
+        # `--static`'s, where this machine's C library has libc.a: a plain build's only, as stock links neither a sanitizer nor a test so.
+        static = not TARGET and not sanitize and not sim and Path(subprocess.check_output([clang, "-print-file-name=libc.a"], text=True).strip()).is_absolute()
+        if static:
+            (work / "link-static.txt").write_text(link_recipe(clang, work, static=True))
+            prepared.append("link-static.txt")
+        if TARGET:
+            prepared.extend(target_libc(work))
         if sanitize:
             prepared.extend(["sanitizer-runtime.txt", *(work / "sanitizer-runtime.txt").read_text().split()])
         if llvm:
@@ -752,8 +911,19 @@ if __name__ == "__main__":
     parser.add_argument("--sanitizers", default="", help="asan,tsan: prepare those sanitized runtimes too, as OUTPUT/asan and OUTPUT/tsan")
     parser.add_argument("--no-sim", action="store_true", help="leave out the runtimes for a `sim test`, OUTPUT/sim and OUTPUT/KIND-sim")
     parser.add_argument("--lld", type=Path, help="the kit's own ld.lld: the link recipe names it, and this machine's files by where a build finds them")
+    parser.add_argument("--target", choices=sorted(TARGETS), help="prepare the runtime for this target, with --zig's C library for it")
+    parser.add_argument("--zig", type=Path, help="with --target, the zig whose C library and headers the target's kit is made with")
+    parser.add_argument("--pg-query", type=Path, help="the libpg_query the compiler holds, when not sql/lib/libpg_query_runtime.a")
     args = parser.parse_args()
     KIT_LLD = args.lld and args.lld.resolve()
+    PG_QUERY = args.pg_query and args.pg_query.resolve()
+    if args.target:
+        if not args.zig or args.sanitizers:
+            raise SystemExit("--target needs --zig, and no sanitizer is prepared for a target")
+        if not args.output.is_absolute():
+            raise SystemExit("supply an absolute output directory")
+        TARGET = target_setup(args.target, str(args.zig), args.output)
+        args.no_sim = True
     prepare(args.compiler.resolve(), args.output, args.llvm and args.llvm.resolve(),
             sanitized=[*(k for k in args.sanitizers.split(",") if k), *([] if args.no_sim else
                        ["sim", *(f"{k}-sim" for k in args.sanitizers.split(",") if k)])])

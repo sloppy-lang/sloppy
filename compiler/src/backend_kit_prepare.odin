@@ -26,11 +26,13 @@ import "core:sys/posix"
 //
 // A system header (`extern "stdlib.h"`, with no such file in the package) gets facts.txt and manifest.txt only, for this machine's headers and C library.
 
-// Where a build with the kit keeps prepared C: `prepared-c` in the cache, apart for each sanitizer and the simulation, as each compiles it differently.
+// Where a build with the kit keeps prepared C: `prepared-c` in the cache, apart for each sanitizer and the simulation, as each compiles it differently,
+// and for another target, under its triple.
 kit_prepared_root :: proc() -> string {
 	base := cache_dir(context.temp_allocator)
 	variant := lab_kit_variant()
 	if variant == "" do variant = "plain"
+	if lab_target.triple != "" do return aprintf("%s/prepared-c/%s/%s", base, lab_target.triple, variant)
 	return aprintf("%s/prepared-c/%s", base, variant)
 }
 
@@ -86,6 +88,9 @@ kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
 	append(&k.flags, ..LAB_IR_PREPARED_FLAGS)
 	append(&k.flags, ..lab_ir_prepared_sanitized())
 	append(&k.flags, ..lab_ir_cc_flags())
+	target_flags, target_why := lab_ir_target_flags()
+	if target_why != "" do return k, target_why
+	append(&k.flags, ..target_flags)
 	k.headers, why = kit_runtime_headers(prepared)
 	return k, why
 }
@@ -482,10 +487,11 @@ kit_canonical :: proc(k: ^Kit_Prep, text: string, typedefs: map[string]string, d
 	for tok, n in tokens {
 		tagged := n > 0 && (tokens[n - 1] == "struct" || tokens[n - 1] == "union" || tokens[n - 1] == "enum")
 		if n > 0 do strings.write_byte(&out, ' ')
-		_, is_typedef := typedefs[tok]
+		// A builtin type clang declares as a typedef of itself, as AArch64's `__mfp8`, is that type.
+		named, is_typedef := typedefs[tok]
 		if sugar, is_sugar := k.sugar[tok]; is_sugar && !is_typedef && !tagged {
 			strings.write_string(&out, sugar)
-		} else if is_typedef && !tagged {
+		} else if is_typedef && named != tok && !tagged {
 			strings.write_string(&out, kit_canonical(k, typedefs[tok], typedefs, depth + 1))
 		} else {
 			strings.write_string(&out, tok)
@@ -770,13 +776,22 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 		k.problem = fmt.aprintf("can't write %s", source)
 		return
 	}
-	program := fmt.tprintf("%s/layouts", k.work)
-	command := make([dynamic]string, context.temp_allocator)
-	append(&command, k.clang)
-	append(&command, ..flags)
-	append(&command, source, "-o", program)
-	kit_run(k, command[:]) or_return
-	said := kit_run(k, {program}) or_return
+	said: string
+	if lab_target.triple != "" {
+		said = kit_layouts_unrun(k, flags, source) or_return
+	} else {
+		program := fmt.tprintf("%s/layouts", k.work)
+		command := make([dynamic]string, context.temp_allocator)
+		append(&command, k.clang)
+		append(&command, ..flags)
+		append(&command, source, "-o", program)
+		// A kit with a linker of its own links this with it too, so a machine with clang and no other linker can measure.
+		if kit_beside && kit_dir != "" && path_exists(fmt.tprintf("%s/ld.lld", kit_dir)) {
+			append(&command, "-fuse-ld=lld", fmt.tprintf("--ld-path=%s/ld.lld", kit_dir))
+		}
+		kit_run(k, command[:]) or_return
+		said = kit_run(k, {program}) or_return
+	}
 	numbers := strings.split(said, "\n", context.temp_allocator)
 	next := 0
 	typedef_view := typedefs
@@ -799,6 +814,41 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 		append(&lines, fmt.aprintf("enum\t%s\t%s\t%s\t%s", e[0], e[1], size, signed == "1" ? "signed" : "unsigned"))
 	}
 	return lines, true
+}
+
+// What the layouts program would print, for a target it can't run on: each of its numbers is a constant C works out, which clang's IR has
+// as the arguments of its printf calls, in their order. One without any prints "0".
+@(private = "file")
+kit_layouts_unrun :: proc(k: ^Kit_Prep, flags: []string, source: string) -> (said: string, ok: bool) {
+	ir := fmt.tprintf("%s/layouts.ll", k.work)
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, k.clang)
+	append(&command, ..flags)
+	append(&command, "-O0", "-S", "-emit-llvm", source, "-o", ir)
+	kit_run(k, command[:]) or_return
+	text, err := os.read_entire_file(ir, context.temp_allocator)
+	if err != nil {
+		k.problem = fmt.aprintf("can't read %s", ir)
+		return
+	}
+	out := strings.builder_make(context.temp_allocator)
+	for line in strings.split_lines(string(text), context.temp_allocator) {
+		at := strings.index(line, "@printf(")
+		if at < 0 || !strings.contains(line, "call ") do continue
+		args := strings.split(strings.trim_suffix(strings.trim_space(line[at + len("@printf("):]), ")"), ",", context.temp_allocator)
+		numbers := make([dynamic]string, context.temp_allocator)
+		for arg in args[1:] {
+			words := strings.fields(arg, context.temp_allocator)
+			if len(words) == 0 || !strings.has_prefix(words[0], "i") {
+				k.problem = fmt.aprintf("can't read a layout from %s: %s", ir, line)
+				return
+			}
+			append(&numbers, words[len(words) - 1])
+		}
+		strings.write_string(&out, len(numbers) == 0 ? "0" : strings.join(numbers[:], " ", context.temp_allocator))
+		strings.write_byte(&out, '\n')
+	}
+	return strings.to_string(out), true
 }
 
 @(private = "file")
@@ -1394,7 +1444,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	if k.problem != "" do return fail(k)
 	if !kit_write(k, fmt.tprintf("%s/facts.txt", work), lines[:]) do return fail(k)
 	manifest := make([dynamic]string)
-	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", LAB_IR_PREPARED_TARGET), fmt.tprintf("source\t%s\t%s", source, kit_sha(source)),
+	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", lab_ir_prepared_target()), fmt.tprintf("source\t%s\t%s", source, kit_sha(source)),
 	       fmt.tprintf("package\t%s", package_dir), fmt.tprintf("root\t%s", root))
 	for d in defines do append(&manifest, fmt.tprintf("define\t%s", d))
 	for h in headers do append(&manifest, fmt.tprintf("header\t%s\t%s", h, kit_sha(h)))
@@ -1447,9 +1497,21 @@ kit_prep_system :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string {
 	return strings.clone(why, os.heap_allocator())
 }
 
-// The shared C library and math library the link recipe's -lc and -lm are, and every function each defines.
+// The shared C library and math library the link recipe's -lc and -lm are, and every function each defines. For another target, what the
+// kit's C library for it defines, as its runtime's libc.functions lists it, which stands for the library in the manifest.
 @(private = "file")
 kit_c_libraries :: proc(k: ^Kit_Prep) -> (found: [dynamic]string, defined: map[string]bool, ok: bool) {
+	if lab_target.triple != "" {
+		path := fmt.tprintf("%s/runtime/libc.functions", lab_target.dir)
+		text, err := os.read_entire_file(path, context.temp_allocator)
+		if err != nil {
+			k.problem = fmt.aprintf("can't read %s: %s", path, os.error_string(err))
+			return
+		}
+		append(&found, kit_realpath(path))
+		for name in strings.split_lines(string(text), context.temp_allocator) do if name != "" do defined[strings.clone(name)] = true
+		return found, defined, true
+	}
 	for name in ([]string{"libc.so.6", "libm.so.6"}) {
 		said := kit_run(k, {k.clang, fmt.tprintf("-print-file-name=%s", name)}) or_return
 		path := strings.trim_space(said)
@@ -1528,7 +1590,7 @@ kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string
 	if k.problem != "" do return fail(k)
 	if !kit_write(k, fmt.tprintf("%s/facts.txt", work), lines[:]) do return fail(k)
 	manifest := make([dynamic]string)
-	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", LAB_IR_PREPARED_TARGET), fmt.tprintf("system\t%s", header))
+	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", lab_ir_prepared_target()), fmt.tprintf("system\t%s", header))
 	for d in deps do append(&manifest, fmt.tprintf("dep\t%s\t%s", d, kit_sha(d)))
 	for lib in libraries do append(&manifest, fmt.tprintf("library\t%s\t%s", lib, kit_sha(lib)))
 	dirs, dirs_ok := kit_search_dirs(k, flags)
