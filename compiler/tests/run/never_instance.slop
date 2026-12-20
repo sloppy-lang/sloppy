@@ -1,0 +1,47 @@
+// A generic function given a block that never returns, as `R = never`, beside the same function given one that returns nothing: each
+// call gets what its own block does, though `never` and `void` have one key, and what's after the call that can't return is never run.
+import std/tasks { Cancel, catchPanic }
+
+type Refused = { why: string }
+type Missing = { code: int }
+
+fn using<R>(refuse: bool, use: fn(int): R): Result<R, Refused | Missing> {
+  if refuse { return Err(Refused { why: "refused" }) }
+  let stop = Cancel.new()
+  defer { print("let go") }
+  var outcome: R? = None
+  scope s {
+    s.spawn(() => { let _ = 1 })
+    let ran = stop.run(() => Ok(use(41)))
+    if let Ok(value) = ran { outcome = Some(value) }
+    print("after the call")
+  }
+  let value = outcome else { return Err(Missing { code: 2 }) }
+  return Ok(value)
+}
+
+fn shown<R>(result: Result<R, Refused | Missing>): string {
+  return match result {
+    Ok(_) => "ok"
+    Err(refused: Refused) => "refused: ${refused.why}"
+    Err(missing: Missing) => "missing ${missing.code}"
+  }
+}
+
+fn main() {
+  let forever = using(refuse: true) { n => { while true { panic("stopped at ${n}") } } }
+  print(shown(forever)) // expect: refused: refused
+  let caught = catchPanic(() => {
+    let _ = using(refuse: false) { n => { while true { panic("stopped at ${n}") } } } // expect: let go
+  })
+  // expect-stderr: never_instance.slop:35: panic: stopped at 41
+  print("${caught.isErr()}") // expect: true
+  let nothing = using(refuse: false) { n => print("used ${n}") } // expect: used 41
+  // expect: after the call
+  // expect: let go
+  print(shown(nothing)) // expect: ok
+  if nothing is Err { print("an error") } else { print("not an error") } // expect: not an error
+  let number = using(refuse: false) { n => n + 1 } // expect: after the call
+  // expect: let go
+  print("${number ?? 0}") // expect: 42
+}

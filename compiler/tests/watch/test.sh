@@ -379,7 +379,8 @@ stop_watcher "SIGTERM: nothing's left"
 check "SIGTERM: the program got to stop properly" says "stopped s17"
 check "and the port's free" refuses
 
-# A compiler that says when it has started, and waits to be let go, so that edits can land exactly while it's going.
+# A compiler that says when it has started, and waits to be let go, so that edits can land exactly while it's going. It's the C compiler, so
+# these builds take the C path: a strict build of a program with no C of its own runs none, and refuses a SLOPPY_CC that isn't a clang.
 cat >"$work/held_cc.sh" <<EOF
 : >"$work/compiling"
 until [ -e "$work/go" ]; do sleep 0.01; done
@@ -387,7 +388,7 @@ exec clang "\$@"
 EOF
 write_main r1
 : >"$work/go"
-watch_in "$project" SLOPPY_CC="sh $work/held_cc.sh" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-held" -- run --watch app
+watch_in "$project" SLOPPY_BACKEND=c SLOPPY_CC="sh $work/held_cc.sh" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-held" -- run --watch app
 wait_for "with a slow compiler: it starts" "$limit" find_port
 wait_for "with a slow compiler: it serves" "$limit" serves "r1 another 31"
 rm -f "$work/go" "$work/compiling"
@@ -463,12 +464,12 @@ expect_clean "asked a second time, it doesn't wait for a program that ignores SI
 : >"$out"
 
 rm -f "$work/ready"
-watch_in "$hang_project" SLOPPY_CC="sh $fixtures/hanging_cc.sh" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
+watch_in "$hang_project" SLOPPY_BACKEND=c SLOPPY_CC="sh $fixtures/hanging_cc.sh" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
 within "$limit" is_ready
 kill -KILL "$watcher"
 expect_clean "SIGKILL to the watcher during a build: the compiler goes, and what it started"
 rm -f "$work/ready"
-watch_in "$hang_project" SLOPPY_CC="sh $fixtures/hanging_cc.sh" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
+watch_in "$hang_project" SLOPPY_BACKEND=c SLOPPY_CC="sh $fixtures/hanging_cc.sh" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
 within "$limit" is_ready
 kill -TERM "$watcher"
 expect_clean "SIGTERM to the watcher during a build: the same"

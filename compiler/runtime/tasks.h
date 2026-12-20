@@ -259,6 +259,7 @@ int64_t sl_usable_cpus(void);
 void sl_parallel_wait(void *running); /* until it's finished, or this task is stopped */
 /* Set by a program that holds a `TaskLocal`: `frames` without each whose value `crosses` says can't go to another core, held for the caller. */
 extern SlObj *(*sl_frames_for_core)(SlObj *frames, bool (*crosses)(SlObj *));
+void sl_offer_frames_for_core(SlObj *(*frames_for_core)(SlObj *frames, bool (*crosses)(SlObj *)));
 
 /* In a new process after fork, which has to end with `_exit`: all that's left is the task that called it. */
 void sl_tasks_after_fork(void);

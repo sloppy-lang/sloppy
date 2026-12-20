@@ -17,7 +17,8 @@ lab_ref_option :: proc(t: ^Type) -> bool {
 	// The closure is one non-null reference to its entry and environment.
 	// Check the precise signature again before extracting or invoking it.
 	if lab_closure_type(item) do return true
-	if item.kind == .Variant do return lab_union(item)
+	// A case of an enum held as an object, as `Some(Mode.InCell)` is, is the enum's option, as a case of a union is the union's.
+	if item.kind == .Variant do return lab_union(item) || kind == .Obj && lab_enum(item)
 	if item.kind != .Named || kind != .Obj do return false
 	return lab_bytes(item) || lab_mut_bytes(item) || lab_union(item) || lab_enum(item) || lab_list_item(item) != .Void || is_list(item.info) || lab_table(item) || lab_mutlist(item) || lab_json_out(item) ||
 	       lab_task_handle(item) || lab_channel(item) || lab_atom(item) || lab_weak(item) || lab_extern_handle(item) || lab_db_handle(item) ||

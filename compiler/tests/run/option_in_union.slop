@@ -1,0 +1,71 @@
+import std/collections { Map }
+
+// An option of a word, as `int?`, is a member of a union like any other value: `Some(4)` and `None` widen into `int? | int` wherever
+// one is expected, as a local, inside a Result, a List, a Map, a tuple, a variant, a wrapper and an option of the union itself.
+type Kept =
+  | Holds(int? | int)
+  | Nothing
+
+type Either(int? | int)
+
+fn show(x: int? | int): string {
+  return debug(x)
+}
+
+fn pick(n: int): int? | int {
+  if n > 1 {
+    return Some(n)
+  }
+  if n == 1 {
+    return None
+  }
+  return n
+}
+
+fn main() {
+  let a: int? | int = Some(4)
+  let b: int? | int = None
+  let c: int? | int = 6
+  print("${show(a)}, ${show(b)}, ${show(c)}") // expect: Some(4), None, 6
+  print(show(Some(7))) // expect: Some(7)
+  print("${show(pick(3))}, ${show(pick(1))}, ${show(pick(0))}") // expect: Some(3), None, 0
+
+  var v: int? | int = None
+  print(show(v)) // expect: None
+  v = Some(8)
+  print(show(v)) // expect: Some(8)
+
+  let some: Option<int? | int> = Some(Some(4))
+  let inner_none: Option<int? | int> = Some(None)
+  let word: Option<int? | int> = 6
+  let none: Option<int? | int> = None
+  print(debug(some)) // expect: Some(Some(4))
+  print(debug(inner_none)) // expect: Some(None)
+  print(debug(word)) // expect: Some(6)
+  print(debug(none)) // expect: None
+
+  let ok: Result<int? | int> = Ok(Some(4))
+  let ok_none: Result<int? | int> = Ok(None)
+  print("${debug(ok)} ${debug(ok_none)}") // expect: Ok(Some(4)) Ok(None)
+
+  let list: List<int? | int> = [Some(4), None, 6]
+  print(debug(list)) // expect: [Some(4), None, 6]
+  print(list.map(show).join(", ")) // expect: Some(4), None, 6
+
+  let map: Map<string, int? | int> = Map.empty().put("k", Some(4))
+  let more = map.put("n", None)
+  print(debug(more.get("k"))) // expect: Some(Some(4))
+  print(debug(more.get("n"))) // expect: Some(None)
+
+  let pair: (int? | int, int) = (Some(4), 5)
+  let empty: (int? | int, int) = (None, 5)
+  print("${debug(pair)} ${debug(empty)}") // expect: (Some(4), 5) (None, 5)
+
+  let kept = Kept.Holds(Some(9))
+  let gone = Kept.Holds(None)
+  print("${debug(kept)} ${debug(gone)}") // expect: Holds(Some(9)) Holds(None)
+
+  let either = Either(Some(2))
+  print(show(either.value)) // expect: Some(2)
+  print(show(Either(None).value)) // expect: None
+}

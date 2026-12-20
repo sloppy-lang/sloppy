@@ -233,7 +233,7 @@ lab_ir_import_archive :: proc(path: string) -> bool {
 // What preparation compiled a package's own C with. Must equal FLAGS in the
 // lab's prepare31.py; the link's own directories and defines follow.
 LAB_IR_PREPARED_FLAGS :: []string{"-std=gnu11", "-O2", "-fwrapv", "-fstack-clash-protection", "-ffunction-sections", "-fdata-sections"}
-LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 1"
+LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 2" // 2: absent beside the file that includes it
 LAB_IR_FACTS_FORMAT :: "sloppy-facts 2" // 2: with `enum` rows
 LAB_IR_PREPARED_TARGET :: "x86_64-linux-gnu"
 
@@ -259,6 +259,7 @@ Lab_IR_Prepared :: struct {
 	entries: map[string]string, // what calls a `static` function, which has no symbol of its own, compiled from its prototype
 	undefined: []string,
 	runtime: bool, // includes the runtime's headers, so there's an archive for a program with tasks too
+	linked: bool, // a C file a package links, which goes into the program whole, as stock links its object; not a header prepared on its own
 	// What it was prepared with: its package's directory, the program's root and the defines, or none of them for a system header.
 	package_dir, root: string,
 	defines: []string,
@@ -277,12 +278,55 @@ lab_ir_prepared_root :: proc(runtime: string) -> string {
 	return aprintf("%s/packages", runtime)
 }
 
-// Must equal link_key in prepare31.py.
-lab_ir_prepared_key :: proc(source, package_dir, root: string, defines: []string) -> string {
+// Must equal link_key in prepare31.py. What SLOPPY_CC prepares with is apart from what clang on the PATH does, and so is what's prepared with
+// the flags pkg-config gives a library's headers.
+lab_ir_prepared_key :: proc(source, package_dir, root: string, defines: []string, cflags: []string = nil) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "%s\x00%s\x00%s\x00", source, package_dir, root)
 	for d in defines do sbprintf(&b, "%s\x00", d)
+	if len(cflags) > 0 {
+		strings.write_string(&b, "\x01cflags\x00")
+		for f in cflags do sbprintf(&b, "%s\x00", f)
+	}
+	if cc := lab_ir_sloppy_cc(); cc != nil {
+		strings.write_string(&b, "\x01cc\x00")
+		for word in cc do sbprintf(&b, "%s\x00", word)
+	}
 	return sha256_hex(transmute([]u8)strings.to_string(b))[:24]
+}
+
+// What pkg-config says the headers of the libraries a package links by `pkg:` need, `-I` and `-D`, in the order of its lines: as stock
+// compiles a linked C file with them, a package's C and headers are prepared with them, after its defines. Must equal what prepare31.py is
+// given as --cflag.
+lab_ir_package_cflags :: proc(pkg: ^Package) -> []string {
+	if pkg == nil || pkg.ast == nil do return nil
+	flags := make([dynamic]string, context.temp_allocator)
+	for l in pkg.ast.links do if strings.has_prefix(l.path, "pkg:") {
+		for arg in pkg_config({l.path[len("pkg:"):]}, pkg_config_needs(l.path[len("pkg:"):])) {
+			if (strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D")) && !slice.contains(flags[:], arg) do append(&flags, arg)
+		}
+	}
+	return flags[:]
+}
+
+// The C compiler SLOPPY_CC names, word by word, where it's a clang (`clang`, `clang-19`, or a path to one), which a strict build then prepares
+// a package's C and compiles macro entries with, as stock compiles the program's C with it: the first word, and the rest its flags. Otherwise
+// nil, and they're clang's on the PATH: preparing reads what only clang says, `-H`'s tree of includes and its AST, and gives facts any C
+// compiler for the machine agrees with. Must equal sloppy_cc in prepare31.py.
+lab_ir_sloppy_cc :: proc() -> []string {
+	words := strings.fields(os.get_env("SLOPPY_CC", context.temp_allocator), context.temp_allocator)
+	if len(words) == 0 do return nil
+	name := filepath.base(words[0])
+	if name == "clang" do return words
+	if !strings.has_prefix(name, "clang-") || len(name) == len("clang-") do return nil
+	for c in name[len("clang-"):] do if c < '0' || c > '9' do return nil
+	return words
+}
+
+// The flags SLOPPY_CC gives that clang: see lab_ir_sloppy_cc.
+lab_ir_cc_flags :: proc() -> []string {
+	cc := lab_ir_sloppy_cc()
+	return cc != nil ? cc[1:] : nil
 }
 
 // The compiler's own copy of a runtime or library header that a package's C includes.
@@ -321,7 +365,8 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	prepared := lab_ir_prepared_root(runtime)
 	// A system header's facts are the sysroot's, the same for every package.
 	if system do source = tprintf("<%s>", l.path)
-	p.dir = aprintf("%s/%s", prepared, system ? lab_ir_prepared_key(source, "", "", nil) : lab_ir_prepared_key(source, dir, root, l.defines))
+	cflags := system ? nil : lab_ir_package_cflags(pkg)
+	p.dir = aprintf("%s/%s", prepared, system ? lab_ir_prepared_key(source, "", "", nil) : lab_ir_prepared_key(source, dir, root, l.defines, cflags))
 	how := strings.builder_make(context.temp_allocator)
 	strings.write_string(&how, "prepare31.py ")
 	if lab_sanitizer != "" do sbprintf(&how, "--sanitize %s ", lab_sanitizer == "thread" ? "tsan" : "asan")
@@ -332,6 +377,7 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 		for h in headers do sbprintf(&how, " %s", h)
 		if dir != root do sbprintf(&how, " --package %s --root %s", dir, root)
 		for d in l.defines do sbprintf(&how, " --define '%s'", d)
+		for f in cflags do sbprintf(&how, " --cflag='%s'", f)
 	}
 	again := strings.to_string(how)
 	stale :: proc(pkg: ^Package, l: Link_Decl, what, again: string) -> string {
@@ -405,8 +451,10 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	expected := make([dynamic]string, context.temp_allocator)
 	append(&expected, ..LAB_IR_PREPARED_FLAGS)
 	append(&expected, ..lab_ir_prepared_sanitized())
+	append(&expected, ..lab_ir_cc_flags())
 	if !system do append(&expected, tprintf("-iquote%s", dir), tprintf("-I%s", root))
 	for d in l.defines do append(&expected, tprintf("-D%s", d))
+	append(&expected, ..cflags)
 	same := len(flags) == len(expected)
 	for f, i in expected do same = same && flags[i] == f
 	if !same do return p, stale(pkg, l, "prepared with other compiler flags", again)
@@ -592,7 +640,8 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 	kind := lab_ir_sloppy_kind(t, c_type)
 	shown := fact.spelled != fact.canon ? tprintf("%s (%s)", fact.spelled, fact.canon) : fact.canon
 	// `Bytes` lent to C as its bytes and how many: see `SlBytes` in sloppy.h.
-	if plain := prune(t); !result && plain.kind == .Named && plain.info == bytes_info && fact.canon == "struct SlBytes" do return "", ""
+	// A `Bytes?` too, with NULL and 0 for `None`.
+	if !result && is_c_bytes(t) && fact.canon == "struct SlBytes" do return "", ""
 	// And `Bytes` C made with `sl_bytes_alloc`, given back the same way, which becomes the `Bytes` itself. NULL is None, or a panic.
 	if result && is_c_bytes(t) && fact.canon == "struct SlBytes" do return "", ""
 	switch kind {
@@ -717,6 +766,15 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		// `(NAME)+0` would be: a variable each time it's read, as the C path reads it.
 		fact, found := p.facts[name]
 		symbol, entered := p.entries[name]
+		if (!found || fact.linkage != "const" || !entered) && (p.system || p.macros[name]) {
+			// A system header's, which its preparation reads no values of, as there are hundreds: read through an entry the build compiles,
+			// `(NAME)` as the declaration has it, as stock's C reads it. So is one of a package's headers that preparation couldn't give back.
+			if _, ok := lab_ir_macro_spelling(sig.ret_resolved, sig.ret_c_type, p.typedefs, true); !ok || sig.ret_resolved == nil || prune(sig.ret_resolved).kind == .Void {
+				return lab_ir_import_error(pkg, d.pos, name, tprintf("a strict build reads a number, a bool, a float, a string or a handle of the headers prepared with %s, so far", header))
+			}
+			append(&p.read.macros, Lab_IR_Macro{pkg = pkg, decl = d, prepared = p.dir})
+			return ""
+		}
 		if !found || fact.linkage != "const" || !entered {
 			return lab_ir_import_error(pkg, d.pos, name, tprintf("the headers prepared with %s have no value for it that C can give back; prepare it again, or give the value a function that returns it", header))
 		}
@@ -773,10 +831,10 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		// One the header gives another name to link by, `__asm__("other_name")`, is called by that name, as C would call it.
 		label := fact.linkage[len("asm:"):]
 		if !lab_ir_import_identifier(label) do return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it as `%s`, which a strict build can't call", fact.at, label))
-		if !p.exports[label] do return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it as `%s`, but the archive prepared from %s doesn't define that", fact.at, label, header))
+		if !p.exports[label] && !lab_ir_links_prebuilt(pkg) do return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it as `%s`, but the archive prepared from %s doesn't define that", fact.at, label, header))
 	case fact.linkage != "extern":
 		return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it under another name (%s)", fact.at, fact.linkage))
-	case !p.exports[name] && fact.linkage != "static":
+	case !p.exports[name] && fact.linkage != "static" && !lab_ir_links_prebuilt(pkg):
 		return lab_ir_import_error(pkg, d.pos, name, tprintf("%s declares it, but the archive prepared from %s doesn't define it", fact.at, header))
 	}
 	if sig != nil {
@@ -1044,16 +1102,22 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 	first := len(ready)
 	for l in ast.links {
 		if (strings.has_suffix(l.path, ".c") || strings.has_suffix(l.path, ".h")) && !strings.has_prefix(l.path, "pkg:") {
+			if lab_ir_linked_elsewhere(pkg, l, dir, declared[:]) do continue
 			p: Lab_IR_Prepared
 			why: string
 			if kit_beside do p, why = kit_prepare_link(runtime, pkg, l, dir, root, declared[:], kit)
 			else do p, why = lab_ir_prepared(runtime, pkg, l, dir, root, declared[:], kit = kit)
 			if why != "" do return nil, why
 			p.read = facts
+			p.linked = true
 			append(ready, p)
 		}
 	}
 	linked := len(ready)
+	// The package's C files are linked together, so a function one header declares can be any of theirs, as two files that share a header.
+	if linked - first > 1 {
+		for i in first ..< linked do for j in first ..< linked do if i != j do for name in ready[j].exports do ready[i].exports[name] = true
+	}
 	// A header no link covers may have been prepared on its own, for the
 	// `static` functions and structs it has. Only if it was: otherwise it's
 	// what it was before, a header a prebuilt archive goes with.
@@ -1063,7 +1127,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		if seen do continue
 		source := declared[i]
 		if whole, abs_err := absolute_path(source); abs_err == nil do source = whole
-		key := lab_ir_prepared_key(source, dir, root, nil)
+		key := lab_ir_prepared_key(source, dir, root, nil, lab_ir_package_cflags(pkg))
 		if kit_beside && path_exists(declared[i]) {
 			if why := kit_prepare_header(runtime, pkg, h, source, dir, root, false); why != "" do return nil, why
 		}
@@ -1142,7 +1206,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		fact, known := ready[j].facts[name]
 		header := filepath.base(ready[j].source)
 		if !known do return covered, lab_ir_import_error(pkg, d.pos, name, tprintf("no prototype for it in the headers prepared with %s", header))
-		if fact.linkage != "extern" || name not_in ready[j].exports && name not_in ready[j].entries {
+		if fact.linkage != "extern" || name not_in ready[j].exports && name not_in ready[j].entries && !lab_ir_links_prebuilt(pkg) {
 			return covered, lab_ir_import_error(pkg, d.pos, name, tprintf("nothing prepared with %s defines it", header))
 		}
 		if fact.variadic || len(fact.params) != 1 || !strings.has_suffix(fact.params[0].canon, "*") {
@@ -1186,6 +1250,13 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 // header facts read independently of these declarations.
 lab_ir_imports :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn_Decl]string, archives: []string, prepared: []Lab_IR_Prepared, err: string) {
 	names, archives, prepared, err = lab_ir_imports_in(runtime, kit)
+	archives = lab_ir_library_path(archives)
+	// Another C compiler's flags would be another clang's guess at them: see lab_ir_sloppy_cc. It alone, as `gcc`, gives what clang does.
+	if err == "" && len(prepared) > 0 && lab_ir_sloppy_cc() == nil {
+		if cc := strings.fields(os.get_env("SLOPPY_CC", context.temp_allocator), context.temp_allocator); len(cc) > 1 {
+			return nil, nil, nil, tprintf("SLOPPY_CC gives `%s` flags, and a strict build compiles a program's C with clang", cc[0])
+		}
+	}
 	if err != "" || len(prepared) == 0 || len(prepared[0].read.macros) == 0 do return
 	// The macros the program calls, through entries compiled for this program alone.
 	made, why := kit_macro_entries(prepared[0].read.macros[:], prepared, &names)
@@ -1205,6 +1276,7 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 	names = make(map[^Fn_Decl]string)
 	ready := make([dynamic]Lab_IR_Prepared)
 	facts := new(Lab_IR_Facts)
+	linked := make([dynamic]string)
 	for pkg in c.packages {
 		if pkg != c.root && (pkg.lib != nil || pkg.file != nil && strings.has_prefix(pkg.file.path, "<")) do continue
 		for d in pkg.ast.types {
@@ -1223,15 +1295,16 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 		covered, why_not := lab_ir_package_prepared(runtime, pkg, dir, root, &names, &ready, facts, kit)
 		if why_not != "" do return nil, nil, nil, why_not
 		why :: "prepare the C this package links, or put checked externs and archive links in the root package"
-		for d in pkg.ast.fns do if d.is_extern && d.c_header not_in covered do return nil, nil, nil, lab_ir_import_error(pkg, d.pos, d.name, why)
-		for l in pkg.ast.links {
-			if !strings.has_suffix(l.path, ".c") && !strings.has_suffix(l.path, ".h") || strings.has_prefix(l.path, "pkg:") {
-				return nil, nil, nil, lab_ir_import_error(pkg, l.pos, l.path, why)
-			}
+		for d in pkg.ast.fns {
+			// A constant's header is its block's, which its signature keeps.
+			header := d.c_sig != nil && d.c_sig.is_const && d.c_header == "" ? d.c_sig.header : d.c_header
+			if d.is_extern && header not_in covered do return nil, nil, nil, lab_ir_import_error(pkg, d.pos, d.name, why)
 		}
+		if why := lab_ir_prebuilt(pkg, dir, &linked); why != "" do return nil, nil, nil, why
 		for h in pkg.ast.includes do if h not_in covered do return nil, nil, nil, lab_ir_empty_extern(pkg, h)
 	}
 	prepared = ready[:]
+	archives = linked[:]
 	if len(ast.includes) == 0 && len(ast.links) == 0 do return
 	dir := root
 	files, list_err := read_directory(dir, context.temp_allocator)
@@ -1241,16 +1314,13 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 	covered, why_not := lab_ir_package_prepared(runtime, c.root, dir, root, &names, &ready, facts, kit)
 	if why_not != "" do return nil, nil, nil, why_not
 	prepared = ready[:]
-	linked := make([dynamic]string)
-	for l in ast.links {
-		if (strings.has_suffix(l.path, ".c") || strings.has_suffix(l.path, ".h")) && !strings.has_prefix(l.path, "pkg:") do continue
-		// The system's math library, which the link recipe has anyway.
-		if l.path == "m" && len(l.defines) == 0 do continue
-		path := aprintf("%s/%s", dir, l.path)
-		if len(l.defines) != 0 || strings.has_prefix(l.path, "pkg:") || !strings.has_suffix(l.path, ".a") || !regular[l.path] || !lab_ir_import_archive(path) {
-			return nil, nil, nil, lab_ir_import_error(c.root, l.pos, l.path, "link a prebuilt .a archive in the root directory without defines, or a C file prepared for strict builds")
-		}
-		add_once(&linked, path)
+	// The root's go first, as stock's do.
+	others := len(linked)
+	if why := lab_ir_prebuilt(c.root, dir, &linked); why != "" do return nil, nil, nil, why
+	if others > 0 {
+		mine := slice.clone(linked[others:], context.temp_allocator)
+		copy(linked[len(mine):], linked[:others])
+		copy(linked[:len(mine)], mine)
 	}
 	archives = linked[:]
 	narrow := make([dynamic]string, context.temp_allocator)
@@ -1326,6 +1396,65 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 	return
 }
 
+// What a package links that's built already, for the linker as it is, as stock's add_links gives it to the C compiler: an object or an archive
+// by its path from the package, a library by name as `-lNAME`, and what pkg-config says a library takes to link. Each once, in the order of the
+// lines. A C file is prepared instead, and `m` is in the link recipe anyway. What pkg-config says the library's headers need is for a C file
+// that includes them, which is prepared with the package's flags alone.
+@(private = "file")
+lab_ir_prebuilt :: proc(pkg: ^Package, dir: string, linked: ^[dynamic]string) -> string {
+	for l in pkg.ast.links {
+		if (strings.has_suffix(l.path, ".c") || strings.has_suffix(l.path, ".h")) && !strings.has_prefix(l.path, "pkg:") do continue
+		if l.path == "m" && len(l.defines) == 0 do continue
+		if len(l.defines) != 0 do return lab_ir_import_error(pkg, l.pos, l.path, "link a C file with defines, or a prebuilt object, archive or library without them")
+		switch {
+		case strings.has_suffix(l.path, ".o") || strings.has_suffix(l.path, ".a"):
+			whole, _ := filepath.clean(aprintf("%s/%s", dir, l.path), context.allocator)
+			if !path_exists(whole) || path_is_dir(whole) do return lab_ir_wrong(pkg, l.pos, l.path, "there's no such file to link")
+			if strings.has_suffix(l.path, ".a") && !lab_ir_import_archive(whole) do return lab_ir_import_error(pkg, l.pos, l.path, "isn't an archive (`!<arch>`), such as a linker script, which a strict build doesn't link")
+			add_once(linked, whole)
+		case strings.has_prefix(l.path, "pkg:"):
+			name := l.path[len("pkg:"):]
+			for arg in pkg_config({name}, pkg_config_needs(name)) {
+				switch {
+				case strings.has_prefix(arg, "-I"), strings.has_prefix(arg, "-D"):
+				case strings.has_prefix(arg, "-l"), strings.has_prefix(arg, "-L"), strings.has_prefix(arg, "/"): add_once(linked, arg)
+				case arg == "-pthread": add_once(linked, "-lpthread")
+				case strings.has_prefix(arg, "-Wl,"): for part in strings.split(arg[len("-Wl,"):], ",") do append(linked, strings.clone(part))
+				case: return lab_ir_import_error(pkg, l.pos, l.path, tprintf("pkg-config says it takes `%s`, which a strict build doesn't give the linker", arg))
+				}
+			}
+		case:
+			add_once(linked, aprintf("-l%s", l.path))
+		}
+	}
+	return ""
+}
+
+// Whether a package links what's built already, which may define what its headers declare and no prepared archive does: the linker says
+// if nothing does, as it does for stock's build.
+lab_ir_links_prebuilt :: proc(pkg: ^Package) -> bool {
+	for l in pkg.ast.links {
+		if (strings.has_suffix(l.path, ".c") || strings.has_suffix(l.path, ".h")) && !strings.has_prefix(l.path, "pkg:") || l.path == "m" do continue
+		return true
+	}
+	return false
+}
+
+// What the link adds for the libraries a program links by name: where LIBRARY_PATH says to look, as clang's driver adds it, after the
+// directories the libraries' own flags name.
+@(private = "file")
+lab_ir_library_path :: proc(linked: []string) -> []string {
+	named := false
+	for arg in linked do named ||= strings.has_prefix(arg, "-l")
+	if !named do return linked
+	out := make([dynamic]string)
+	append(&out, ..linked)
+	for dir in strings.split(os.get_env("LIBRARY_PATH", context.temp_allocator), ":", context.temp_allocator) {
+		if dir != "" do add_once(&out, aprintf("-L%s", dir))
+	}
+	return out[:]
+}
+
 lab_ir_prepared_asks_cancelled :: proc(prepared: []Lab_IR_Prepared) -> bool {
 	for p in prepared do for symbol in p.undefined do if symbol == "sl_cancelled" do return true
 	return false
@@ -1336,8 +1465,53 @@ lab_ir_prepared_asks_cancelled :: proc(prepared: []Lab_IR_Prepared) -> bool {
 // whether its task is cancelled needs the scheduler.
 lab_ir_prepared_archives :: proc(prepared: []Lab_IR_Prepared, tasks: bool) -> (archives: []string, err: string) {
 	chosen := make([dynamic]string)
+	whole := make([dynamic]string, context.temp_allocator)
+	sources := make([dynamic]string, context.temp_allocator)
 	for p in prepared {
-		if p.archive != "" do add_once(&chosen, tasks && p.archive_tasks != "" ? p.archive_tasks : p.archive)
+		if p.archive == "" do continue
+		archive := tasks && p.archive_tasks != "" ? p.archive_tasks : p.archive
+		// A linked C file is in the program whole, what nothing calls too, as a constructor, and once, as stock links its object once
+		// however many packages link it.
+		if p.linked {
+			if slice.contains(sources[:], p.source) do continue
+			append(&sources, p.source)
+			add_once(&whole, archive)
+		} else {
+			add_once(&chosen, archive)
+		}
+	}
+	if len(whole) > 0 {
+		inject_at(&chosen, 0, "--whole-archive")
+		inject_at(&chosen, 1, ..whole[:])
+		inject_at(&chosen, 1 + len(whole), "--no-whole-archive")
 	}
 	return chosen[:], ""
+}
+
+// Whether a C file this package links, with no header of its own that goes with it, is linked by another package that has one, as one of
+// the program's C files and its header can be a package's and the root links it too. That package's preparation is the file's.
+@(private = "file")
+lab_ir_linked_elsewhere :: proc(pkg: ^Package, l: Link_Decl, dir: string, declared: []string) -> bool {
+	links :: proc(ast: ^File_AST) -> (n: int) {
+		for other in ast.links do if (strings.has_suffix(other.path, ".c") || strings.has_suffix(other.path, ".h")) && !strings.has_prefix(other.path, "pkg:") do n += 1
+		return
+	}
+	source, _ := filepath.clean(tprintf("%s/%s", dir, l.path), context.temp_allocator)
+	for h in declared do if path_exists(h) && kit_belongs(source, h, links(pkg.ast)) do return false
+	everyone := make([dynamic]^Package, context.temp_allocator)
+	append(&everyone, c.root)
+	for other in c.packages do if other != c.root && other.lib == nil && !(other.file != nil && strings.has_prefix(other.file.path, "<")) do append(&everyone, other)
+	for other in everyone {
+		if other == pkg do continue
+		other_dir, err := absolute_path(other == c.root ? root_package_dir() : other.dir)
+		if err != nil do continue
+		for theirs in other.ast.links {
+			if theirs_path, _ := filepath.clean(tprintf("%s/%s", other_dir, theirs.path), context.temp_allocator); theirs_path != source do continue
+			for h in other.ast.includes {
+				whole, _ := filepath.clean(tprintf("%s/%s", other_dir, h), context.temp_allocator)
+				if path_exists(whole) && kit_belongs(source, whole, links(other.ast)) do return true
+			}
+		}
+	}
+	return false
 }

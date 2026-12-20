@@ -34,6 +34,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	// A test's `cases` table is a loop over the list of its rows, as stock generates it.
 	if for_is_inline(v) || for_table(v) != nil && l.gen.ir_only == nil || v.iterable == nil do return false
 	if t := prune(v.iterable.type); t != nil && t.kind == .Named && t.info == chars_info do return lab_for_chars(l, s, v)
+	if t := prune(v.iterable.type); t != nil && t.kind == .Named && t.info == graphemes_info do return lab_for_graphemes(l, s, v)
 	binding := c.bindings[s]
 	if binding == nil || binding.boxed || binding.is_var do return false
 	pos := v.iterable.pos

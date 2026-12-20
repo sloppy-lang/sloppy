@@ -110,6 +110,31 @@ lab_mem_op :: proc(b: ^Lab_Mem_Builder, op: Lab_Opcode, kind := Lab_Kind.Void, a
 	return len(b.fn.code) - 1
 }
 
+// An operation on a number of `size` bytes, 1, 2 or 4, that a writer may make in that many: a word's is the ordinary one. `line` holds
+// the size. Of an OFFSET, WMUL, AND, OR, XOR or SHL only the low `size` bytes are what it makes, and only they may be read: an EXTEND
+// or a WRITE of at most as many does, as does another of these. SHR, SAR, DIV and REM take numbers extended from that many bytes, and
+// give one: zero-extended for SHR, sign-extended for SAR, and for DIV and REM as `sign` says, which `value` holds.
+lab_mem_narrow :: proc(b: ^Lab_Mem_Builder, op: Lab_Opcode, a, c, size: int, sign: bool, value: i64 = 0) -> int {
+	// An unsigned DIV or REM of 8 bytes says so as a narrow one does: the writers' UDIV and UREM.
+	if size >= 8 && (op == .Div || op == .Rem) && !sign do return lab_mem_op(b, op, .I64, a, c, 0, 8)
+	if size >= 8 do return lab_mem_op(b, op, .I64, a, c, op == .Div || op == .Rem ? 0 : value)
+	if op == .Div || op == .Rem do return lab_mem_op(b, op, .I64, a, c, sign ? 1 : 0, size)
+	return lab_mem_op(b, op, .I64, a, c, value, size)
+}
+
+// Whether an operation's value is one of lab_mem_narrow's that has only its low bytes, and how many.
+lab_mem_low :: proc(op: Lab_Op) -> int {
+	#partial switch op.op {
+	case .Offset: if op.kind != .I64 do return 0
+	case .Wmul, .And, .Or, .Xor, .Shl:
+	case: return 0
+	}
+	return op.line == 1 || op.line == 2 || op.line == 4 ? op.line : 0
+}
+
+// In a function made here, ADD, SUB and MUL are of 4 bytes, signed or unsigned, and go to their target if what they make doesn't fit:
+// see lab_con_sum. Of a word, the lowered functions' checked ones are.
+
 // The IR word is 64 bits even where the compiler's own indices are 32.
 lab_mem_const :: proc(b: ^Lab_Mem_Builder, #any_int value: i64) -> int {return lab_mem_op(b, .Const, .I64, value = value)}
 
@@ -361,9 +386,19 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 	for &op, pc in f.code {
 		if !known[pc] do return "unreachable instruction"
 		at := row(live, words, pc)
+		// What has only its low bytes (lab_mem_narrow) is read by `low`, of at most as many, and `want` refuses it.
 		want :: proc(f: ^Lab_Function, at: []u64, id: int, kind: Lab_Kind) -> bool {
-			return id >= 0 && id < len(f.code) && has(at, id) && f.code[id].kind == kind
+			return id >= 0 && id < len(f.code) && has(at, id) && f.code[id].kind == kind && lab_mem_low(f.code[id]) == 0
 		}
+		low :: proc(f: ^Lab_Function, at: []u64, id: int, width: int) -> bool {
+			if id < 0 || id >= len(f.code) || !has(at, id) || f.code[id].kind != .I64 do return false
+			n := lab_mem_low(f.code[id])
+			return n == 0 || width > 0 && width <= n
+		}
+		extended :: proc(f: ^Lab_Function, at: []u64, id: int, width: int, sign: i64) -> bool {
+			return want(f, at, id, .I64) && f.code[id].op == .Extend && f.code[id].line == width && f.code[id].value == sign
+		}
+		narrow := op.line == 1 || op.line == 2 || op.line == 4
 		ok := true
 		kind: Lab_Kind
 		falls := true
@@ -378,7 +413,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 			ok, kind = op.a >= 0 && op.a < len(f.records) && lab_verify_name(f.records[op.a], "") && (op.kind == .I64 && op.value == 0 || op.kind == .Obj && (op.value == 0 || op.value == 2)), op.kind
 		case op.op == .Write:
 			ok = want(f, at, op.a, .Obj) && op.value >= 0 && op.value <= 1 << 30
-			ok = ok && (want(f, at, op.b, .I64) && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8) || want(f, at, op.b, .Bool) && op.line == 1 || want(f, at, op.b, .Obj) && op.line == 8)
+			ok = ok && (low(f, at, op.b, op.line) && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8) || want(f, at, op.b, .Bool) && op.line == 1 || want(f, at, op.b, .Obj) && op.line == 8)
 		case op.op == .Slot: ok, kind = want(f, at, op.a, .I64), .Slot
 		case op.op == .Load: ok, kind = want(f, at, op.a, .Slot), .I64
 		case op.op == .Store: ok = want(f, at, op.a, .Slot) && want(f, at, op.b, .I64)
@@ -387,11 +422,25 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 			ok = want(f, at, op.a, .Obj) && op.value >= 0 && op.value <= 1 << 30 && (op.b == 0 || op.b == 1 && op.line == 8)
 			ok = ok && (op.kind == .Obj && op.line == 8 || op.kind == .I64 && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8))
 			kind = op.kind
+		case op.op == .Offset && narrow:
+			ok, kind = low(f, at, op.a, op.line) && low(f, at, op.b, op.line) && (op.value == 1 || op.value == -1), .I64
 		case op.op == .Offset:
-			ok = (op.kind == .Obj || op.kind == .I64) && want(f, at, op.a, op.kind) && want(f, at, op.b, .I64) && (op.value > 0 && op.value <= 1 << 30 || op.value == -1 && op.kind == .I64) // -1 takes one from the other
+			ok = op.line == 0 && (op.kind == .Obj || op.kind == .I64) && want(f, at, op.a, op.kind) && want(f, at, op.b, .I64) && (op.value > 0 && op.value <= 1 << 30 || op.value == -1 && op.kind == .I64) // -1 takes one from the other
 			kind = op.kind
 		case op.op == .Eq && want(f, at, op.a, .Obj) && want(f, at, op.b, .Obj): kind = .Bool
-		case op.op == .And || op.op == .Or || op.op == .Xor || op.op == .Shl || op.op == .Shr || op.op == .Sar || op.op == .Wmul || op.op == .Div || op.op == .Rem: ok, kind = want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .I64
+		case (op.op == .And || op.op == .Or || op.op == .Xor || op.op == .Wmul) && narrow: ok, kind = low(f, at, op.a, op.line) && low(f, at, op.b, op.line), .I64
+		case op.op == .Shl && narrow: ok, kind = low(f, at, op.a, op.line) && want(f, at, op.b, .I64), .I64
+		case (op.op == .Shr || op.op == .Sar) && narrow: ok, kind = extended(f, at, op.a, op.line, op.op == .Sar ? 1 : 0) && want(f, at, op.b, .I64), .I64
+		case op.op == .Add || op.op == .Sub || op.op == .Mul:
+			// Of 4 bytes, signed or not as `value` says, from what's extended from 4: on overflow it goes to the target, with nothing made.
+			ok, kind = op.line == 4 && (op.value == 0 || op.value == 1) && extended(f, at, op.a, 4, op.value) && extended(f, at, op.b, 4, op.value), .I64
+			if ok do if err := edge(live, known, words, pc, op.target, false); err != "" do return err
+		case (op.op == .Div || op.op == .Rem) && op.line == 8:
+			// Unsigned, of words, by anything but 0: UDIV and UREM.
+			ok, kind = op.value == 0 && want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .I64
+		case (op.op == .Div || op.op == .Rem) && narrow:
+			ok, kind = (op.value == 0 || op.value == 1) && extended(f, at, op.a, op.line, op.value) && extended(f, at, op.b, op.line, op.value), .I64
+		case op.op == .And || op.op == .Or || op.op == .Xor || op.op == .Shl || op.op == .Shr || op.op == .Sar || op.op == .Wmul || op.op == .Div || op.op == .Rem: ok, kind = op.line == 0 && want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .I64
 		case op.op == .Call:
 			ok = op.a >= 0 && op.a < len(f.calls)
 			if ok {
@@ -410,7 +459,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 				}
 			}
 		case op.op == .Eq || op.op == .Ge || op.op == .Lt || op.op == .Ult: ok, kind = want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .Bool
-		case op.op == .Extend: ok, kind = want(f, at, op.a, .I64) && (op.line == 1 || op.line == 2 || op.line == 4) && (op.value == 0 || op.value == 1), .I64
+		case op.op == .Extend: ok, kind = low(f, at, op.a, op.line) && (op.line == 1 || op.line == 2 || op.line == 4) && (op.value == 0 || op.value == 1), .I64
 		case op.op == .Float:
 			ok = want(f, at, op.a, .I64) && want(f, at, op.b, .I64) && (op.line == 4 || op.line == 8) && op.value >= 0 && op.value <= 7
 			kind = op.value < 4 ? .I64 : .Bool

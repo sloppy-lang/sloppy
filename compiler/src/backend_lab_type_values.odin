@@ -20,6 +20,24 @@ lab_con_load :: proc(c: ^Lab_Con, base, at: int, ct: ^C_Type) -> Lab_Con_Value {
 	return v
 }
 
+// A value lab_con_load left where it was read from, copied to room of its own, so writing over that place doesn't change it: an exchange
+// reads the old item, puts the new one where it was, and then gives the old one back.
+lab_con_copy :: proc(c: ^Lab_Con, v: Lab_Con_Value) -> Lab_Con_Value {
+	if v.room < 0 do return v
+	layout, ok := lab_mem_layout(c.g, v.ct)
+	if !ok {
+		c.ok = false
+		return v
+	}
+	out := v
+	out.room = lab_mem_op(&c.b, .Room, .Obj, value = i64(8*v.count))
+	// The room is whole words, so each is written whole; only what's there is read.
+	for at := 0; at < layout.size; at += 8 {
+		lab_mem_op(&c.b, .Write, .Void, out.room, lab_con_word(c, v.room, at, min(8, layout.size - at)), i64(at), 8)
+	}
+	return out
+}
+
 // The bytes left for one of these, that are still there after `done` of them. There's no reading 3, 5, 6 or 7 at once.
 @(private = "file")
 lab_con_piece :: proc(size, done: int) -> int {

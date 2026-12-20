@@ -610,6 +610,15 @@ lab_scope :: proc(l: ^Lab_Lowering, b: ^Binding, v: Scope_Stmt, loop: ^Lab_Loop)
 	end := Lab_Call{instance = "fn_scope_cancel", symbol = "fn_scope_cancel", deferred = true,
 	                params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                args = slice.clone([]int{scope}), records = slice.clone([]string{"", key})}
+	fixture := lab_fixture_scope(l, v)
+	if fixture {
+		// The one a fixture provides from, whose tasks have a while to end in once the test is over, as stock's C has it
+		// (sl_scope_end_within): see sl_lab_fixture_scope_end.
+		name := lab_literal(l, gf.emitting.f.name)
+		end.instance, end.symbol = "fn_fixture_scope_cancel", "fn_fixture_scope_cancel"
+		end.params, end.takes = slice.clone([]Lab_Kind{.Obj, .Str}), make([]bool, 2)
+		end.args, end.records = slice.clone([]int{scope, name}), slice.clone([]string{"", key, ""})
+	}
 	append(&l.fn.calls, end)
 	site := len(l.fn.calls)-1
 	lab_add(l, {op = .Defer_Push, a = site, line = line})
@@ -617,10 +626,23 @@ lab_scope :: proc(l: ^Lab_Lowering, b: ^Binding, v: Scope_Stmt, loop: ^Lab_Loop)
 	joins := lab_sequence(l, v.body, loop, false) or_return
 	if !joins do return false, true
 	end.instance, end.symbol, end.deferred, end.result = "fn_scope_wait", "fn_scope_wait", false, .I64
+	if fixture do end.instance, end.symbol = "fn_fixture_scope_end", "fn_fixture_scope_end"
+	end.params, end.takes, end.args, end.records = slice.clone(end.params), slice.clone(end.takes), slice.clone(end.args), slice.clone(end.records)
 	append(&l.fn.calls, end)
 	lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls)-1, line = line})
 	lab_leave(l, owned, pending)
 	return true, true
+}
+
+// Whether this `scope` is the one a fixture provides from, its last statement ending in `provide`, as stock's `Scope_Stmt` decides.
+lab_fixture_scope :: proc(l: ^Lab_Lowering, v: Scope_Stmt) -> bool {
+	if !gf.fc.in_fixture || gf.emitting == nil || l.gen.ir_only == nil || v.body == nil || len(v.body.stmts) == 0 do return false
+	body := gf.emitting.f.decl.body
+	if body == nil || len(body.stmts) == 0 do return false
+	last, is_scope := body.stmts[len(body.stmts) - 1].v.(Scope_Stmt)
+	if !is_scope || last.body != v.body do return false
+	ret, is_return := v.body.stmts[len(v.body.stmts) - 1].v.(Return_Stmt)
+	return is_return && ret.is_provide
 }
 
 // The ordinary entries consume their arguments, select the requested core

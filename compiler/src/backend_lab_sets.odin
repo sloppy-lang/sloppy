@@ -9,7 +9,7 @@ lab_reply_set :: proc(t: ^Type) -> bool {
 	if t == nil || t.kind != .Set || len(type_members(t)) < 2 || !lab_result_closed(t) do return false
 	for m in type_members(t) {
 		m := prune(m)
-		simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_held_option(m) || lab_result_type(m) ||
+		simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_held_option(m) || lab_option_type(m) || lab_result_type(m) ||
 		          lab_number_type(m) || lab_decimal_type(m) || lab_string_wrapper(m) || lab_float_word(m) || lab_char_type(m) || lab_f32_type(m)
 		if simple do continue
 		if !lab_reference(lab_kind(m)) || c_struct_of(m) != nil do return false
@@ -68,6 +68,16 @@ lab_set_expr :: proc(l: ^Lab_Lowering, e: ^Expr, to: ^Type) -> (result: int, suc
 		id, ok = lab_float_value(l, e)
 	} else if lab_char_type(from) {
 		id, ok = lab_char_value(l, e)
+	} else if lab_option_type(from) {
+		// An option of a word, as `int?` in `int? | int`, is a pair: whether it's there and what it holds, both passed to the converter.
+		convert := lab_set_conversion(from, to)
+		if lab_result_member(to, from) < 0 || convert == "" do return 0, false
+		opt := lab_option(l, e) or_return
+		name := aprintf("fn_set_pair_%s", convert)
+		l.results[name] = {op = .Convert, type = to, convert = convert, from = from}
+		return lab_text_call(l, e, {instance = name, result = .Obj, records = slice.clone([]string{lab_record_key(to), "", ""}),
+		                            params = slice.clone([]Lab_Kind{.Bool, .I64}), takes = make([]bool, 2),
+		                            args = slice.clone([]int{opt.present, opt.value})}), true
 	} else {
 		id, ok = lab_expr(l, e)
 	}
@@ -81,10 +91,16 @@ lab_set_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 	if v, ok := e.v.(Field_Expr); ok do return lab_option_field(l, e, v)
 	if v, ok := e.v.(Match_Expr); ok do return lab_match_value(l, v, .Obj, result_type = lab_body_type(l, e))
 	if v, ok := e.v.(Try_Expr); ok do return lab_result_try(l, v.value)
+	// `failure ?? Invalid { ... }`: the option's member as it is, or the default made one of the set, as an `if` arm is.
+	if v, ok := e.v.(Binary); ok && v.op == .Coalesce do return lab_result_default(l, v, .Obj)
 	#partial switch res in e.res {
 	case Res_Local:
 		b := res.binding
 		id, found := l.locals[b]
+		// A `var` of one is in a slot of its own (lab_local_ref).
+		if found && b.is_var && !b.boxed && l.fn.code[id].op == .Slot && types_equal(lab_binding_type(l, b), lab_body_type(l, e)) {
+			return lab_local_read(l, id, .Obj), true
+		}
 		return id, found && !b.boxed && !b.is_var && types_equal(lab_binding_type(l, b), lab_body_type(l, e)) && l.fn.code[id].kind == .Obj
 	case Res_Value_Call:
 		if v, call := e.v.(Call); call do return lab_indirect(l, e, v, res)

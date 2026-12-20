@@ -1,0 +1,26 @@
+// Setting an item of a list that's held in a box, an option of an option or a Result, keeps what the new one holds and gives back the old one whole.
+type Why = { text: string, at: int, of: int }
+
+fn main() {
+  let names = MutList.empty<Option<Option<string>>>()
+  names.push(Some(Some("a${1}")))
+  names.push(Some(None))
+  names.push(None)
+  names[0] = Some(Some("b${2}"))
+  names[1] = Some(Some("c${3}"))
+  names[2] = Some(None)
+  let kept = Some(Some("d${4}"))
+  names[0] = kept
+  for name in names { print(debug(name)) } // expect: Some(Some("d4"))
+  // expect: Some(Some("c3"))
+  // expect: Some(None)
+  print(debug(kept)) // expect: Some(Some("d4"))
+
+  let answers = MutList.empty<Result<string, Why>>()
+  answers.push(Ok("e${5}"))
+  answers.push(Err(Why { text: "f${6}", at: 1, of: 2 }))
+  answers[0] = Err(Why { text: "g${7}", at: 3, of: 4 })
+  answers[1] = Ok("h${8}")
+  for answer in answers { print(debug(answer)) } // expect: Err(Why { text: "g7", at: 3, of: 4 })
+  // expect: Ok("h8")
+}

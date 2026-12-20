@@ -332,7 +332,7 @@ lab_ir_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, entries: ^[dyna
 	case .ClosureConvert:
 		return lab_ir_closure_convert(g, call, shape.other, shape.type, entries)
 	case .TaskResult, .Compare, .Record, .Batch, .With, .Defaults, .Tag, .FieldTag, .OptionField, .WrappedOptionField,
-	     .LiftField, .LiftHeld, .VariantField, .FloatField, .UnionField, .Exchange, .JsonHeld, .JsonWrap, .ReadRecord, .Detach, .Replace,
+	     .LiftField, .LiftHeld, .VariantField, .FloatField, .UnionField, .Exchange, .JsonHeld, .JsonWrap, .ReadRecord, .Detach, .Replace, .LetGo,
 	     .OptionStoreRef, .OptionStoreInterface, .OptionStoreHeld, .OptionStorePair, .AtomStore, .PoolTokens:
 	case: return nil
 	}
@@ -407,7 +407,7 @@ lab_ir_resolve :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function, writ
 		for &call, site in fn.calls {
 			name := call.instance
 			if call.deferred {
-				if p.gen.tasks && (name == "fn_scope_cancel" || name == "fn_atom_unlock") {
+				if p.gen.tasks && (name == "fn_scope_cancel" || name == "fn_fixture_scope_cancel" || name == "fn_atom_unlock") {
 					call.symbol = aprintf("lab_defer_%s", name)
 					if !made[name] {
 						job(&jobs, &fn, &call, site, .Runtime_Cleanup)
@@ -650,7 +650,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		if job.first {
 			if key == ".debug" {
 				write := lab_con_cut_at(p.gen, inst.params[0], aprintf("%s_writes", inst.name), true)
-				if write == nil do return "unsupported debug value"
+				if write == nil do return aprintf("unsupported debug value: `%s`", type_name(inst.params[0]))
 				append(entries, write^)
 			}
 			body := lab_con_builtin(p.gen, inst, key, lab_ir_layout(p.gen, inst.ret), p.choices[inst])
@@ -675,8 +675,10 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 			// As blocking_extern_call: text C gives back is copied on the thread that called it.
 			runtime := !own && f.pkg.lib.lends_strings
 			ret := canon(f.ret)
-			copied := !runtime && (ret.kind == .Prim && ret.prim == .String ||
-			                       ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim)
+			// What `frees` names frees C's own, so that's what comes back, and it's copied and freed on the task's thread: see lab_con_extern.
+			freed := f.decl.c_sig != nil && f.decl.c_sig.frees_fn != nil
+			copied := !runtime && !freed && (ret.kind == .Prim && ret.prim == .String ||
+			                                 ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim)
 			// `T.f` and `f` can both be the same C function, with a thunk each.
 			thunk_name := f.decl.owner != "" ? aprintf("lab_blocking_%s_%s", f.decl.owner, f.name) : aprintf("lab_blocking_%s", f.name)
 			thunk := lab_con_blocking(p.gen, thunk_name, f, ext.name, copied, runtime)
@@ -745,10 +747,10 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 	} else if name in p.gen.lab_same_panics || strings.has_prefix(name, "fn_text_") || strings.has_prefix(name, "fn_expect_") ||
 	          strings.has_prefix(name, "fn_sl_json_") || strings.has_prefix(name, "fn_sl_bytes_") ||
 	          strings.has_prefix(name, "fn_caller_") || name == "fn_str_none" ||
-	          name == "fn_scope_new" || name == "fn_scope_wait" || name == "fn_atom_panic_held" ||
+	          name == "fn_scope_new" || name == "fn_scope_wait" || name == "fn_fixture_scope_end" || name == "fn_atom_panic_held" ||
 	          name == "fn_bytes_wrap" || name == "fn_bytes_equal" || name == "fn_bytes_byte" ||
 	          name == "fn_bytes_raw" || name == "fn_option_recast" || name == "fn_duration_scale" ||
-	          name == "fn_peek_char" || name == "fn_char_width" || strings.has_prefix(name, "fn_box_") ||
+	          name == "fn_peek_char" || name == "fn_char_width" || name == "fn_grapheme_end" || strings.has_prefix(name, "fn_box_") ||
 	          name == "fn_bool_equal" || name == "fn_option_equal" ||
 	          name == "fn_defer_i64" || name == "fn_defer_i64_get" || name == "fn_defer_i64_set" ||
 	          strings.has_prefix(name, "fn_defer_ref") ||
@@ -893,6 +895,9 @@ lab_ir_start_over :: proc(dir: string) -> string {
 	argv := make([]cstring, len(os.args) + 1)
 	for arg, i in os.args do argv[i] = strings.clone_to_cstring(arg)
 	posix.setenv(LAB_IR_FROM_SCRATCH, "1", true)
+	// What a watcher hears the build on is for this process and so for its next image, which `--watch-inputs` names again: it's closed on
+	// exec only for the runs of itself that a project's packages start.
+	if watch_inputs_fd >= 0 do posix.fcntl(watch_inputs_fd, .SETFD, 0)
 	posix.execv("/proc/self/exe", raw_data(argv))
 	return "can't build again from scratch"
 }
@@ -946,10 +951,18 @@ lab_ir_kept_link :: proc(command: []string, dir, output, linker: string, kit: ^L
 	info, err := os.stat(linker, context.temp_allocator)
 	if err != nil do return ""
 	fmt.sbprintf(&b, "\x00%d:%v", info.size, info.modification_time)
+	// A kit's own ld.lld is a small program, and lld itself is in llvm.so beside it: see backend_kit_link.odin. It's known by those two, wherever the kit is.
+	own_linker := false
+	if slash := strings.last_index_byte(linker, '/'); slash >= 0 {
+		if lld, lld_err := os.stat(tprintf("%s/llvm.so", linker[:slash]), context.temp_allocator); lld_err == nil {
+			fmt.sbprintf(&b, "\x00%d:%v", lld.size, lld.modification_time)
+			own_linker = true
+		}
+	}
 	for arg in command {
 		strings.write_byte(&b, 0)
-		if arg == output {
-			strings.write_string(&b, "@OUTPUT@")
+		if arg == output || own_linker && arg == linker {
+			strings.write_string(&b, arg == output ? "@OUTPUT@" : "@LINKER@")
 			continue
 		}
 		// The objects of this build are in a directory with a new name each time, and the kit is known by what's in it, wherever it is.
@@ -1043,6 +1056,10 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if read_err != nil do return "missing link.txt; run prepare29.py"
 	if sha256_hex(text) != artifacts["link.txt"] do return "stale link.txt; run prepare29.py"
 	lines := strings.split_lines(strings.trim_space(string(text)))
+	// A kit carried from another machine names this one's linker inputs by words a build replaces: see backend_kit_link.odin.
+	found_lines, link_why := kit_link_lines(lines, plugin)
+	if link_why != "" do return link_why
+	lines = found_lines
 	if len(lines) == 0 || !strings.has_prefix(lines[0], "/") ||
 	   !(strings.has_suffix(lines[0], "/ld.lld") || strings.has_suffix(lines[0], "/ld")) {return "expected an absolute linker in link.txt"}
 	imports, archives, prepared, err := lab_ir_imports(runtime, kit)
@@ -1221,7 +1238,18 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if why := lab_ir_runtime_objects(&p, runtime, kit, prepared, sqlite_driver, release, len(roots) > 0, &objects); why != "" do return why
 		lab_stage("hash")
 	}
-	append(&objects, ..archives)
+	// What the program links that's built already: objects and archives by path, libraries by name. Where to look for the libraries goes
+	// before the recipe's own places, as clang's driver puts it. A release build keeps a library only if something calls it, as stock's
+	// `--as-needed` does.
+	searched := make([dynamic]string)
+	libraries := false
+	for arg in archives {
+		if strings.has_prefix(arg, "-L") do append(&searched, arg)
+		else if strings.has_prefix(arg, "-l") do libraries = true
+	}
+	if release && libraries do append(&objects, "--as-needed")
+	for arg in archives do if !strings.has_prefix(arg, "-L") do append(&objects, arg)
+	if release && libraries do append(&objects, "--no-as-needed")
 	if parts {
 		// The runtime as bitcode, when it was prepared so, lets an optimizing
 		// writer inline its small functions; the rest of the link says what
@@ -1257,14 +1285,29 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		case:
 			arg, ok := lab_link_argument(line, runtime)
 			if line == "" || !ok || strings.has_prefix(arg, "@") do return "invalid linker argument"
+			// libm only where something is used from it, as with stock's `--as-needed`.
+			if release && arg == "-lm" {
+				append(&command, "--as-needed", arg, "--no-as-needed")
+				continue
+			}
+			if strings.has_prefix(arg, "-L") {
+				append(&command, ..searched[:])
+				clear(&searched)
+			}
 			append(&command, arg)
 		}
 	}
 	if !input || !out do return "missing @OBJECTS@ or @OUTPUT@ in link.txt"
+	append(&command, ..searched[:])
+	// A release build without `-g` or a sanitizer, which stock strips, is linked as stock's is: what nothing uses goes, as does every
+	// library nothing is used from, and the symbols with it.
+	stripped := release && !lab_line_tables
+	if release do append(&command, "--gc-sections")
+	if stripped do append(&command, "--strip-all")
 	// As an ordinary release build does (see packs_relocations): pack relative relocations when lld links against a glibc that has
 	// GLIBC_ABI_DT_RELR, which lld then makes the program need, so an older glibc refuses to start it rather than run it wrong.
-	// A sanitized one isn't packed, as stock's isn't.
-	if release && !sanitized && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
+	// One with `-g` or a sanitizer isn't packed, as stock's isn't, nor with `--no-packed-relocs`.
+	if stripped && !lab_unpacked && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
 	if !lab_ir_confirm(&copy) do return lab_ir_start_over(dir)
 	// A build-time evaluator is linked again on every build, though it
 	// rarely changes. Keep the linked evaluator under a hash of everything
@@ -1346,7 +1389,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 					wanted := aprintf("%s:%s:%s:%s", tasks_stamp(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
 					if key == "crypto" || key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)SHA1_H))
-					if key == "crypto" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)CRYPTO_OPENSSL_LIB.c))
+					if key == "crypto" do wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)CRYPTO_OPENSSL_LIB.c), sha256_hex(transmute([]u8)CRYPTO_ARGON2_LIB.c))
 					if key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)WEBSOCKET_H))
 					if key == "fetch" || key == "net" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)DIAL_H))
 					if key == "http" || key == "fetch" {
@@ -1508,6 +1551,11 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	artifacts := kit.manifest
 	first_runtime := len(objects^)
 	append(objects, aprintf("%s/%s", runtime, release ? "runtime-release.o" : "runtime.o"))
+	// With `-g` or a sanitizer, a panic names the functions it went through, as in stock's release build, whose runtime has SL_TRACE then.
+	if release && lab_line_tables {
+		if "trace.o" not_in artifacts do return "missing trace.o; run prepare29.py"
+		append(objects, aprintf("%s/trace.o", runtime))
+	}
 	if evaluator || program_limited do append(objects, aprintf("%s/rules.o", runtime))
 	if p.unicode do append(objects, aprintf("%s/unicode.o", runtime))
 	if p.gen.cut_used do append(objects, aprintf("%s/cut.o", runtime))
@@ -1523,7 +1571,10 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	// Only checked, reached bundles enter the link, in library order.
 	// math is the system libm already in the link recipe, with no object of its own.
 	for lib in LIBRARIES {
-		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.o", runtime, lib.name))
+		// zstd's is an archive, so a program that only decodes links none of its encoder, as stock's compiles none of it.
+		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.%s", runtime, lib.name, lib.name == "zstd" ? "a" : "o"))
+		// And its level-dependent parts, for every level or without the match finders above 4: see lab_ir_zstd_all_levels.
+		if lib.name == "zstd" && lib.name in p.bundles do append(objects, aprintf("%s/zstd-%s.a", runtime, lab_ir_zstd_all_levels() ? "all" : "low"))
 	}
 	if "pgparse" in p.bundles do append(objects, aprintf("%s/libpg_query_runtime.a", runtime))
 	if "gooey" in p.bundles {
@@ -1549,11 +1600,18 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	if client_tls do append(objects, aprintf("%s/fetch_tls.o", runtime))
 	if net_tls do append(objects, aprintf("%s/sl_net_tls.o", runtime))
 	crypto := p.bundles["crypto"]
-	openssl := false
+	openssl, argon2 := false, false
 	for symbol in crypto {
-		if strings.has_prefix(symbol, CRYPTO_OPENSSL_PREFIX) do openssl = true
+		if strings.has_prefix(symbol, CRYPTO_ARGON2_PREFIX) do argon2 = true
+		else if strings.has_prefix(symbol, CRYPTO_OPENSSL_PREFIX) do openssl = true
 	}
 	if openssl do append(objects, aprintf("%s/sl_crypto_openssl.o", runtime))
+	// Only a kit made with OpenSSL 3.2 or later has it, as stock builds it only there.
+	if argon2 {
+		if "sl_crypto_argon2.o" not_in artifacts do return "a password hash takes Argon2id, which OpenSSL has from 3.2, and this kit was made with an older one"
+		append(objects, aprintf("%s/sl_crypto_argon2.o", runtime))
+	}
+	openssl ||= argon2
 	tls := server_tls || client_tls || net_tls
 	if tls do append(objects, "-lssl")
 	if tls || openssl do append(objects, "-lcrypto")

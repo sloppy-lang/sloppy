@@ -45,6 +45,19 @@ lab_gap_stmt :: proc(gap: ^Lab_Gap, s: ^Stmt) {
 		return
 	}
 	gap.pos, gap.reason, gap.detail = s.pos, "statement", aprintf("%v", reflect.union_variant_typeid(s.v))
+	// What it gives, takes or goes over, as a refusal of a part of it that has no walk of its own doesn't say.
+	value: ^Expr
+	#partial switch v in s.v {
+	case Return_Stmt: value = v.value
+	case Let_Stmt: value = v.value
+	case For_Stmt: value = v.iterable
+	}
+	if value != nil {
+		what: ^Fn_Info
+		if call, ok := value.res.(Res_Call); ok do what = call.f
+		gap.detail = what != nil ? aprintf("%s of `%s`", gap.detail, what.owner != nil ? aprintf("%s.%s", what.owner.name, what.name) : what.name) :
+		             aprintf("%s of %v", gap.detail, reflect.union_variant_typeid(value.v))
+	}
 }
 
 Lab_Fallback :: struct {

@@ -366,16 +366,21 @@ lab_field_bind :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, otherwise: ^Bloc
 	if lab_json_option_writer(gf.emitting.f) {
 		id, valid := lab_json_payload(l, box, lab_body_type(l, e), t, e.pos)
 		if !valid || !lab_pattern_bind(l, b, t, id) do return false
-	} else if lab_ref_option(t) || lab_option_type(t) || lab_result_type(t) || lab_reply_set(t) || lab_numeric_option(lab_body_type(l, e)) {
+	} else if lab_ref_option(t) || lab_option_type(t) || lab_result_type(t) || lab_reply_set(t) || lab_numeric_option(lab_body_type(l, e)) ||
+	          lab_numeric_option(t) {
+		// `if let v = x` of an `Option<float?>`, whose `float?` is held in a box of its own.
 		if !lab_result_bind(l, e, box, b, true) do return false
 	} else {
-		if b == nil || b.boxed || b.is_var || !types_equal(lab_binding_type(l, b), t) {
+		// `var id = find(...) else { ... }` of a wrapped int keeps it in a slot of its own, as a `var` of one is.
+		var_int := b != nil && b.is_var && otherwise != nil && lab_nominal_int(t) && !lab_json_decoder(gf.emitting)
+		if b == nil || b.boxed || b.is_var && !var_int || !types_equal(lab_binding_type(l, b), t) {
 			return false
 		}
 		// A scalar wrapper is copied out of the box, whether a miss jumps
 		// to the if's else or runs a let's else block, which exits.
 		if lab_nominal_int(t) && (otherwise == nil || !lab_json_decoder(gf.emitting)) {
 			l.numbers[b] = lab_result_part(l, e, .Value, box)
+			if var_int do l.numbers[b] = lab_add(l, {op = .Slot, kind = .Slot, a = l.numbers[b]})
 		} else {
 			if otherwise == nil && !lab_json_decoder(gf.emitting) do return false
 			lab_take(l, box)

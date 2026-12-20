@@ -101,6 +101,8 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 				call.args[at] = lab_maybe_interface(l, slot, item) or_return
 			} else if lab_result_type(item) {
 				call.args[at] = lab_result_payload(l, slot, item) or_return
+			} else if lab_reply_set(item) && lab_option_type(lab_body_type(l, slot)) {
+				call.args[at] = lab_set_expr(l, slot, item) or_return // a pair, made into the set
 			} else if lab_reply_set(item) {
 				id := lab_set_value(l, slot) or_return
 				call.args[at] = lab_set_coerce(l, slot, id, item) or_return

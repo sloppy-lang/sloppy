@@ -55,6 +55,16 @@ typedef struct {
 // ROOM:     the address of value bytes of the function's frame, aligned to 8.
 // PAIR:     returns the words a and b.
 // OR to ULE: 64 bits, which wrap. SHR, UDIV, UREM, ULT and ULE are unsigned. Shifts are by 0 to 63.
+//           From 12, a few[0] of 1, 2 or 4 makes some of them operations on a number of that many bytes, N, to be made in that
+//           many; 0 is the word's. Of OFFSET (an I64 one, by 1 or -1), WMUL, AND, OR, XOR and SHL only the low N bytes are what
+//           it makes, and only they are read: by an EXTEND or a WRITE of at most N bytes, or by another of these of at most N,
+//           but not as SHL's b. A writer may leave anything in the bytes above. SHL is by 0 to 8N - 1.
+//           SHR, SAR, DIV and REM take numbers that are N bytes extended, zero-extended for SHR, sign-extended for SAR, and
+//           for DIV and REM, signed or unsigned as few[1] is 1 or 0, by neither 0 nor -1. They give one extended the same.
+//           SHR and SAR are by 0 to 8N - 1.
+//           And from 12, ADD, SUB and MUL with few[0] = 4 are checked in 4 bytes, signed if few[1] is 1 and unsigned if it's
+//           0, of numbers extended from 4 bytes the same way: they go to target if what they make doesn't fit, as for a word,
+//           and give one extended as they take it.
 // AT:       a + value.
 // EXTEND:   the low few[0] bytes of a, sign-extended if value is 1.
 // FLOAT:    a and b as few[0]-byte floats: value is 0 +, 1 -, 2 *, 3 /, 4 <, 5 <=, 6 ==, 7 !=.
@@ -132,7 +142,7 @@ typedef struct {
 } LabType;
 
 typedef struct {
-    uint32_t version, inst_size; // 11 (a variadic call says where its `...` starts; 10 has types; 9 has lines; 8 has all of C's operations),
+    uint32_t version, inst_size; // 12 (narrow arithmetic; 11: a variadic call says where its `...` starts; 10 has types; 9 has lines; 8 has all of C's operations),
                                  // sizeof(LabInst). A LabFn before 9 had no file or lines.
     const LabFn *functions;
     size_t count;

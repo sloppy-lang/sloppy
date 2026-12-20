@@ -239,8 +239,35 @@ lab_box_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, b: ^Binding) -> bool {
 		lab_end_expr(l)
 		return true
 	}
+	if meta.rep == .Word && meta.kind == .Obj {
+		if e, field := lab_update_receiver(v); e != nil && field == "" && lab_moves_receiver(l, e, meta.type) {
+			return lab_box_update(l, v, local, e)
+		}
+	}
 	value, valid := lab_box_value(l, v.value, meta)
 	if !valid do return false
+	lab_box_set(l, v.target.pos, local, value)
+	lab_end_expr(l)
+	return true
+}
+
+// `seen = seen.add(n)` on a `var` a closure captured, as stock's `replaces_receiver` has it and lab_exchange_update does for a
+// field: the box lets go of what was read from it once the arguments are worked out, so the call changes it in place.
+lab_box_update :: proc(l: ^Lab_Lowering, v: Assign_Stmt, local: Lab_Box_Local, e: ^Expr) -> bool {
+	meta := local.meta
+	res := e.res.(Res_Call)
+	b := v.target.res.(Res_Local).binding
+	receiver := lab_box_get(l, res.receiver, b) or_return
+	op := lab_call(l, e, false, moving_self = true) or_return
+	if op.kind != .Obj || l.fn.calls[op.a].records[0] != meta.layout || l.fn.code[receiver].kind != .Obj do return false
+	name := aprintf("fn_box_off_%s", meta.name)
+	lab_call_at(l, v.target.pos, {
+		instance = name, symbol = name, result = .I64,
+		params = slice.clone([]Lab_Kind{.Obj, .Obj}), takes = make([]bool, 2),
+		records = slice.clone([]string{"", meta.key, meta.layout}), args = slice.clone([]int{local.id, receiver}),
+	})
+	l.fn.calls[op.a].args[0] = receiver
+	value := lab_invoke(l, op)
 	lab_box_set(l, v.target.pos, local, value)
 	lab_end_expr(l)
 	return true
@@ -255,6 +282,8 @@ lab_box_bridge :: proc(g: ^Gen, out: ^strings.Builder, name: string, call: Lab_C
 		op, field = "get", strings.trim_prefix(name, "fn_box_get_")
 	case strings.has_prefix(name, "fn_box_set_"):
 		op, field = "set", strings.trim_prefix(name, "fn_box_set_")
+	case strings.has_prefix(name, "fn_box_off_"):
+		op, field = "off", strings.trim_prefix(name, "fn_box_off_")
 	case:
 		return false
 	}
@@ -305,6 +334,8 @@ lab_box_bridge :: proc(g: ^Gen, out: ^strings.Builder, name: string, call: Lab_C
 				sbprintf(out, "return (%s)b->v; }\n", lab_c_type(meta.kind))
 			}
 		}
+	case "off":
+		sbprintf(out, "%s *b = (%s *)sl_a0; if ((void *)b->v == (void *)sl_a1) {{ b->v = NULL; sl_release(sl_a1); }} return 0; }}\n", box, box)
 	case "set":
 		sbprintf(out, "%s *b = (%s *)sl_a0; ", box, box)
 		switch meta.rep {

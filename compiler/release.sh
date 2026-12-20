@@ -4,15 +4,21 @@
 #   ./release.sh                                   Linux and macOS, x86-64 and ARM64
 #   ./release.sh aarch64-macos.11.0                only what's named, as zig names a target
 #   ./release.sh x86_64-linux-musl                 for Alpine: linked statically, and what it carries for `import std/pgparse` is musl's too
+#   KIT_LLVM=DIR ./release.sh x86_64-linux-gnu.2.28
+#                                                  with the kit too, as kit/ beside `sloppy`, where the compiler finds it
 #
 # It needs Odin and zig, with ZIG="zig 0.15.2" to say which. Odin compiles the compiler to an object for the target, since it links only for the machine
 # it's on, and `zig cc` compiles SQLite and libpg_query and links. A Linux one runs on glibc 2.28 or newer, and a macOS one on 11 or newer.
 #
-# Only one that this machine can run is tried here. What's built still needs clang where it runs, as any `sloppy` does.
+# Only one that this machine can run is tried here. What's built still needs clang where it runs: with no kit beside it, a build goes through C.
 #
-# There's no kit in what's built, so `--backend native` and `--backend llvm` need one built where the compiler runs (kit/build.sh, which
-# install.sh runs). A kit can't be copied to another machine yet: its link command names that machine's linker, crt files and libgcc, and
-# llvm.so links that machine's libLLVM.
+# Without KIT_LLVM there's no kit in what's built, so the default strict build, `--backend native` and `--backend llvm`, needs one built where
+# the compiler runs (kit/build.sh, which install.sh runs); without it, builds take the C path and say so. With KIT_LLVM naming an LLVM 22 with
+# its static libraries, as LLVM's own release for Linux x86-64 is, the archive for Linux x86-64 with glibc carries a kit that kit/build.sh builds
+# into build/cross/TRIPLE/kit: LLVM and lld linked into it, its own ld.lld, and a link recipe that finds the C library's and GCC's startup files
+# where it links. Building one needs this machine to be Linux x86-64, with clang, python3 and the libraries' development files kit/build.sh asks
+# for. The kit needs a glibc as new as the one it was built with, and so does a program it builds, so build it on the oldest glibc that's to be
+# supported. No other target has a kit yet.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -69,7 +75,17 @@ for triple in "$@"; do
   if [ "${host/Darwin-arm64/macos-aarch64}" = "macos-$arch" ] || [ "$host" = "Linux-$arch" ] && [ "$os" = linux ]; then
     "$deps/sloppy" version || echo "$name didn't run here"
   fi
-  tar -czf "$out/$name.tar.gz" -C "$deps" sloppy
+  carried=(sloppy)
+  if [ -n "${KIT_LLVM:-}" ]; then
+    if [ "$os-$arch-$abi" = linux-x86_64-gnu ] && [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+      KIT_OUT=$deps/kit kit/build.sh
+      carried+=(kit)
+    else
+      echo "release.sh: $name has no kit: there's a kit for Linux x86-64 with glibc only, built on such a machine"
+    fi
+  fi
+  # What kit/build.sh keeps to know what's up to date stays here.
+  tar -czf "$out/$name.tar.gz" --exclude='*.inputs' -C "$deps" "${carried[@]}"
   (cd "$out" && { sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz"; } >> SHA256SUMS)
   echo "$out/$name.tar.gz"
 done

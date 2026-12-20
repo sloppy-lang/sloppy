@@ -76,7 +76,7 @@ COMMANDS := []Command_Help {
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
 			{"--target TRIPLE", "for another platform, built with `zig cc`: aarch64-macos, aarch64-linux-musl or x86_64-linux-musl"},
-			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, the default, C for a C compiler. `native` and `llvm` build on Linux x86-64, with the kit beside the compiler, and SLOPPY_BACKEND chooses when this isn't given"},
+			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, C for a C compiler. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release, on Linux x86-64 with the kit beside the compiler; `c` for --target, --static, or anywhere else"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
 		},

@@ -366,7 +366,14 @@ def case_mistakes_in_messages():
     equal(client.process.wait(LIMIT), 1, "the exit code after a message too big")
     client.kill()
     client = Client()
-    client.send_raw(b"x" * 100000)
+    # It may stop reading, and go, before all of this is written.
+    try:
+        client.send_raw(b"x" * 100000)
+    except BrokenPipeError:
+        try:
+            client.process.stdin.close()
+        except BrokenPipeError:
+            pass
     equal(client.process.wait(LIMIT), 1, "the exit code after a header that doesn't end")
     client.kill()
 

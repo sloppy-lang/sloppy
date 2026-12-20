@@ -73,10 +73,14 @@ is "and that isn't shrunk, as the test never got to run" 0 "$(grep -c '^shrunk i
 build/sloppy test --seeds 2000 $here/stdlib.slop >"$work/stdlib.out" 2>&1
 is "what should hold of the standard library for every value holds on 2,000 seeds" "8 passed, 0 failed" "$(tail -1 "$work/stdlib.out")"
 
-# What's made for a program that calls it, and none of it for one that doesn't.
-build/sloppy emit-c --tests $here/shrink.slop >"$work/with.c" 2>&1
-check "a sim test that calls it runs its seeds through what shrinks" grep -q 'sl_any_test(' "$work/with.c"
-build/sloppy emit-c --tests $here/plain.slop >"$work/without.c" 2>&1
-check "one that doesn't, through sl_sim_test as before" grep -q 'sl_snapshot_checked(sl_sim_test(' "$work/without.c"
-is "with none of what any needs" 0 "$(grep -c 'sl_any' "$work/without.c")"
+# What's made for a program that calls it, and none of it for one that doesn't, by what each test program links, which is the same whichever
+# backend built it: the default, and the C path.
+for backend in default c; do
+    with=$(built_test_program build/sloppy $backend $here/shrink.slop "$work/symbols-$backend")
+    without=$(built_test_program build/sloppy $backend $here/plain.slop "$work/symbols-$backend")
+    check "a sim test that calls it runs its seeds through what shrinks ($backend)" sh -c "nm --defined-only '$with' | grep -q ' T sl_any_test\$'"
+    check "one that doesn't, through sl_sim_test as before ($backend)" sh -c "nm --defined-only '$without' | grep -q ' T sl_sim_test\$'"
+    # Only what's defined: a strict test runner refers to what `any` needs weakly, which nm lists too.
+    is "with none of what any needs ($backend)" 0 "$( [ -n "$without" ] && nm --defined-only "$without" | grep -c ' sl_any')"
+done
 finish_tests

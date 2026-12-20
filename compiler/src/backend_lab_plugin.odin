@@ -16,7 +16,7 @@ import "core:time"
 // obligations have been checked; the writer needs ordinary ABI calls.
 // Version 9 gives each function its source file and each instruction its line,
 // and 10 a `-g` build's names their types, from a table of the module's.
-LAB_ABI :: 11
+LAB_ABI :: 12
 Lab_ABI_Kind :: enum u8 {Void, Bool, I64, Str, Obj, Optional, Slot, Addr, F64, Stack, Pair_F64, F64_I64, F64_F64}
 Lab_ABI_Opcode :: enum u8 {
 	Arg, Const, Literal, Slot, Load, Store, Loop, Jump,
@@ -793,17 +793,26 @@ lab_pack_memory :: proc(f: ^Lab_Function, packed: ^Lab_ABI_Fn) {
 		case .When:   dst.op = .When
 		case .Unless: dst.op = .Unless
 		case .Return: dst.op = .Return
-		case .Offset: dst.op = .Offset
+		case .Offset: dst.op, dst.few[0] = .Offset, u16(op.line) // narrow from 12: see lab_mem_narrow
 		case .Read:   dst.op, dst.b, dst.few[0], dst.few[2] = .Read, 0, u16(op.line), u16(op.b)
-		case .And:    dst.op = .And
-		case .Or:     dst.op = .Or
-		case .Xor:    dst.op = .Xor
-		case .Shl:    dst.op = .Shl
-		case .Shr:    dst.op = .Shr
-		case .Sar:    dst.op = .Sar
-		case .Wmul:   dst.op = .Wmul
-		case .Div:    dst.op = .Div // signed, by neither 0 nor -1: lab_con_sum checks both first
-		case .Rem:    dst.op = .Rem
+		case .And:    dst.op, dst.few[0] = .And, u16(op.line)
+		case .Or:     dst.op, dst.few[0] = .Or, u16(op.line)
+		case .Xor:    dst.op, dst.few[0] = .Xor, u16(op.line)
+		case .Shl:    dst.op, dst.few[0] = .Shl, u16(op.line)
+		case .Shr:    dst.op, dst.few[0] = .Shr, u16(op.line)
+		case .Sar:    dst.op, dst.few[0] = .Sar, u16(op.line)
+		case .Wmul:   dst.op, dst.few[0] = .Wmul, u16(op.line)
+		// Signed, by neither 0 nor -1: lab_con_sum checks both first. A narrow one says its sign in few[1].
+		case .Add:    dst.op, dst.value, dst.few[0], dst.few[1] = .Add, 0, u16(op.line), u16(op.value) // narrow and checked: see lab_con_sum
+		case .Sub:    dst.op, dst.value, dst.few[0], dst.few[1] = .Sub, 0, u16(op.line), u16(op.value)
+		case .Mul:    dst.op, dst.value, dst.few[0], dst.few[1] = .Mul, 0, u16(op.line), u16(op.value)
+		// An unsigned one of 8 bytes (lab_mem_narrow) is the word's UDIV or UREM.
+		case .Div:
+			if op.line == 8 do dst.op, dst.value, dst.few[0], dst.few[1] = .Udiv, 0, 0, 0
+			else do dst.op, dst.value, dst.few[0], dst.few[1] = .Div, 0, u16(op.line), u16(op.line != 0 ? op.value : 0)
+		case .Rem:
+			if op.line == 8 do dst.op, dst.value, dst.few[0], dst.few[1] = .Urem, 0, 0, 0
+			else do dst.op, dst.value, dst.few[0], dst.few[1] = .Rem, 0, u16(op.line), u16(op.line != 0 ? op.value : 0)
 		case .Ult:    dst.op = .Ult
 		case .Extend: dst.op, dst.few[0] = .Extend, u16(op.line)
 		case .Float:  dst.op, dst.few[0] = .Float, u16(op.line)

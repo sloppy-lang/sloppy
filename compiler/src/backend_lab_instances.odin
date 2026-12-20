@@ -144,7 +144,8 @@ lab_instance_fits :: proc(inst: ^Instance, body := false, caller: ^Instance = ni
 	result_tag := lab_result_tag_self(inst)
 	if result_tag && !body do return false
 	shard := f.library == "prelude" && f.has_self && f.name == "$shard" && lab_shared_map(inst.params[0]) && lab_erased(inst.ret)
-	if !result_tag && !shard && inst.ret.kind != .Void && !lab_instance_value(inst.ret) && !lab_union(inst.ret) && !lab_enum(inst.ret) &&
+	// One that never returns gives the unit word one that gives nothing does (lab_lower), as `sentOf` made for a `Sent` of `never` does.
+	if !result_tag && !shard && inst.ret.kind != .Void && !(lab_strict_build() && inst.ret.kind == .Never) && !lab_instance_value(inst.ret) && !lab_union(inst.ret) && !lab_enum(inst.ret) &&
 	   !lab_float_word(inst.ret) && !lab_aggregate_arg(inst.ret) && !(body && lab_task_entry(inst)) &&
 	   !lab_number_type(inst.ret) && (body || !lab_tag_box(inst.ret)) &&
 	   !lab_field_reader(inst) && !lab_json_decoder(inst) && !lab_enum_default(inst) && !(lab_closure_type(inst.ret) && lab_result_closed(inst.ret)) &&
@@ -412,6 +413,8 @@ lab_default_factory :: proc(e: ^Expr) -> bool {
 		if is_default_literal(e) do return true
 		if text, ok := e.v.(String_Lit); ok do return len(text.parts) == 0
 		if list, ok := e.v.(List_Lit); ok do return len(list.items) == 0
+		// A case of an enum, as `json.format(casing: .SnakeCase)` and its `Casing.AsWritten`.
+		if unit, ok := e.res.(Res_Unit); ok && lab_enum(e.type) && unit.info == prune(e.type).info do return true
 		return false
 	}
 	for arg, i in call.slots {
@@ -423,8 +426,7 @@ lab_default_factory :: proc(e: ^Expr) -> bool {
 			continue
 		}
 		if !lab_result_closed(arg.type) do return false
-		if is_default_literal(arg) do continue
-		if text, ok := arg.v.(String_Lit); ok && len(text.parts) == 0 do continue
+		if plain(arg) do continue
 		some, made := arg.res.(Res_Variant_Call)
 		if !made || some.info != option_info || some.index != 0 || len(some.slots) != 1 || !is_default_literal(some.slots[0]) do return false
 	}
@@ -446,6 +448,75 @@ lab_empty_wrapper_default :: proc(e: ^Expr) -> bool {
 // finish_call evaluates a default under the callee's substitutions.
 // A closed primitive literal or enum constant needs none. Nested calls
 // require a fixed target: one default tree can have several instantiations.
+// A list of a closed union's cases that carry nothing, as jwt's `algorithms`: the same value whoever calls, made as a written one is.
+// A default that's a list written out, the same whoever calls: of texts or numbers, as oidc.client's `scopes: List<string> = ["openid", "profile"]`,
+// or of a union's cases with nothing in them, as jwt's verify has for algorithms.
+lab_written_list_default :: proc(e: ^Expr) -> bool {
+	list, ok := e.v.(List_Lit)
+	t := prune(e.type)
+	if !ok || len(list.items) == 0 || t == nil || t.kind != .Named || t.info != list_info || len(t.args) != 1 || !lab_result_closed(t) do return false
+	element := prune(t.args[0])
+	for item in list.items {
+		#partial switch v in item.v {
+		case String_Lit: if len(v.parts) != 0 do return false
+		case Int_Lit, Bool_Lit, Char_Lit:
+		case:
+			unit, is_unit := item.res.(Res_Unit)
+			if !lab_enum(element) && !lab_union(element) || !is_unit || unit.info != element.info || len(unit.info.variants[unit.index].fields) != 0 ||
+			   len(unit.info.variants[unit.index].payload) != 0 {return false}
+		}
+	}
+	return true
+}
+
+// A text written out whose pieces are top-level constants or numbers made of them, as jwt's tests' `iss: string = "\"${ISSUER}\""` and
+// `exp: string = "${NOW + 3600}"`: the same whoever calls, as a constant is.
+lab_closed_text_default :: proc(e: ^Expr) -> bool {
+	text, ok := e.v.(String_Lit)
+	if !ok || len(text.parts) == 0 do return false
+	closed :: proc(e: ^Expr) -> bool {
+		if ref, constant := e.res.(Res_Const); constant {
+			t := prune(ref.binding.type)
+			return ref.binding.at_start == nil && (types_equal(t, t_string) || lab_scalar_type(t))
+		}
+		#partial switch v in e.v {
+		case Int_Lit, Bool_Lit, Char_Lit: return true
+		case String_Lit: return len(v.parts) == 0
+		case Binary: return (v.op == .Add || v.op == .Sub || v.op == .Mul) && types_equal(e.type, t_int) && closed(v.left) && closed(v.right)
+		}
+		return false
+	}
+	for part in text.parts do if !closed(part) do return false
+	return true
+}
+
+// `never` given to a type parameter has void's key (type_key_of), so an instance made for it is the one a call giving `void` gets too, if it's
+// asked for first, as webSocket's R is for a block that loops for ever beside one that returns nothing. A strict build makes it for `void`, whose
+// body is right for both, as a value of the parameter's type can't be had where it's `never`. Not where the parameter is a member of a set
+// the function takes or gives, as grpc's `E | Failed`: there `never` is no member, and the set is another type than with `void`.
+lab_never_as_void :: proc(f: ^Fn_Info, from, concrete: []^Type) {
+	in_set :: proc(t, p: ^Type, member: bool) -> bool {
+		t := prune(t)
+		if t == nil do return false
+		if t == p do return member
+		for a in t.args do if in_set(a, p, member) do return true
+		for m in type_members(t) do if in_set(m, p, true) do return true
+		if t.kind == .Fn {
+			for q in t.params do if in_set(q, p, member) do return true
+			return in_set(t.ret, p, member)
+		}
+		return false
+	}
+	// One made for its types was checked for them, `never` and all, and is shared by key as well (specialized_for).
+	if f.specialization != nil do return
+	next: for t, i in concrete {
+		if t == nil || prune(t).kind != .Never || i >= len(from) do continue
+		for q in f.params do if in_set(q.type, from[i], false) do continue next
+		if in_set(f.ret, from[i], false) do continue
+		concrete[i] = canon(t_void)
+	}
+}
+
 lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	if inst == nil do return nil
 	f := inst.f
@@ -472,6 +543,12 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 	   (types_equal(arg.type, inst.params[i]) || types_equal(subst(arg.type, inst.from, inst.to), inst.params[i])) {
 		return arg
 	}
+	if l.gen.ir_only != nil && !l.early && lab_written_list_default(arg) && types_equal(arg.type, inst.params[i]) do return arg
+	if l.gen.ir_only != nil && !l.early && lab_closed_text_default(arg) && types_equal(arg.type, inst.params[i]) do return arg
+	// A top-level constant of any other type, as otel's `DEFAULT_BOUNDS` for a histogram's `bounds`: the same value whoever calls, read as the
+	// constant is anywhere else.
+	if ref, ok := arg.res.(Res_Const); ok && l.gen.ir_only != nil && !l.early && ref.binding.at_start == nil && types_equal(arg.type, inst.params[i]) &&
+	   types_equal(ref.binding.type, inst.params[i]) {return arg}
 	if lab_char_type(inst.params[i]) && types_equal(arg.type, inst.params[i]) {
 		if _, literal := arg.v.(Char_Lit); literal do return arg
 	}
@@ -489,7 +566,7 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 		if lab_float_digits(arg) != "" do return arg
 		if ref, ok := arg.res.(Res_Const); ok && ref.binding.at_start == nil && ref.binding.const_value != nil && lab_float_digits(ref.binding.const_value) != "" do return arg
 	}
-	if ref, ok := arg.res.(Res_Const); ok && !l.early && ref.binding.at_start == nil && len(inst.params[i].args) == 0 &&
+	if ref, ok := arg.res.(Res_Const); ok && !l.early && (ref.binding.at_start == nil || l.gen.ir_only != nil) && len(inst.params[i].args) == 0 &&
 	   (lab_heap_record(inst.params[i]) || lab_union(inst.params[i])) && types_equal(ref.binding.type, inst.params[i]) {return arg}
 	// And a variant holding numbers that are written out, as `.Sans(13)`.
 	if made, ok := arg.res.(Res_Variant_Call); ok && !l.early && len(inst.params[i].args) == 0 && lab_union(inst.params[i]) &&

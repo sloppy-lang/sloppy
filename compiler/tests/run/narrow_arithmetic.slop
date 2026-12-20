@@ -1,0 +1,56 @@
+import std/tasks { catchPanic }
+
+// Arithmetic on numbers narrower than a word, at the edges of their types. The values come from a list, so none is known where it's used.
+
+type Pixel = { r: u8, hue: u16, at: i32, hash: u32 }
+
+fn said<T>(r: Result<T, Error>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e) => e.message
+  }
+}
+
+fn main() {
+  let n = [0, 1, 7, 31, 32, 65536, 2147483647, 4294967295, -1, -7, 2, 3, 255]
+  let zero = u32(n[0])
+  let one = u32(n[1])
+  let top = u32(n[7])
+  let big = u32(n[5])
+  print("${top +% one} ${zero -% one} ${big *% big} ${top *% top} ${top +% top}") // expect: 0 4294967295 0 1 4294967294
+  let imax = i32(n[6])
+  let iminus = i32(n[8])
+  let imin = imax +% i32(n[1])
+  print("${imin} ${imin -% i32(n[1])} ${imin *% iminus} ${imax *% imax} ${iminus *% iminus}") // expect: -2147483648 2147483647 -2147483648 1 1
+  print("${one << u32(n[3])} ${top >> u32(n[3])} ${top >> zero} ${iminus >> i32(n[3])} ${i32(n[1]) << i32(n[3])}") // expect: 2147483648 1 4294967295 -1 -2147483648
+  print("${said(catchPanic(() => top + one))}") // expect: integer overflow in +
+  print("${said(catchPanic(() => zero - one))}") // expect: integer overflow in -
+  print("${said(catchPanic(() => big * big))}") // expect: integer overflow in *
+  print("${said(catchPanic(() => imax + i32(n[1])))}") // expect: integer overflow in +
+  print("${said(catchPanic(() => imin - i32(n[1])))}") // expect: integer overflow in -
+  print("${said(catchPanic(() => imin * iminus))}") // expect: integer overflow in *
+  print("${said(catchPanic(() => one << u32(n[4])))}") // expect: a shift has to be by less than the type's width, and not negative
+  print("${said(catchPanic(() => iminus >> i32(n[4])))}") // expect: a shift has to be by less than the type's width, and not negative
+  print("${said(catchPanic(() => one / zero))} ${said(catchPanic(() => one % zero))}") // expect: division by zero remainder by zero
+  print("${said(catchPanic(() => imin / iminus))} ${imin % iminus}") // expect: integer overflow in / 0
+  let seven = i32(n[9])
+  print("${seven / i32(n[10])} ${seven % i32(n[10])} ${top / u32(n[11])} ${top % u32(n[2])} ${u32(n[6]) / big}") // expect: -3 -1 1431655765 3 32767
+  print("${(top - one) + one} ${top - top} ${big * u32(n[10])} ${imax - imax} ${iminus * imax}") // expect: 4294967295 0 131072 0 -2147483647
+  print("${int(top)} ${int(imin)} ${u32(n[7])} ${i32(n[8])}") // expect: 4294967295 -2147483648 4294967295 -1
+  print("${said(catchPanic(() => u32(n[7] + 1)))} ${said(catchPanic(() => u32(n[8])))}") // expect: the value doesn't fit in the type it was converted to the value doesn't fit in the type it was converted to
+  print("${said(catchPanic(() => i32(n[7])))} ${said(catchPanic(() => i32(top)))} ${said(catchPanic(() => u32(iminus)))}") // expect: the value doesn't fit in the type it was converted to the value doesn't fit in the type it was converted to the value doesn't fit in the type it was converted to
+  print("${top > zero} ${iminus < i32(n[0])} ${top == u32(n[7])} ${imin < imax} ${top >= big}") // expect: true true true true true
+  print("${top & big} ${top ^ big} ${zero | big} ${~zero} ${~iminus}") // expect: 65536 4294901759 65536 4294967295 0
+  let small = u8(n[12])
+  let half = i16(n[6] / 65536)
+  print("${small +% u8(n[1])} ${u8(n[0]) -% u8(n[1])} ${half +% i16(n[1])} ${said(catchPanic(() => small + u8(n[1])))}") // expect: 0 255 -32768 integer overflow in +
+  var sum = zero
+  var weight = top
+  for x in n { sum = sum +% weight *% u32(x & 255); weight = weight -% one }
+  print("${sum} ${weight}") // expect: 4294955006 4294967282
+  let p = Pixel { r: small, hue: u16(n[11]), at: imin, hash: top }
+  let q = Pixel { r: p.r -% u8(n[1]), hue: p.hue *% u16(n[5] / 4), at: p.at +% iminus, hash: p.hash +% one }
+  print("${q.r} ${q.hue} ${q.at} ${q.hash}") // expect: 254 49152 2147483647 0
+  let hashes = [top, big, one].map(h => h *% u32(n[11]) +% one)
+  print("${hashes}") // expect: [4294967294, 196609, 4]
+}

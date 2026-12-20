@@ -303,6 +303,18 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 	first := len(c.params) > 0 ? c.params[0].words[0] : -1
 	second := len(c.params) > 1 ? c.params[1].words[0] : -1
 	switch key {
+	case ".snapshot":
+		// As stock's: whether `text` is what the snapshot called `name` holds, which says what differs if not, then both are let go. One that
+		// differs fails the test as a failed assert does, by a quiet panic.
+		if len(c.params) != 2 || !c.g.tasks do return false
+		same := lab_con_words(c, "sl_snapshot", {first, second}, .I64)
+		free(c, second)
+		free(c, first)
+		fine := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(c, lab_mem_op(&c.b, .And, .I64, same, num(c, 0xff)), 0))
+		append(&c.texts, "a snapshot differs")
+		lab_con_words(c, "sl_panic_quiet", {lab_con_where(c), lab_mem_op(&c.b, .Text, .I64, len(c.texts) - 1)})
+		lab_mem_land(&c.b, fine)
+		answer(c, num(c, 0))
 	case ".$asSame":
 		// One where they differ only panics.
 		if !types_equal(canon(inst.to[0]), canon(inst.to[1])) {
@@ -359,7 +371,8 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		if v.count != 2 || v.room >= 0 do return false
 		next := lab_con_pick(c, lab_con_is(c, lab_mem_op(&c.b, .And, .I64, v.words[0], num(c, 0xff)), 0), v.words[1], num(c, 0))
 		if c.g.tasks {
-			lab_mem_op(&c.b, .Write, .Void, lab_entry_object(c, "sl_frames_for_core"), lab_entry_symbol(&c.b, "frames_for_core"), width = 8)
+			// From any thread that sets one, so through tasks.c, atomically.
+			lab_con_words(c, "sl_offer_frames_for_core", {lab_entry_symbol(&c.b, "frames_for_core")})
 			lab_con_words(c, "sl_task_set_locals", {next})
 		} else {
 			slot := lab_entry_object(c, "sl_locals")
@@ -422,6 +435,15 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		lab_mem_op(&c.b, .Write, .Void, lab_mem_op(&c.b, .Offset, .Obj, lab_mem_op(&c.b, .Read, .Obj, self, value = STRING_BYTES, width = 8), second, 1), value, width = 1)
 		answer(c, num(c, 0))
 	case ".$mark": answer(c, num(c, 0))
+	case "stdin.readFromC":
+		// As stock's: in a program with tasks, what C reads of stdin with `sl_stdin_byte` waits as `readLine` does, parking only its task.
+		if c.g.tasks {
+			for hook in ([][2]string{{"sl_stdin_wait_hook", "sl_stdin_wait"}, {"sl_stdin_read_hook", "sl_stdin_read"}}) {
+				append(&c.b.texts, hook[0])
+				lab_mem_op(&c.b, .Write, .Void, lab_mem_op(&c.b, .Symbol, .Obj, len(c.b.texts) - 1), lab_entry_symbol(&c.b, hook[1]), 0, 8)
+			}
+		}
+		answer(c, num(c, 0))
 	case ".$absent": answer(c, lab_entry_symbol(&c.b, "sl_absent"))
 	case ".$isAbsent":
 		if self >= 0 do c.fn.params[self], c.fn.code[self].kind = .I64, .I64 // only its address is looked at

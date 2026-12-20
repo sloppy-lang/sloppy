@@ -526,6 +526,16 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		lab_con_words(&c, "lab_release", {lab_mem_op(&c.b, .Read, .I64, r, value = i64(at), width = 8)})
 		lab_mem_op(&c.b, .Write, .Void, r, 1, i64(at), 8)
 		lab_mem_op(&c.b, .Return, a = r)
+	case .LetGo:
+		// Stock's `replaces_receiver`: the field lets go of what was read from it, if it still holds it, so the call has the only reference.
+		at, held, ok := lab_con_part(g, shape.type, shape.index)
+		if !ok || !held.heap || !lab_con_adapter(&c, g, call) || len(c.fn.params) != 2 || c.fn.params[0] != .Obj || c.fn.params[1] != .Obj do return nil
+		v := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at), width = 8)
+		other := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, v, 1))
+		lab_mem_op(&c.b, .Write, .Void, 0, lab_mem_const(&c.b, 0), i64(at), 8)
+		lab_con_words(&c, "lab_release", {1})
+		lab_mem_land(&c.b, other)
+		lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 	case .InterfaceStatic:
 		name := g.lab_iface_globals[call.instance]
 		if len(call.params) != 0 || !strings.has_prefix(name, "let_") || !lab_verify_name(name, "") || ct.held == "" || !lab_con_adapter(&c, g, call) do return nil
@@ -858,8 +868,19 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		lab_con_store(&c, v.room, layout.payload, err)
 		return boxed(&c, v)
 	case .Convert:
-		if len(call.params) != 1 || lab_verify_name(part.convert, "") == false do return nil
+		if lab_verify_name(part.convert, "") == false do return nil
 		rep, as := lab_con_kept_rep(g, part.from, true)
+		if rep == .Pair && len(call.params) == 2 {
+			// An option of a word, whether it's there and what it holds (lab_set_expr), made the C option the converter takes.
+			room := lab_con_zeros(&c, as)
+			lab_con_put(&c, room.room, 0, part.from, 1, there = 0)
+			x := lab_con_settle(&c, room)
+			if !c.ok do return nil
+			out, called := lab_con_call(&c, part.convert, {x}, ct)
+			if !called do return nil
+			return boxed(&c, out)
+		}
+		if len(call.params) != 1 do return nil
 		if rep == .Unknown || rep == .Pair || lent != (rep == .Nullable || rep == .Held || rep == .Boxed || as.heap) do return nil
 		x := rep == .Held ? lab_con_load(&c, 0, 16, as) : Lab_Con_Value{ct = as, count = 1, room = -1, words = {0, 0}}
 		if rep == .Boxed do x = lab_con_from_ir_owned(&c, as, rep, 0)
@@ -990,14 +1011,16 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 	case .Index, .Exchange:
 		exchange := list.op == .Exchange
 		rep, as := lab_con_kept_rep(g, list.item, !exchange && g.ir_only != nil && lab_interface_option(list.item))
-		if as != layout.item || exchange && rep != .Word && rep != .Nullable || len(c.fn.params) < (exchange ? 3 : 2) do return nil
+		// A held item, as a Decimal, a Result or an option held in a box (`string??`), comes in its box, which put copies from, and goes back
+		// in a box of its own: the old one is copied out before the new one is put where it was.
+		if as != layout.item || exchange && rep != .Word && rep != .Nullable && rep != .Held || len(c.fn.params) < (exchange ? 3 : 2) do return nil
 		length := lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = 8)
 		outside := lab_con_outside(&c, 1, length)
 		place := lab_con_item(&c, 0, i64(at), 1, as)
 		if !c.ok do return nil
 		if exchange {
-			if _, plain := lab_con_mask(as); rep == .Word && !plain || (call.result == .Obj || call.result == .Str) != (rep == .Nullable || as.heap) do return nil
-			old := lab_con_load(&c, place, 0, as)
+			if _, plain := lab_con_mask(as); rep == .Word && !plain || (call.result == .Obj || call.result == .Str) != (rep == .Nullable || rep == .Held || as.heap) do return nil
+			old := lab_con_copy(&c, lab_con_load(&c, place, 0, as))
 			lab_con_put(&c, place, 0, list.item, 2)
 			if !c.ok do return nil
 			lab_con_give_ir(&c, old, rep)

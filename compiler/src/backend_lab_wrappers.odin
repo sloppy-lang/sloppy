@@ -71,6 +71,7 @@ lab_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, t: ^Type) -> (res
 	id: int
 	if types_equal(actual, base) do id = lab_expr(l, arg) or_return
 	else if lab_interface(base) do id = lab_maybe_interface(l, arg, base) or_return
+	else if lab_reply_set(base) && lab_option_type(actual) do id = lab_set_expr(l, arg, base) or_return
 	else if lab_reply_set(base) || base.kind == .Set {
 		if lab_number_type(actual) do id = lab_number_value(l, arg, actual) or_return
 		else if lab_char_type(actual) do id = lab_char_value(l, arg) or_return

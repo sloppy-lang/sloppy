@@ -15,6 +15,7 @@ sloppy=$PWD/build/sloppy
 test_area="debug"
 has() { grep -q -- "$2" "$1"; }
 has_not() { ! grep -q -- "$2" "$1"; }
+is_one() { [ "$1" = 1 ]; }
 # A session: what to call its output, the program, then gdb's commands, one an argument. Nothing of the user's is read, and nothing waits for a terminal.
 session() {
     local out=$work/$1.out program=$2 commands=()
@@ -79,7 +80,8 @@ check "a local that has no value yet says so, or is whatever was there" grep -q 
 check "a part of a value can be asked for by its name in the source" grep -qxF -- '$4 = "pear"' "$work/values.out"
 check "through a variant and a list" grep -qxF -- '$5 = 2' "$work/values.out"
 check "a backtrace has the names functions have in the source" has "$work/values.out" '^#0  closure in main (.*line=Line { sku: "apple", qty: 2 }) at .*shop.slop:46'
-check "and the frame that only passes a call on is left out" has_not "$work/values.out" '^#3 '
+# By what's shown, not by number: a strict build's hidden adapters still count, so its frames are numbered past them.
+check "and the frame that only passes a call on is left out" is_one "$(grep -c '^#[0-9]*  *0x[0-9a-f]* in main ([^)]' "$work/values.out")"
 
 # Tasks have stacks of their own, and one that waits gives way to the others. Stepping over that comes back in the same task, at the next line, and a panic stops at
 # `sl_print_trace`, which every panic calls once it's said why, with the line that panicked a few frames up.

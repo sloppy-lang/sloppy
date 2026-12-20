@@ -648,6 +648,7 @@ lab_propagations :: proc() -> []Lab_Callback_Entry {return g.lab_propagations[:]
 lab_renamed :: proc() -> map[string]string {return g.lab_renamed}
 lab_forwards :: proc() -> []Lab_Forward {return g.lab_forwards.wrappers[:]}
 lab_shared_refs :: proc() -> bool {return g.lab_ref_runtime == .Shared}
+lab_strict_build :: proc() -> bool {return g.ir_only != nil} // a strict build, which has no C of its own to fall back to
 
 // define_by_value_union writes a byte tag, then a union of structs. If
 // each nonempty variant holds one word, the payload starts at 8 and the
@@ -730,7 +731,8 @@ lab_ordinary_fn :: proc(f: ^Fn_Info) -> bool {
 
 lab_ordinary_body :: proc(f: ^Fn_Info, concrete := false) -> bool {
 	if f.specialization != nil {
-		if !concrete || len(f.specialization.said) != 0 || f.specialization.values != nil do return false
+		// One made for its `comptime` arguments' values too has them unrolled already, which a strict build lowers as written.
+		if !concrete || len(f.specialization.said) != 0 || f.specialization.values != nil && !ir_only_build do return false
 	} else if f.decl.reads_types do return false
 	if f.taken != nil || !concrete && (f.default_of != nil || f.default_self != nil) ||
 	   f.state != .Done || !concrete && f.check_moves ||
@@ -907,9 +909,9 @@ lab_plan_named :: proc(res: Res_Call, caller_site := false) -> bool {
 			base, _ := lab_default_int_expr(v.left)
 			shift, _ := lab_default_int_expr(v.right)
 			if !ok || n < 0 || n >> uint(shift) != base do return false
-		case List_Lit: if len(v.items) != 0 do return false
+		case List_Lit: if len(v.items) != 0 && !lab_written_list_default(arg.default) do return false
 		case Int_Lit, Bool_Lit, Char_Lit, Float_Lit:
-		case String_Lit: if len(v.parts) != 0 do return false
+		case String_Lit: if len(v.parts) != 0 && !lab_closed_text_default(arg.default) do return false
 		case Unary:
 			if v.op != .Neg do return false
 			if _, real := v.value.v.(Float_Lit); real do continue
@@ -1005,7 +1007,7 @@ lab_discover :: proc(l: ^Lab_Lowering, leaf: ^Expr) {
 lab_enum :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	return t != nil && (t.kind == .Named || t.kind == .Variant) &&
-	       (!t.info.is_prelude || t.info.name == "RoundingMode" || t.info.name == "program.StopSignal" || t.info.name == "fs.Kind") &&
+	       (!t.info.is_prelude || t.info.name == "RoundingMode" || t.info.name == "program.StopSignal" || t.info.name == "fs.Kind" || t.info.name == "NormalForm") &&
 	       (len(t.args) == 0 || t.kind == .Variant || len(t.args) == len(t.info.params) && lab_result_closed(t)) && is_enum(t.info)
 }
 
@@ -1249,6 +1251,10 @@ lab_changes_nothing :: proc(e: ^Expr, depth := 0, chains := false) -> bool {
 		if v.asks || !lab_changes_nothing(v.base, depth, chains) do return false
 		for f in v.fields do if f.value != nil && !lab_changes_nothing(f.value, depth, chains) do return false
 		return true
+	case Lambda:
+		// Made, not called: what it does is asked where it's called. One written as an expression only, as `m => m[0] == "x"`.
+		_, block := v.body.v.(Block_Expr)
+		return v.body != nil && !block && lab_changes_nothing(v.body, depth, chains)
 	case Call:
 		#partial switch res in e.res {
 		case Res_Variant_Call:
@@ -1260,6 +1266,12 @@ lab_changes_nothing :: proc(e: ^Expr, depth := 0, chains := false) -> bool {
 			for slot in res.slots do if slot == nil || !lab_changes_nothing(slot, depth, chains) do return false
 			if changes_nothing(res.f) do return true
 			f := res.f
+			// A walk of a list that only asks what's given, as `got.headers.any(m => m[0] == "x-head")`, whose function changes nothing.
+			if f.pkg == c.prelude && f.owner == list_info && f.has_self {
+				switch f.name {
+				case "any", "all", "find", "contains", "count", "indexOf": return true
+				}
+			}
 			if depth >= 4 || f.decl == nil || f.decl.body == nil || f.decl.is_extern || len(f.decl.body.stmts) != 1 do return false
 			ret, returns := f.decl.body.stmts[0].v.(Return_Stmt)
 			return returns && !ret.is_skip && !ret.is_provide && ret.value != nil && lab_changes_nothing(ret.value, depth + 1, chains)
@@ -1802,6 +1814,9 @@ lab_shape_body :: proc(out: ^strings.Builder, shape: Lab_Shape, file: string, ca
 	case .Detach:
 		member := c_field(shape.type.info.fields[shape.index].name)
 		sbprintf(out, "%s r = sl_a0; void *v = r->%s; if (sl_is_unique(r)) r->%s = NULL; else sl_retain(v); return v; ", ct.name, member, member)
+	case .LetGo:
+		member := c_field(shape.type.info.fields[shape.index].name)
+		sbprintf(out, "%s r = sl_a0; if ((void *)r->%s == (void *)sl_a1) {{ r->%s = NULL; sl_release(sl_a1); }} return 0; ", ct.name, member, member)
 	case .Replace:
 		member := c_field(shape.type.info.fields[shape.index].name)
 		sbprintf(out, "%s r = sl_a0; if (!sl_is_unique(r)) {{ r = clone_%d(r); sl_release(sl_a0); }} ", ct.name, ct.id)
@@ -7890,6 +7905,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	logged: Lab_Logged_Instance
 	inst := new(Instance)
 	if len(to) <= len(buf) do concrete = slice.clone(concrete)
+	if g.ir_only != nil do lab_never_as_void(f, from, concrete)
 	inst.f, inst.from, inst.to = f, from, concrete
 	inst.asked_in, inst.asked_by = gf.file, gf.emitting
 	if g.ir_only != nil && gf.emitting != nil && gf.emitting.name == "" do inst.asked_by = gf.emitting.asked_by
@@ -11991,13 +12007,7 @@ extern_check :: proc(parts: ^Extern_Parts, pkg: ^Package, d: ^Fn_Decl, count: ^i
 	id := count^
 	count^ += 1
 	if sig.is_const {
-		generic := strings.builder_make(context.temp_allocator)
-		sbprintf(&generic, "_Generic((%s)", name)
-		for type in returns do sbprintf(&generic, ", %s: 1", type)
-		why := tprintf("`%s` isn't declared as %s has it. This `extern` makes it `%s`, and the next error says what the header has. Write C's own types where they differ, as `cuint` for an `unsigned`.", name, sig.header, returns[0])
-		out := &parts[.Plain]
-		strings.write_string(out, line)
-		sbprintf(out, "_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", strings.to_string(generic), c_string(why), id, strings.to_string(generic))
+		extern_const_check(&parts[.Plain], line, id, name, sig.header, returns)
 		return
 	}
 	params := make([dynamic]string, context.temp_allocator)
@@ -12031,6 +12041,17 @@ extern_check :: proc(parts: ^Extern_Parts, pkg: ^Package, d: ^Fn_Decl, count: ^i
 	}
 	// The call again, for its type alone: gcc says nothing of a conversion in a `__typeof__`, so the one above is what's held to them.
 	extern_returns_check(&parts[.Returns], line, id, takes, call, name, sig.header, returns)
+}
+
+// A `checked` constant's check: its value's type, compared exactly with one of `returns`. As a strict build writes it too, for a constant it
+// reads through an entry of its own: see kit_macro_entries.
+extern_const_check :: proc(out: ^strings.Builder, line: string, id: int, name, header: string, returns: []string) {
+	generic := strings.builder_make(context.temp_allocator)
+	sbprintf(&generic, "_Generic((%s)", name)
+	for type in returns do sbprintf(&generic, ", %s: 1", type)
+	why := tprintf("`%s` isn't declared as %s has it. This `extern` makes it `%s`, and the next error says what the header has. Write C's own types where they differ, as `cuint` for an `unsigned`.", name, header, returns[0])
+	strings.write_string(out, line)
+	sbprintf(out, "_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", strings.to_string(generic), c_string(why), id, strings.to_string(generic))
 }
 
 // A `checked` function's call, as `extern_check` writes it under `STRICT_CALL`, and as a strict build writes it for a macro it calls through an
@@ -16189,7 +16210,7 @@ builtin_body :: proc(inst: ^Instance, choice: ^Builtin_Choice) -> (string, bool)
 			g.locals_declared = true
 			frames_for_core()
 		}
-		offered := g.tasks && g.lab_split_size > 0 ? "sl_frames_for_core = frames_for_core;\n  " : "" // instead of as the program starts, which only C can say
+		offered := g.tasks && g.lab_split_size > 0 ? "sl_offer_frames_for_core(frames_for_core);\n  " : "" // instead of as the program starts, which only C can say
 		return aprintf("  SlObj *next = sl_a0.tag == 0 ? (SlObj *)sl_a0.as.v_f_Some.sl_p0 : NULL;\n  %s%s\n  return 0;\n", offered, g.tasks ? "sl_task_set_locals(next);" : "SlObj *was = sl_locals;\n  sl_locals = next;\n  sl_release(was);"), true
 	case ".$shownDepth":
 		// The task's own, as a type's `marshal` can wait while another task writes JSON. Without tasks there's only one, in a slot here.
@@ -17073,6 +17094,8 @@ program_uses_openssl_crypto :: proc() -> bool {return g.needs_openssl_crypto}
 program_uses_argon2 :: proc() -> bool {return g.needs_argon2}
 program_uses_atomic_or_temp :: proc() -> bool {return g.needs_atomic_or_temp}
 program_uses_unicode :: proc() -> bool {return g.needs_unicode}
+// A strict build's walk over graphemes, whose ends are sl_unicode.c's.
+program_needs_unicode :: proc() {g.needs_unicode = true}
 program_uses_decimal :: proc() -> bool {return g.uses_decimal}
 
 // What a call passes as a zstd level, as the program's C is made. Written out from 1 to 4, or left to the default, the encoder can be built without the match
@@ -17509,7 +17532,9 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 			// Generated decoders ask the predicate themselves to collect
 			// field diagnostics instead of trapping at the construction.
 			gf.in_decoder = f.decl.is_generated && asks_rules_itself(f.name)
-			ctx = Fn_Ctx{from = inst.from, to = inst.to, ret = inst.ret, name = inst.name, fn_info = f, callers_place = about_caller(f)}
+			// The prelude's `Duration.seconds` and the like name their caller's line, as keeps_callers_place has them in C: their one multiply
+			// is fn_duration_scale, which reads where the call said it was.
+			ctx = Fn_Ctx{from = inst.from, to = inst.to, ret = inst.ret, name = inst.name, fn_info = f, callers_place = about_caller(f) || lab_duration_location(f)}
 			lab_ir_test_ctx(&ctx, f)
 			gf.fc = &ctx
 			gap = Lab_Gap{pos = f.decl.pos}
@@ -17564,7 +17589,15 @@ lab_ir_global :: proc(b: ^Binding) -> string {return started_let(b)}
 
 // The checked syntax excludes synthetic arguments and the inside of a
 // lambda. Intersect it with the values evaluated on this failing edge.
-lab_ir_assert_parts :: proc(l: ^Lab_Lowering, e: ^Expr, lefts: []^Expr) -> []^Expr {
+lab_ir_assert_parts :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -> []^Expr {
+	// One check of several that isn't a comparison, as `on` in `on && x == 2`, is a piece itself, as stock notes it (emit_assert_parts leaves
+	// out only the whole condition and a comparison's sides; a comparison's own value is never noted).
+	itself := e == whole
+	if v, binary := e.v.(Binary); binary {
+		#partial switch v.op {
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge: itself = true
+		}
+	}
 	clear(&gf.fc.written)
 	// Only failed alternatives dominate this failure. In particular,
 	// successful earlier && checks aren't part of this explanation.
@@ -17573,7 +17606,7 @@ lab_ir_assert_parts :: proc(l: ^Lab_Lowering, e: ^Expr, lefts: []^Expr) -> []^Ex
 	start := len(lefts) > 0 ? lefts[0].pos.offset : e.pos.offset
 	parts := make([dynamic]^Expr, context.temp_allocator)
 	for part in gf.fc.written {
-		if part == e || part not_in l.assert_values^ || !worth_showing(part) do continue
+		if part == e && itself || part not_in l.assert_values^ || !worth_showing(part) do continue
 		if part.pos.offset < start || part.end > e.end do continue
 		append(&parts, part)
 	}

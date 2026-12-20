@@ -215,6 +215,8 @@ lab_option_bridge :: proc(out: ^strings.Builder, name: string) -> bool {
 `)
 	case "fn_char_width":
 		strings.write_string(out, "return sl_a0 < 0x80 ? 1 : sl_a0 < 0x800 ? 2 : sl_a0 < 0x10000 ? 3 : 4; }\n")
+	case "fn_grapheme_end":
+		strings.write_string(out, "return sl_grapheme_end(sl_a0, sl_a1); }\n")
 	case: return false
 	}
 	return true
@@ -794,7 +796,10 @@ lab_bind_some :: proc(l: ^Lab_Lowering, b: ^Binding, value: int) -> bool {
 lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
 	if b == nil || b.boxed || let_err_name(v) != "" do return false
 	if v.otherwise != nil && lab_db_handle(lab_binding_type(l, b)) do return lab_sql_open(l, b, v, loop)
-	if v.is_var && (v.otherwise != nil || lab_kind(lab_binding_type(l, b)) != .Optional) do return false
+	// `var at = s.indexOf("&") else { return s }`: a number or a char, kept in a slot of its own, as a `var` of one is.
+	bound_type := lab_binding_type(l, b)
+	slotted := v.is_var && v.otherwise != nil && !l.early && (lab_number_type(bound_type) || lab_char_type(bound_type) || lab_kind(bound_type) == .I64)
+	if v.is_var && !slotted && (v.otherwise != nil || lab_kind(lab_binding_type(l, b)) != .Optional) do return false
 	if v.otherwise != nil && lab_nullable(lab_body_type(l, v.value)) do return lab_ref_test(l, v.value, b, v.otherwise, loop)
 	if v.otherwise != nil && lab_field_box(l, lab_body_type(l, v.value)) do return lab_field_bind(l, v.value, b, v.otherwise, loop)
 	opt, ok := lab_option(l, v.value)
@@ -827,6 +832,14 @@ lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Lo
 	falls, valid := lab_sequence(l, v.otherwise, loop, false)
 	if !valid || falls do return false
 	l.fn.code[skip].target = len(l.fn.code)
+	if slotted {
+		if l.defer_vars[b] do return false
+		id := lab_add(l, {op = .Slot, kind = .Slot, a = opt.value})
+		if lab_char_type(bound_type) do l.chars[b] = id
+		else if lab_number_type(bound_type) do l.numbers[b] = id
+		else do l.locals[b] = id
+		return true
+	}
 	return lab_bind_some(l, b, opt.value)
 }
 

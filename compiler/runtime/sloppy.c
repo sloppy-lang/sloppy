@@ -2890,6 +2890,10 @@ void sl_print_trace(void) {
     pclose(lines);
 }
 #else
+#ifdef SL_LAB_RELEASE
+/* A strict release build with `-g` links the kit's trace.o, this file's part above with SL_TRACE, whose definition takes this one's place. */
+__attribute__((weak))
+#endif
 void sl_print_trace(void) {}
 #endif
 

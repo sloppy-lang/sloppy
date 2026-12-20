@@ -1,0 +1,38 @@
+import std/tasks { catchPanic }
+
+// u64 at the edges of its type, above the largest int: division, comparison, shifts, checked and wrapping arithmetic, conversions to and from
+// float and int, and how one is shown. The values come from a list, so none is known where it's used. Nothing is divided by u64.max:
+// stock's SL_DIV takes that for a signed `MIN / -1` and panics.
+
+fn said<T>(r: Result<T, Error>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e) => e.message
+  }
+}
+
+fn main() {
+  let n = [0, 1, 2, 3, 7, 10, 32, 63, 64, 4294967296, 9223372036854775807]
+  let zero = u64(n[0])
+  let one = u64(n[1])
+  let top = zero -% one
+  let big = u64(n[10]) + one
+  let word = u64(n[9])
+  print("${top} ${big} ${top - one} ${big + (big - one)}") // expect: 18446744073709551615 9223372036854775808 18446744073709551614 18446744073709551615
+  print("${debug(top)} ${[top, big, one]} ${top.toString().length}") // expect: 18446744073709551615 [18446744073709551615, 9223372036854775808, 1] 20
+  print("${top / big} ${top % big} ${top / u64(n[4])} ${top % u64(n[5])} ${big / u64(n[3])} ${big % u64(n[3])}") // expect: 1 9223372036854775807 2635249153387078802 5 3074457345618258602 2
+  print("${top / word} ${top % word} ${(word * u64(n[3]) + u64(n[4])) / word} ${(word * u64(n[3]) + u64(n[4])) % word}") // expect: 4294967295 4294967295 3 7
+  print("${said(catchPanic(() => top / zero))} ${said(catchPanic(() => top % zero))}") // expect: division by zero remainder by zero
+  print("${top > one} ${top < one} ${big >= big} ${big > top} ${big <= top} ${top == top} ${big != one} ${one < big}") // expect: true false true false true true true true
+  print("${if top > big { "above" } else { "below" }} ${[top, one, big, zero].sorted()}") // expect: above [0, 1, 9223372036854775808, 18446744073709551615]
+  print("${top >> one} ${top >> u64(n[7])} ${big >> u64(n[3])} ${one << u64(n[7])} ${top << u64(n[7])} ${word << u64(n[6])}") // expect: 9223372036854775807 1 1152921504606846976 9223372036854775808 9223372036854775808 0
+  print("${said(catchPanic(() => top >> u64(n[8])))} ${said(catchPanic(() => one << u64(n[8])))}") // expect: a shift has to be by less than the type's width, and not negative a shift has to be by less than the type's width, and not negative
+  print("${top +% one} ${zero -% one} ${top *% top} ${big *% u64(n[2])} ${word *% word}") // expect: 0 18446744073709551615 1 0 0
+  print("${said(catchPanic(() => top + one))} ${said(catchPanic(() => zero - one))} ${said(catchPanic(() => big * u64(n[2])))} ${said(catchPanic(() => word * word))}") // expect: integer overflow in + integer overflow in - integer overflow in * integer overflow in *
+  print("${word * (word - one)} ${big * one} ${(big - one) * u64(n[2]) + one}") // expect: 18446744069414584320 9223372036854775808 18446744073709551615
+  print("${float(top)} ${float(big)} ${float(word)} ${float(big - one)}") // expect: 18446744073709552000.0 9223372036854776000.0 4294967296.0 9223372036854776000.0
+  print("${u64(float(word))} ${u64(float(big))} ${u64(9.0e18)} ${u64(1.5e19)}") // expect: 4294967296 9223372036854775808 9000000000000000000 15000000000000000000
+  print("${said(catchPanic(() => u64(float(top))))} ${said(catchPanic(() => u64(-1.0)))}") // expect: 1.84467e+19 doesn't fit in `u64` -1 doesn't fit in `u64`
+  print("${int(big - one)} ${said(catchPanic(() => int(big)))} ${said(catchPanic(() => int(top)))} ${u64(n[10])}") // expect: 9223372036854775807 the value doesn't fit in the type it was converted to the value doesn't fit in the type it was converted to 9223372036854775807
+  print("${top & big} ${top ^ big} ${big | one} ${top & word}") // expect: 9223372036854775808 9223372036854775807 9223372036854775809 4294967296
+}

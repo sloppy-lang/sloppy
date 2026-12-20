@@ -40,12 +40,13 @@ lab_variant_ok :: proc(l: ^Lab_Lowering, res: Res_Call, item: ^Type) -> ^Expr {
 }
 
 // Specialization may depend on the *variant*, even though its ABI uses
-// the enclosing union's pointer. Never pick a sibling by its layout key.
+// the enclosing union's pointer, or an enum's word, as xml_shape's
+// `fieldsInto<v.Type>` of a case of one. Never pick a sibling by its layout key.
 lab_variant_param :: proc(inst: ^Instance, i: int) -> bool {
 	f := inst.f
 	t := inst.params[i]
 	at := f.has_self ? i - 1 : i
-	return t.kind == .Variant && lab_union(t) && at >= 0 &&
+	return t.kind == .Variant && (lab_union(t) || lab_enum(t)) && at >= 0 &&
 	       types_equal(t, subst(f.params[at].type, inst.from, inst.to))
 }
 

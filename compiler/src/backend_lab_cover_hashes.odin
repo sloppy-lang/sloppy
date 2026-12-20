@@ -53,19 +53,22 @@ lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 	for &fn in p.module.functions do lab_cover_node(&cg, &fn, false)
 	for &fn in entries do lab_cover_node(&cg, &fn, true)
 	for &d in p.const_data do lab_cover_datum(&cg, &d)
-	// A fixture for the whole run is set up in a process of its own, so the function that asks for it counts as everything its host is made of.
+	// A fixture for the whole run is set up in a process of its own, so the function that asks for it counts as everything its host is made of,
+	// and that includes the hosts of the fixtures it asks for in turn, as c_closure_hash has it for stock's `fixture_hashes`.
+	asks := make(map[^C_Node]^C_Node, context.temp_allocator)
 	for f, i in c.run_fixtures {
 		asked, ok := g.plain_instances[f]
 		if !ok || i >= len(g.lab_hosts) do continue
 		host := g.lab_hosts[i] // in the same order: see `lab_ir_test_seed`
 		from, to := cg.nodes[fmt.tprintf("lab_%s", asked.name)], cg.nodes[fmt.tprintf("lab_%s", host.name)]
-		if from != nil && to != nil do from.more = lab_cover_whole(&cg, to)
+		if from != nil && to != nil do asks[from] = to
 	}
+	for from, to in asks do from.more = lab_cover_whole(&cg, to, asks)
 	if watched {
 		for inst, i in g.lab_hosts {
 			node := cg.nodes[fmt.tprintf("lab_%s", inst.name)]
 			text := fmt.aprintf("sl_test_host_hash_%d", i)
-			append(&p.const_data, lab_cover_cstring(text, fmt.aprintf("%x", node != nil ? lab_cover_whole(&cg, node) : 0)))
+			append(&p.const_data, lab_cover_cstring(text, fmt.aprintf("%x", node != nil ? lab_cover_whole(&cg, node, asks) : 0)))
 			append(&host_hashes.refs, Lab_Datum_Ref{8 * i, text, 0})
 		}
 	}
@@ -266,7 +269,7 @@ lab_cover_datum :: proc(cg: ^Cover_Graph, d: ^Lab_Datum) {
 
 // Everything a node is made of, whether it has a byte or not.
 @(private = "file")
-lab_cover_whole :: proc(cg: ^Cover_Graph, root: ^C_Node) -> u64 {
+lab_cover_whole :: proc(cg: ^Cover_Graph, root: ^C_Node, asks: map[^C_Node]^C_Node) -> u64 {
 	seen := make(map[^C_Node]bool, context.temp_allocator)
 	todo := make([dynamic]^C_Node, context.temp_allocator)
 	seen[root] = true
@@ -275,6 +278,10 @@ lab_cover_whole :: proc(cg: ^Cover_Graph, root: ^C_Node) -> u64 {
 	for len(todo) > 0 {
 		node := pop(&todo)
 		sum += node.hash
+		if host, asking := asks[node]; asking && host not_in seen {
+			seen[host] = true
+			append(&todo, host)
+		}
 		for other in node.refs do if other not_in seen {
 			seen[other] = true
 			append(&todo, other)

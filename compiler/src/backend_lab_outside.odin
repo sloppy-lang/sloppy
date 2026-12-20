@@ -787,8 +787,8 @@ plain :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	sig := d.c_sig
 	if sig == nil do return true
 	// A constant is read through its entry in a strict build. See lab_ir_check_prepared.
-	// A blocking one's string that `frees` frees is copied on the task's thread beside its slots, and only there. See lab_con_extern.
-	freed_beside := sig.frees.text != "" && g.ir_only != nil && blocking_slots(f) > 0 && sig.ret_c_type == ""
+	// A blocking one's string that `frees` frees is copied on the task's thread, and only there. See lab_con_extern.
+	freed_beside := sig.frees.text != "" && g.ir_only != nil && sig.ret_c_type == ""
 	if sig.is_const && g.ir_only == nil || sig.frees.text != "" && !freed_beside && f.decl.is_blocking && g.tasks do return false
 	if _, known := c_number(sig.ret_c_type, lab_ir_facts_of(g)); sig.ret_c_type != "" && !known && !c_float(sig.ret_c_type) do return false
 	if sig.frees.text != "" && sig.frees_fn == nil do return false
@@ -946,9 +946,14 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 	// A C struct, in a strict build, is room on the task's stack the pool is handed the address of. See lab_con_extern.
 	facts := lab_ir_facts_of(g)
 	ret_struct := g.ir_only != nil && c_struct_of(ret) != nil
-	if !ret_struct && (c_struct_of(ret) != nil || inner != nil && c_struct_of(inner) != nil || ret.kind != .Void && ret.kind != .Prim && !copied && !outside && !made_bytes) do return nil
+	// A `string?` that `frees` names what frees comes back as C gave it, and is copied and freed on the task's thread.
+	freed := g.ir_only != nil && f.decl.c_sig != nil && f.decl.c_sig.frees_fn != nil && inner != nil && inner.kind == .Prim && inner.prim == .String
+	if !ret_struct && (c_struct_of(ret) != nil || inner != nil && c_struct_of(inner) != nil || ret.kind != .Void && ret.kind != .Prim && !copied && !outside && !made_bytes && !freed) do return nil
 	for p, i in f.params {
 		if g.ir_only != nil && (c_struct_of(p.type) != nil || lab_ir_lent_bytes(blocking_param(f, i))) do continue
+		// `Bytes` or `Bytes?` given to the program's own C is handed over as itself, and read as C's `SlBytes` on the pool: they stay
+		// where they are until it's back, as sloppy.h promises.
+		if g.ir_only != nil && !runtime && is_c_bytes(p.type) do continue
 		t := canon(p.type)
 		// An optional text or handle is a pointer or NULL by the time it's handed over.
 		if t.kind == .Named && t.info == option_info && len(t.args) == 1 {
@@ -1010,6 +1015,22 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 			kinds, passable := lab_ir_struct_words(use, &ints, &floats)
 			if !passable do return nil
 			for how, w in kinds do append(&args, Passed{lab_mem_op(&c.b, .Read, .I64, room, value = i64(8*w), width = 8), how})
+			continue
+		}
+		if g.ir_only != nil && !runtime && is_c_bytes(p.type) {
+			bytes := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at[i]), width = 8)
+			if canon(p.type).info != option_info {
+				append(&args, Passed{bytes_of(&c, bytes), 'p'}, Passed{lab_mem_op(&c.b, .Read, .I64, bytes, value = 16, width = 8), 'i'})
+				continue
+			}
+			// `None` has no bytes: NULL and 0.
+			data := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
+			length := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
+			none := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, bytes, lab_mem_op(&c.b, .Const, .Obj)))
+			lab_mem_op(&c.b, .Store, .Void, data, bytes_of(&c, bytes))
+			lab_mem_op(&c.b, .Store, .Void, length, lab_mem_op(&c.b, .Read, .I64, bytes, value = 16, width = 8))
+			lab_mem_land(&c.b, none)
+			append(&args, Passed{lab_mem_op(&c.b, .Load, .I64, data), 'p'}, Passed{lab_mem_op(&c.b, .Load, .I64, length), 'i'})
 			continue
 		}
 		how := how_of(canon(p.type))
@@ -1288,11 +1309,33 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		case !runtime && t.kind == .Named && t.info == bytes_info && sig != nil:
 			// The bytes and how many, lent for the call as C's `SlBytes`, a struct of two words: in two registers, or all of it on the stack when
 			// there aren't two left, which isn't done here. A blocking call's room has a word for each parameter, so it isn't done there either.
-			if !object || thunk != "" do return nil
+			if !object do return nil
+			if thunk != "" {
+				// The `Bytes` itself, which the pool reads: see lab_con_blocking.
+				append(&args, Passed{i, 'p'})
+				continue
+			}
 			ints := 6
 			for a in args do if a.how != 'd' && a.how != 's' && a.how != 'f' && a.how != 'k' do ints -= 1
 			if ints < 2 do return nil
 			append(&args, Passed{bytes_of(&c, i), 'p'}, Passed{lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8), 'i'})
+		case !runtime && inner != nil && inner.kind == .Named && inner.info == bytes_info && sig != nil:
+			// A `Bytes?` the same way, as stock's: `None` has no bytes, NULL and 0.
+			if !object || !lab_ref_option(t) do return nil
+			if thunk != "" {
+				append(&args, Passed{i, 'p'})
+				continue
+			}
+			ints := 6
+			for a in args do if a.how != 'd' && a.how != 's' && a.how != 'f' && a.how != 'k' do ints -= 1
+			if ints < 2 do return nil
+			data := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
+			length := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
+			none := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, i, lab_mem_op(&c.b, .Const, .Obj)))
+			lab_mem_op(&c.b, .Store, .Void, data, bytes_of(&c, i))
+			lab_mem_op(&c.b, .Store, .Void, length, lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8))
+			lab_mem_land(&c.b, none)
+			append(&args, Passed{lab_mem_op(&c.b, .Load, .I64, data), 'p'}, Passed{lab_mem_op(&c.b, .Load, .I64, length), 'i'})
 		case c_struct_of(t) != nil, !runtime && is_c_bytes(t): return nil
 		case inner != nil:
 			if !object || !lab_ref_option(t) do return nil

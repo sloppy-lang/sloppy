@@ -148,11 +148,16 @@ is "a test with a library's own C links and runs with --counters" 0 "$?"
 build/sloppy test --bench "$here/library.slop" >"$work/library-bench" 2>&1
 is "and with --bench" 0 "$?"
 
-# Nothing of it anywhere else.
-build/sloppy emit-c --tests "$here/sums.slop" >"$work/tests.c" 2>&1
-check "a test program built without either has none of it" sh -c "[ -s '$work/tests.c' ] && ! grep -q 'perf_event\|sl_bench_start\|sl_counters' '$work/tests.c'"
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>&1
-check "and neither has a program" sh -c "[ -s '$work/plain.c' ] && ! grep -q 'perf_event\|sl_bench\|sl_counters' '$work/plain.c'"
+# Nothing of it anywhere else, by what each program links, which is the same whichever backend built it: the default, and the C path. A strict
+# test runner refers to the counters weakly, which nm lists too, so only what's defined counts.
+for backend in default c; do
+    tests=$(built_test_program build/sloppy $backend "$here/sums.slop" "$work/symbols-$backend")
+    check "a test program built without either has none of it ($backend)" sh -c "[ -n '$tests' ] && nm --defined-only '$tests' | grep -q ' T main\$' && ! nm --defined-only '$tests' | grep -q 'perf_event\|sl_bench_start\|sl_counters'"
+    flag=(--backend "$backend")
+    [ "$backend" = default ] && flag=()
+    build/sloppy build "${flag[@]}" -o "$work/plain-$backend" tests/image/plain.slop >"$work/plain-$backend.log" 2>&1
+    check "and neither has a program ($backend)" sh -c "nm --defined-only '$work/plain-$backend' | grep -q ' T main\$' && ! nm --defined-only '$work/plain-$backend' | grep -q 'perf_event\|sl_bench\|sl_counters'"
+done
 build/sloppy test --bench --jobs 2 "$here/sums.slop" >"$work/jobs" 2>&1
 is "--bench refuses --jobs" 2 "$?"
 check "and says why" grep -q 'one benchmark at a time' "$work/jobs"

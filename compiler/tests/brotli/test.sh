@@ -144,8 +144,15 @@ check "fetch.unbrotli without import brotli says to import it" sh -c "build/slop
 # One that only decodes compiles brotli's decoder and its dictionary, in a cache of its own.
 printf 'import std/brotli\n\nfn main(args: List<string>) {\n  print("${brotli.decompress(Bytes(args.first() ?? ""), maxBytes: 100).isErr()}")\n}\n' >"$work/decodes.slop"
 XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes" "$work/decodes.slop" >"$work/err" 2>&1 || fail "decodes doesn't build: $(head -3 "$work/err")"
-check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$' && [ -n \"\$(find '$work/cache' -name 'dictionary_gz.o')\" ]"
+# A strict build compiles none of it, and links the kit's.
+if [ "${SLOPPY_BACKEND:-}" = c ]; then
+    check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$' && [ -n \"\$(find '$work/cache' -name 'dictionary_gz.o')\" ]"
+else
+    check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$'"
+fi
 is "and works" "true" "$("$work/decodes" 2>&1)"
+# The fuzzing below is of brotli's C, which the C path writes out with its dictionary: a strict build writes none.
+[ "${SLOPPY_BACKEND:-}" = c ] || SLOPPY_BACKEND=c XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes-c" "$work/decodes.slop" >/dev/null 2>&1
 dictionary_c=$(find "$work/cache" -path '*brotli/dictionary_gz.c' | head -1)
 
 # The decoder on its own, fuzzed, with the dictionary as the compiler writes it.

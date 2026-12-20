@@ -235,7 +235,7 @@ lab_same_object :: proc(a, b: ^Type) -> bool {
 // These are ordinary typed runtime imports to the writers. Only the C
 // adapter needs the physical layout. Publish it only for a complete body.
 Lab_Shape :: struct {
-	op: enum {Record, Batch, ReadRecord, With, Defaults, Unit, Tag, Exchange, OptionStoreRef, OptionStoreInterface, OptionStoreHeld, OptionStorePair, AtomStore, PoolTokens, TaskResult, Channel, JsonNew, JsonHeld, JsonWrap, Path, InterfaceStatic, OptionField, WrappedOptionField, LiftField, LiftHeld, VariantField, UnionField, ClosureConvert, Equal, Compare, Detach, Replace, FieldTag, FloatField, RangeLength},
+	op: enum {Record, Batch, ReadRecord, With, Defaults, Unit, Tag, Exchange, OptionStoreRef, OptionStoreInterface, OptionStoreHeld, OptionStorePair, AtomStore, PoolTokens, TaskResult, Channel, JsonNew, JsonHeld, JsonWrap, Path, InterfaceStatic, OptionField, WrappedOptionField, LiftField, LiftHeld, VariantField, UnionField, ClosureConvert, Equal, Compare, Detach, Replace, FieldTag, FloatField, RangeLength, LetGo},
 	type: ^Type,
 	index: int, // variant/field index, Record arity, With/Defaults/ReadRecord field mask, Batch start field or JsonNew source line
 	held: int, // ReadRecord field mask or Batch field mask for borrowed decoded options
@@ -384,7 +384,7 @@ lab_record :: proc(l: ^Lab_Lowering, e: ^Expr, v: Record_Lit) -> (result: int, s
 	if v.on_stack {
 		// make_lazy already checked the renderer. In strict builds the
 		// record walk discovers the closure and its captures directly.
-		if l.early || t.info != template_info && t.info != html_template_info || len(v.fields) != 1 ||
+		if l.early || t.info != template_info && t.info != html_template_info && !is_lazy_literal(t.info) || len(v.fields) != 1 ||
 		   l.gen.ir_only == nil && v.fields[0].value not_in gf.fc.lab_lambdas {
 			return 0, false
 		}
@@ -416,6 +416,7 @@ lab_with :: proc(l: ^Lab_Lowering, e: ^Expr, v: With_Expr) -> (result: int, succ
 	if !l.early && !v.asks && len(v.fields) == 0 && lab_enum(t) {
 		return lab_expr(l, v.base)
 	}
+	if !l.early && !v.asks && lab_union(t) && t.kind == .Variant do return lab_with_variant(l, e, t, v)
 	from := lab_body_type(l, v.base)
 	if l.early || !lab_heap_record(t) || t.info.is_mutable || !lab_heap_record(from) ||
 	   from.info != t.info || len(from.args) != len(t.args) {
@@ -546,7 +547,7 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 	external := !l.early && lab_extern_struct(t)
 	change := !l.early && lab_change_body(gf.emitting.f)
 	view := !l.early && lab_view_body(gf.emitting.f)
-	if t.kind != .Named || info.kind != .Record || info.is_opaque && !ordinary && info != chars_info && (l.private_owner == nil || !types_equal(t, l.private_owner)) ||
+	if t.kind != .Named || info.kind != .Record || info.is_opaque && !ordinary && info != chars_info && info != graphemes_info && (l.private_owner == nil || !types_equal(t, l.private_owner)) ||
 	   !info.is_tuple && (info.type_decl == nil || info.type_decl.rule != nil && !asks && !e.rule_proved && !change && !gf.in_decoder && (rule_of(info) == nil || l.gen.ir_only == nil && gf.fc.lab_rules[e].why == "")) ||
 	   c_struct_of(t) != nil && !external ||
 	   len(t.args) != len(info.params) {
@@ -636,6 +637,15 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 			// expressions independent of the enclosing substitutions.
 			if len(t.args) != 0 || !lab_plain_default(l, field.value, ft) do #partial switch x in field.value.v {
 			case Int_Lit, Bool_Lit:
+			case Float_Lit:
+				// A decimal written out, as `rate: Decimal = 0.25`, is the same wherever it's used.
+				if l.gen.ir_only == nil || !is_decimal(ft) || !types_equal(ft, field.value.type) do return 0, false
+			case Unary:
+				// A whole number below zero, as fetch's `rank: int = -1`, is a literal as any other.
+				if _, whole := x.value.v.(Int_Lit); whole && x.op == .Neg && types_equal(ft, field.value.type) do break
+				// And one below zero, `-1.5`.
+				_, digits := x.value.v.(Float_Lit)
+				if l.gen.ir_only == nil || x.op != .Neg || !digits || !is_decimal(ft) || !types_equal(ft, field.value.type) do return 0, false
 			case String_Lit: if len(x.parts) != 0 do return 0, false
 			case List_Lit:
 				if len(x.items) == 0 do break
@@ -724,7 +734,9 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 		}
 		index := slots[at]
 		if call.params[index] != .Void do return 0, false
-		if field.from_default && !types_equal(lab_body_type(l, field.value), ft) {
+		// A default that's one of a set's members, as s3's `body: fetch.Body = ""`, keeps its own type, which lab_set_expr widens.
+		set_member := field.from_default && l.gen.ir_only != nil && lab_reply_set(ft) && lab_result_member(ft, lab_body_type(l, field.value)) >= 0
+		if field.from_default && !set_member && !types_equal(lab_body_type(l, field.value), ft) {
 			if !lab_result_closed(ft) do return 0, false
 			l.default_types[field.value] = ft
 		}
@@ -742,8 +754,12 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 			kind = lab_float_type(ft) ? .I64 : .Obj
 			call.params[index], call.takes[index] = kind, kind == .Obj
 			if kind == .Obj do call.records[index+1] = lab_record_key(ft)
-			if view {
+			if _, projected := field.value.v.(Field_Expr); view && projected {
 				call.args[index] = lab_derived_projection(l, field.value, kind) or_return
+			} else if view {
+				// What one of the view's methods gives, as OpenAPI's `amount`: it's called on the value, as anywhere else.
+				if kind != .I64 do return 0, false
+				call.args[index] = lab_float_value(l, field.value) or_return
 			} else {
 				if l.gen.ir_only != nil {
 					if res, ok := field.value.res.(Res_Call); ok do lab_ir_callee(l, field.value, res)
@@ -956,11 +972,18 @@ lab_exchange :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr) -> bo
 		return lab_option_exchange(l, v, target, base, t, index)
 	}
 	if lab_float_type(t) do return lab_float_exchange(l, v, target, base, index)
+	if v.op == .Set && kind == .Obj && lab_stable_place(target.base) {
+		if e, field := lab_update_receiver(v); e != nil && field == "" && lab_moves_receiver(l, e, t) {
+			return lab_exchange_update(l, v, target, base, t, index, e)
+		}
+	}
 	// An assignment's target needn't have an expression type. The field
 	// declaration on its concrete base is authoritative, as in emit_assign.
 	actual := lab_body_type(l, v.value)
 	actual_kind := lab_kind(actual)
 	if lab_ref_option(actual) do actual_kind = .Obj
+	// A nominal int, as gooey's `Color(int)`, is set as the word it holds: one of its own type, so its rule was asked where it was made.
+	if kind == .Void && v.op == .Set && lab_nominal_int(t) && types_equal(t, actual) do kind, actual_kind = .I64, .I64
 	if kind == .Void || kind == .Optional || kind != actual_kind do return false
 	closure_target := lab_closure_type(t) && lab_closure_type(actual)
 	if kind == .Obj {
@@ -1014,6 +1037,42 @@ lab_exchange :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr) -> bo
 		instance = aprintf("fn_exchange_%s_%d", key, index), result = kind,
 		params = slice.clone([]Lab_Kind{.Obj, kind}), takes = slice.clone([]bool{false, lab_reference(kind)}),
 		args = slice.clone([]int{owner, value}), records = slice.clone([]string{field_key, key, field_key}),
+	}
+	lab_shape_call(l, {.Exchange, base, index, 0, "", nil}, call, line)
+	lab_end_expr(l)
+	return true
+}
+
+// Whether `e`, a `List.add`, `Map.put` or the like whose receiver is the place it's assigned to (lab_update_receiver), can be given
+// the receiver to keep, as lab_call's `moving_self` does: a receiver of the type it gives back, which it isn't lent.
+lab_moves_receiver :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> bool {
+	res, ok := e.res.(Res_Call)
+	return ok && res.receiver != nil && res.f.has_self && !param_borrowed(res.f, 0) && lab_kind(t) == .Obj &&
+	       types_equal(t, lab_body_type(l, e)) && types_equal(t, lab_body_type(l, res.receiver))
+}
+
+// `s.items = s.items.add(x)` on a `var` field, as stock's `replaces_receiver` (codegen.odin) has it: the receiver is read, the
+// arguments are worked out, and then the field lets go of the receiver if it still holds it, so the call has the only reference and
+// changes the list in place rather than copying it. The field is empty until the exchange puts the result back; the call runs no
+// Sloppy, so nothing sees it empty, and a panic in between leaves it empty, as stock's does.
+lab_exchange_update :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr, base, t: ^Type, index: int, e: ^Expr) -> bool {
+	res := e.res.(Res_Call)
+	owner := lab_expr(l, target.base) or_return
+	receiver := lab_expr(l, res.receiver) or_return
+	op := lab_call(l, e, false, moving_self = true) or_return
+	key, item := lab_record_key(base), lab_record_key(t)
+	if op.kind != .Obj || l.fn.calls[op.a].records[0] != item || l.fn.code[receiver].kind != .Obj do return false
+	line := int(v.target.pos.line)
+	let_go := Lab_Call{instance = aprintf("fn_letgo_%s_%d", key, index), result = .I64,
+	                   params = slice.clone([]Lab_Kind{.Obj, .Obj}), takes = make([]bool, 2),
+	                   args = slice.clone([]int{owner, receiver}), records = slice.clone([]string{"", key, item})}
+	lab_shape_call(l, {.LetGo, base, index, 0, "", nil}, let_go, line)
+	l.fn.calls[op.a].args[0] = receiver
+	value := lab_invoke(l, op)
+	call := Lab_Call{
+		instance = aprintf("fn_exchange_%s_%d", key, index), result = .Obj,
+		params = slice.clone([]Lab_Kind{.Obj, .Obj}), takes = slice.clone([]bool{false, true}),
+		args = slice.clone([]int{owner, value}), records = slice.clone([]string{item, key, item}),
 	}
 	lab_shape_call(l, {.Exchange, base, index, 0, "", nil}, call, line)
 	lab_end_expr(l)
@@ -1449,4 +1508,34 @@ lab_getters :: proc(g: ^Gen, fn: Lab_Function, out: ^strings.Builder, written: ^
 		sbprintf(out, "int64_t %s(void *p, int64_t old, int64_t rhs) {{ return ((sl_%s *)p)->%s = %s(int64_t, old, rhs, %s); }}\n",
 		         symbol, field.owner, field.member, check, lab_location(fn.file, op.line))
 	}
+}
+
+// `home with { address: ... }` where `home` is a union's case, as `Delivery.Home`: that case made again, each field not given read from `home`
+// as `home.street` would be. Only of a name, which reading again gives the same.
+lab_with_variant :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, v: With_Expr) -> (result: int, success: bool) {
+	from := lab_body_type(l, v.base)
+	if from == nil || from.kind != .Variant || from.info != t.info || from.variant != t.variant || !types_equal(from, t) do return 0, false
+	#partial switch r in v.base.res {
+	case Res_Local: if r.binding == nil || r.binding.boxed do return 0, false
+	case Res_Const:
+	case: return 0, false
+	}
+	variant := t.info.variants[t.variant]
+	if len(variant.payload) != 0 || len(variant.fields) == 0 do return 0, false
+	fields := make([]Record_Field, len(variant.fields))
+	for f, i in variant.fields {
+		given := -1
+		for g, k in v.fields do if g.name == f.name do given = k
+		if given >= 0 {
+			fields[i] = v.fields[given]
+			continue
+		}
+		base := new(Expr)
+		base^ = v.base^
+		base.moves = false
+		read := new(Expr)
+		read^ = Expr{pos = e.pos, end = e.end, v = Field_Expr{base = base, name = f.name}, type = subst(f.type, t.info.params, t.args)}
+		fields[i] = Record_Field{name = f.name, pos = e.pos, value = read}
+	}
+	return lab_union_construct(l, e, t, t.variant, nil, fields)
 }

@@ -151,6 +151,7 @@ the_network_libraries_only_reach_a_socket_through_sl_io :: proc(t: ^testing.T) {
 // What nothing has used for a while goes from the cache, and what a build holds stays, however old: see cache.odin.
 @(test)
 the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
+	on_the_c_path(C_PATH_ITSELF)
 	root :: "build/cache_prune"
 	base :: root + "/sloppy"
 	_ = os.remove_all(root)
@@ -208,7 +209,8 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	// `clean` takes what nothing holds, however new, but not a directory with no lock from the last hour, which a compiler from before there were locks could be using.
 	here, _ := os.get_working_directory(context.allocator)
 	sloppy := fmt.tprintf("%s/build/sloppy", here)
-	env := []string{fmt.tprintf("PATH=%s", os.get_env("PATH", context.temp_allocator)), fmt.tprintf("XDG_CACHE_HOME=%s/%s", here, root)}
+	// The C path's directories and objects, which a strict build keeps otherwise: see `on_the_c_path` for this test.
+	env := []string{fmt.tprintf("PATH=%s", os.get_env("PATH", context.temp_allocator)), fmt.tprintf("XDG_CACHE_HOME=%s/%s", here, root), "SLOPPY_BACKEND=c"}
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {sloppy, "clean"}, env = env})
 	testing.expectf(t, state.exit_code == 0 && strings.has_prefix(string(stdout), "removed ") && strings.contains(string(stdout), "and left 3 directories that builds running now are using"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
 	for gone in ([]string{"4567/programs/used-3", "rule-runner/bbbb"}) do testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s wasn't cleaned", gone)
@@ -242,7 +244,7 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	testing.expectf(t, programs == 1, "%d directories for one program", programs)
 
 	// With nowhere to keep anything, it says so, and what to set.
-	state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", root + "/hello.slop"}, env = env[:1]})
+	state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", root + "/hello.slop"}, env = {env[0], env[2]}})
 	testing.expectf(t, state.exit_code == 1 && strings.contains(string(stderr), "neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
 	_ = os.remove_all(root)
 }

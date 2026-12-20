@@ -59,12 +59,15 @@ lab_result_type :: proc(t: ^Type) -> bool {
 			simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_nominal_int(m) || lab_string_wrapper(m)
 			// Strict enums use the same tagged heap layout as other
 			// unions, including when held by an error set.
-			if simple || ir_only_build && lab_enum(m) do continue
+			if simple || ir_only_build && lab_enum(m) || lab_result_type(m) do continue
 			if m.kind != .Named || !lab_reference(lab_kind(m)) || lab_enum(m) || c_struct_of(m) != nil do return false
 		}
 		return len(type_members(err)) > 1
 	}
-	if !lab_simple_type(err) && !lab_reference(lab_kind(err)) && !lab_held_wrapper(err) && !lab_float_type(err) && !lab_float_word(err) && !lab_ref_option(err) do return false
+	// A Result or a held option as the error, as `Result<int, Result<int, string>>`, is held in a box of its own, as one as the value is: asked
+	// last, as this is asked of every Result and the rest answer for most.
+	if !lab_simple_type(err) && !lab_reference(lab_kind(err)) && !lab_held_wrapper(err) && !lab_float_type(err) && !lab_float_word(err) && !lab_ref_option(err) &&
+	   !lab_result_type(err) && !lab_held_option(err) {return false}
 	return true
 }
 
@@ -668,6 +671,11 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 			if !types_equal(payload, actual) do id = lab_closure_convert(l, arg, id, actual, payload) or_return
 			return lab_result_part(l, e, res.index == 0 ? .Ok : .Err, id, member), true
 		}
+		if lab_reply_set(payload) && lab_option_type(lab_body_type(l, arg)) {
+			// An option of a word, as `Ok(Some(4))` of a `Result<int? | int>`, is a pair, made into the set as it's read.
+			id := lab_set_expr(l, arg, payload) or_return
+			return lab_result_part(l, e, res.index == 0 ? .Ok : .Err, id, member), true
+		}
 		if lab_interface(payload) || lab_reply_set(payload) || lab_held_wrapper(payload) {
 			id := lab_expr(l, arg) or_return
 			if lab_interface(payload) {
@@ -767,8 +775,19 @@ lab_forwards_error :: proc(arm: Match_Arm) -> bool {
 }
 
 lab_result_let :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
-	if l.early || v.is_var do return false
-	if ok, applied := lab_project_result(l, s, v); applied do return ok
+	if l.early do return false
+	// `var tree = Tree.decode(bytes) else { ... }` of a text or a record keeps it in a slot of its own, as a `var` of one is.
+	slotted: ^Binding
+	if v.is_var {
+		b, t := c.bindings[s], lab_body_type(l, v.value)
+		if b == nil || b.boxed || l.defer_vars[b] || let_err_name(v) != "" || !lab_result_type(t) do return false
+		payload := prune(t.args[0])
+		if !types_equal(lab_binding_type(l, b), payload) || lab_kind(payload) != .Str && !lab_heap_record(payload) do return false
+		slotted = b
+	}
+	if slotted == nil {
+		if ok, applied := lab_project_result(l, s, v); applied do return ok
+	}
 	first := len(l.fn.code)
 	box, valid := lab_result_expr(l, v.value)
 	if !valid do return false
@@ -787,6 +806,18 @@ lab_result_let :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt, loop: ^Lab_Loop)
 	append(&l.temps, ..l.owned[owned:base])
 	resize(&l.owned, owned)
 	l.fn.code[pass].target = len(l.fn.code)
+	if slotted != nil {
+		id := lab_result_access(l, lab_body_type(l, v.value), int(v.value.pos.line), .Value, box)
+		kind := l.fn.code[id].kind
+		if !lab_reference(kind) do return false
+		lab_take(l, id)
+		slot := lab_join_slot(l, kind)
+		lab_add(l, {op = .Store, a = slot, b = id})
+		append(&l.owned, slot)
+		l.locals[slotted] = slot
+		lab_end_expr(l)
+		return true
+	}
 	if !lab_result_bind(l, v.value, box, c.bindings[s], true) do return false
 	lab_end_expr(l)
 	return true
@@ -811,7 +842,7 @@ lab_result_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start := false) ->
 	ret, t := prune(gf.fc.ret), lab_body_type(l, e)
 	if gf.fc.in_test && !lab_result_type(ret) do return lab_test_try(l, e, same_frame_start)
 	// A fixture's `try` says what failed as `${error}` does, into an `Error`: passing an `Error` on is the same.
-	if gf.fc.in_fixture && (!lab_result_type(t) || !lab_error_type(t.args[1])) do return 0, false
+	if gf.fc.in_fixture && (!lab_result_type(t) || !lab_error_type(t.args[1])) do return lab_fixture_try(l, e, same_frame_start)
 	if l.early || !lab_result_type(ret) && !lab_json_decoder(gf.emitting) || !lab_result_type(t) || !lab_error_fits(t.args[1], ret.args[1]) {
 		return 0, false
 	}
@@ -845,7 +876,9 @@ lab_result_default :: proc(l: ^Lab_Lowering, v: Binary, kind: Lab_Kind) -> (resu
 	} else if lab_decimal_type(payload) {
 		if kind != .Obj || !types_equal(payload, fallback) do return 0, false
 	} else if lab_result_value_kind(payload) != kind || lab_result_value_kind(fallback) != kind do return 0, false
-	if kind == .Obj && !lab_same_object(payload, fallback) do return 0, false
+	// A set's member as the default is boxed into the set, as an `if` arm or a return of one is.
+	member := kind == .Obj && lab_reply_set(payload) && !types_equal(payload, fallback) && lab_result_member(payload, fallback) >= 0
+	if kind == .Obj && !member && !lab_same_object(payload, fallback) do return 0, false
 	if lab_float_option(t) {
 		if id, ok, applied := lab_project_float(l, v); applied do return id, ok
 	}
@@ -858,7 +891,7 @@ lab_result_default :: proc(l: ^Lab_Lowering, v: Binary, kind: Lab_Kind) -> (resu
 	lab_join_store(l, slot, value, kind)
 	skip := lab_add(l, {op = .Jump})
 	l.fn.code[miss].target = len(l.fn.code)
-	if !lab_join_arm(l, slot, v.right, kind, word ? payload : nil) do return 0, false
+	if !lab_join_arm(l, slot, v.right, kind, word || member ? payload : nil) do return 0, false
 	l.fn.code[skip].target = len(l.fn.code)
 	return lab_join_value(l, slot, kind), true
 }
@@ -1002,7 +1035,11 @@ lab_result_body :: proc(out: ^strings.Builder, part: Lab_Result, callee: string,
 		strings.write_string(out, "default: break; } return r; }\n")
 		return
 	case .Convert:
-		if lab_float_word(part.from) {
+		if len(call.params) == 2 && lab_option_type(part.from) {
+			opt := lab_box_ctype(part.from)
+			sbprintf(out, "%s x = {{0}}; x.tag = !sl_a0; if (sl_a0) x.as.v_f_Some.sl_p0 = (%s)sl_a1; %s v = %s(x); ", opt.name,
+			         lab_option_c_type(part.from.args[0]), ct.name, part.convert)
+		} else if lab_float_word(part.from) {
 			sbprintf(out, "double x; memcpy(&x, &sl_a0, sizeof x); %s v = %s(x); ", ct.name, part.convert)
 		} else if lab_f32_type(part.from) {
 			sbprintf(out, "uint32_t b = (uint32_t)sl_a0; float x; memcpy(&x, &b, sizeof x); %s v = %s(x); ", ct.name, part.convert)
@@ -1147,4 +1184,48 @@ lab_result_body :: proc(out: ^strings.Builder, part: Lab_Result, callee: string,
 		strings.write_string(out, "; ")
 	}
 	lab_result_return(out, ct)
+}
+
+// A fixture's `try` of any other error, as stock's gen_try has it: what failed is said as `${error}` says it, into an `Error` of the fixture's
+// own Result, which fails the test that asked.
+lab_fixture_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (result: int, success: bool) {
+	ret, t := prune(gf.fc.ret), lab_body_type(l, e)
+	if l.early || l.gen.ir_only == nil || !lab_result_type(t) || !lab_result_type(ret) || !lab_error_type(ret.args[1]) do return 0, false
+	err_t := lab_canon(t.args[1])
+	kind := lab_kind(err_t)
+	plain := kind == .Str && !lab_string_wrapper(err_t)
+	if !plain {
+		// Or a set of them, as a SQL write's `DbError | UniqueViolation`, held in its box.
+		if lab_ref_option(err_t) || lab_result_type(err_t) || lab_interface(err_t) || lab_held_wrapper(err_t) || lab_reply_set(err_t) do kind = .Obj
+		if lab_number_type(err_t) do kind = .I64
+		if kind != .Obj && kind != .Str && kind != .I64 do return 0, false
+		seen := make(map[^Type]bool, context.temp_allocator)
+		if !lab_ir_show(l.gen, err_t, &seen, false) do return 0, false
+	}
+	box: int
+	if same_frame_start {
+		op := lab_call(l, e, false) or_return
+		box = lab_invoke(l, op)
+	} else do box = lab_result_expr(l, e) or_return
+	ok := lab_result_part(l, e, .Is_Ok, box)
+	pass := lab_add(l, {op = .When, a = ok})
+	saved := slice.clone(l.temps[:])
+	failed := lab_result_part(l, e, .Error, box)
+	if l.fn.code[failed].kind != kind do return 0, false
+	text := failed
+	if !plain {
+		call := Lab_Call{result = .Str, params = slice.clone([]Lab_Kind{kind}), takes = make([]bool, 1), args = slice.clone([]int{failed})}
+		if kind == .Obj do call.records = slice.clone([]string{"", lab_record_key(err_t)})
+		call.instance = aprintf("fn_format_%s_%d", gf.fc.name, len(l.fn.calls))
+		l.formats[call.instance] = err_t
+		text = lab_text_call(l, e, call)
+	}
+	out := lab_result_access(l, ret, int(e.pos.line), .Err, text)
+	lab_finish(l, out)
+	lab_add(l, {op = .Return, a = out})
+	append(&l.temps, ..saved)
+	delete(saved)
+	l.fn.code[pass].target = len(l.fn.code)
+	if lab_unit_param(prune(t.args[0])) do return lab_add(l, {op = .Const, kind = .I64}), true
+	return lab_result_part(l, e, .Value, box), true
 }

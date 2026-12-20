@@ -8,6 +8,7 @@
 #     skip_all "what, and why"   none of it can, which is exit code 77, and not a pass
 #     finish_tests               exit, with 1 if anything failed
 #     run_under_fixture SLOPPY FILE "$@"   for a script that's bash around something real: see below
+#     built_test_program SLOPPY BACKEND FILE DIR   where the test program for FILE is, built: see below
 #
 # With SLOPPY_TEST_EVENTS set, as test.sh does, each of those also adds a line to that file in the form of `sloppy test --machine`, which is how one check gets into a report.
 failures=0
@@ -52,6 +53,16 @@ skip_all() {
 }
 finish_tests() {
     exit $((failures > 0 ? 1 : 0))
+}
+
+# The test program `SLOPPY test` builds for FILE, with `--backend BACKEND` unless that's `default`, built and run in a cache of its own in DIR,
+# which is where it's found: `NAME` on the C path and `NAME-tests` on a strict one. Prints its path, or nothing if there's none. What its run said
+# and how it ended aren't kept: this is for what the program is made of, which `nm` says the same way whichever backend wrote it.
+built_test_program() { # SLOPPY BACKEND FILE DIR
+    local name
+    name=$(basename "$3" .slop)
+    if [ "$2" = default ]; then XDG_CACHE_HOME="$4" "$1" test "$3"; else XDG_CACHE_HOME="$4" "$1" test --backend "$2" "$3"; fi >/dev/null 2>&1
+    find "$4" -path "*/programs/$name-*" -type f -executable \( -name "$name" -o -name "$name-tests" \) | head -1
 }
 
 # FILE is a `sloppy test` program whose fixtures start what this script needs, and whose test runs the script again with `bash -c "$SLOPPY_RERUN"`, saying in its environment where it all is.

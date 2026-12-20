@@ -109,7 +109,7 @@ lab_ir_closure_word :: proc(g: ^Gen, t: ^Type) -> bool {
 	if lab_string_wrapper(t) || lab_db_handle(t) || lab_extern_handle(t) do return lab_ir_require(g, t)
 	if lab_bytes(t) || lab_mut_bytes(t) || lab_weak(t) || lab_heap_wrapper(t) || lab_boxed_number(t) do return lab_ir_require(g, t)
 	if !lab_closure_type(t) && !lab_channel(t) && !lab_task_handle(t) && !lab_atom(t) && !lab_counter(t) && !lab_shared_map(t) &&
-	   !(t.kind == .Named && (is_list(t.info) || is_table(t.info) || t.info == chars_info)) &&
+	   !(t.kind == .Named && (is_list(t.info) || is_table(t.info) || t.info == chars_info || t.info == graphemes_info)) &&
 	   !lab_heap_record(t) && !lab_decoding_record(t) && !lab_union(t) && !lab_enum(t) {return false}
 	return lab_ir_require(g, t) && lab_ir_layout(g, t).heap
 }
@@ -163,9 +163,10 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 	env.entry, env.drop = aprintf("lambda_%s", id), "NULL"
 	spec := Lab_IR_Lambda{signature = t, label = aprintf("closure at %s:%d", path_at(gf.file, e.pos.offset), e.pos.line)}
 	e := e
-	if named, found := e.res.(Res_Fn); found && named.f.decl != nil && named.f.decl.is_extern && !named.f.has_self {
+	if named, found := e.res.(Res_Fn); found && named.f.decl != nil && !named.f.has_self &&
+	   (named.f.decl.is_extern || lab_ir_builtin_value(named)) {
 		// A C function used as a value is the closure `(a0, ...) => f(a0, ...)`, whose
-		// body goes there and back as a call does, `blocking` included.
+		// body goes there and back as a call does, `blocking` included. So is a builtin of the prelude's, as `print` or `snapshot`.
 		e = lab_ir_extern_lambda(e, named.f, t) or_return
 	}
 	if named, found := e.res.(Res_Fn); found {
@@ -483,4 +484,10 @@ lab_ir_extern_lambda :: proc(e: ^Expr, f: ^Fn_Info, t: ^Type) -> (lambda: ^Expr,
 	lambda = new_clone(Expr{pos = e.pos, end = e.end, v = Lambda{params = names, body = call}, type = e.type,
 	                        res = new_res(Res_Lambda_Data{params = params})})
 	return lambda, true
+}
+
+// A builtin of the prelude's with no type parameters, which has no body of its own to be a closure's.
+lab_ir_builtin_value :: proc(named: Res_Fn) -> bool {
+	f := named.f
+	return f.pkg == c.prelude && f.decl.body == nil && f.owner == nil && len(named.to) == 0 && lab_builtin_call(f)
 }

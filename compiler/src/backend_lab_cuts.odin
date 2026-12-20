@@ -231,6 +231,9 @@ lab_con_cut_fn :: proc(g: ^Gen, t: ^Type, name, prim: string) -> ^Lab_Function {
 // Writes a value of `t` that's somewhere in memory, which is how cut.c calls for the value `debug` was given, and a record's table for a field.
 lab_con_cut_at :: proc(g: ^Gen, t: ^Type, name: string, top: bool) -> ^Lab_Function {
 	if !lab_con_wanted(g) do return nil
+	// A union's case, as `Told.Missing`, is held as its union is, and shown as it is.
+	t := t
+	if p := prune(t); p != nil && p.kind == .Variant && lab_union(p) do t = named_type(p.info, p.args)
 	c: Lab_Con
 	if !lab_con_begin(&c, g, strings.clone(name), {&lab_con_pointer, &lab_con_pointer, &lab_con_pointer}, nil) do return nil
 	at := c.params[2].words[0]

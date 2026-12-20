@@ -1,11 +1,12 @@
 """The runtime of the kit that `--backend native` and `--backend llvm` build with, prepared for this machine (Linux x86-64).
 
-    prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan]
+    prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
 kit/build.sh runs it, once for each change to the runtime's or the libraries' C. It compiles them with this machine's clang, as the C
 backend does on a program's first build, and records what a build checks before it uses them: a stamp of the sources each part was
 compiled from, the header facts of what each exports, the link command, and a manifest with every file's SHA-256. With --llvm, the
-release runtime is also bitcode for that writer to inline from. With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
+release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
+machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
 The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM) and runtime/any.c, as
 stock compiles a cache of its own for one; and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
 A program's own C (`link "x.c"`) isn't prepared here: the compiler prepares it on the first build that links it.
@@ -23,11 +24,15 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 
+# The kit's own ld.lld, with --lld: the link recipe is then one for other machines too (portable_recipe).
+KIT_LLD = None
+
+
 def link_recipe(clang, work, sanitize=None):
     # Ask once for the local CRT, interpreter and library search paths. Use
     # the runtime object as the marker for all the inputs at application time.
     obj, output = str(work / "runtime.o"), str(work / "program")
-    flags = ["-fuse-ld=lld"] if shutil.which("ld.lld") else []
+    flags = ["-fuse-ld=lld", f"--ld-path={KIT_LLD}"] if KIT_LLD else ["-fuse-ld=lld"] if shutil.which("ld.lld") else []
     if sanitize:
         flags += SANITIZERS[sanitize]["link"]
     trace = subprocess.run([clang, *flags, "-###", "-o", output, obj, "-lm"],
@@ -56,7 +61,34 @@ def link_recipe(clang, work, sanitize=None):
     args[args.index(output)] = "@OUTPUT@"
     if sanitize:
         args = sanitizer_runtime(clang, work, args)
+    if KIT_LLD:
+        args = portable_recipe(args)
     return "\n".join(args) + "\n"
+
+
+# What a portable recipe names by where it is on the machine that links (src/backend_kit_link.odin): the C library's startup files, and GCC's.
+LIBC_FILES = {"Scrt1.o", "crt1.o", "crti.o", "crtn.o"}
+GCC_FILES = {"crtbeginS.o", "crtendS.o", "crtbegin.o", "crtend.o"}
+
+
+def portable_recipe(args):
+    """The recipe with nothing of this machine's in it, for a kit carried to others: the kit's own linker as @LLD@, the C library's and
+    GCC's startup files as @LIBC@/NAME and @GCC@/NAME, and the -L directories as one @LIBDIRS@, which a build finds where it links, as
+    a C compiler's driver does. The program interpreter is the ABI's, and stays."""
+    out = ["@LLD@"]
+    for i, arg in enumerate(args[1:], 1):
+        if arg.startswith("-L"):
+            if "@LIBDIRS@" not in out:
+                out.append("@LIBDIRS@")
+        elif not os.path.isabs(arg) or args[i - 1] == "-dynamic-linker":
+            out.append(arg)
+        elif Path(arg).name in LIBC_FILES:
+            out.append("@LIBC@/" + Path(arg).name)
+        elif Path(arg).name in GCC_FILES:
+            out.append("@GCC@/" + Path(arg).name)
+        else:
+            raise SystemExit(f"the link names {arg}, which a kit for other machines can't name")
+    return out
 
 
 # What a sanitized runtime is compiled and linked with: as the compiler's stock build does with `--sanitize` and `--tsan`
@@ -118,7 +150,8 @@ def variant_parts(kind):
 
 def functions(obj):
     text = subprocess.check_output(["nm", "-g", "--defined-only", "-P", obj], text=True)
-    return {name for name, kind, *_ in map(str.split, text.splitlines()) if kind in ("T", "W")}
+    # An archive's members each have a line of their own first, `zstd.a[sl_zstd.o]:`.
+    return {words[0] for words in map(str.split, text.splitlines()) if len(words) > 1 and words[1] in ("T", "W")}
 
 
 def header_abi(clang, flags, header, prefix, exported):
@@ -252,6 +285,10 @@ ZSTD_FLAGS = ["-fvisibility=hidden", "-fstack-clash-protection", "-DZSTDLIB_VISI
               "-DZSTDERRORLIB_VISIBLE=", "-DZSTD_DISABLE_ASM", "-DDYNAMIC_BMI2=0",
               "-DHUF_FORCE_DECOMPRESS_X1", "-DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT",
               "-DZSTD_STRIP_ERROR_STRINGS", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE"]
+# What stock builds one way or the other by the levels a program asks for, and the defines for levels up to 4: zstd_lib.odin's ZSTD_BY_LEVELS
+# and ZSTD_LOW_LEVELS.
+ZSTD_BY_LEVELS = ["compress/zstd_compress", "compress/zstd_lazy", "compress/zstd_opt", "compress/zstd_ldm"]
+ZSTD_LOW_LEVELS = [f"-DZSTD_EXCLUDE_{name}_BLOCK_COMPRESSOR" for name in ("GREEDY", "LAZY", "LAZY2", "BTLAZY2", "BTOPT", "BTULTRA")]
 BROTLI_HEADERS = """
 include/brotli/decode.h include/brotli/port.h include/brotli/shared_dictionary.h
 include/brotli/types.h common/constants.h common/context.h common/dictionary.h
@@ -294,13 +331,28 @@ def prepare_codecs(compiler, work, clang, flags, digests, tasks):
         obj = parts / f"{stem.stem}.o"
         compile_obj(stem, obj, [*ON_TASKS, "-I", gen, "-I", sources])
         zobjs.append(obj)
+    by_levels = {"all": [], "low": []}
     for rel in ZSTD_DECODER_C + ZSTD_ENCODER_C:
         src = gen / "zstd" / f"{rel}.c"
         copy_c(lib / "zstd" / f"{rel}.c", src)
+        if rel in ZSTD_BY_LEVELS:
+            # Built twice, as stock builds one or the other: for every level, and without the match finders above level 4.
+            for variant, extra in (("all", []), ("low", ZSTD_LOW_LEVELS)):
+                obj = parts / variant / f"zstd_{rel.replace('/', '_')}.o"
+                compile_obj(src, obj, [*ZSTD_FLAGS, *extra, "-I", gen])
+                by_levels[variant].append(obj)
+            continue
         obj = parts / f"zstd_{rel.replace('/', '_')}.o"
         compile_obj(src, obj, [*ZSTD_FLAGS, "-I", gen])
         zobjs.append(obj)
-    subprocess.run([linker, "-r", "-o", "zstd.o", *map(str, zobjs)], cwd=work, check=True)
+    # An archive, not one object, so the linker takes only what the program reaches: a program that only decodes links none of the encoder,
+    # as stock's compiles none of it.
+    ar = shutil.which("llvm-ar") or shutil.which("ar")
+    if not ar:
+        raise SystemExit("preparing zstd needs ar or llvm-ar")
+    subprocess.run([ar, "rcsD", "zstd.a", *map(str, zobjs)], cwd=work, check=True)
+    for variant, objs in by_levels.items():
+        subprocess.run([ar, "rcsD", f"zstd-{variant}.a", *map(str, objs)], cwd=work, check=True)
     zstd_digest = hashlib.sha256()
     for path in [lib / "sl_zstd_enc.c"] + [lib / "zstd" / h for h in ZSTD_HEADERS] + \
                 [lib / "zstd" / f"{c}.c" for c in ZSTD_DECODER_C + ZSTD_ENCODER_C]:
@@ -310,11 +362,11 @@ def prepare_codecs(compiler, work, clang, flags, digests, tasks):
                     for part in (lib / "zstd.slop", lib / "sl_zstd.c", lib / "sl_zstd.h")),
                   zstd_digest.hexdigest()]
     (work / "zstd.id").write_text(":".join(zstd_stamp))
-    exported = functions(work / "zstd.o")
+    exported = functions(work / "zstd.a")
     (work / "zstd.abi").write_text("".join(
         header_abi(clang, [*flags, "-I", sources], lib / "sl_zstd.h", prefix, exported)
         for prefix in ("sl_zstd_", "sl_unzstd_")))
-    prepared.extend(("zstd.o", "zstd.abi", "zstd.id"))
+    prepared.extend(("zstd.a", "zstd-all.a", "zstd-low.a", "zstd.abi", "zstd.id"))
 
     # brotli: the decoder and its gzip-compressed dictionary, in the compiler's cache layout.
     for rel in BROTLI_HEADERS:
@@ -547,9 +599,9 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             obj = f"{unit}.o"
             subprocess.run([clang, *flags, "-c", lib / f"{unit}.c", "-o", obj], cwd=work, check=True)
             prepared.append(obj)
-        on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql"}
+        on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql", "dbus"}
         for name in ("process", "watch", "time", "crypto", "http", "fetch", "log",
-                     "net", "gzip", "binary", "archive", "regex", "term", "mail", "pgparse", "random", "dynamicsql"):
+                     "net", "gzip", "binary", "archive", "regex", "term", "mail", "pgparse", "random", "dynamicsql", "system", "dbus"):
             stem = name if name in ("http", "fetch") else f"sl_{name}"
             source, header = lib / f"{stem}.c", lib / f"{stem}.h"
             inputs = [hashlib.sha256(path.read_bytes()).hexdigest()
@@ -564,6 +616,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             if name == "crypto":
                 extras.append("sl_crypto_openssl")
                 inputs.append(hashlib.sha256((lib / "sl_crypto_openssl.c").read_bytes()).hexdigest())
+                inputs.append(hashlib.sha256((lib / "sl_crypto_argon2.c").read_bytes()).hexdigest())
             if name in ("http", "fetch"):
                 extras.append(f"{stem}_h2")
                 inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
@@ -608,6 +661,14 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
                 prefixes += ("sl_openssl_",)
             subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
             exported = functions(work / f"{name}.o")
+            if name == "crypto":
+                # Argon2id is OpenSSL's from 3.2 only. With an older one the kit has none, and a program that hashes a password is refused,
+                # as stock's says it needs 3.2.
+                made = subprocess.run([clang, *flags, *ON_TASKS, "-I", sources, "-c", lib / "sl_crypto_argon2.c", "-o", "sl_crypto_argon2.o"],
+                                      cwd=work, capture_output=True)
+                if made.returncode == 0:
+                    prepared.append("sl_crypto_argon2.o")
+                    exported |= functions(work / "sl_crypto_argon2.o")
             for unit in extras:
                 obj = f"{unit}.o"
                 # Only http.c provides the out-of-line header helpers.
@@ -639,6 +700,16 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
                 promote_runtime(llvm, clang, [*flags, *extra], sources / source, work)
                 continue
             subprocess.run([clang, *flags, *extra, "-c", sources / source, "-o", obj], cwd=work, check=True)
+        # A release build with `-g` says the program's functions after a panic, as stock's has SL_TRACE then: its part of sloppy.c alone,
+        # whose sl_print_trace takes the place of the release runtime's weak, empty one.
+        text = (sources / "sloppy.c").read_text()
+        start = text.index("/* With SLOPPY_BACKTRACE set")
+        end = text.index("#else", text.index("void sl_print_trace(void) {", start))
+        (work / "trace.c").write_text("#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
+                                      "#include <string.h>\n#include <unistd.h>\n#define SL_TRACE\n" + text[start:end] + "#endif\n")
+        subprocess.run([clang, *flags, "-c", "trace.c", "-o", "trace.o"], cwd=work, check=True)
+        (work / "trace.c").unlink()
+        prepared.append("trace.o")
         # And without tasks, where it's always false, as stock's sl_cancelled_false.
         (work / "cancelled.c").write_text("#include <stdbool.h>\n__attribute__((weak)) bool sl_cancelled(void) { return false; }\n")
         subprocess.run([clang, *flags, "-c", "cancelled.c", "-o", "cancelled.o"], cwd=work, check=True)
@@ -680,7 +751,9 @@ if __name__ == "__main__":
     parser.add_argument("--llvm", type=Path, help="the LLVM writer, to prepare the release runtime as bitcode too")
     parser.add_argument("--sanitizers", default="", help="asan,tsan: prepare those sanitized runtimes too, as OUTPUT/asan and OUTPUT/tsan")
     parser.add_argument("--no-sim", action="store_true", help="leave out the runtimes for a `sim test`, OUTPUT/sim and OUTPUT/KIND-sim")
+    parser.add_argument("--lld", type=Path, help="the kit's own ld.lld: the link recipe names it, and this machine's files by where a build finds them")
     args = parser.parse_args()
+    KIT_LLD = args.lld and args.lld.resolve()
     prepare(args.compiler.resolve(), args.output, args.llvm and args.llvm.resolve(),
             sanitized=[*(k for k in args.sanitizers.split(",") if k), *([] if args.no_sim else
                        ["sim", *(f"{k}-sim" for k in args.sanitizers.split(",") if k)])])

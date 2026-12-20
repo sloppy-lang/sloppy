@@ -154,7 +154,7 @@ lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -
 	}
 	// The right of a `&&`, `||` or `??` is only sometimes worked out, so as in stock (a deeper frame there) nothing in it is shown, though
 	// what the whole of it came to is.
-	parts := lab_ir_assert_parts(l, e, lefts)
+	parts := lab_ir_assert_parts(l, e, whole, lefts)
 	later := make([dynamic]^Expr, context.temp_allocator)
 	// What's put into a list, a record or a variant, or what `try` opens, is taken by it, so a counted one isn't there to show, as
 	// part_still_there has it in stock.
@@ -283,6 +283,12 @@ lab_assert_show :: proc(l: ^Lab_Lowering, builder: int, line: Lab_Assert_Line, j
 	} else {
 		id := value.value
 		if kind == .Void || value.present >= 0 || l.fn.code[id].kind != kind do return false
+		// A local kept in a slot the frame still owns, as a `let` of a `try` is, is read from it again: what the condition read is let go
+		// of when the condition ends, and nothing in it stores to the slot.
+		if read := l.fn.code[id]; lab_reference(kind) && read.op == .Load && l.fn.code[read.a].op == .Slot && slice.contains(l.owned[:], read.a) &&
+		   !slice.contains(l.temps[:], id) {
+			id = lab_local_read(l, read.a, kind) // a temporary, let go of with the others
+		}
 		// What a call took is no longer there to show. Stock leaves it out (part_still_there), and so does a test program here.
 		if lab_reference(kind) && !lab_assert_live(l, id, line.label == "  left:  ") do return l.gen.testing && line.label != "  left:  " && line.label != "  right: "
 		call.records = slice.clone([]string{"", kind == .Obj ? lab_record_key(t) : "", lab_assert_key(), ""})
