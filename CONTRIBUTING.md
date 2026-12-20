@@ -20,7 +20,7 @@ Read these first:
 sql/deps.sh                                  # once: builds PostgreSQL's parser and SQLite into sql/lib
 mkdir -p build
 odin build src -out:build/sloppy -debug      # while changing the compiler
-kit/build.sh                                 # the kit for --backend native and llvm, into build/kit
+kit/build.sh                                 # the kit builds take by default, into build/kit; test.sh runs it too
 build/sloppy check file.slop                 # the compiler you built, not the one on your PATH
 ./test.sh
 ```
@@ -32,7 +32,9 @@ There are two ways to build it:
 - `-debug` is for changing the compiler, and it's what `test.sh` builds. It warns when the runtime, a library or the prelude on disk differs from what's built into it. It also stops where a release build would quietly compile a split C file again with every type in full, so a missed case is found.
 - `-o:speed -use-separate-modules` is a faster compiler, for day-to-day use or for timing builds. Add `-define:SLOPPY_COMMIT=g$(git rev-parse --short HEAD)` to set what `sloppy version` says.
 
-**The kit** is what `--backend native` and `--backend llvm` build programs with, on Linux x86-64: `kit/native.so` and `kit/llvm.so`, the two writers, built from `kit/native.cpp` and `kit/llvm.cpp`, and `runtime/`, the runtime and the libraries' C compiled for this machine by `kit/prepare.py`. A compiler in `build/` finds it in `build/kit`. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs `python3`, a C++ compiler, clang, and `llvm-config` from the same LLVM version as clang. A compiler built after a change to the runtime's or a library's C refuses a kit built before it, and says to run `kit/build.sh`.
+**The kit** is what `--backend native` and `--backend llvm` build programs with, on Linux x86-64, and so what a build given no backend builds with there: `kit/native.so` and `kit/llvm.so`, the two writers, built from `kit/native.cpp` and `kit/llvm.cpp`, and `runtime/`, the runtime and the libraries' C compiled for this machine by `kit/prepare.py`. A compiler in `build/` finds it in `build/kit`. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs `python3`, a C++ compiler, clang, and `llvm-config` from the same LLVM version as clang. A compiler built after a change to the runtime's or a library's C refuses a kit built before it, and says to run `kit/build.sh`. Without a kit, a build given no backend goes through C and says so on stderr, which a test comparing stderr sees.
+
+**Which path the tests take.** `test.sh` builds the kit after the compiler, so what the suite builds without `--backend` is strict, as a user's build is, in the compiler's own tests and the steps `STRICT_STEPS` in `test.sh` names; the other steps are held on the C path with `SLOPPY_BACKEND=c` until each passes strictly, and run by hand they want the same. The C path is tested where a test asks for it: `emit-c`, `--target`, `--static`, `loops`, the programs only `--backend c` builds (`extern_symbols`, `extern_out`), the checks that compare both backends by name, and `programs_run_on_the_free_lists`, whose release builds are `--backend c`'s and debug builds the default's. The lab's gate compares every program in `tests/run` built both ways.
 
 **A new checkout or worktree:** `sql/lib`'s archives and `build/` aren't in git. Run `sql/deps.sh`, or copy `libpg_query.a`, `libpg_query_runtime.a`, `libsqlite3.a`, `.tag` and `.sqlite-tag` from another checkout's `compiler/sql/lib`. Then `mkdir -p build`.
 

@@ -396,7 +396,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			// owner stays in its frame through this call and its guard.
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if adapted && lab_ref_option(t) || mode == .Param && i == 2 {
-			if !lab_ref_option(t) || !types_equal(t.args[0], t_string) do return 0, false
+			// Or `Bytes?` to the program's own C, as an `SlBytes`: see lab_con_extern.
+			if !lab_ref_option(t) || !types_equal(t.args[0], t_string) && !(adapted && mode == .None && lab_bytes(prune(t.args[0]))) do return 0, false
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.params[i] = .Obj
 			call.records[i+1] = lab_record_key(t)

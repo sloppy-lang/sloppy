@@ -372,7 +372,7 @@ main :: proc() {
 		if backend == .Default do options.lab_emitter = os.get_env("SLOPPY_LAB_EMITTER", context.allocator)
 		options.lab_plugin = backend_plugin
 		if ir_only_build && (!lab_supported || options.lab_plugin == "" || options.lab_emitter != "") {
-			if backend != .Default do fmt.eprintfln("sloppy: `--backend %s` can't build this combination of flags yet; `--backend c` can.", BACKEND_NAMES[backend])
+			if backend != .Default do fmt.eprintfln("sloppy: %s can't build this combination of flags yet; `--backend c` can.", backend_said())
 			else do fmt.eprintln("IR-only mode requires an ordinary Linux x86-64 build and SLOPPY_LAB_PLUGIN")
 			os.exit(1)
 		}
@@ -415,6 +415,7 @@ main :: proc() {
 	// A sanitized build has lines even with --release, as stock's does (-g1), for its reports.
 	lab_line_tables = ir_only_build && (!options.release || options.symbols || lab_sanitizer != "")
 	lab_frame_names = lab_line_tables && (ir_only_symbols || options.release || lab_sanitizer != "")
+	lab_unpacked = options.unpacked
 	// A program built to run leaves its tests out, and so the scenarios of its `.feature` files.
 	features_bound = command == "check" || command == "test" || emit_tests
 	features_required = command == "test"
@@ -434,6 +435,9 @@ main :: proc() {
 		check_program(file)
 		if lab_supported && options.lab_emitter == "" do rule_plugin = options.lab_plugin
 		if ir_runtime != "" {
+			// As a build through C does, once a day: a strict build is the default, and without this nothing would ever prune the cache.
+			// A cache that isn't there yet has nothing to prune, and the stamp couldn't be written in it.
+			if base := cache_dir(); base != "" && path_is_dir(base) do prune_cache_if_due(base)
 			lab_stage("check")
 			lab_ir_rules(file)
 			lab_stage("rules")
@@ -453,6 +457,11 @@ main :: proc() {
 			output := options.output
 			if output == "" {
 				output = command == "run" || command == "debug" ? ir_run_path(path, ir_runtime, options) : fmt.aprintf("./%s", program_name(path))
+				// As the C path says it, before the linker would.
+				if command == "build" && path_is_dir(output) {
+					fmt.eprintfln("sloppy: can't write %s: there's a directory with that name. Say where it should go with `-o`.", output)
+					os.exit(1)
+				}
 			}
 			if err := lab_ir_build(file, ir_runtime, options.lab_plugin, output, options.show_time, options.release); err != "" {
 				fmt.eprintln(backend_problem("IR-only build", err))

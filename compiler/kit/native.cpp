@@ -686,6 +686,24 @@ struct Object {
             }
             case OP_ADD: case OP_SUB: case OP_MUL:
                 load(a);
+                if (ins.few[0] == 4) {
+                    // Of 32 bits (ABI 12): the operation on eax, which clears what's above, and for one with a sign, extended.
+                    const bool sign = ins.few[1];
+                    if (ins.op == OP_MUL && !sign) {
+                        bytes("\xf7"); // mul slot: edx:eax, with CF if edx isn't 0
+                        local(value(b), 4);
+                    } else {
+                        if (ins.op == OP_ADD) bytes("\x03");
+                        if (ins.op == OP_SUB) bytes("\x2b");
+                        if (ins.op == OP_MUL) bytes("\x0f\xaf");
+                        local(value(b));
+                    }
+                    bytes("\x0f");
+                    text.push_back(sign ? '\x80' : '\x82'); // jo / jb
+                    branch(ins.target);
+                    if (sign) bytes("\x48\x63\xc0"); // movslq %eax,%rax
+                    break;
+                }
                 if (ins.op == OP_ADD) bytes("\x48\x03");
                 if (ins.op == OP_SUB) bytes("\x48\x2b");
                 if (ins.op == OP_MUL) bytes("\x48\x0f\xaf");
@@ -1328,7 +1346,7 @@ struct Object {
 
 extern "C" int lab_emit(const LabModule *module, const char *path, char *error, size_t capacity) {
     try {
-        if (!module || module->version != 11 || module->inst_size != sizeof(LabInst))
+        if (!module || module->version != 12 || module->inst_size != sizeof(LabInst))
             throw std::runtime_error("native writer: incompatible LabModule ABI");
         Object obj;
         obj.emit(*module);

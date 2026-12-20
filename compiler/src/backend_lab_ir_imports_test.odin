@@ -112,20 +112,25 @@ fn main() {}
 	}
 }
 
+// A package other than the root links what's built already as the root does, as stock does: a missing one is the package's mistake.
 @(test)
-lab_ir_imports_reject_dependency_links :: proc(t: ^testing.T) {
+lab_ir_imports_take_dependency_links :: proc(t: ^testing.T) {
 	dir :: "build/lab_ir_import_package"
 	defer os.remove_all(dir)
 	write_program(t, dir, {
 		{"sloppy.scoop", "source: \".\"\n"},
 		{"main.slop", "import helper\nfn main() { helper.run() }\n"},
-		{"helper/lib.slop", "link \"lib.a\"\npub fn run() {}\n"},
+		{"helper/lib.slop", "link \"lib.a\"\nlink \"z\"\npub fn run() {}\n"},
 	})
 	file := load_file(dir + "/main.slop")
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
 	_, _, _, why := lab_ir_imports()
-	testing.expectf(t, strings.contains(why, "lib.slop:1:") && strings.contains(why, "root package"), "%s", why)
+	testing.expectf(t, strings.contains(why, "lib.slop:1:") && strings.contains(why, "no such file"), "%s", why)
+	testing.expect(t, os.write_entire_file(dir + "/helper/lib.a", "!<arch>\n") == nil)
+	_, archives, _, err := lab_ir_imports()
+	root, _ := absolute_path(dir)
+	testing.expectf(t, err == "" && len(archives) >= 2 && archives[0] == tprintf("%s/helper/lib.a", root) && archives[1] == "-lz", "%s %v", err, archives)
 }
 
 @(test)

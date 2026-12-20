@@ -60,6 +60,18 @@ lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, cho
 		lab_mem_op(&c.b, .Write, .Void, addr, why, 0, 8)
 		lab_mem_land(&c.b, fine)
 		lab_con_return(&c, out)
+	case "Decimal.fromFloat":
+		// As stock's: None for NaN and the infinities, otherwise the shortest decimal that converts back.
+		if g.ir_only == nil || !lab_decimal_builtin(inst.f) || len(c.params) != 1 do return nil
+		_, payload := lab_con_arm(&c, ret, 0)
+		out := lab_con_zeros(&c, ret)
+		addr := lab_mem_op(&c.b, .Offset, .Obj, out.room, lab_mem_const(&c.b, payload), 1)
+		some := lab_con_words(&c, "sl_ir_dec_from_float", {addr, c.params[0].words[0], lab_con_where(&c)}, .I64)
+		// Past the None tag when there's one.
+		found := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, some, 1))
+		lab_mem_op(&c.b, .Write, .Void, out.room, lab_mem_const(&c.b, 1), 0, 1)
+		lab_mem_land(&c.b, found)
+		lab_con_return(&c, out)
 	case ".$as":
 		// The same words, by another name.
 		from, from_ok := lab_mem_layout(g, params[0])

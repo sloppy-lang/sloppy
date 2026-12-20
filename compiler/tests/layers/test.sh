@@ -76,9 +76,18 @@ is "two layers, in the order they're listed and not the order asked" "== unit: s
 export SLOPPY_SPLIT_BYTES=1000
 run --time --layer unit
 run --time --layer ui
-check "another layer of a package compiles nothing" grep -q "^  0 of [0-9]* C files compiled" "$work/out"
+# The C path compiles the program's C in parts and keeps them. A strict build compiles no C for it at all: it writes the program from what it
+# checked, every time, so there it's that nothing says it compiled any.
+compiled_nothing() {
+    if [ "${SLOPPY_BACKEND:-}" = c ]; then
+        grep -q "^  0 of [0-9]* C files compiled" "$work/out"
+    else
+        grep -q "^strict: link" "$work/out" && ! grep -q "C files compiled" "$work/out"
+    fi
+}
+check "another layer of a package compiles nothing" compiled_nothing
 run --time --layer ui --only "ui t"
-check "and nor does another --only" grep -q "^  0 of [0-9]* C files compiled" "$work/out"
+check "and nor does another --only" compiled_nothing
 check "which is only those" grep -qx "2 passed, 0 failed, in 1 package" "$work/out"
 check "and not the others" sh -c "! grep -q 'ui one' '$work/out'"
 unset SLOPPY_SPLIT_BYTES

@@ -292,10 +292,13 @@ fn main() {
             fail "$name: every level built should be $all"
         fi
     done
-    # One that only decodes compiles none of the encoder, in a cache of its own.
-    XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes-fresh" "$work/decodes.slop" >/dev/null 2>&1
-    check "and doesn't compile it" sh -c "[ -n \"\$(find '$work/cache' -name 'zstd_decompress.o')\" ] && [ -z \"\$(find '$work/cache' -path '*zstd/compress*' -name '*.o')\" ] && [ -z \"\$(find '$work/cache' -name 'sl_zstd_enc.o')\" ]"
-    rm -rf "$work/cache"
+    # One that only decodes compiles none of the encoder, in a cache of its own. A strict build compiles none of zstd: it links what it reaches
+    # of the kit's archive, which "nor links one" checks.
+    if [ "${SLOPPY_BACKEND:-}" = c ]; then
+        XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes-fresh" "$work/decodes.slop" >/dev/null 2>&1
+        check "and doesn't compile it" sh -c "[ -n \"\$(find '$work/cache' -name 'zstd_decompress.o')\" ] && [ -z \"\$(find '$work/cache' -path '*zstd/compress*' -name '*.o')\" ] && [ -z \"\$(find '$work/cache' -name 'sl_zstd_enc.o')\" ]"
+        rm -rf "$work/cache"
+    fi
     # A program that doesn't import it has none of it, and `http.zstd` without it says what to import.
     build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/sizes.err"
     check "a plain server has no zstd in it" sh -c "[ -s '$work/plain.c' ] && ! grep -qi 'zstd' '$work/plain.c'"

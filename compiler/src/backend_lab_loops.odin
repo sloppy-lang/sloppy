@@ -34,6 +34,8 @@ lab_local_ref :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr) -> bool {
 	if lab_closure_type(t) do return lab_closure_type(actual)
 	if lab_result_type(t) do return lab_same_result(t, actual)
 	if lab_ref_option(t) || lab_field_box(l, t) || lab_decimal_type(t) do return types_equal(t, actual)
+	// A set, as fetch's `var sending: Body = body`, is its box: one of a member is made into it where it's set (lab_set_expr).
+	if lab_reply_set(t) do return types_equal(t, actual) || lab_result_member(t, actual) >= 0
 	if lab_kind(t) == .Str do return types_equal(t, actual)
 	return lab_kind(t) == .Obj && lab_kind(actual) == .Obj && lab_same_object(t, actual)
 }
@@ -186,6 +188,17 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 		if call, field := lab_update_receiver(v); call != nil {
 			return lab_update_local(l, slot, lab_binding_type(l, local.binding), call, field)
 		}
+	}
+	// A `var` of a set is set to its box, one of a member made into it (lab_set_expr).
+	if set := lab_binding_type(l, local.binding); lab_reply_set(set) && l.fn.code[slot].kind == .Obj_Slot {
+		if v.op != .Set || !lab_local_ref(l, local.binding, v.value) do return false
+		value := lab_set_expr(l, v.value, set) or_return
+		lab_take(l, value)
+		old := lab_add(l, {op = .Load, kind = .Obj, a = slot})
+		lab_add(l, {op = .Store, a = slot, b = value})
+		lab_add(l, {op = .Release, a = old})
+		lab_end_expr(l)
+		return true
 	}
 	value, adopted, valid := lab_adopt_text(l, v, slot)
 	if !adopted do value, valid = lab_expr(l, v.value)
@@ -365,8 +378,7 @@ lab_dead_return :: proc(l: ^Lab_Lowering) {
 	case .Str:
 		append(&l.fn.calls, Lab_Call{instance = "fn_str_none", symbol = "fn_str_none", result = .Str})
 		zero = lab_invoke(l, {op = .Call, kind = .Str, a = len(l.fn.calls) - 1})
-		lab_take(l, zero)
-		lab_finish(l)
+		lab_finish(l, zero) // takes it, and a defer that fails lets go of it
 		lab_add(l, {op = .Return, a = zero})
 	case .Obj:
 		key := lab_record_key(gf.emitting.ret)
@@ -374,8 +386,7 @@ lab_dead_return :: proc(l: ^Lab_Lowering) {
 		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj,
 		                             records = slice.clone([]string{key})})
 		zero = lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls) - 1})
-		lab_take(l, zero)
-		lab_finish(l)
+		lab_finish(l, zero) // takes it, and a defer that fails lets go of it
 		lab_add(l, {op = .Return, a = zero})
 	case .Optional:
 		lab_finish(l)
@@ -398,15 +409,30 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 		l.at_line = int(s.pos.line)
 		last := i == len(block.stmts) - 1
 		if lab_testing && !lab_test_step(l, block, s) do return false, false
+		// A statement that passes on a local of type `never`, as grpc's `stopped.set(Some(why))` where `E` is `never`, can't be reached.
+		if expr, ok := s.v.(Expr_Stmt); ok && !l.early && lab_reads_never(l, expr.expr) {
+			#partial switch l.fn.result {
+			case .I64, .Bool, .Str, .Obj, .Optional:
+				lab_dead_return(l)
+				return false, true
+			}
+		}
 		#partial switch v in s.v {
 		case Return_Stmt:
-			if v.is_skip && gf.fc.in_fixture do return false, last && lab_fixture_skip(l, v.value)
+			// A fixture that skips still says `provide` after it, as the checker asks, which can't be reached.
+			if v.is_skip && gf.fc.in_fixture do return false, lab_fixture_skip(l, v.value)
 			if v.is_skip do return false, last && lab_test_skip(l, v.value)
 			// The last of a `scope` that ends the fixture: held until the test is over, then the scope's body goes on to its end.
-			if v.is_provide && gf.fc.in_fixture && !gf.fc.run_host && lab_fixture_in_scope(l) do return true, last && lab_fixture_hold(l, v.value)
+			// It goes on as the block's end would, running the defers made in it.
+			if v.is_provide && gf.fc.in_fixture && lab_fixture_in_scope(l) {
+				if !last || !(gf.fc.run_host ? lab_fixture_host_hold(l, v.value) : lab_fixture_hold(l, v.value)) do return false, false
+				if value != nil do return false, false
+				lab_leave(l, owned, pending)
+				return true, true
+			}
 			if v.is_provide && gf.fc.in_fixture && !gf.fc.run_host do return false, last && lab_fixture_provide(l, v.value)
-			if v.is_provide && gf.fc.run_host && lab_fixture_in_scope(l) do return true, last && lab_fixture_host_hold(l, v.value)
-			return false, last && lab_return(l, v.value)
+			// A fixture for the whole run's `skip`, which the parser makes `return $fixtureHostSkip(why)`, with the `provide` after it.
+			return false, (last || gf.fc.run_host) && lab_return(l, v.value)
 		case Assert_Stmt:
 			if !lab_assert(l, s, v) do return false, false
 		case Defer_Stmt:
@@ -466,7 +492,8 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				if !lab_result_let(l, s, v, loop) do return false, false
 				continue
 			}
-			if v.otherwise != nil || lab_option_type(t) {
+			// An option of a word bound as a set it's a member of, as `let x: int? | int = Some(4)`, is made into the set below.
+			if v.otherwise != nil || lab_option_type(t) && !(binding != nil && lab_reply_set(lab_binding_type(l, binding))) {
 				if !lab_option_let(l, binding, v, loop) do return false, false
 				continue
 			}
@@ -612,7 +639,18 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				if l.early || l.gen.ir_only == nil && prune(v.expr.type).kind != .Void && prune(v.expr.type).kind != .Never do return false, false
 				falls := lab_sequence(l, nested.block, loop, false) or_return
 				if !falls do return false, true
-				if prune(v.expr.type).kind == .Never do return false, false
+				if prune(v.expr.type).kind == .Never {
+					// One that ends in a call made for `void` where it's `never`, as `doomed.wait()` of a `Task<never>` is (lab_never_as_void):
+					// what's after it can't be reached.
+					if l.gen.ir_only == nil || l.early do return false, false
+					#partial switch l.fn.result {
+					case .Void: return false, lab_return(l, nil)
+					case .I64, .Bool, .Str, .Obj, .Optional:
+						lab_dead_return(l)
+						return false, true
+					}
+					return false, false
+				}
 				continue
 			}
 			if match, ok := v.expr.v.(Match_Expr); ok {
@@ -772,4 +810,17 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 	if value != nil do return false, false
 	lab_leave(l, owned, pending)
 	return true, true
+}
+
+// Whether a call passes on a local of type `never`, directly or wrapped in a call, as `Some(why)` is: one that can't be made.
+lab_reads_never :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
+	if e == nil do return false
+	#partial switch v in e.v {
+	case Ident:
+		t := prune(lab_body_type(l, e))
+		return t != nil && t.kind == .Never
+	case Call:
+		for arg in v.args do if lab_reads_never(l, arg.value) do return true
+	}
+	return false
 }

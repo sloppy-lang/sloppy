@@ -29,6 +29,7 @@ lab_builtin_call :: proc(f: ^Fn_Info) -> bool {
 		// Discovery still records the mark and decides $marked on the
 		// final pass. Use that concrete entry rather than guessing here.
 		case "$mark", "$marked": return len(f.params) == 0
+		case "snapshot": return f.pkg == c.prelude && len(f.params) == 2
 		case "print", "exit", "$isShared", "$markShared", "$absent", "$isAbsent", "$isVoid", "$isType", "$marshal", "$unmarshal",
 		     "$writeJson", "$writeJsonSpelled", "$readJson", "$readJsonSpelled": return true
 		}
@@ -125,4 +126,10 @@ lab_direct_item :: proc(t: ^Type) -> Lab_Kind {
 	if item.kind != .Named && item.kind != .Variant do return .Void
 	if lab_kind(item) == .Obj do return .Obj
 	return .Void
+}
+
+// Map.put and MutMap.put take a held value, as a Result, in its box, as MutList's builtins do.
+lab_map_put_builtin :: proc(f: ^Fn_Info) -> bool {
+	return f.library == "prelude" && f.decl.body == nil && f.owner != nil && f.owner.is_prelude && f.has_self &&
+	       (f.owner.name == "Map" || f.owner.name == "MutMap") && f.name == "put"
 }

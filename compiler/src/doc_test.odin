@@ -532,6 +532,7 @@ command_line_mistakes_say_what_was_meant :: proc(t: ^testing.T) {
 // With no clang, or no pkg-config, it says which is missing and what to install, before anything else goes wrong.
 @(test)
 missing_tools_are_named :: proc(t: ^testing.T) {
+	on_the_c_path(C_PATH_ITSELF)
 	dir :: "build/missing_tools"
 	_ = os.remove_all(dir)
 	_ = os.make_directory_all(dir + "/bin")
@@ -540,9 +541,17 @@ missing_tools_are_named :: proc(t: ^testing.T) {
 	here, _ := os.get_working_directory(context.allocator)
 	sloppy := fmt.tprintf("%s/build/sloppy", here)
 	cache := fmt.tprintf("XDG_CACHE_HOME=%s/build/xdg", here)
-	run :: proc(sloppy, cache, path, file: string) -> (int, string) {
-		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", "build/missing_tools/out", file}, env = {path, cache}})
+	run :: proc(sloppy, cache, path, file: string, backend := "c") -> (int, string) {
+		command := backend == "" ? []string{sloppy, "build", "-o", "build/missing_tools/out", file} : []string{sloppy, "build", "--backend", backend, "-o", "build/missing_tools/out", file}
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command, env = {path, cache}})
 		return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
+	}
+	// The default, with the kit beside the compiler, needs none of them: a program with no C of its own is built with the kit alone.
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+		if os.exists("build/kit/native.so") {
+			code, output := run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/hello.slop", backend = "")
+			testing.expectf(t, code == 0 && output == "", "the default needs no C compiler: exit %d:\n%s", code, output)
+		}
 	}
 	code, output := run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/hello.slop")
 	testing.expectf(t, code == 1 && strings.contains(output, "there's no `clang` on the PATH to compile the program's C with. Install clang, or set SLOPPY_CC to another C compiler, as in `SLOPPY_CC=gcc`."), "exit %d:\n%s", code, output)

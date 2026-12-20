@@ -1,6 +1,7 @@
 package sloppy
 
 import "core:slice"
+import "core:strings"
 
 // $PoolHeld is spelled void * in the checked header, but is always a
 // counted $PoolState. pool_here returns a new owner and pool_keep takes
@@ -24,7 +25,10 @@ lab_pool_cast :: proc(body, inst: ^Instance) -> bool {
 	db, any := inst.params[0], inst.ret
 	if lab_pool_held(db) do return lab_pool_state(any)
 	if lab_pool_held(any) do return body.f.name == "$poolState" && lab_pool_state(db)
-	switch body.f.name {
+	// A hook that replaces `use`, as std/otel's does, leaves the original under `$previousN_use`.
+	name := body.f.name
+	if strings.has_prefix(name, "$previous") do if under := strings.index_byte(name, '_'); under > 0 do name = name[under + 1:]
+	switch name {
 	case "use": db, any = any, db
 	case "$poolOpened":
 	case: return false

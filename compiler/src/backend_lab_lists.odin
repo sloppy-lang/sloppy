@@ -780,8 +780,13 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 			continue
 		}
 		if lab_reply_set(element) {
-			id := lab_expr(l, value) or_return
-			id = lab_set_coerce(l, value, id, element) or_return
+			id: int
+			if lab_option_type(lab_body_type(l, value)) {
+				id = lab_set_expr(l, value, element) or_return // a pair, as `[Some(4)]` of a `List<int? | int>`
+			} else {
+				id = lab_expr(l, value) or_return
+				id = lab_set_coerce(l, value, id, element) or_return
+			}
 			call.args[at] = id
 			call.params[at], call.takes[at], call.records[at+1] = .Obj, true, lab_record_key(element)
 			at += 1

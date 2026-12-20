@@ -88,6 +88,9 @@ static bool sl_step_said(bool passed, bool skips) {
 }
 
 static bool sl_machine;
+#ifdef SL_ASAN
+int __lsan_do_recoverable_leak_check(void);
+#endif
 static int sl_repeats = 1;
 
 /* --- --machine, as MACHINE_TESTS ------------------------------------------------------------------------------------------------------------- */
@@ -782,6 +785,26 @@ static void sl_host_wait(void) {
     sl_host_say("failed", "", 0);
 }
 
+/* The end of the `scope` a fixture provides from, as stock's C ends it with sl_scope_end_within: once the test is over, or the run for one for the whole
+ * run, its tasks have `ns` to end in, and one that's late, or that panicked, fails the test, or the run. `early` is a way out other than its end. */
+int64_t sl_lab_fixture_scope_end(SlScope *s, int64_t early, int64_t ns, SlString *name) {
+    char fixture[256];
+    snprintf(fixture, sizeof fixture, "%.*s", (int)name->len, name->bytes);
+    SlFixtureRun *run = sl_fixture_here();
+    switch (sl_scope_end_within(s, early != 0, ns, fixture)) {
+    case SL_SCOPE_LATE:
+        if (run) run->f.failed = true;
+        else sl_host_failed = true;
+        break;
+    case SL_SCOPE_TASK_PANICKED:
+        if (run) run->f.tasks_panicked = true;
+        else sl_host_tasks_panicked = true;
+        break;
+    default: break;
+    }
+    return 0;
+}
+
 /* `$fixtureHostGive(json)`: what the host provides, said to the broker, and then held until the run is over. */
 int64_t sl_lab_host_give(SlString *json) {
     sl_host_say("ok", json->bytes, (size_t)json->len);
@@ -1020,6 +1043,10 @@ static bool sl_repeated(void) {
                 sl_report_leaks();
                 passed = false;
             }
+#ifdef SL_ASAN
+            /* What LeakSanitizer finds in this run, as it would at the end of a whole one: _exit skips its own check. */
+            if (__lsan_do_recoverable_leak_check()) passed = false;
+#endif
             fflush(stdout);
             fflush(stderr);
             _exit(passed ? 0 : 1);

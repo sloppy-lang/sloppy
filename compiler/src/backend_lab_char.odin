@@ -1,5 +1,6 @@
 package sloppy
 
+import "core:slice"
 import "core:strings"
 
 // A Char fits in an IR word, but isn't an int. Keep it out of lab_kind:
@@ -154,6 +155,67 @@ lab_for_chars :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	width := lab_option_call(l, e, "fn_char_width", {ch})
 	next := lab_add(l, {op = .Add, kind = .I64, a = at, b = width, line = int(e.pos.line)})
 	lab_add(l, {op = .Store, a = offset, b = next})
+	if !lab_loop_body(l, &loop, v.body) do return false
+	text_owner := pop(&l.owned)
+	if text_owner >= 0 do lab_add(l, {op = .Release, a = text_owner})
+	return true
+}
+
+// `for at, g in text.graphemes()`: as lab_for_chars, with each cluster's end from sl_grapheme_end, and the cluster a slice of the text,
+// held for its pass.
+lab_for_graphemes :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
+	if l.early || for_is_inline(v) || for_table(v) != nil do return false
+	e := v.iterable
+	t := prune(e.type)
+	if t.kind != .Named || t.info != graphemes_info do return false
+	b := c.bindings[s]
+	// `for _ in self`, as Graphemes.count has it, binds nothing, and no cluster is made.
+	if b != nil && (b.boxed || b.is_var || lab_kind(b.type) != .Str) || b == nil && v.name != "_" do return false
+	program_needs_unicode()
+	if l.gen.ir_only != nil do l.gen.ir_only.unicode = true
+
+	zero := lab_add(l, {op = .Const, kind = .I64})
+	text, first := 0, zero
+	if res, ok := e.res.(Res_Call); ok && lab_text_method(res) && res.f.name == "graphemes" && len(res.slots) == 1 && res.slots[0] == nil {
+		value, valid := lab_expr(l, res.receiver)
+		if !valid do return false
+		text = value
+	} else {
+		graphemes, valid := lab_expr(l, e)
+		if !valid do return false
+		key := lab_record_key(t)
+		text = lab_project(l, graphemes, {owner = key, member = lab_member("text"), result = .Str})
+		first = lab_project(l, graphemes, {owner = key, member = lab_member("from"), result = .I64})
+	}
+	lab_take(l, text)
+	append(&l.owned, text)
+	lab_end_expr(l)
+	offset := lab_add(l, {op = .Slot, kind = .Slot, a = first})
+	length := lab_add(l, {op = .Length, kind = .I64, a = text})
+	loop := Lab_Loop{head = lab_add(l, {op = .Loop}), owned = len(l.owned), pending = len(l.defers)}
+	at := lab_add(l, {op = .Load, kind = .I64, a = offset})
+	done := lab_add(l, {op = .Ge, kind = .Bool, a = at, b = length})
+	lab_add(l, {op = .When, a = done, target = -1})
+	if for_index_name(v) != "" {
+		index := c.bindings[rawptr(uintptr(s) + 2)]
+		if index == nil || index.boxed || index.is_var || lab_kind(index.type) != .I64 do return false
+		l.locals[index] = at
+	}
+	end := lab_option_call(l, e, "fn_grapheme_end", {text, at})
+	lab_add(l, {op = .Store, a = offset, b = end})
+	if b == nil {
+		if !lab_loop_body(l, &loop, v.body) do return false
+		text_owner := pop(&l.owned)
+		if text_owner >= 0 do lab_add(l, {op = .Release, a = text_owner})
+		return true
+	}
+	yes := lab_add(l, {op = .Const, kind = .Bool, value = 1})
+	name := aprintf("fn_text_slice_%s_%d", gf.fc.name, len(l.fn.calls))
+	cluster := lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.Str, .I64, .Bool, .I64}),
+	                                takes = make([]bool, 4), args = slice.clone([]int{text, at, yes, end})})
+	lab_take(l, cluster)
+	append(&l.owned, cluster)
+	l.locals[b] = cluster
 	if !lab_loop_body(l, &loop, v.body) do return false
 	text_owner := pop(&l.owned)
 	if text_owner >= 0 do lab_add(l, {op = .Release, a = text_owner})

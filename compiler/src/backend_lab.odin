@@ -765,7 +765,7 @@ lab_kind :: proc(t: ^Type, private_owner: ^Type = nil) -> Lab_Kind {
 	// has no IR representation. Check element operations separately.
 	if is_list(t.info) && lab_result_closed(t) do return .Obj
 	if lab_bytes(t) || lab_mut_bytes(t) || lab_table(t) || lab_weak(t) || lab_wrapped_option(t) != nil do return .Obj
-	if lab_channel(t) || lab_atom(t) || lab_counter(t) || t.info == chars_info do return .Obj
+	if lab_channel(t) || lab_atom(t) || lab_counter(t) || t.info == chars_info || t.info == graphemes_info do return .Obj
 	if lab_task_handle(t) do return .Obj
 	if lab_json_in(t) || lab_json_out(t) || lab_decoding_record(t) do return .Obj
 	if lab_db_handle(t) || lab_extern_handle(t) || lab_pool_held(t) || lab_log_held(t) do return .Obj
@@ -1164,7 +1164,9 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		if !lab_same_literal_layout(ret, actual) do return {}, false
 		kind = .I64
 	} else if !l.early && (ret.kind == .Void && (lab_body_type(l, e).kind == .Void || l.gen.ir_only != nil && lab_unit_param(lab_body_type(l, e))) ||
-	          l.gen.ir_only != nil && ret.kind == .Never && lab_task_entry(inst)) {
+	          l.gen.ir_only != nil && ret.kind == .Never && (lab_task_entry(inst) || lab_body_type(l, e).kind == .Void)) {
+		// And one that never returns where the caller's types say it gives nothing, as `sentOf<R, Sent>` made for `never` is where Sent is
+		// `void`: they have one key, and one made for its types, so one specialization, whichever was asked for first.
 		// SlUnit has one value. Widen zero to a machine word, as for
 		// other narrow scalars at the C boundary.
 		kind = .I64
@@ -1217,7 +1219,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 	if expect {
 		if deferred || len(params) != 2 || param_borrowed(res.f, 0) || param_borrowed(res.f, 1) || !types_equal(params[1], t_string) do return {}, false
 		if ret.kind != .Void && !lab_instance_type(ret) && lab_kind(ret, l.private_owner) != .Obj && !lab_char_type(ret) && !lab_boxed_number(ret) && !lab_number_type(ret) && !lab_float_type(ret) &&
-		   !((res.f.owner == result_info || res.f.owner == option_info) && (lab_option_type(ret) || ref_result || interface_option_result || lab_held_option(ret))) &&
+		   !((res.f.owner == result_info || res.f.owner == option_info) && (lab_option_type(ret) || ref_result || interface_option_result || lab_held_option(ret) || lab_reply_set(ret))) &&
 		   !(lab_result_abi(params[0]) && lab_result_type(ret)) &&
 		   !(l.gen.ir_only != nil && lab_interface_option(params[0]) && interface_result) {
 			return {}, false
@@ -1372,7 +1374,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		   (lab_boxed_number(t) || lab_reply_set(t) || lab_held_wrapper(t) ||
 		    i == 0 && (expect || debug_value || lab_result_receiver(inst)) ||
 		    i >= offset && (res.f.decl.body != nil || lab_interface(t) || i == 1 && lab_channel(params[0]) && lab_builtin_call(res.f) ||
-		                    lab_mutlist_builtin(res.f))) {
+		                    lab_mutlist_builtin(res.f) || lab_map_put_builtin(res.f))) {
 			actual := lab_body_type(l, arg)
 			id: int
 			if lab_reply_set(t) {
@@ -1518,9 +1520,10 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		   res.f.pkg == c.prelude && res.f.owner != nil && res.f.owner.name == "string" && res.f.name == "chars") {
 			if deferred do return {}, false
 			lab_option_call(l, e, aprintf("fn_caller_site_%s_%d", gf.fc.name, len(l.fn.calls)), nil)
-		} else if about_caller(res.f) {
+		} else if lab_callers_place(res.f) {
+			// Of these, a prelude function written in Sloppy, as `List.$item` that an index in an optional chain calls, names this line too.
 			if deferred do return {}, false
-			if about_caller(gf.emitting.f) {
+			if lab_callers_place(gf.emitting.f) {
 				lab_option_call(l, e, "fn_caller_restore", {l.caller})
 			} else {
 				name := aprintf("fn_caller_site_%s_%d", gf.fc.name, len(l.fn.calls))
@@ -1559,7 +1562,8 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			if deferred do return {}, false
 			lab_checked_site(l, e, &info, "channel")
 		}
-		if lab_aggregate_arg(ret) && !interface_result || boxed_result {
+		// A strict build's `expect` on a set's option is the prelude's builtin, as for any other option, and gives the set's box.
+		if lab_aggregate_arg(ret) && !interface_result && !(expect && l.gen.ir_only != nil && lab_reply_set(ret)) || boxed_result {
 			l.results[info.symbol] = {op = .Call, type = ret, instance = inst}
 		} else if option_adapter do l.option_abis[info.symbol] = inst
 		if lab_callers_place(gf.emitting.f) && info.instance == inst.name do l.caller_calls[info.instance] = true
@@ -1713,6 +1717,13 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		case Match_Expr: return lab_match_value(l, v, .I64)
 		case If_Expr: return lab_if_value(l, e, v, .I64)
 		case Try_Expr: return lab_result_try(l, v.value)
+		case Block_Expr:
+			// `Ok({})`: a block that gives nothing is the unit, after what's in it, as zero.
+			if v.block != nil && len(v.block.stmts) != 0 {
+				falls := lab_sequence(l, v.block, nil, false) or_return
+				if !falls do return 0, false
+			}
+			return lab_add(l, {op = .Const, kind = .I64}), true
 		case Call:
 			if res, ok := e.res.(Res_Value_Call); ok {
 				if lab_optional_indirect_site(l, e) do return lab_indirect_optional(l, e, v, res)
@@ -2045,21 +2056,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			id, ok := lab_expr(l, arg)
 			return id, ok && l.fn.code[id].kind == kind
 		}
-		if !l.early && res.f.library == "prelude" && res.f.owner == nil && res.f.name == "$asSame" &&
-		   len(res.slots) == 1 && res.slots[0] != nil && len(res.to) == 2 && kind != .Void && kind != .Optional {
-			arg := res.slots[0]
-			_ = lab_expr(l, arg) or_return
-			lab_end_expr(l)
-			inst := gf.emitting
-			from_t, to_t := subst(res.to[0], inst.from, inst.to), subst(res.to[1], inst.from, inst.to)
-			msg := aprintf("`%s` isn't `%s`", type_name(from_t), type_name(to_t))
-			name := aprintf("fn_same_panic_%s_%d", gf.fc.name, len(l.fn.calls))
-			l.same_panics[name] = msg
-			call := Lab_Call{instance = name, symbol = name, result = kind}
-			if kind == .Obj do call.records = slice.clone([]string{lab_record_key(t)})
-			append(&l.fn.calls, call)
-			return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
-		}
+		if kind != .Void && kind != .Optional && lab_same_panic_call(l, e, res) do return lab_same_panic(l, e, res, kind, t)
 		if res.f.decl != nil && res.f.decl.is_extern do return lab_extern_call(l, e, res)
 		if lab_channel(t) && res.f.name == "bounded" do return lab_bounded(l, e, res)
 		if res.f.owner != nil && (res.f.owner == bytes_info || res.f.owner.is_prelude && res.f.owner.name == "MutBytes") && res.f.name == "at" do return lab_bytes_at(l, e, res)
@@ -2271,6 +2268,18 @@ lab_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	}
 	if v, ok := e.v.(If_Expr); ok do return v.otherwise != nil && lab_if(l, e, v)
 	if v, ok := e.v.(Match_Expr); ok do return lab_match(l, v, nil)
+	// A local of type `never`, as `why` in grpc's `if let why = stopped()` where `E` is `never`, can't hold a value, so returning it can't be
+	// reached: a well-typed return stands for it.
+	if _, ok := e.v.(Ident); ok && !l.early {
+		if t := prune(lab_body_type(l, e)); t != nil && t.kind == .Never {
+			#partial switch l.fn.result {
+			case .I64, .Bool, .Str, .Obj, .Optional:
+				lab_dead_return(l)
+				return true
+			}
+			return false
+		}
+	}
 	if v, ok := e.v.(Block_Expr); ok {
 		// A void function's `return {}`, as `match type`'s `void => {}` arm is: the block, then an ordinary return.
 		falls, done := lab_sequence(l, v.block, nil, true)
@@ -3786,4 +3795,26 @@ lab_c_string :: proc(text: string) -> string {
 	}
 	strings.write_byte(&b, '"')
 	return strings.to_string(b)
+}
+
+// `$asSame<A, B>(x)` where A and B differ, which a check before it makes unreachable, as `$readJsonSpelledMap`'s for a key that
+// isn't a string: it panics, as stock's does.
+lab_same_panic_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
+	return !l.early && res.f.library == "prelude" && res.f.owner == nil && res.f.name == "$asSame" &&
+	       len(res.slots) == 1 && res.slots[0] != nil && len(res.to) == 2
+}
+
+lab_same_panic :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, kind: Lab_Kind, t: ^Type) -> (result: int, success: bool) {
+	arg := res.slots[0]
+	_ = lab_expr(l, arg) or_return
+	lab_end_expr(l)
+	inst := gf.emitting
+	from_t, to_t := subst(res.to[0], inst.from, inst.to), subst(res.to[1], inst.from, inst.to)
+	msg := aprintf("`%s` isn't `%s`", type_name(from_t), type_name(to_t))
+	name := aprintf("fn_same_panic_%s_%d", gf.fc.name, len(l.fn.calls))
+	l.same_panics[name] = msg
+	call := Lab_Call{instance = name, symbol = name, result = kind}
+	if kind == .Obj do call.records = slice.clone([]string{lab_record_key(t)})
+	append(&l.fn.calls, call)
+	return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 }

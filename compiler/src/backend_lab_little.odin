@@ -189,6 +189,8 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 			lab_mem_land(&c.b, more)
 		}
 		return give(&c, num(&c, 4))
+	case "fn_grapheme_end":
+		return give(&c, lab_con_words(&c, "sl_grapheme_end", {0, 1}, .I64))
 	case "fn_peek_char":
 		outside := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Ult, .Bool, 1, lab_mem_op(&c.b, .Read, .I64, 0, value = 16, width = 8)))
 		bytes := lab_mem_op(&c.b, .Read, .Obj, 0, value = 24, width = 8)
@@ -216,6 +218,10 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 		return give(&c, made)
 	case "fn_scope_wait":
 		lab_con_words(&c, "sl_scope_end", {0, num(&c, 0)})
+		return give(&c, num(&c, 0))
+	case "fn_fixture_scope_end":
+		if len(call.params) != 2 do return nil
+		lab_con_words(&c, "sl_lab_fixture_scope_end", {0, num(&c, 0), num(&c, FIXTURE_SCOPE_END_NS), 1})
 		return give(&c, num(&c, 0))
 	case "fn_text_char":
 		b := builder(&c)
@@ -284,7 +290,7 @@ set_where :: proc(c: ^Lab_Con, at: int) {
 @(private = "file")
 lab_con_little_defer :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	undo := strings.has_prefix(call.instance, "fn_sql_undo_")
-	if call.result != .Void || !undo && call.instance != "fn_atom_unlock" && call.instance != "fn_scope_cancel" do return nil
+	if call.result != .Void || !undo && call.instance != "fn_atom_unlock" && call.instance != "fn_scope_cancel" && call.instance != "fn_fixture_scope_cancel" do return nil
 	c := Lab_Con{g = g, into = -1}
 	c.ok = true
 	c.fn.name = call.symbol
@@ -296,6 +302,11 @@ lab_con_little_defer :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	if call.instance == "fn_scope_cancel" {
 		// A scope that ends sees what's being passed on, as a `defer` doesn't.
 		lab_con_words(&c, "sl_scope_end", {0, num(&c, 1)})
+		return give(&c, num(&c, 0))
+	}
+	if call.instance == "fn_fixture_scope_cancel" {
+		if len(call.params) != 2 do return nil
+		lab_con_words(&c, "sl_lab_fixture_scope_end", {0, num(&c, 1), num(&c, FIXTURE_SCOPE_END_NS), 1})
 		return give(&c, num(&c, 0))
 	}
 	was, message: int
@@ -462,6 +473,14 @@ lab_con_box :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 		if !c.ok do return nil
 		lab_con_count(&c, old, false)
 		if meta.rep == .Held do lab_con_words(&c, "lab_release", {1})
+		return give(&c, num(&c, 0))
+	case "off":
+		if meta.rep != .Word || meta.kind != .Obj || !meta.ct.heap || len(c.fn.params) != 2 do return nil
+		v := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at), width = 8)
+		other := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, v, 1))
+		lab_mem_op(&c.b, .Write, .Void, 0, num(&c, 0), i64(at), 8)
+		lab_con_words(&c, "lab_release", {1})
+		lab_mem_land(&c.b, other)
 		return give(&c, num(&c, 0))
 	}
 	return nil

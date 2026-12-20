@@ -206,6 +206,10 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 // `match r { Err(Duplicate { email: _ }) => true, _ => false }` says, and lowered as that match is.
 @(private = "file")
 lab_is_by_match :: proc(l: ^Lab_Lowering, t: ^Type, e: ^Expr, ctor: Pat_Ctor) -> bool {
+	// So is an option of a union asked for one of its cases with fields, as s3's `.err() is Some(.SignatureDoesNotMatch { .. })`.
+	if l.gen.ir_only != nil && t.info == option_info && len(t.args) == 1 && lab_union(prune(t.args[0])) && !lab_is_tag_only(ctor) && len(ctor.args) == 1 {
+		if payload, ctor_payload := ctor.args[0].v.(Pat_Ctor); ctor_payload && (payload.has_fields || payload.has_args) do return true
+	}
 	if l.gen.ir_only == nil || t.info != result_info || !lab_result_abi(t) do return false
 	if _, index := e.v.(Index_Expr); index do return true
 	if lab_is_tag_only(ctor) || len(ctor.args) != 1 do return false

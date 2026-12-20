@@ -112,7 +112,7 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 		ct.name, ct.drop_fn = aprintf("sl_%s *", ct.lab_id), aprintf("lab_drop_%s", ct.lab_id)
 		g.lab_list_layouts[ct.lab_id] = {room = twin_is_root(t), item = s.ct, owner = ct}
 	case lab_heap_record(t) || lab_decoding_record(t) || lab_union(t) || lab_enum(t) || lab_atom(t) || lab_counter(t) || lab_task(t) || lab_shared_map(t) ||
-	     t.kind == .Named && (t.info == chars_info || t.info.is_prelude && t.info.name == "$AtomCell"):
+	     t.kind == .Named && (t.info == chars_info || t.info == graphemes_info || t.info.is_prelude && t.info.name == "$AtomCell"):
 		info := t.info
 		// A C struct is a record here. The import's adapter alone knows C's
 		// layout, which strict builds take from the prepared header facts.

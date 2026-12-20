@@ -212,6 +212,13 @@ lab_test_step :: proc(l: ^Lab_Lowering, block: ^Block, s: ^Stmt) -> bool {
 	if l.early || l.gen.ir_only == nil || !gf.fc.in_test || gf.emitting == nil do return true
 	d := lab_test_of(gf.emitting.f)
 	if d == nil || !d.from_feature || d.body != block do return true
+	// Its tags and `@skip` change how it's called, and not what it does, so they're in its body too, as emit_test has them, for a watched run
+	// to see they changed: said as where it is before its first line is, which that line then says.
+	if len(d.tags) > 0 && len(block.stmts) > 0 && block.stmts[0] == s {
+		tags := fmt.aprintf("%s%s", strings.join(d.tags, " ", context.temp_allocator), d.skipped != "" ? ", skipped" : "")
+		lab_call_at(l, s.pos, {instance = "fn_assert_step", result = .I64, records = slice.clone([]string{"", ""}),
+		                       params = slice.clone([]Lab_Kind{.Str}), takes = make([]bool, 1), args = slice.clone([]int{lab_literal(l, tags)})})
+	}
 	text := gf.file.text[s.pos.offset:]
 	if newline := strings.index_byte(text, '\n'); newline >= 0 do text = text[:newline]
 	at := fmt.aprintf("%s:%d: the scenario failed at `%s`", path_at(gf.file, s.pos.offset), s.pos.line, strings.trim_space(text))

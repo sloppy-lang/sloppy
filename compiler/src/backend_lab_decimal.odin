@@ -205,6 +205,8 @@ lab_decimal_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 		}
 		return 0, false
 	}
+	// A Decimal from `$asSame` of another type is never made: the call panics. It's a box, as a Decimal is.
+	if res, ok := e.res.(Res_Call); ok && lab_same_panic_call(l, e, res) && !lab_same_cast(l, e, res) do return lab_same_panic(l, e, res, .Obj, t)
 	#partial switch v in e.v {
 	case Int_Lit:
 		value := lab_decimal_call(l, e, {digits = v.text}, nil)

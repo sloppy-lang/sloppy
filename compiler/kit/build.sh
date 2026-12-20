@@ -9,6 +9,10 @@
 #   kit/build.sh                    the writers and the runtime, with its ASan and TSan variants, each with the simulation too
 #   kit/build.sh --no-sanitizers    without the sanitizers' variants, and `--sanitize` and `--tsan` are refused
 #   KIT_OUT=DIR kit/build.sh        into DIR instead
+#   KIT_LLVM=DIR kit/build.sh       a kit that can be carried to another Linux x86-64 machine, as a release carries it: LLVM and lld from
+#                                   DIR, an LLVM 22 with its static libraries (LLVM's own release for Linux x86-64 has them), linked into
+#                                   llvm.so, and the kit's own ld.lld beside it, which the link recipe names with nothing else of this
+#                                   machine's: a build finds the C library's and GCC's startup files where it links (src/backend_kit_link.odin)
 #
 # Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux x86-64, a C++ compiler,
 # clang, python3, pkg-config with libpq's headers, and for llvm.so `llvm-config` of the same LLVM version as clang. Without llvm-config,
@@ -35,6 +39,15 @@ command -v clang >/dev/null || fail "preparing the runtime needs clang"
 cxx=${CXX:-c++}
 command -v "$cxx" >/dev/null || fail "the writers need a C++ compiler: there's no $cxx (CXX says which)"
 llvm_config=${LLVM_CONFIG:-llvm-config}
+kit_llvm=${KIT_LLVM:-}
+if [ -n "$kit_llvm" ]; then
+	kit_llvm=$(readlink -f "$kit_llvm")
+	llvm_config=$kit_llvm/bin/llvm-config
+	[ -x "$llvm_config" ] || fail "KIT_LLVM names $kit_llvm, which has no bin/llvm-config"
+	for archive in liblldELF.a liblldCommon.a libLLVMCore.a libLLVMX86CodeGen.a libLLVMAArch64CodeGen.a; do
+		[ -e "$kit_llvm/lib/$archive" ] || fail "KIT_LLVM's lib has no $archive: llvm.so links LLVM and lld statically, for x86-64 and AArch64, from an LLVM built with its static libraries, as LLVM's own release is"
+	done
+fi
 clang_major=$(clang -dumpversion | cut -d. -f1)
 if command -v "$llvm_config" >/dev/null; then
 	llvm_major=$("$llvm_config" --version | cut -d. -f1)
@@ -50,18 +63,21 @@ mkdir -p "$out"
 digest() { (for f in "$@"; do printf '%s\n' "$f"; done | sort | xargs -d '\n' sha256sum; printf '%s\n' "${extra[@]}") | sha256sum | cut -d' ' -f1; }
 fresh() { [ -e "$out/$1" ] && [ -e "$out/$1.inputs" ] && [ "$(cat "$out/$1.inputs")" = "$2" ]; }
 
-extra=("$($cxx --version | head -1)" "-std=c++17 -O3 -DNDEBUG -fPIC -shared -pthread")
+native_flags=(-std=c++17 -O3 -DNDEBUG -fPIC -shared -pthread)
+# A kit carried to other machines has the C++ library in it, so it doesn't ask theirs for one as new as this one's.
+[ -z "$kit_llvm" ] || native_flags+=(-static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
+extra=("$($cxx --version | head -1)" "${native_flags[*]}")
 native=$(digest kit/native.cpp kit/lab.h)
 if fresh native.so "$native"; then
 	say "native.so is up to date"
 else
 	say "building native.so"
-	"$cxx" -std=c++17 -O3 -DNDEBUG -fPIC -shared -pthread kit/native.cpp -o "$out/.native.so.$$"
+	"$cxx" "${native_flags[@]}" kit/native.cpp -o "$out/.native.so.$$"
 	mv -f "$out/.native.so.$$" "$out/native.so"
 	echo "$native" >"$out/native.so.inputs"
 fi
 
-if [ -n "$llvm_config" ]; then
+if [ -n "$llvm_config" ] && [ -z "$kit_llvm" ]; then
 	extra=("$(clang++ --version | head -1)" "$("$llvm_config" --version) $("$llvm_config" --libdir)" "-O3 -DNDEBUG -fPIC -shared")
 	llvm=$(digest kit/llvm.cpp kit/lab.h)
 	if fresh llvm.so "$llvm"; then
@@ -73,11 +89,66 @@ if [ -n "$llvm_config" ]; then
 		mv -f "$out/.llvm.so.$$" "$out/llvm.so"
 		echo "$llvm" >"$out/llvm.so.inputs"
 	fi
+	rm -f "$out/ld.lld" "$out/ld.lld.inputs"
+elif [ -n "$kit_llvm" ]; then
+	# The writer and lld in one llvm.so, so the kit carries LLVM once (the writer knows itself by its build ID), with what LLVM asks of the system linked in too: libstdc++ and libgcc
+	# statically, zstd from lib/zstd and zlib's few functions from kit/zlib.c. It then needs only libc, libm and the dynamic loader. lld's
+	# ELF driver registers every target LLVM was built with, for LTO, which a build never asks of it: those other than x86-64 and AArch64
+	# get empty initializers, so their code isn't linked in. ld.lld is a small program that calls lld in llvm.so beside it.
+	components="core bitreader bitwriter linker object passes instrumentation x86 aarch64 lto dtlto option debuginfodwarf"
+	mapfile -t zstd_sources < <(find lib/zstd -name '*.c' | sort)
+	extra=("$(clang++ --version | head -1)" "$("$llvm_config" --version) $kit_llvm" "static $components")
+	llvm=$(digest kit/llvm.cpp kit/lab.h kit/lld.cpp kit/lld-main.c kit/zlib.c "${zstd_sources[@]}" $(find lib/zstd -name '*.h'))
+	if fresh llvm.so "$llvm" && fresh ld.lld "$llvm"; then
+		say "llvm.so and ld.lld are up to date"
+	else
+		say "building llvm.so with LLVM and lld from $kit_llvm, and ld.lld"
+		work=$out/.llvm-static.$$
+		rm -rf "$work"
+		mkdir -p "$work"
+		# As prepare.py compiles lib/zstd for the runtime, hidden here too.
+		zstd_flags=(-O2 -fPIC -fvisibility=hidden -DZSTDLIB_VISIBLE= -DZSTDERRORLIB_VISIBLE= -DZSTD_DISABLE_ASM -DDYNAMIC_BMI2=0 -DHUF_FORCE_DECOMPRESS_X1
+			-DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT -DZSTD_STRIP_ERROR_STRINGS -DZSTD_LEGACY_SUPPORT=0 -DZSTD_NO_TRACE)
+		objects=() pids=()
+		for source in "${zstd_sources[@]}"; do
+			object=$work/zstd_$(echo "${source#lib/zstd/}" | tr / _).o
+			clang "${zstd_flags[@]}" -c "$source" -o "$object" &
+			pids+=($!) objects+=("$object")
+		done
+		clang -O2 -fPIC -fvisibility=hidden -c kit/zlib.c -o "$work/zlib.o" &
+		pids+=($!)
+		nm -u --format=just-symbols "$kit_llvm/lib/liblldELF.a" | grep '^LLVMInitialize' | grep -vE '^LLVMInitialize(X86|AArch64)' | sort -u |
+			sed 's/.*/void &(void) {}/' >"$work/targets.c"
+		clang -O2 -fPIC -fvisibility=hidden -c "$work/targets.c" -o "$work/targets.o" &
+		pids+=($!)
+		# shellcheck disable=SC2046 # llvm-config's answer is words
+		clang++ -O3 -DNDEBUG -fPIC $("$llvm_config" --cxxflags) -c kit/llvm.cpp -o "$work/llvm.o" &
+		pids+=($!)
+		# shellcheck disable=SC2046
+		clang++ -O3 -DNDEBUG -fPIC $("$llvm_config" --cxxflags) -c kit/lld.cpp -o "$work/lld.o" &
+		pids+=($!)
+		for pid in "${pids[@]}"; do wait "$pid" || fail "compiling llvm.so's parts failed, as above"; done
+		# lld links faster than ld; either does.
+		# Without Polly, which lld.cpp stands in for.
+		# shellcheck disable=SC2046
+		clang++ -shared $(command -v ld.lld >/dev/null && echo -fuse-ld=lld) -o "$work/llvm.so" "$work/llvm.o" "$work/lld.o" "$work/zlib.o" "$work/targets.o" "${objects[@]}" \
+			-L"$kit_llvm/lib" -Wl,--start-group -llldELF -llldCommon $("$llvm_config" --link-static --libs $components | sed 's/ -lPolly\(ISL\)\?\b//g') -Wl,--end-group \
+			-static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--strip-all -Wl,--build-id=sha1 -Wl,-z,defs -Wl,-soname,llvm.so \
+			-lpthread -ldl -lm -lrt
+		clang -O2 kit/lld-main.c "$work/llvm.so" -Wl,-rpath,'$ORIGIN' -Wl,--strip-all -o "$work/ld.lld"
+		"$work/ld.lld" --version >/dev/null || fail "the kit's ld.lld doesn't run"
+		mv -f "$work/llvm.so" "$out/llvm.so"
+		mv -f "$work/ld.lld" "$out/ld.lld"
+		rm -rf "$work"
+		echo "$llvm" >"$out/llvm.so.inputs"
+		echo "$llvm" >"$out/ld.lld.inputs"
+	fi
 fi
 
 # The runtime: everything prepare.py reads, which is the runtime's and the libraries' sources, the preludes it stamps and libpg_query.
 mapfile -t inputs < <(find runtime lib -type f; ls src/prelude*.slop kit/prepare.py sql/lib/libpg_query_runtime.a)
 extra=("$(clang --version | head -1)" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
+	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
 	"$(pkg-config --modversion libpq sdl3 sdl3-ttf wayland-client 2>&1 | tr '\n' ' ')")
 runtime=$(digest "${inputs[@]}")
 if fresh runtime "$runtime"; then
@@ -85,7 +156,7 @@ if fresh runtime "$runtime"; then
 else
 	say "preparing the runtime${sanitizers:+, with $sanitizers}"
 	rm -rf "$out/runtime.new" "$out/runtime.old"
-	python3 -B kit/prepare.py "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${sanitizers:+--sanitizers "$sanitizers"}
+	python3 -B kit/prepare.py "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${sanitizers:+--sanitizers "$sanitizers"}
 	[ ! -e "$out/runtime" ] || mv "$out/runtime" "$out/runtime.old"
 	mv "$out/runtime.new" "$out/runtime"
 	rm -rf "$out/runtime.old"

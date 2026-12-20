@@ -3,8 +3,11 @@
 #
 #   ./install.sh                         into ~/.local/bin
 #   SLOPPY_BIN=/some/dir ./install.sh    into there
+#   KIT_LLVM=/some/llvm ./install.sh     with a kit that carries its own LLVM and linker, from an LLVM 22 with its static libraries
+#                                        (compiler/kit/build.sh says more)
 #
-# It needs Odin to build and, once installed, clang, or SLOPPY_CC=gcc.
+# It needs Odin to build and, once installed, clang, or SLOPPY_CC=gcc: for the kit, which needs python3, a C++ compiler and llvm-config too,
+# and for a build without one.
 set -euo pipefail
 
 bin=${SLOPPY_BIN:-$HOME/.local/bin}
@@ -49,8 +52,9 @@ build/sloppy-install version >/dev/null
 cp build/sloppy-install "$bin/.sloppy.$$"
 mv -f "$bin/.sloppy.$$" "$bin/sloppy"
 
-# The kit `--backend native` and `--backend llvm` build with, where the compiler looks for it: ../lib/sloppy/kit from where it is. The C backend
-# doesn't need it, so a machine that can't build it still gets the compiler.
+# The kit builds take by default here, `--backend native` and `--backend llvm`, where the compiler looks for it: ../lib/sloppy/kit from where it
+# is. Without one, builds go through C and say so, so a machine that can't build it still gets the compiler. A kit left from an install
+# before would be refused as out of date by every build, so it goes.
 kit=$(dirname "$bin")/lib/sloppy/kit
 if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
   if kit/build.sh; then
@@ -61,7 +65,8 @@ if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
     mv "$kit.new.$$" "$kit"
     rm -rf "$kit.old.$$"
   else
-    echo "install.sh: the kit didn't build, as above, so \`--backend native\` and \`--backend llvm\` won't work; \`--backend c\`, the default, does"
+    rm -rf "$kit"
+    echo "install.sh: the kit didn't build, as above, so builds go through C, which is slower and says so; \`--backend native\` and \`--backend llvm\` won't work"
   fi
 fi
 "$bin/sloppy" version

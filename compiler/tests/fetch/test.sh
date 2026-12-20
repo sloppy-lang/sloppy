@@ -36,7 +36,8 @@ built() { # waits for every build, and stops here if one failed
     for each in "${builds[@]}"; do
         if ! wait "${each%%:*}"; then
             echo "FAILED tests/fetch: building ${each#*:}:"
-            tail -30 "$work/${each#*:}.build"
+            each=${each#*:}
+            tail -30 "$work/${each##*/}.build"
             bad=1
         fi
     done

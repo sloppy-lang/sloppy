@@ -74,6 +74,17 @@ if ! $which; then
 	mkdir -p build
 	sql/deps.sh || exit 1
 	odin build src -out:build/sloppy -debug || exit 1
+	# With no `--backend`, a build here is strict, with the kit beside the compiler, so the suite tests what a user gets. It only builds what
+	# changed: under a second when nothing did, about a minute from nothing. Where the kit can't be built whole, for want of what builds it,
+	# or SLOPPY_CC asks for a C compiler, the run takes the C path and says so; where it can, it has to build.
+	kit_tools=true
+	for tool in python3 clang "${CXX:-c++}" "${LLVM_CONFIG:-llvm-config}"; do command -v "$tool" >/dev/null || kit_tools=false; done
+	if [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! $kit_tools || [ -n "${SLOPPY_CC:-}" ]; then
+		echo "note: this run takes the C path, as SLOPPY_CC is set or the kit can't be built here: it takes Linux x86-64, python3, clang, a C++ compiler and llvm-config" >&2
+		export SLOPPY_BACKEND=c
+	else
+		kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
+	fi
 fi
 
 ODIN_TEST=(-define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false -debug)
@@ -84,6 +95,12 @@ fi
 
 report=()
 failed=()
+# The steps that take the default, a strict build, for what they build without `--backend`, as a user's build does: each was run that way and
+# passed. The rest are held on the C path, with SLOPPY_BACKEND=c, until one is. Round 44 ran every step strictly (history/speed-lab-flip-round44.md
+# and history/speed-lab-libs-round44.md and history/speed-lab-behave-round44.md in sloppy-dev say which failed and why): what's left here
+# has a check that fails (debug's moved-out local), or needs what isn't here (wasm's wasi-sdk). A step moves here when it passes strictly.
+# The compiler's own tests pin what's about the C path in the test itself (`on_the_c_path`).
+STRICT_STEPS="|SQL analyzer|JWT|zstd|WebSocket|xml shapes|fetch|gRPC|OpenAPI|gallery|fixtures|deflate|brotli|mail|xsd|drops|money|html|decimal|snapshots|HTTP errors|csv|unicode|OIDC|s3|gherkin|compiler|site lists|VS Code grammar|crash|bytes|paths|system|random|semver|toml|yaml|binary|time|cache|notify|counters|generated inputs|url|sim|xml|zip|tar|select|since|LSP|chat|mutate.sh|lib.sh|changed|container|install|layers|processes|repeat|loops|TLS|JSON arrays|SSE|bodies|chunked|multipart|queue/admin as a user's package|h2|DNS|proto|sendfile|session|sql pull|vector|net|workers|cross|log|FIFOs|stall|term|window|watch|crypto|shutdown|otel|parallel|D-Bus|"
 # Each step's output goes to a log of its own, and a line says how it went as it finishes, so steps can run alongside each other without their output mixing.
 step() { # what to call it, then what to run
 	local name=$1 started=$SECONDS code log
@@ -98,7 +115,11 @@ step() { # what to call it, then what to run
 	if [[ $1 == *.sh ]] && ! bash -n "$1" >"$log" 2>&1; then
 		code=1
 	else
-		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
+		if [[ $STRICT_STEPS == *"|$name|"* ]]; then
+			SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
+		else
+			SLOPPY_BACKEND=c SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
+		fi
 		code=$?
 	fi
 	printf '%5ds  %s\t%s\n' $((SECONDS - started)) "$name" "$code" >>build/steps/report

@@ -113,6 +113,8 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	item := floating ? .I64 : lab_collection_item(list.args[0])
 	if floating ? !types_equal(list.args[0], lab_body_type(l, v.value)) : !lab_list_matches(list, lab_body_type(l, v.value), item) do return false
 	if v.op != .Set && item != .I64 do return false
+	// The C bridge of a mixed build swaps the item as a pointer: an option or a Result held in a box is the strict adapter's (lab_con_list).
+	if l.gen.ir_only == nil && (lab_held_option(list.args[0]) || lab_result_type(list.args[0])) do return false
 	key, known := lab_list_key(list)
 	if !known do return false
 	if once, read_once := lab_read_once_of(l, target.base); read_once && !deferred && item == .I64 && types_equal(list, lab_binding_type(l, once.list)) {

@@ -51,6 +51,29 @@ lab_con_panic :: proc(c: ^Lab_Con, at, message: string, quiet := false) {
 
 lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	if call.result != .I64 || sum.at == "" do return nil
+	if sum.convert && sum.from == .Decimal && g.ir_only != nil {
+		// `int(d)` or `float(d)`, of the decimal the box lends: as stock's bridge, which reads the box's value.
+		// A narrower whole type is reached through `int`, and checked as stock's SL_CONVERT checks it.
+		_, _, whole := lab_con_int(sum.to)
+		if len(call.params) != 1 || call.params[0] != .Obj || !whole && sum.to != .Float do return nil
+		c: Lab_Con
+		if !lab_con_adapter(&c, g, call) do return nil
+		value := lab_mem_op(&c.b, .Offset, .Obj, 0, lab_mem_const(&c.b, 16), 1)
+		if sum.to == .Float {
+			lab_mem_op(&c.b, .Return, a = lab_con_words(&c, "sl_ir_dec_to_float", {value}, .I64))
+			return lab_con_end(&c)
+		}
+		v := lab_con_words(&c, "sl_ir_dec_to_int", {value, lab_con_location(&c, sum.at)}, .I64)
+		out := lab_con_cast(&c, v, sum.to)
+		wrong := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, v, out))
+		below := sum.to == .U64 ? lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Lt, .Bool, v, lab_mem_const(&c.b, 0))) : -1
+		lab_mem_op(&c.b, .Return, a = out)
+		lab_mem_land(&c.b, wrong)
+		if below >= 0 do lab_mem_land(&c.b, below)
+		lab_con_panic(&c, sum.at, "the value doesn't fit in the type it was converted to")
+		lab_mem_op(&c.b, .Return, a = out)
+		return lab_con_end(&c)
+	}
 	for p in call.params do if p != .I64 do return nil
 	c: Lab_Con
 	if !lab_con_adapter(&c, g, call) do return nil
@@ -58,15 +81,25 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 		if len(call.params) != 1 || !lab_con_conversion(&c, sum) do return nil
 		return lab_con_end(&c)
 	}
-	size, _, whole := lab_con_int(sum.to)
+	size, sign, whole := lab_con_int(sum.to)
 	if !whole || len(call.params) != 2 do return nil
 	a, op := lab_con_cast(&c, 0, sum.to), Lab_Opcode.Unset
 	#partial switch sum.op {
 	case .Div, .Rem:
 		// The signed helpers check zero and min(i64)/-1. A narrow
 		// quotient can still overflow its own type after that check.
-		if g.ir_only == nil || sum.to == .U64 do return nil
+		if g.ir_only == nil do return nil
 		b := lab_con_cast(&c, 1, sum.to)
+		if sum.to == .U64 {
+			// Unsigned, so by 0 is the only check: no quotient is too big. lab_mem_narrow's 8-byte unsigned DIV or REM is the writers'
+			// UDIV or UREM. Stock's SL_DIV also takes a divisor of u64.max as its `MIN / -1`, which is wrong for an unsigned type.
+			by_zero := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, b, 0))
+			lab_con_panic(&c, sum.at, sum.op == .Div ? "division by zero" : "remainder by zero")
+			lab_con_zero(&c)
+			lab_mem_land(&c.b, by_zero)
+			lab_mem_op(&c.b, .Return, a = lab_mem_narrow(&c.b, sum.op == .Div ? .Div : .Rem, a, b, 8, false))
+			return lab_con_end(&c)
+		}
 		made: int
 		if ir_only_release {
 			// In a release build the checks of lab_div and lab_rem are made here, where the call is, as stock's SL_DIV and SL_REM are
@@ -94,7 +127,8 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 				lab_mem_op(&c.b, .Return, a = out)
 			}
 			lab_mem_land(&c.b, by_minus)
-			made = lab_mem_op(&c.b, sum.op == .Div ? .Div : .Rem, .I64, a, b)
+			// Both are extended from the type's own bytes and b isn't -1, so a narrow division of the same sign gives the same.
+			made = lab_mem_narrow(&c.b, sum.op == .Div ? .Div : .Rem, a, b, size, sign)
 		} else {
 			fn := sum.op == .Div ? "lab_div" : "lab_rem"
 			made = lab_con_words(&c, fn, {lab_con_location(&c, sum.at), a, b}, .I64)
@@ -108,9 +142,8 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 		lab_mem_op(&c.b, .Return, a = out)
 		return lab_con_end(&c)
 	case .Shl, .Shr:
-		_, sign, _ := lab_con_int(sum.to)
 		far := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Ult, .Bool, 1, lab_mem_const(&c.b, 8*size)))
-		moved := lab_mem_op(&c.b, sum.op == .Shl ? Lab_Opcode.Shl : sign ? Lab_Opcode.Sar : Lab_Opcode.Shr, .I64, a, 1)
+		moved := lab_mem_narrow(&c.b, sum.op == .Shl ? Lab_Opcode.Shl : sign ? Lab_Opcode.Sar : Lab_Opcode.Shr, a, 1, size, sign)
 		lab_mem_op(&c.b, .Return, a = lab_con_cast(&c, moved, sum.to))
 		lab_mem_land(&c.b, far)
 		lab_con_panic(&c, sum.at, "a shift has to be by less than the type's width, and not negative")
@@ -130,9 +163,20 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	}
 	b := lab_con_cast(&c, 1, sum.to)
 	sub := sum.op == .Sub || sum.op == .Sub_Wrap
-	made := lab_mem_op(&c.b, op, .I64, a, b, op != .Offset ? 0 : sub ? -1 : 1)
+	checked := sum.op == .Add || sum.op == .Sub || sum.op == .Mul
+	if checked && size == 4 && ir_only_release {
+		// As stock's __builtin_add_overflow and the others are for a 32-bit number: made in 32 bits, with what overflows taken.
+		made := lab_mem_op(&c.b, sum.op == .Add ? .Add : sub ? .Sub : .Mul, .I64, a, b, sign ? 1 : 0, 4)
+		lab_mem_op(&c.b, .Return, a = made)
+		lab_mem_land(&c.b, made)
+		lab_con_panic(&c, sum.at, sub ? "integer overflow in -" : sum.op == .Add ? "integer overflow in +" : "integer overflow in *")
+		lab_con_zero(&c)
+		return lab_con_end(&c)
+	}
+	// What's checked is compared with the whole word it makes; the rest only keep the type's own bytes.
+	made := checked ? lab_mem_op(&c.b, op, .I64, a, b, op != .Offset ? 0 : sub ? -1 : 1) : lab_mem_narrow(&c.b, op, a, b, size, sign, op != .Offset ? 0 : sub ? -1 : 1)
 	out := lab_con_cast(&c, made, sum.to)
-	if sum.op == .Add || sum.op == .Sub || sum.op == .Mul {
+	if checked {
 		fits := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, made, out))
 		lab_con_panic(&c, sum.at, sub ? "integer overflow in -" : sum.op == .Add ? "integer overflow in +" : "integer overflow in *")
 		lab_con_zero(&c)

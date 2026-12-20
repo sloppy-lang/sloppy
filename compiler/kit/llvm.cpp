@@ -34,6 +34,7 @@
 #include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Target/TargetMachine.h>
+#include <llvm/Transforms/IPO/AlwaysInliner.h>
 #include <llvm/Transforms/Instrumentation/AddressSanitizer.h>
 #include <llvm/Transforms/Instrumentation/ThreadSanitizer.h>
 
@@ -45,6 +46,8 @@
 #include <fcntl.h>
 #include <cstring>
 #include <dlfcn.h>
+#include <elf.h>
+#include <link.h>
 #include <sched.h>
 #include <sys/stat.h>
 #include <thread>
@@ -80,6 +83,9 @@ struct X86 {
             return;
         TargetOptions options;
         options.FunctionSections = options.DataSections = sections;
+        // As clang has it on Linux: a constructor, such as the runtime's that reports a fatal signal, goes in .init_array, which glibc runs;
+        // LLVM's default is .ctors, which it doesn't.
+        options.UseInitArray = true;
         machine.reset(target->createTargetMachine(triple, "x86-64", "", options,
             Reloc::PIC_, std::nullopt, level));
         if (!machine)
@@ -447,6 +453,17 @@ struct DebugLines {
     }
 };
 
+// How many bytes a narrow operation (ABI 12) is made in, or 0 for the word.
+static unsigned narrow(const LabInst &ins) {
+    switch (ins.op) {
+    case OP_OFFSET: if (ins.kind != LAB_I64) return 0; break;
+    case OP_WMUL: case OP_AND: case OP_OR: case OP_XOR: case OP_SHL: case OP_SHR: case OP_SAR: case OP_DIV: case OP_REM: break;
+    case OP_ADD: case OP_SUB: case OP_MUL: return ins.few[0] == 4 ? 4 : 0;
+    default: return 0;
+    }
+    return ins.few[0] == 1 || ins.few[0] == 2 || ins.few[0] == 4 ? ins.few[0] : 0;
+}
+
 struct Writer {
     LLVMContext context;
     Module module{"lab.ll", context};
@@ -461,6 +478,14 @@ struct Writer {
     // by `i << 3`: LLVM's cost of a loop then counts the scaling as the address mode it becomes, and unrolls a sum of floats as far
     // as it does stock's C (8, not 4).
     bool scaled = false;
+    // A release build makes what's narrow (ABI 12) in that many bits, as clang does stock's C. Elsewhere it makes the word's operation, as
+    // the native writer does: a debug or sanitized part is then the one it was before ABI 12. Only a checked ADD, SUB or MUL of 32 bits
+    // differs, and only release builds send it.
+    bool narrowed = false;
+    unsigned width(const LabInst &ins) const {
+        const unsigned n = narrow(ins);
+        return narrowed || ins.op == OP_ADD || ins.op == OP_SUB || ins.op == OP_MUL ? n : 0;
+    }
 
     Type *type(uint8_t kind) {
         switch (kind) {
@@ -641,6 +666,12 @@ struct Writer {
     void body(const LabFn &f) {
         Function *fn = declare(f.sig);
         fn->addFnAttr("probe-stack", "inline-asm");
+        // See `lower`: what's narrow is inlined before anything else is optimized.
+        for (size_t i = 0; i < f.count; ++i)
+            if (width(f.code[i])) {
+                fn->addFnAttr("lab-narrow");
+                break;
+            }
         ir.SetInsertPoint(BasicBlock::Create(context, "", fn));
         DISubprogram *sp = lines ? lines->begin(fn, f) : nullptr;
         if (!sp && (lines || unwind)) {
@@ -739,6 +770,12 @@ struct Writer {
                 break;
             }
             case OP_OFFSET: {
+                if (const unsigned width = this->width(ins)) {
+                    Type *n = ir.getIntNTy(width * 8);
+                    Value *x = ir.CreateTrunc(as(values[ins.a], LAB_I64), n), *y = ir.CreateTrunc(as(values[ins.b], LAB_I64), n);
+                    v = ir.CreateZExt(ins.value == -1 ? ir.CreateSub(x, y) : ir.CreateAdd(x, y), ir.getInt64Ty());
+                    break;
+                }
                 Value *by = as(values[ins.b], LAB_I64);
                 if (scaled && ins.kind != LAB_I64 && ins.value > 1 && !isa<ConstantPointerNull>(values[ins.a])) {
                     v = ir.CreateGEP(ArrayType::get(ir.getInt8Ty(), uint64_t(ins.value)), values[ins.a], by);
@@ -787,6 +824,17 @@ struct Writer {
                 case OP_UDIV: op = Instruction::UDiv; break;
                 case OP_REM: op = Instruction::SRem; break;
                 case OP_UREM: op = Instruction::URem; break;
+                }
+                if (const unsigned width = this->width(ins)) {
+                    // In as many bytes as the number has, as C does it for one of them. SHR, SAR, DIV and REM give one extended
+                    // as they take it; of the rest, the bytes above don't matter.
+                    const bool sign = ins.op == OP_SAR || (ins.op == OP_DIV || ins.op == OP_REM) && ins.few[1];
+                    if (ins.op == OP_DIV) op = sign ? Instruction::SDiv : Instruction::UDiv;
+                    if (ins.op == OP_REM) op = sign ? Instruction::SRem : Instruction::URem;
+                    Type *n = ir.getIntNTy(width * 8);
+                    Value *made = ir.CreateBinOp(op, ir.CreateTrunc(as(values[ins.a], LAB_I64), n), ir.CreateTrunc(as(values[ins.b], LAB_I64), n));
+                    v = sign ? ir.CreateSExt(made, ir.getInt64Ty()) : ir.CreateZExt(made, ir.getInt64Ty());
+                    break;
                 }
                 v = ir.CreateBinOp(op, as(values[ins.a], LAB_I64), as(values[ins.b], LAB_I64));
                 break;
@@ -850,6 +898,20 @@ struct Writer {
                     Intrinsic::sadd_with_overflow, Intrinsic::ssub_with_overflow,
                     Intrinsic::smul_with_overflow
                 };
+                if (ins.few[0] == 4) {
+                    // Of 32 bits, as stock's __builtin_add_overflow and the others are for one.
+                    static constexpr Intrinsic::ID unsigned_checked[] = {
+                        Intrinsic::uadd_with_overflow, Intrinsic::usub_with_overflow,
+                        Intrinsic::umul_with_overflow
+                    };
+                    const bool sign = ins.few[1];
+                    Value *pair = ir.CreateBinaryIntrinsic((sign ? checked : unsigned_checked)[ins.op - OP_ADD],
+                        ir.CreateTrunc(as(values[ins.a], LAB_I64), ir.getInt32Ty()), ir.CreateTrunc(as(values[ins.b], LAB_I64), ir.getInt32Ty()));
+                    Value *made = ir.CreateExtractValue(pair, 0);
+                    v = sign ? ir.CreateSExt(made, ir.getInt64Ty()) : ir.CreateZExt(made, ir.getInt64Ty());
+                    branch(ir.CreateExtractValue(pair, 1));
+                    break;
+                }
                 Value *pair = ir.CreateBinaryIntrinsic(checked[ins.op - OP_ADD],
                     as(values[ins.a], LAB_I64), as(values[ins.b], LAB_I64));
                 v = ir.CreateExtractValue(pair, 0);
@@ -1007,8 +1069,21 @@ static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pw
         } else {
             if (mode == "O2")
                 builder.registerPeepholeEPCallback([](FunctionPassManager &passes, OptimizationLevel) { passes.addPass(DropIdleCounts()); });
-            pipeline = builder.buildPerModuleDefaultPipeline(
-                mode == "O1" ? OptimizationLevel::O1 : OptimizationLevel::O2);
+            // A function with narrow operations (ABI 12) is one of the compiler's for arithmetic on a number narrower than a word,
+            // whose words it takes and gives. Seen alone, InstCombine widens its operations back to 64 bits, on what it truncates;
+            // inlined first, where it's used, the numbers stay as narrow as C's are, phis too, and loops on them use 32-bit
+            // registers and small constants, as they do for stock's C.
+            bool inlined = false;
+            for (Function &f : module)
+                if (!f.isDeclaration() && f.hasFnAttribute("lab-narrow") && !f.hasFnAttribute(Attribute::NoInline)) {
+                    f.removeFnAttr("lab-narrow");
+                    f.addFnAttr(Attribute::AlwaysInline);
+                    inlined = true;
+                }
+            if (inlined)
+                pipeline.addPass(AlwaysInlinerPass(false));
+            pipeline.addPass(builder.buildPerModuleDefaultPipeline(
+                mode == "O1" ? OptimizationLevel::O1 : OptimizationLevel::O2));
         }
         pipeline.run(module, modules);
     }
@@ -1042,7 +1117,7 @@ static int emitModule(const LabModule *input, const char *path, char *error, siz
             std::snprintf(error, capacity, "LLVM: %s", detail.c_str());
         return 1;
     };
-    if (!input || input->version != 11 || input->inst_size != sizeof(LabInst))
+    if (!input || input->version != 12 || input->inst_size != sizeof(LabInst))
         return fail("incompatible lab ABI");
 
     bool optimized = mode == "O1" || mode == "O2";
@@ -1054,6 +1129,7 @@ static int emitModule(const LabModule *input, const char *path, char *error, siz
     if (!target.machine)
         return fail(target.error);
     Writer writer;
+    writer.narrowed = optimized;
     writer.module.setTargetTriple(target.triple);
     writer.module.setDataLayout(target.machine->createDataLayout());
     std::vector<uint32_t> all(input->count);
@@ -1155,6 +1231,44 @@ std::string hex(ArrayRef<uint8_t> bytes) {
     return out;
 }
 
+// The GNU build ID of the loaded object that holds `address`, in hex, or empty if it has none.
+static std::string build_id_of(const void *address) {
+    struct Find {
+        uintptr_t address;
+        std::string id;
+    } find{uintptr_t(address), ""};
+    dl_iterate_phdr([](dl_phdr_info *info, size_t, void *data) -> int {
+        auto *find = static_cast<Find *>(data);
+        bool here = false;
+        for (int i = 0; i < info->dlpi_phnum; ++i) {
+            const ElfW(Phdr) &header = info->dlpi_phdr[i];
+            uintptr_t start = info->dlpi_addr + header.p_vaddr;
+            if (header.p_type == PT_LOAD && find->address >= start && find->address < start + header.p_memsz)
+                here = true;
+        }
+        if (!here)
+            return 0;
+        for (int i = 0; i < info->dlpi_phnum; ++i) {
+            const ElfW(Phdr) &header = info->dlpi_phdr[i];
+            if (header.p_type != PT_NOTE)
+                continue;
+            const char *at = (const char *)(info->dlpi_addr + header.p_vaddr), *end = at + header.p_memsz;
+            while (at + sizeof(ElfW(Nhdr)) <= end) {
+                const auto *note = (const ElfW(Nhdr) *)at;
+                const char *name = at + sizeof(ElfW(Nhdr));
+                const unsigned char *desc = (const unsigned char *)name + ((note->n_namesz + 3) & ~3u);
+                if (note->n_type == NT_GNU_BUILD_ID && note->n_namesz == 4 && std::memcmp(name, "GNU", 4) == 0) {
+                    find->id = hex(ArrayRef<uint8_t>(desc, note->n_descsz));
+                    return 1;
+                }
+                at = (const char *)desc + ((note->n_descsz + 3) & ~3u);
+            }
+        }
+        return 1;
+    }, &find);
+    return find.id;
+}
+
 // What an object depends on besides its IR: the bytes of this writer, and
 // which LLVM it runs. Empty if either can't be found, and then nothing is kept.
 const std::string &identity() {
@@ -1164,18 +1278,26 @@ const std::string &identity() {
             return "";
         if (!dladdr((void *)&LLVMContextCreate, &llvm) || !llvm.dli_fname)
             return "";
-        auto bytes = MemoryBuffer::getFile(self.dli_fname, false, false, true);
-        struct stat info;
-        if (!bytes || stat(llvm.dli_fname, &info) != 0)
-            return "";
         // 2: lowered functions are named for what they are, not numbered (round 34).
         // 3: parts are planned over the functions in an order of their names, and instances and lambdas are named by 64 bits (round 35).
         // 4: a lambda goes with what makes it, groups are placed in pairs of parts by size, a part is laid out in call order and its
         // functions start at cache lines (round 35, layout).
         std::string out = "lab-release-4 " LLVM_VERSION_STRING " ";
+        // LLVM linked into this writer (kit/build.sh with KIT_LLVM): the writer's build ID, which its linker made from all its 55 MB, stands
+        // for them and for LLVM, so they aren't read and hashed on every build, and a kit moved elsewhere keeps its parts.
+        if (std::strcmp(llvm.dli_fname, self.dli_fname) == 0) {
+            std::string built = build_id_of((void *)&lab_emit_release_parts);
+            if (!built.empty())
+                return out + "build-id " + built;
+        }
+        auto bytes = MemoryBuffer::getFile(self.dli_fname, false, false, true);
+        struct stat info;
+        if (!bytes || stat(llvm.dli_fname, &info) != 0)
+            return "";
         out += hex(BLAKE3::hash(arrayRefFromStringRef((*bytes)->getBuffer())));
-        out += " " + std::string(llvm.dli_fname) + " " + std::to_string(info.st_size) + " " +
-            std::to_string(info.st_mtim.tv_sec) + "." + std::to_string(info.st_mtim.tv_nsec);
+        if (std::strcmp(llvm.dli_fname, self.dli_fname) != 0)
+            out += " " + std::string(llvm.dli_fname) + " " + std::to_string(info.st_size) + " " +
+                std::to_string(info.st_mtim.tv_sec) + "." + std::to_string(info.st_mtim.tv_nsec);
         return out;
     }();
     return id;
@@ -2443,6 +2565,7 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
     writer.nounwind = setting("LAB_LLVM_NOUNWIND", 1) != 0;
     writer.unwind = mode.unwind;
     writer.scaled = mode.level != CodeGenOptLevel::None;
+    writer.narrowed = mode.level != CodeGenOptLevel::None && mode.sanitizer.empty();
     if (DebugLines::wanted(input, plan.own[p]))
         writer.lines = std::make_unique<DebugLines>(writer.module, input);
     out.own = plan.own[p].size();
@@ -2559,7 +2682,7 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
             std::snprintf(error, capacity, "LLVM: %s", detail.c_str());
         return 1;
     };
-    if (!input || input->version != 11 || input->inst_size != sizeof(LabInst))
+    if (!input || input->version != 12 || input->inst_size != sizeof(LabInst))
         return fail("incompatible lab ABI");
     if (count == 0)
         return fail("no objects to write");

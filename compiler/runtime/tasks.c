@@ -3260,15 +3260,21 @@ static void share_loudly(SlObj *root) { (void)share_all(root, false); }
 
 SlObj *(*sl_frames_for_core)(SlObj *frames, bool (*crosses)(SlObj *));
 
+/* A strict build offers it as a `TaskLocal` is set, from whichever thread sets one, so it's written and read atomically, as the same pointer. */
+void sl_offer_frames_for_core(SlObj *(*frames_for_core)(SlObj *frames, bool (*crosses)(SlObj *))) {
+    __atomic_store_n(&sl_frames_for_core, frames_for_core, __ATOMIC_RELAXED);
+}
+
 /* What work going to another core inherits, held for it: this task's `TaskLocal` frames, marked as they cross, or where one holds what can't, as a `Weak`, the
  * same without it. Only a program that holds one has `sl_frames_for_core`. False after starting a panic. */
 static inline __attribute__((always_inline)) bool locals_for_core(SlObj **out, bool (*share)(SlObj *, bool), bool (*quietly)(SlObj *)) {
     SlObj *locals = current_task->locals;
     *out = NULL;
     if (!locals) return true;
-    if (!share(locals, !!sl_frames_for_core)) {
-        if (!sl_frames_for_core) return false;
-        locals = sl_frames_for_core(locals, quietly);
+    SlObj *(*frames_for_core)(SlObj *, bool (*)(SlObj *)) = __atomic_load_n(&sl_frames_for_core, __ATOMIC_RELAXED);
+    if (!share(locals, !!frames_for_core)) {
+        if (!frames_for_core) return false;
+        locals = frames_for_core(locals, quietly);
         if (locals && !share(locals, false)) {
             sl_release(locals);
             return false;

@@ -37,6 +37,13 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Ki
 			if kind == .Str && lab_string_wrapper(b.type) && b.const_value != nil && b.const_value != e {
 				return lab_expr(l, b.const_value)
 			}
+			// `Bytes("hello")` is the literal's own object, as the C constant is: read the literal and wrap it as the expression does.
+			if lab_bytes(b.type) && b.const_value != nil && b.const_value != e {
+				_, conversion := b.const_value.res.(Res_Conversion)
+				if call, ok := b.const_value.v.(Call); ok && conversion && len(call.args) == 1 && call.args[0].value != nil {
+					if text, literal := call.args[0].value.v.(String_Lit); literal && len(text.parts) == 0 do return lab_expr(l, b.const_value)
+				}
+			}
 			object, value, ok := lab_ir_const_binding(l.gen, b, 0)
 			if !ok || object == "" || value.kind != .Name || value.add != 0 {
 				if l.gap != nil && l.gap.reason == "" {

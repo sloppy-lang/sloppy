@@ -13,6 +13,29 @@ SlString *sl_ir_dec_read(SlDecimal *out, const SlString *text, int64_t held) {
     return why ? sl_string_copy(why, (int64_t)strlen(why)) : NULL;
 }
 
+/* `Decimal.fromFloat`, given the double's bits, as a word is all the IR passes: 0 for NaN and the infinities, which are None, as
+ * stock's isfinite. */
+int64_t sl_ir_dec_from_float(SlDecimal *out, int64_t bits, const char *where) {
+    double x;
+    memcpy(&x, &bits, sizeof x);
+    if (!__builtin_isfinite(x)) return 0;
+    checked(where, sl_dec_from_double(out, x));
+    return 1;
+}
+
+/* `int(d)` and `float(d)`, as stock's SL_DEC_TO_INT and sl_dec_to_double: the int panics where it doesn't fit, and the float is its bits. */
+int64_t sl_ir_dec_to_int(const SlDecimal *x, const char *where) {
+    int64_t out = 0;
+    checked(where, sl_dec_to_int(&out, *x));
+    return out;
+}
+int64_t sl_ir_dec_to_float(const SlDecimal *x) {
+    double v = sl_dec_to_double(*x);
+    int64_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    return bits;
+}
+
 void sl_ir_dec_literal(SlDecimal *out, const char *s, const char *where) {
     checked(where, sl_dec_parse(out, s, (int64_t)strlen(s)));
 }

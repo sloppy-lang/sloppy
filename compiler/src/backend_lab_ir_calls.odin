@@ -16,6 +16,8 @@ lab_line_tables: bool
 // line tables a debugger or a sanitizer is asked to read, `-g` or `--release` with `-g` or a sanitizer. Code inlined into one then keeps
 // its own frames. A plain debug build's are as they were.
 lab_frame_names: bool
+// `--no-packed-relocs`: a release build's relative relocations as they were, as stock's has them then. See packs_relocations.
+lab_unpacked: bool
 
 Lab_IR_Runner :: struct {
 	runtime, plugin, binary, problem: string,
@@ -173,6 +175,12 @@ lab_ir_publish_commit :: proc(l: ^Lab_Lowering) {
 	for name, inst in l.option_abis {
 		if inst != nil && inst.name in g.ir_only.builtins do g.ir_only.builtins[name] = inst
 	}
+	// A checked decimal builtin that gives an aggregate, as `Decimal.fromFloat`'s option, is its builtin body at its own site too.
+	for name, part in l.results {
+		if part.op == .Call && part.instance != nil && part.instance.name in g.ir_only.builtins && lab_decimal_checked(part.instance.f) {
+			g.ir_only.builtins[name] = part.instance
+		}
+	}
 	for name, site in l.externs do g.lab_externs[name] = site
 	for name, global in l.globals do g.ir_only.globals[name] = global
 	for name, part in l.results do g.lab_results[name] = part
@@ -306,7 +314,7 @@ lab_ir_prelude :: proc(f: ^Fn_Info) -> bool {
 	if f.owner.name == "Channel" do return f.name == "send" || f.name == "sendIfOpen" || f.name == "trySend" || f.name == "sendOrClose"
 	if f.owner == template_info || f.owner == html_template_info do return f.name == "render" || f.name == "text"
 	return is_list(f.owner) || f.owner == result_info || f.owner == option_info ||
-	       f.owner.kind == .Prim || f.owner == bytes_info || f.owner.name == "MutBytes" || f.owner == chars_info || is_table(f.owner)
+	       f.owner.kind == .Prim || f.owner == bytes_info || f.owner.name == "MutBytes" || f.owner == chars_info || f.owner == graphemes_info || is_table(f.owner)
 }
 
 lab_ir_builtin_key :: proc(f: ^Fn_Info) -> string {
@@ -449,7 +457,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		     ".$cancelNew", ".$cancelCancel", ".$cancelState", ".$cancelDue", ".$cancelRun", ".$cancelWatch", ".$cancelUnwatch", ".$cancelHeld",
 		     "Channel.$trySend", "Channel.recv", "Channel.close", "Channel.$isClosed", "Channel.$recvWithin",
 		     ".catchPanic", ".yield", ".sleep", ".$clockNanos", "program.stopping", "program.stop", "program.$stopSignal", "program.$waitForStop",
-		     ".$fixtureUse", ".$fixtureHostGive", ".$fixtureHostSkip", ".bench":
+		     ".$fixtureUse", ".$fixtureHostGive", ".$fixtureHostSkip", ".bench", ".snapshot":
 			if f.name == "spawn" && len(res.slots) > 1 && res.slots[1] != nil do l.gen.needs_shares = true
 			l.gen.needs_tasks = true
 			if !l.gen.tasks do return
@@ -458,7 +466,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		case ".debug", ".hashOf", ".nameOfValue", "env.get", "env.$name", "string.checkOffset", "string.peek":
 		// What `any` draws with, from runtime/any.c, which the kit has as any.o for a program with a `sim test`: see lab_ir_any_used.
 		case ".$anyRefused", ".$anySize", ".$anyDraw", ".$anyDrawAs", ".$anyLabel", ".$anyTelling", ".$anyTell", ".$anyGaveUp", ".$ruleBound":
-		case "stdin.readAll", "stdin.readBytes", "stdin.readLine", "stdout.flush", "stdout.write", "stderr.print", "stderr.write", ".exit",
+		case "stdin.readAll", "stdin.readBytes", "stdin.readLine", "stdin.readFromC", "stdout.flush", "stdout.write", "stderr.print", "stderr.write", ".exit",
 		     "fs.readText", "fs.readBytes", "fs.readAt", "fs.writeText", "fs.create", "fs.append", "fs.sync",
 		     "fs.list", "fs.$entries", "fs.exists", "fs.isFile", "fs.isDir", "fs.realPath", "fs.mtime", "fs.size",
 		     "fs.rename", "fs.remove", "fs.mkdir", "fs.$makeTemp", "fs.$run":
@@ -495,7 +503,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		     "Option.expect", "float.floor", "float.ceil", "float.round", "float.bits", "float.fromBits",
 		     "float.bits32", "float.fromBits32", "float.roundToInt":
 		case "string.$unicodeLower", "string.$unicodeUpper", "string.$unicodeTrim", "string.$unicodeTrimStart",
-		     "string.$unicodeTrimEnd", "string.caseFold", "string.equalsIgnoringCase", "Char.$unicode",
+		     "string.$unicodeTrimEnd", "string.caseFold", "string.equalsIgnoringCase", "string.$normalize", "Char.$unicode",
 		     "Char.$unicodeCase", "Char.isWhitespace":
 			l.gen.ir_only.unicode = true
 		case "List.join", "List.sortedBy", "MutList.push", "MutList.clear", "MutList.set", "MutList.insert", "MutList.remove",
@@ -514,7 +522,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		case: return
 		}
 	} else if lab_decimal_builtin(f) {
-		if f.name != "$read" do return
+		if f.name != "$read" && f.name != "fromFloat" do return
 		builtin = true
 	} else if lab_ir_prelude(f) {
 		ready_body(f)
@@ -669,10 +677,9 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
 	case "crypto":
-		// OpenSSL and Argon2 use the same header, but separate objects.
+		// OpenSSL and Argon2 use the same header, but separate objects: see lab_ir_runtime_objects.
 		return f.pkg.lib != nil && f.pkg.lib == find_library("crypto") && f.decl.c_sig.header == "sl_crypto.h" &&
-		       (strings.has_prefix(f.name, "sl_crypto_") ||
-		        strings.has_prefix(f.name, CRYPTO_OPENSSL_PREFIX) && !strings.has_prefix(f.name, CRYPTO_ARGON2_PREFIX))
+		       (strings.has_prefix(f.name, "sl_crypto_") || strings.has_prefix(f.name, CRYPTO_OPENSSL_PREFIX))
 	case "grpc":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("grpc") && f.decl.c_sig.header == "http.h" && f.name == "sl_http_named"
 	case "log":
@@ -680,8 +687,9 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       (f.decl.c_sig.header == "sl_log.h" && strings.has_prefix(f.name, "sl_log_") ||
 		        f.decl.c_sig.header == "sloppy.h" && f.name == "sl_colors_for")
 	case "http":
+		// As fetch's: a hook such as std/otel's replaces one, and the replaced extern keeps its symbol under `$previousN_...`.
 		return f.pkg.lib != nil && f.pkg.lib == find_library("http") && f.decl.c_sig.header == "http.h" &&
-		       (strings.has_prefix(f.name, "sl_http_") || strings.has_prefix(f.name, "sl_ws_"))
+		       (strings.has_prefix(c_fn_name(f), "sl_http_") || strings.has_prefix(c_fn_name(f), "sl_ws_"))
 	case "fetch":
 		// `import std/otel` replaces the calls that send, and the replaced extern
 		// keeps its symbol under the name `$previousN_...`.
@@ -689,7 +697,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "term", "pgparse", "random", "zstd", "brotli", "gooey":
+	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "term", "pgparse", "random", "zstd", "brotli", "gooey", "system", "dbus":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -772,7 +780,7 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 				}
 			case "crypto":
 				switch t.info.drops.name {
-				case "sl_crypto_derived_free", "sl_crypto_hashing_free", "sl_crypto_file_free": return "void *"
+				case "sl_crypto_derived_free", "sl_crypto_hashing_free", "sl_crypto_file_free", "sl_openssl_argon2_free": return "void *"
 				}
 			case "process": return "SlProcess *"
 			case "prelude": return "SlFsJob *"
@@ -824,9 +832,11 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	if lab_ir_bundled(f) do return lab_extern_call(l, e, res)
 	// The SQL prelude declares this runtime function alongside its pool
 	// helpers. It lives in the core runtime, not the SQLite bundle.
-	if f.pkg != nil && f.pkg == c.sql_pkg && f.name == "sl_cpus" {
+	// So does std/system's, from sloppy.h.
+	system := f.library == "system" && f.pkg != nil && f.pkg.lib != nil && f.pkg.lib == find_library("system")
+	if f.pkg != nil && (f.pkg == c.sql_pkg || system) && f.name == "sl_cpus" {
 		if !f.decl.is_extern || f.decl.c_sig == nil || !f.decl.c_sig.checked ||
-		   f.decl.c_sig.header != "sloppy_db.h" || n != 0 || len(f.params) != 0 || f.ret != t_int {
+		   f.decl.c_sig.header != (system ? "sloppy.h" : "sloppy_db.h") || n != 0 || len(f.params) != 0 || f.ret != t_int {
 			return 0, false
 		}
 		symbol = f.name
