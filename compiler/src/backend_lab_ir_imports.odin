@@ -237,6 +237,11 @@ LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 2" // 2: absent beside the file that 
 LAB_IR_FACTS_FORMAT :: "sloppy-facts 2" // 2: with `enum` rows
 LAB_IR_PREPARED_TARGET :: "x86_64-linux-gnu"
 
+// What a package's own C is prepared for: this machine, or the target's triple.
+lab_ir_prepared_target :: proc() -> string {
+	return lab_target.triple != "" ? lab_target.triple : LAB_IR_PREPARED_TARGET
+}
+
 // A C type as the header spells it and with its typedefs resolved.
 // What the header declares, recorded at preparation from the header alone.
 Lab_IR_Fact :: struct {
@@ -441,7 +446,7 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 		case: return p, stale(pkg, l, "invalid preparation manifest", again)
 		}
 	}
-	if target != LAB_IR_PREPARED_TARGET do return p, stale(pkg, l, tprintf("prepared for %s", target), again)
+	if target != lab_ir_prepared_target() do return p, stale(pkg, l, tprintf("prepared for %s", target), again)
 	if system {
 		if recorded != "" || package_line != "" || root_line != "" || len(defines) != 0 do return p, stale(pkg, l, "invalid preparation manifest", again)
 	} else if recorded != source || package_line != dir || root_line != root || len(defines) != len(l.defines) {
@@ -452,6 +457,9 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	append(&expected, ..LAB_IR_PREPARED_FLAGS)
 	append(&expected, ..lab_ir_prepared_sanitized())
 	append(&expected, ..lab_ir_cc_flags())
+	target_flags, target_why := lab_ir_target_flags()
+	if target_why != "" do return p, stale(pkg, l, target_why, again)
+	append(&expected, ..target_flags)
 	if !system do append(&expected, tprintf("-iquote%s", dir), tprintf("-I%s", root))
 	for d in l.defines do append(&expected, tprintf("-D%s", d))
 	append(&expected, ..cflags)
@@ -906,7 +914,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 			// And a C struct the block declares, by value in the words C's call passes it in, or lent with `pointer`.
 			if c_struct_of(t) != nil && x.kind == .Plain && x.arg >= 0 && x.frees.text == "" && x.length_of.text == "" {
 				use, known := lab_ir_struct_use(p.read, t)
-				ints, floats := 6, 8
+				ints, floats := lab_c_registers()
 				if _, passable := lab_ir_struct_words(use, &ints, &floats); known && (x.pointer || passable) do continue
 				if known do return lab_ir_import_error(pkg, d.pos, name, tprintf("%s argument %d is `%s`, which strict imports can't pass by value; pass a `pointer %s`", fact.at, i + 1, type_name(t), type_name(t)))
 			}
@@ -945,7 +953,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 			if problem == "" && how == .Value {
 				use, _ := lab_ir_struct_use(p.read, t)
 				// What's left for it is only known at the call, so this asks whether it can go at all.
-				ints, floats := 6, 8
+				ints, floats := lab_c_registers()
 				if _, passable := lab_ir_struct_words(use, &ints, &floats); !passable do problem = tprintf("is `%s`, which strict imports can't pass by value; pass a `pointer %s`", type_name(t), type_name(t))
 			}
 		} else {

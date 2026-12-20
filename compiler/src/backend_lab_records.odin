@@ -1435,7 +1435,7 @@ lab_known_field :: proc(g: ^Gen, owner, member: string, result: Lab_Kind) -> (at
 		case .Bool: return offsets[i], slot.ct.name == "bool"
 		case .I64: return offsets[i], slot.ct.name == "int64_t"
 		case .Obj, .Str: return offsets[i], slot.ct.heap
-		case .Void, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64:
+		case .Void, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret:
 		}
 	}
 	return

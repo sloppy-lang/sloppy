@@ -487,7 +487,7 @@ lab_atom_hold_bridge :: proc(out: ^strings.Builder, env: Lab_Closure, call: Lab_
 			if inner.rc do sbprintf(out, "%s ", lab_box_retain(lab_box_ctype(env.atom_option), "r->v"))
 			strings.write_string(out, "return r; }\n")
 		} else do strings.write_string(out, "return out.v.tag ? NULL : out.v.as.v_f_Some.sl_p0; }\n")
-	case .Void, .Bool, .Str, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64:
+	case .Void, .Bool, .Str, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64, .Sret:
 	}
 }
 

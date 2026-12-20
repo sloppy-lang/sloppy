@@ -404,7 +404,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 		falls := true
 		switch {
 		case: ok = false
-		case op.op == .Arg: ok, kind = op.a == pc && op.a < len(f.params) && (f.params[op.a] == op.kind || op.kind == .I64 && (f.params[op.a] == .F64 || f.params[op.a] == .Stack)), op.kind
+		case op.op == .Arg: ok, kind = op.a == pc && op.a < len(f.params) && (f.params[op.a] == op.kind || op.kind == .I64 && (f.params[op.a] == .F64 || f.params[op.a] == .Stack) || op.kind == .Obj && f.params[op.a] == .Sret), op.kind
 		case op.op == .Const: ok, kind = op.kind == .I64 || op.kind == .Obj && op.value == 0, op.kind // only null is an address
 		case op.op == .Text: ok, kind = op.a >= 0 && op.a < len(f.records) && strings.index_byte(f.records[op.a], 0) < 0, op.kind
 			ok = ok && (kind == .Obj || kind == .I64)
@@ -455,7 +455,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 				ok = ok && (kind == .Void || kind == .I64 || kind == .Obj)
 				if ok do for id, i in call.args {
 					p := call.params[i]
-					ok = ok && want(f, at, id, p == .F64 || p == .Stack ? .I64 : p)
+					ok = ok && want(f, at, id, p == .F64 || p == .Stack ? .I64 : p == .Sret ? .Obj : p)
 				}
 			}
 		case op.op == .Eq || op.op == .Ge || op.op == .Lt || op.op == .Ult: ok, kind = want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .Bool
@@ -485,7 +485,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 				ok = ok && (kind == .Void || kind == .I64 || kind == .Obj)
 				if ok do for id, i in call.args {
 					p := call.params[i]
-					ok = ok && want(f, at, id, p == .F64 || p == .Stack ? .I64 : p)
+					ok = ok && want(f, at, id, p == .F64 || p == .Stack ? .I64 : p == .Sret ? .Obj : p)
 				}
 			}
 		case op.op == .Return:

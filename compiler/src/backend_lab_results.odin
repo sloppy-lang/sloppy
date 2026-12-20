@@ -200,7 +200,7 @@ lab_result_helper :: proc(call: ^Lab_Call) -> string {
 		case .Str: return "lab_result_get_str"
 		case .Obj: return "lab_result_get_obj"
 		case .I64: return "lab_result_get_i64"
-		case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64:
+		case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret:
 		}
 	}
 	return ""
@@ -214,7 +214,7 @@ lab_result_word :: proc(item: ^Type, kind: Lab_Kind, key: string) -> bool {
 	case .Obj:
 		return item.kind == .Named && c_struct_of(item) == nil && (lab_heap_record(item) || is_list(item.info) || lab_union(item)) &&
 		       ct.heap && ct.rc && ct.name == tprintf("sl_%s *", key)
-	case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64:
+	case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret:
 	}
 	return false
 }

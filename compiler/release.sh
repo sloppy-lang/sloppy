@@ -6,6 +6,9 @@
 #   ./release.sh x86_64-linux-musl                 for Alpine: linked statically, and what it carries for `import std/pgparse` is musl's too
 #   KIT_LLVM=DIR ./release.sh x86_64-linux-gnu.2.28
 #                                                  with the kit too, as kit/ beside `sloppy`, where the compiler finds it
+#   KIT=DIR ./release.sh x86_64-linux-gnu.2.28     with the kit in DIR, built from this checkout by `KIT_LLVM=... KIT_PG_QUERY=... kit/build.sh
+#                                                  --no-sanitizers --target x86_64-linux-musl` on another machine, as CI builds it on an older
+#                                                  glibc, with build/cross/TRIPLE/libpg_query.a from there too
 #
 # It needs Odin and zig, with ZIG="zig 0.15.2" to say which. Odin compiles the compiler to an object for the target, since it links only for the machine
 # it's on, and `zig cc` compiles SQLite and libpg_query and links. A Linux one runs on glibc 2.28 or newer, and a macOS one on 11 or newer.
@@ -18,7 +21,9 @@
 # into build/cross/TRIPLE/kit: LLVM and lld linked into it, its own ld.lld, and a link recipe that finds the C library's and GCC's startup files
 # where it links. Building one needs this machine to be Linux x86-64, with clang, python3 and the libraries' development files kit/build.sh asks
 # for. The kit needs a glibc as new as the one it was built with, and so does a program it builds, so build it on the oldest glibc that's to be
-# supported. No other target has a kit yet.
+# supported, which it names in kit/glibc, for the compiler to say so on an older one. It has no sanitizers' runtimes, which are most of a kit's
+# size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds the runtime for `--target x86_64-linux-musl`
+# too, which zig's C library is built into once (KIT_ZIG names that zig, or it's ZIG's). Only that archive has a kit.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -76,9 +81,22 @@ for triple in "$@"; do
     "$deps/sloppy" version || echo "$name didn't run here"
   fi
   carried=(sloppy)
-  if [ -n "${KIT_LLVM:-}" ]; then
+  if [ -n "${KIT:-}" ] && [ "$os-$arch-$abi" = linux-x86_64-gnu ]; then
+    [ -e "$KIT/llvm.so" ] && [ -e "$KIT/ld.lld" ] && [ -e "$KIT/runtime/runtime.id" ] ||
+      { echo "release.sh: KIT names $KIT, which isn't a kit that can be carried: it needs llvm.so, ld.lld and runtime/ (KIT_LLVM=... kit/build.sh)" >&2; exit 1; }
+    # The compiler checks the kit's libpg_query against the one it holds.
+    cmp -s "$KIT/runtime/libpg_query_runtime.a" "$deps/libpg_query.a" ||
+      { echo "release.sh: KIT's libpg_query isn't $deps/libpg_query.a, which this compiler holds: build the kit with KIT_PG_QUERY naming that" >&2; exit 1; }
+    rm -rf "$deps/kit"
+    cp -R "$KIT" "$deps/kit"
+    carried+=(kit)
+  elif [ -n "${KIT_LLVM:-}" ]; then
     if [ "$os-$arch-$abi" = linux-x86_64-gnu ] && [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
-      KIT_OUT=$deps/kit kit/build.sh
+      # Without the sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them.
+      # With x86-64 musl's, for a static program built with nothing else (4 MB more packed); AArch64's wait until they've been run there.
+      kit_zig=${KIT_ZIG:-$($ZIG env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')}
+      # With the libpg_query this compiler holds, which it checks the kit's against.
+      KIT_OUT=$deps/kit KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target x86_64-linux-musl
       carried+=(kit)
     else
       echo "release.sh: $name has no kit: there's a kit for Linux x86-64 with glibc only, built on such a machine"

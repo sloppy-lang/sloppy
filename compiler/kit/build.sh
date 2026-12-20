@@ -8,7 +8,14 @@
 #
 #   kit/build.sh                    the writers and the runtime, with its ASan and TSan variants, each with the simulation too
 #   kit/build.sh --no-sanitizers    without the sanitizers' variants, and `--sanitize` and `--tsan` are refused
+#   kit/build.sh --target TRIPLE    also the runtime for another target, x86_64-linux-musl, aarch64-linux-musl or aarch64-linux-gnu, into
+#                                   TRIPLE/, with which `--target TRIPLE` builds strictly (src/backend_kit_target.odin). It needs llvm.so
+#                                   and a zig that's already been fetched, which KIT_ZIG names (`zig` without it), for the target's C
+#                                   library, headers, startup files and builtins, which it copies in: a build never starts zig. Once per
+#                                   target, and kept up to date as the rest is each time it's given
 #   KIT_OUT=DIR kit/build.sh        into DIR instead
+#   KIT_PG_QUERY=FILE kit/build.sh  with FILE as the libpg_query a program that imports `pgparse` links, which must be the one the compiler
+#                                   holds: release.sh names the one it builds the compiler for another machine with
 #   KIT_LLVM=DIR kit/build.sh       a kit that can be carried to another Linux x86-64 machine, as a release carries it: LLVM and lld from
 #                                   DIR, an LLVM 22 with its static libraries (LLVM's own release for Linux x86-64 has them), linked into
 #                                   llvm.so, and the kit's own ld.lld beside it, which the link recipe names with nothing else of this
@@ -23,11 +30,14 @@ cd "$(dirname "$(readlink -f "$0")")/.."
 compiler=$PWD
 out=${KIT_OUT:-$compiler/build/kit}
 sanitizers=asan,tsan
-for arg in "$@"; do
-	case "$arg" in
+targets=()
+while [ $# -gt 0 ]; do
+	case "$1" in
 	--no-sanitizers) sanitizers= ;;
-	*) echo "kit/build.sh: unknown argument $arg" >&2; exit 2 ;;
+	--target) [ $# -ge 2 ] || { echo "kit/build.sh: --target needs a triple" >&2; exit 2; }; targets+=("$2"); shift ;;
+	*) echo "kit/build.sh: unknown argument $1" >&2; exit 2 ;;
 	esac
+	shift
 done
 
 say() { echo "kit: $*"; }
@@ -146,7 +156,8 @@ elif [ -n "$kit_llvm" ]; then
 fi
 
 # The runtime: everything prepare.py reads, which is the runtime's and the libraries' sources, the preludes it stamps and libpg_query.
-mapfile -t inputs < <(find runtime lib -type f; ls src/prelude*.slop kit/prepare.py sql/lib/libpg_query_runtime.a)
+pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
+mapfile -t inputs < <(find runtime lib -type f; ls src/prelude*.slop kit/prepare.py "$pg_query")
 extra=("$(clang --version | head -1)" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
 	"$(pkg-config --modversion libpq sdl3 sdl3-ttf wayland-client 2>&1 | tr '\n' ' ')")
@@ -156,10 +167,36 @@ if fresh runtime "$runtime"; then
 else
 	say "preparing the runtime${sanitizers:+, with $sanitizers}"
 	rm -rf "$out/runtime.new" "$out/runtime.old"
-	python3 -B kit/prepare.py "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${sanitizers:+--sanitizers "$sanitizers"}
+	python3 -B kit/prepare.py "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${sanitizers:+--sanitizers "$sanitizers"} \
+		${KIT_PG_QUERY:+--pg-query "$KIT_PG_QUERY"}
 	[ ! -e "$out/runtime" ] || mv "$out/runtime" "$out/runtime.old"
 	mv "$out/runtime.new" "$out/runtime"
 	rm -rf "$out/runtime.old"
 	echo "$runtime" >"$out/runtime.inputs"
+fi
+
+# Each target's runtime, from the same sources, with the zig its C library comes from.
+for target in "${targets[@]}"; do
+	[ -n "$llvm_config" ] || fail "a runtime for $target needs llvm.so, which needs llvm-config"
+	zig=${KIT_ZIG:-zig}
+	zig_version=$("$zig" version) || fail "$target's runtime needs a zig, which KIT_ZIG names, and \`$zig version\` failed"
+	extra=("$(clang --version | head -1)" "target=$target" "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
+	digested=$(digest "${inputs[@]}")
+	if fresh "$target/runtime" "$digested"; then
+		say "$target's runtime is up to date"
+		continue
+	fi
+	say "preparing the runtime for $target"
+	rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
+	python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"}
+	[ ! -e "$out/$target/runtime" ] || mv "$out/$target/runtime" "$out/$target/runtime.old"
+	mv "$out/$target/runtime.new" "$out/$target/runtime"
+	rm -rf "$out/$target/runtime.old"
+	echo "$digested" >"$out/$target/runtime.inputs"
+done
+# The glibc this was built with, which the writers and what the runtime was compiled against need at least: a compiler on a machine with an
+# older one says so (src/backend_kit_choose.odin), rather than the loader's or the linker's words. Build a kit to carry on the oldest to support.
+if libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) && [[ $libc == "glibc "* ]]; then
+	[ "$(cat "$out/glibc" 2>/dev/null)" = "${libc#glibc }" ] || echo "${libc#glibc }" >"$out/glibc"
 fi
 say "ready in $out"

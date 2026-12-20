@@ -7,6 +7,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 
 // `sloppy loops`: which of a program's loops clang made work on several items at once, why it didn't for the rest, and how what each reads is laid out.
 //
@@ -29,7 +30,8 @@ loops_dir: string
 start_loop_remarks :: proc() -> string {
 	cc := os.get_env("SLOPPY_CC", context.allocator)
 	words := strings.fields(cc)
-	if len(words) > 0 && !strings.contains(filepath.base(words[0]), "clang") {
+	// A strict build's remarks are LLVM's, from the writer, whatever compiles C.
+	if !ir_only_build && len(words) > 0 && !strings.contains(filepath.base(words[0]), "clang") {
 		fmt.eprintfln("sloppy: `loops` reads what clang says about each loop, and SLOPPY_CC says to use `%s`", words[0])
 		os.exit(1)
 	}
@@ -41,6 +43,8 @@ start_loop_remarks :: proc() -> string {
 		os.exit(1)
 	}
 	loop_remarks = fmt.aprintf("%s/remarks", loops_dir)
+	// The writer keeps a file of them for each part it optimizes, there.
+	if ir_only_build do posix.setenv("LAB_LLVM_REMARKS", strings.clone_to_cstring(loops_dir), true)
 	return fmt.aprintf("%s/program", loops_dir)
 }
 
@@ -150,6 +154,8 @@ st: State
 // Prints the report for the program just built, and removes what the build left. Returns the exit code.
 report_loops :: proc(c_source: string) -> int {
 	defer clean_loops_dir()
+	// What each item is in memory is said in C's terms, as `type_layout` works it out, which a strict build's values are laid out as.
+	if ir_only_build do c_layouts_after_a_strict_build()
 	if os.get_env("SLOPPY_LOOPS_KEEP", context.temp_allocator) != "" do _ = os.write_entire_file(fmt.tprintf("%s/program.c", loops_dir), transmute([]u8)c_source)
 	st.cwd, _ = os.get_working_directory(context.allocator)
 	for pkg in c.packages do collect_package(pkg, pkg.lib == nil && pkg != c.prelude && pkg != c.sql_pkg && pkg.file != nil && !strings.has_prefix(pkg.file.path, "<"))
@@ -523,14 +529,15 @@ read_remarks :: proc() -> [dynamic]Remark {
 	entries, err := os.read_all_directory_by_path(loops_dir, context.allocator)
 	if err != nil do return out
 	names := make([dynamic]string)
-	for entry in entries do if strings.has_prefix(entry.name, "remarks") do append(&names, entry.fullpath)
+	for entry in entries do if strings.has_prefix(entry.name, "remarks") || strings.has_suffix(entry.name, ".remarks.yaml") do append(&names, entry.fullpath)
 	// In the order ThinLTO numbered them, so a report comes out the same each time.
 	slice.sort_by(names[:], proc(a, b: string) -> bool {
 		number :: proc(name: string) -> int {
 			n, _ := strconv.parse_int(strings.trim_suffix(name[strings.last_index(name, ".thin.") + 6:], "."))
 			return strings.contains(name, ".thin.") ? n : -1
 		}
-		return number(a) < number(b)
+		// A strict build's are by part, `part-00.o.remarks.yaml`, in order of their names.
+		return number(a) < number(b) || number(a) == number(b) && a < b
 	})
 	for name in names {
 		data, read_err := os.read_entire_file(name, context.allocator)
@@ -1452,4 +1459,120 @@ pad_left :: proc(text: string, width: int) -> string {
 @(private = "file")
 pad_right :: proc(text: string, width: int) -> string {
 	return strings.concatenate({text, strings.repeat(" ", max(width - len(text), 0), context.temp_allocator)}, context.temp_allocator)
+}
+
+// A strict build's program, as the C of each line that `read_chunks` reads: a `#line` before each line of the program's own functions, and
+// for each what the IR the writer was given does there, written as the C that `calls_in` and the reasons above look for: a checked `+` is
+// `SL_ADD(`, a call of the program's `total` is `fn_0_f_total(`, a checked index is `sl_index_unfit(`. Set by `lab_ir_build` for `loops`, from
+// the program's functions and the helpers they call, which say what a call does.
+loops_ir_text: string
+
+loops_text_of_ir :: proc(program: []Lab_Function, helpers: []Lab_Function) -> string {
+	b := strings.builder_make()
+	cwd, _ := os.get_working_directory(context.temp_allocator)
+	by_name := make(map[string]^Lab_Function, context.temp_allocator)
+	for &f in program do by_name[f.name] = &f
+	for &f in helpers do by_name[f.name] = &f
+	for &f in program {
+		if f.file == "" || f.display == "" do continue
+		path := f.file
+		if !filepath.is_abs(path) do path, _ = filepath.clean(fmt.tprintf("%s/%s", cwd, path), context.temp_allocator)
+		line := f.line
+		at, loop_line := -1, -1
+		for op, pc in f.code {
+			if op.at_line > 0 do line = int(op.at_line)
+			if line != at {
+				fmt.sbprintf(&b, "\n#line %d \"%s\"\n", line, path)
+				at = line
+			}
+			if op.op == .Loop do loop_line = line
+			step := line == loop_line && op.op == .Add && op.b >= 0 && op.b < len(f.code) && f.code[op.b].op == .Const && f.code[op.b].value == 1
+			loops_op_text(&b, &f, pc, by_name, step)
+		}
+	}
+	strings.write_byte(&b, '\n')
+	return strings.to_string(b)
+}
+
+@(private = "file")
+loops_op_text :: proc(b: ^strings.Builder, f: ^Lab_Function, pc: int, by_name: map[string]^Lab_Function, step: bool) {
+	op := f.code[pc]
+	// What's written of a checked operation, with its second number when that's one written out, as `by_constant` reads it.
+	checked :: proc(b: ^strings.Builder, f: ^Lab_Function, op: Lab_Opcode, second: int) {
+		name: string
+		#partial switch op {
+		case .Add: name = "ADD"
+		case .Sub: name = "SUB"
+		case .Mul: name = "MUL"
+		case .Div: name = "DIV"
+		case .Rem: name = "REM"
+		case .Shl: name = "SHL"
+		case .Shr, .Sar: name = "SHR"
+		case: return
+		}
+		by := second >= 0 && second < len(f.code) && f.code[second].op == .Const ? fmt.tprintf("%d", f.code[second].value) : "b"
+		fmt.sbprintf(b, "SL_%s(int64_t, a, %s, w); ", name, by)
+	}
+	call := -1
+	#partial switch op.op {
+	case .Loop: strings.write_string(b, "for (; ; ) ")
+	case .Call, .Defer_Call: call = op.a
+	case .Call_Ptr: call = op.b
+	case .Retain: strings.write_string(b, "sl_retain(x); ")
+	case .Release: strings.write_string(b, "sl_release(x); ")
+	case .Guard: strings.write_string(b, "sl_unwinding; ")
+	case .Add, .Sub, .Mul:
+		// The step of a loop's counter, on its first line, which C's `i++` doesn't check.
+		if op.target == 0 || step do break
+		checked(b, f, op.op, op.b)
+	case .Div, .Rem: checked(b, f, op.op, op.b)
+	}
+	if call < 0 || call >= len(f.calls) do return
+	c := &f.calls[call]
+	name := c.instance != "" ? c.instance : c.symbol
+	callee := by_name[fmt.tprintf("lab_%s", name)] or_else by_name[fmt.tprintf("lab_call_%s", name)]
+	switch {
+	case callee != nil && (callee.display != "" || callee.frame != "") && !strings.has_prefix(callee.display, "closure in"):
+		// As C names a function of the program's or the prelude's: `fn_N_f_` and its name, which `c_field_name` reads back.
+		shown := callee.display != "" ? callee.display : callee.frame
+		shown = shown[strings.last_index_byte(shown, '.') + 1:]
+		strings.write_string(b, "fn_0_f_")
+		for ch in transmute([]u8)shown {
+			switch {
+			case ch == '$': strings.write_string(b, "__")
+			case ch == '_': strings.write_string(b, "_u")
+			case ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9': strings.write_byte(b, ch)
+			case: fmt.sbprintf(b, "_%02x", ch)
+			}
+		}
+		strings.write_string(b, "(x); ")
+	case strings.has_prefix(name, "fn_math_"):
+		// The checks of one done in a helper of its own, as for a field: what the helper does, by what the call gives it.
+		if callee == nil do return
+		for inner in callee.code do if inner.op == .Div || inner.op == .Rem || inner.op == .Shl || inner.op == .Shr || inner.op == .Sar || inner.target != 0 && (inner.op == .Add || inner.op == .Sub || inner.op == .Mul) {
+			checked(b, f, inner.op, len(c.args) > 1 ? c.args[1] : -1)
+			return
+		}
+	case strings.has_prefix(name, "fn_convert_"):
+		if callee == nil do return
+		for inner in callee.code do if inner.op == .Convert && inner.value == 1 {
+			strings.write_string(b, "SL_FLOAT_TO_INT(x); ")
+			return
+		}
+	case strings.has_prefix(name, "fn_list_index_"), strings.has_prefix(name, "fn_list_lend_index_"), strings.has_prefix(name, "fn_list_exchange_"),
+	     strings.has_prefix(name, "fn_list_at_") && !strings.has_prefix(name, "fn_list_at_known_"),
+	     strings.has_prefix(name, "fn_list_put_") && !strings.has_prefix(name, "fn_list_put_known_"):
+		strings.write_string(b, "sl_index_unfit(x); ")
+	case strings.has_prefix(name, "fn_list_make_"), strings.has_prefix(name, "fn_make"), strings.has_prefix(name, "fn_variant_"):
+		strings.write_string(b, "sl_alloc(x); ")
+	case strings.has_prefix(name, "fn_list_append_"): strings.write_string(b, "list_push_(x); ")
+	case strings.has_prefix(name, "fn_text_format"), strings.has_prefix(name, "fn_format_"), strings.has_prefix(name, "fn_text_float"):
+		strings.write_string(b, "sl_b_(x); ")
+	case strings.has_prefix(name, "table_"): strings.write_string(b, "table_(x); ")
+	case strings.has_prefix(name, "fn_indirect_"): strings.write_string(b, "((x)->fn))(x); ")
+	case strings.has_prefix(name, "fn_vtable_"): strings.write_string(b, "x->vt[0](x); ")
+	case strings.has_prefix(name, "fn_panic_"), strings.has_prefix(name, "sl_panic"): strings.write_string(b, "sl_panic(x); ")
+	case strings.has_prefix(name, "fn_ir_lab_"): fmt.sbprintf(b, "sl_%s(x); ", name[len("fn_ir_lab_"):])
+	case strings.has_prefix(name, "sl_"): fmt.sbprintf(b, "%s(x); ", name)
+	}
 }

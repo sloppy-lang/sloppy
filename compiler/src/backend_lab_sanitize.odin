@@ -64,6 +64,8 @@ lab_sanitized_entry :: proc() -> cstring {
 // or as an option's value (`--dynamic-list=@RUNTIME@/NAME`): the runtime's directory, wherever the kit is. Anything else is as written.
 lab_link_argument :: proc(line, runtime: string) -> (arg: string, ok: bool) {
 	PLACE :: "@RUNTIME@/"
+	// Where a target's kit has what -lm and the like find (kit/prepare.py's target_recipe).
+	if line == "-L@RUNTIME@" do return fmt.aprintf("-L%s", runtime), true
 	at := strings.index(line, PLACE)
 	if at < 0 do return line, true
 	name := line[at + len(PLACE):]

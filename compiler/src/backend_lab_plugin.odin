@@ -17,7 +17,7 @@ import "core:time"
 // Version 9 gives each function its source file and each instruction its line,
 // and 10 a `-g` build's names their types, from a table of the module's.
 LAB_ABI :: 12
-Lab_ABI_Kind :: enum u8 {Void, Bool, I64, Str, Obj, Optional, Slot, Addr, F64, Stack, Pair_F64, F64_I64, F64_F64}
+Lab_ABI_Kind :: enum u8 {Void, Bool, I64, Str, Obj, Optional, Slot, Addr, F64, Stack, Pair_F64, F64_I64, F64_F64, Sret}
 Lab_ABI_Opcode :: enum u8 {
 	Arg, Const, Literal, Slot, Load, Store, Loop, Jump,
 	Lt, Le, Gt, Ge, Eq, Ne, Add, Sub, Mul,
@@ -111,6 +111,7 @@ lab_abi_kind :: proc(kind: Lab_Kind) -> Lab_ABI_Kind {
 	case .F64:      return .F64
 	case .Stack:    return .Stack
 	case .Pair_F64: return .Pair_F64
+	case .Sret:     return .Sret
 	case .Slot, .Str_Slot, .Obj_Slot: return .Slot
 	}
 	panic("unknown lab type")
@@ -687,6 +688,7 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
 		if handle == nil do return strings.clone(string(posix.dlerror()))
 		defer posix.dlclose(handle)
+		if why := lab_writer_target(posix.dlsym(handle, "lab_target")); why != "" do return why
 		emit := lab_writer_entry(handle, w.release)
 		if emit == nil && w.release do return "this writer does not implement lab_emit_release"
 		// The loader owns the message; even dlclose can invalidate it.
@@ -848,6 +850,7 @@ lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, relea
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
 		if handle == nil do return strings.clone(string(posix.dlerror()))
 		defer posix.dlclose(handle)
+		if why := lab_writer_target(posix.dlsym(handle, "lab_target")); why != "" do return why
 		emit := lab_writer_entry(handle, release)
 		if emit == nil do return strings.clone(string(posix.dlerror()))
 		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), packed, nil}
@@ -959,6 +962,7 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
 		if handle == nil do return strings.clone(string(posix.dlerror()))
 		defer posix.dlclose(handle)
+		if why := lab_writer_target(posix.dlsym(handle, "lab_target")); why != "" do return why
 		emit := Lab_Emit_Parts(posix.dlsym(handle, entry))
 		if emit == nil do return fmt.aprintf("this writer does not implement %s", entry)
 		emit_with := Lab_Emit_Parts_With(posix.dlsym(handle, strings.clone_to_cstring(fmt.tprintf("%s_with", entry))))

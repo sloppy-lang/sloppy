@@ -13,7 +13,7 @@ import "core:thread"
 
 lab_runtime_id :: proc() -> string {
 	// The optional debug cut library has its own stamp.
-	return aprintf("linux-amd64-v4:%s:%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_PARTS[0]),
+	return aprintf("%s:%s:%s:%s:%s:%s", lab_runtime_prefix(), sha256_hex(transmute([]u8)RUNTIME_PARTS[0]),
 	               sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)RUNTIME_VECTOR_H),
 	               sha256_hex(transmute([]u8)UNICODE_LIB.c), sha256_hex(transmute([]u8)UNICODE_LIB.h))
 }
@@ -1015,6 +1015,12 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	sanitizer, sim := lab_sanitizer, lab_sim
 	if len(roots) > 0 do lab_sanitizer, lab_sim = "", false
 	defer lab_sanitizer, lab_sim = sanitizer, sim
+	// And for this machine, with its runtime, whatever the program is built for: it runs here, while the program builds.
+	target, static := lab_target, lab_static
+	if len(roots) > 0 do lab_target, lab_static = {}, false
+	defer lab_target, lab_static = target, static
+	ask_runtime, ask_plugin := runtime, plugin
+	if lab_target.triple != "" do ask_runtime, ask_plugin = lab_target.host_runtime, lab_target.host_plugin
 	from_scratch := false
 	if len(roots) == 0 && os.get_env(LAB_IR_FROM_SCRATCH, context.temp_allocator) == "1" {
 		from_scratch = true
@@ -1025,7 +1031,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	copy: Lab_IR_Copy
 	defer if copy.pid > 0 && !lab_ir_confirm(&copy) do problem = lab_ir_start_over("")
 	if len(roots) == 0 && (len(pending_rules) > 0 || len(comptime_uses) > 0) {
-		if why := lab_ir_ask(file, runtime, plugin, release); why != "" do return why
+		if why := lab_ir_ask(file, ask_runtime, ask_plugin, release); why != "" do return why
 		stop_on_errors(file)
 		lab_stage("ask")
 	}
@@ -1033,7 +1039,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if len(comptime_uses) != 0 do return aprintf("unsupported: compile-time evaluations need IR: inline for in `%s`", comptime_uses[0].f.name)
 	if !strings.has_prefix(runtime, "/") do return "SLOPPY_LAB_IR_ONLY must name an absolute runtime directory"
 	// A sanitized build reads the kit's sanitized runtime and writes through LLVM; what it asks of an evaluator is built plain.
-	ask_runtime, ask_plugin := runtime, plugin
 	runtime, plugin := runtime, plugin
 	sanitized := lab_sanitizer != ""
 	if lab_kit_variant() != "" {
@@ -1052,9 +1057,11 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if kit.problem != "" do return kit.problem
 	if !path_exists(plugin) do return aprintf("missing writer %s; set SLOPPY_LAB_PLUGIN to the kit's %s", plugin, release ? "llvm.so" : "native.so")
 	artifacts := kit.manifest
-	text, read_err := os.read_entire_file(aprintf("%s/link.txt", runtime), context.temp_allocator)
-	if read_err != nil do return "missing link.txt; run prepare29.py"
-	if sha256_hex(text) != artifacts["link.txt"] do return "stale link.txt; run prepare29.py"
+	// `--static` links this machine's runtime as link-static.txt says.
+	recipe := lab_static ? "link-static.txt" : "link.txt"
+	text, read_err := os.read_entire_file(aprintf("%s/%s", runtime, recipe), context.temp_allocator)
+	if read_err != nil do return aprintf("missing %s; run prepare29.py", recipe)
+	if sha256_hex(text) != artifacts[recipe] do return aprintf("stale %s; run prepare29.py", recipe)
 	lines := strings.split_lines(strings.trim_space(string(text)))
 	// A kit carried from another machine names this one's linker inputs by words a build replaces: see backend_kit_link.odin.
 	found_lines, link_why := kit_link_lines(lines, plugin)
@@ -1187,6 +1194,11 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	// The entry for main may have interned error type and variant names.
 	p.module.data = p.gen.lab_data[:]
+	// For the lab, built with -define:LAB_IR_DUMP=true: the module as the writers are given it, into SLOPPY_LAB_IR_DUMP, to compare what
+	// one target's build gives them with another's.
+	when #config(LAB_IR_DUMP, false) do if path := os.get_env("SLOPPY_LAB_IR_DUMP", context.temp_allocator); path != "" && len(roots) == 0 {
+		_ = os.write_entire_file(path, transmute([]u8)lab_json(p.module))
+	}
 	if w.wait do sync.one_shot_event_signal(&w.ready)
 
 	if !made_dir {
@@ -1266,6 +1278,12 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		}
 		kept := ""
 		if base := cache_dir(context.temp_allocator); base != "" do kept = aprintf("%s/strict-objects", base)
+		// `sloppy loops` reads what LLVM says as it optimizes each part, so none is kept from before, and what the lines do, before packing
+		// writes over it.
+		if loop_remarks != "" {
+			kept = ""
+			loops_ir_text = loops_text_of_ir(p.module.functions, entries[:])
+		}
 		if err := lab_write_release_parts(p.module, entries[:], plugin, kept, objects[:part_count], show_time,
 		                                  sanitized ? lab_sanitized_entry() : release ? "lab_emit_release_parts" : "lab_emit_debug_parts", bitcode, others[:]); err != "" do return err
 		lab_stage("objects")
@@ -1307,7 +1325,8 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	// As an ordinary release build does (see packs_relocations): pack relative relocations when lld links against a glibc that has
 	// GLIBC_ABI_DT_RELR, which lld then makes the program need, so an older glibc refuses to start it rather than run it wrong.
 	// One with `-g` or a sanitizer isn't packed, as stock's isn't, nor with `--no-packed-relocs`.
-	if stripped && !lab_unpacked && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
+	// Not for another target: as stock's `--target`, which zig's linker links without.
+	if stripped && !lab_unpacked && lab_target.triple == "" && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
 	if !lab_ir_confirm(&copy) do return lab_ir_start_over(dir)
 	// A build-time evaluator is linked again on every build, though it
 	// rarely changes. Keep the linked evaluator under a hash of everything
@@ -1343,6 +1362,8 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 		}
 		for key, signatures in p.bundles {
 			abi := key
+			// A target's kit leaves out what needs one of this machine's libraries, which stock's `--target` can't link either.
+			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(strings.has_prefix(key, "sqlite") ? "A program with an SQLite database" : strings.has_prefix(key, "pg") && key != "pgparse" ? "A program with a PostgreSQL database" : aprintf("`import std/%s`", key)))
 			if key == "sqlite" {
 				stamp := key
 				notify := c.libraries_imported["notify"]
@@ -1427,6 +1448,8 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				prototypes[line[:at]] = line[at+1:]
 			}
 			for name, sig in signatures {
+				// What OpenSSL does in crypto isn't in a target's kit, as kit/prepare.py has it.
+				if lab_target.triple != "" && name not_in prototypes && strings.has_prefix(name, CRYPTO_OPENSSL_PREFIX) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("What `import std/crypto` does with OpenSSL"))
 				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", abi, name, sig, prototypes[name])
 			}
 		}
@@ -1613,6 +1636,8 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	}
 	openssl ||= argon2
 	tls := server_tls || client_tls || net_tls
+	// A target's kit has no OpenSSL, which is this machine's, as stock's `--target` can't link it either.
+	if lab_target.triple != "" && (tls || openssl) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(tls ? "TLS, with OpenSSL," : "What `import std/crypto` does with OpenSSL"))
 	if tls do append(objects, "-lssl")
 	if tls || openssl do append(objects, "-lcrypto")
 	// C the program links that asks `sl_cancelled` is answered as stock's

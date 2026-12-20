@@ -6,6 +6,11 @@ import "core:strings"
 // x86-64 Linux: up to 16 bytes as one or two words in registers, if there are
 // enough left for all of it, and otherwise in memory. Only whole values are
 // passed on, so nothing here looks inside one but to count what it holds.
+//
+// On AArch64 (AAPCS64) one of up to 16 bytes goes in integer registers, whatever its words hold, but for a lone double or float, which
+// goes in a float one. One with only one register left for its two words goes all on the stack, and C then passes nothing more in
+// integer registers: a word that's nothing fills that last one first, and the rest go where C has them. One of more than 16 bytes
+// is copied, and the copy's address passed. A result of more than 16 bytes is written where x8 says, an Sret parameter.
 
 Lab_Con_Value :: struct {
 	ct:    ^C_Type,
@@ -46,6 +51,27 @@ lab_con_kinds :: proc(g: ^Gen, ct: ^C_Type, ints, floats: ^int, out: ^[dynamic]L
 	layout := lab_mem_layout(g, ct) or_return
 	count = (layout.size + 7) / 8
 	if count == 0 do return 0, false
+	if lab_arm() {
+		if count > 2 {
+			append(out, .Obj)
+			ints^ = max(ints^ - 1, 0)
+			return count, true
+		}
+		whole: [2]bool
+		lab_con_classes(g, ct, 0, &whole) or_return
+		if count == 1 && !whole[0] {
+			floats^ = max(floats^ - 1, 0)
+			append(out, .F64)
+			return count, true
+		}
+		if ints^ == 1 && count == 2 {
+			append(out, .I64) // nothing, in x7: see lab_con_pad
+			ints^ = 0
+		}
+		ints^ = max(ints^ - count, 0)
+		for _ in 0 ..< count do append(out, .I64)
+		return count, true
+	}
 	if count <= 2 {
 		whole: [2]bool
 		lab_con_classes(g, ct, 0, &whole) or_return
@@ -70,8 +96,15 @@ lab_con_result :: proc(g: ^Gen, ct: ^C_Type) -> (kind: Lab_Kind, memory, ok: boo
 	lab_con_classes(g, ct, 0, &whole) or_return
 	if layout.size == 0 do return .Void, false, false
 	if layout.size <= 8 do return whole[0] ? .I64 : .F64, false, true
+	if lab_arm() do return .Optional, false, whole[0] || whole[1]
 	if !whole[0] do return .Void, false, false // two floats: nothing has that yet
 	return whole[1] ? .Optional : .Pair_F64, false, true
+}
+
+// How many words that are nothing lab_con_kinds put before a value's own, given how many words it has and how many it put: on AArch64,
+// one before two words that go on the stack, as the last integer register is C's to leave alone.
+lab_con_pad :: proc(count, put: int) -> int {
+	return lab_arm() ? put - (count > 2 ? 1 : count) : 0
 }
 
 // A function with a C signature. Its values are ready in `params`.
@@ -80,18 +113,23 @@ lab_con_begin :: proc(c: ^Lab_Con, g: ^Gen, name: string, params: []^C_Type, ret
 	c.fn.name = name
 	kind, memory := Lab_Kind.Void, false // nothing is C's void
 	if ret != nil do kind, memory = lab_con_result(g, ret) or_return
-	ints, floats := 6, 8
+	ints, floats := lab_c_registers()
 	c.fn.result = kind
 	if memory {
 		c.fn.result = .I64
-		append(&c.fn.params, .Obj)
-		ints -= 1
+		append(&c.fn.params, lab_arm() ? .Sret : .Obj)
+		if !lab_arm() do ints -= 1
 	}
 	counts := make([]int, len(params), context.temp_allocator)
-	for ct, i in params do counts[i] = lab_con_kinds(g, ct, &ints, &floats, &c.fn.params) or_return
+	pads := make([]int, len(params), context.temp_allocator)
+	for ct, i in params {
+		before := len(c.fn.params)
+		counts[i] = lab_con_kinds(g, ct, &ints, &floats, &c.fn.params) or_return
+		pads[i] = lab_con_pad(counts[i], len(c.fn.params) - before)
+	}
 	if len(c.fn.params) > LAB_MAX_PARAMS do return false
 	for p, i in c.fn.params {
-		id := lab_mem_op(&c.b, .Arg, p == .Obj ? Lab_Kind.Obj : .I64, i)
+		id := lab_mem_op(&c.b, .Arg, p == .Obj || p == .Sret ? Lab_Kind.Obj : .I64, i)
 		assert(id == i)
 	}
 	at := 0
@@ -99,6 +137,14 @@ lab_con_begin :: proc(c: ^Lab_Con, g: ^Gen, name: string, params: []^C_Type, ret
 	c.params = make([]Lab_Con_Value, len(params))
 	for ct, i in params {
 		v := Lab_Con_Value{ct = ct, count = counts[i], room = -1}
+		at += pads[i]
+		if lab_arm() && v.count > 2 {
+			// Where C copied it.
+			v.room = at
+			at += 1
+			c.params[i] = v
+			continue
+		}
 		if v.count <= 2 {
 			for j in 0 ..< v.count do v.words[j] = at + j
 		} else {
@@ -130,16 +176,28 @@ lab_con_call :: proc(c: ^Lab_Con, symbol: string, args: []Lab_Con_Value, ret: ^C
 	}
 	kinds := make([dynamic]Lab_Kind)
 	ids := make([dynamic]int)
-	ints, floats := 6, 8
+	ints, floats := lab_c_registers()
 	if memory {
 		out.room = lab_mem_op(&c.b, .Room, .Obj, value = i64(8*out.count))
-		append(&kinds, .Obj)
+		append(&kinds, lab_arm() ? .Sret : .Obj)
 		append(&ids, out.room)
-		ints -= 1
+		if !lab_arm() do ints -= 1
 	}
 	for v in args {
+		before := len(kinds)
 		count := lab_con_kinds(c.g, v.ct, &ints, &floats, &kinds) or_return
 		assert(count == v.count)
+		if lab_con_pad(count, len(kinds) - before) > 0 do append(&ids, lab_mem_const(&c.b, 0))
+		if lab_arm() && count > 2 {
+			// A copy, which C can change.
+			copy := lab_mem_op(&c.b, .Room, .Obj, value = i64(8*count))
+			for j in 0 ..< count {
+				word := v.room < 0 ? v.words[j] : lab_mem_op(&c.b, .Read, .I64, v.room, value = i64(8*j), width = 8)
+				lab_mem_op(&c.b, .Write, .Void, copy, word, i64(8*j), 8)
+			}
+			append(&ids, copy)
+			continue
+		}
 		for j in 0 ..< count do append(&ids, v.room < 0 ? v.words[j] : lab_mem_op(&c.b, .Read, .I64, v.room, value = i64(8*j), width = 8))
 	}
 	if len(ids) > LAB_MAX_PARAMS do return out, false

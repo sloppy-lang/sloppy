@@ -75,8 +75,8 @@ COMMANDS := []Command_Help {
 			{"--no-packed-relocs", "a release build that doesn't need glibc 2.36, for an older one, which refuses it with \"version `GLIBC_ABI_DT_RELR' not found\"; it's a little bigger"},
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
-			{"--target TRIPLE", "for another platform, built with `zig cc`: aarch64-macos, aarch64-linux-musl or x86_64-linux-musl"},
-			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, C for a C compiler. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release, on Linux x86-64 with the kit beside the compiler; `c` for --target, --static, or anywhere else"},
+			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl or aarch64-linux-gnu with the kit's runtime for it where `kit/build.sh --target TRIPLE` prepared one, and otherwise with `zig cc`, as aarch64-macos is"},
+			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, C for a C compiler. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release or for AArch64, on Linux x86-64 with the kit beside the compiler, and for --target and --static where the kit has them; `c` anywhere else"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
 		},
@@ -100,7 +100,7 @@ COMMANDS := []Command_Help {
 	{
 		{"loops"},
 		"loops [--std] [--machine] PATH",
-		"Builds a program as `build --release` does, and says which of its loops the C compiler made work on several items at once, why it didn't for the others, and how what each loop reads is laid out in memory. It needs clang.",
+		"Builds a program as `build --release` does, and says which of its loops the optimizer made work on several items at once, why it didn't for the others, and how what each loop reads is laid out in memory. It needs the kit's LLVM writer, or clang with `--backend c`.",
 		{
 			{"--std", "the standard library's loops too, and those its calls bring into a line of yours"},
 			{"--machine", "one line for each loop, reason, layout and field, with tabs between its parts"},
@@ -192,7 +192,7 @@ COMMANDS := []Command_Help {
 }
 
 // What `build --target` builds for. An Intel Mac has no context switch for tasks yet, so a program with them is refused there, and WebAssembly is a start.
-TARGETS :: []string{"aarch64-macos", "aarch64-linux-musl", "x86_64-linux-musl", "x86_64-macos", "wasm32-wasi"}
+TARGETS :: []string{"aarch64-macos", "aarch64-linux-musl", "aarch64-linux-gnu", "x86_64-linux-musl", "x86_64-macos", "wasm32-wasi"}
 
 // A mistake on the command line: what's wrong, the nearest of `meant` if one is close, and where to read more. A short line, as the whole usage is twenty.
 @(private = "file")

@@ -81,7 +81,12 @@ loops --machine tests/loops/layout.slop
 is "it reports the layouts" 0 "$code"
 cp "$work/out" "$work/layout.tsv"
 # The program's C as this build wrote it, in its directory below the compiler's, which has the headers, and an assertion for each number it gave, which only compiles if the C compiler agrees.
+# A strict build writes no C, and lays out its values as C does: there it's the C that `emit-c` writes of the same build, with the runtime's headers.
 generated=$(ls -t "$XDG_CACHE_HOME"/sloppy/*/programs/layout-*/layout-release.c 2>/dev/null | head -1)
+headers=${generated%/programs/*}
+if [ -z "$generated" ]; then
+    build/sloppy emit-c --release -g tests/loops/layout.slop >"$work/layout-release.c" 2>"$work/emit.err" && generated=$work/layout-release.c headers=$PWD/runtime
+fi
 check "the build's C is there to check against" test -n "$generated"
 if [ -n "$generated" ]; then
     {
@@ -94,13 +99,13 @@ if [ -n "$generated" ]; then
     } >"$work/asserted.c"
     asserted=$(grep -c '^_Static_assert' "$work/asserted.c")
     check "there are numbers to check: $asserted" test "$asserted" -gt 60
-    clang -std=gnu11 -w -fsyntax-only -D_GNU_SOURCE -I "${generated%/programs/*}" "$work/asserted.c" 2>"$work/clang.err"
+    clang -std=gnu11 -w -fsyntax-only -D_GNU_SOURCE -I "$headers" "$work/asserted.c" 2>"$work/clang.err"
     clang_code=$?
     is "the C compiler agrees with every size, alignment and offset" 0 "$clang_code"
     [ "$clang_code" = 0 ] || sed 's/^/  | /' "$work/clang.err" | head -20
     # And that the assertions can fail, so the check above isn't empty.
     sed 's/^_Static_assert(sizeof(\(sl_T[0-9]*\)) == \([0-9]*\),/_Static_assert(sizeof(\1) == \2 + 8,/' "$work/asserted.c" >"$work/wrong.c"
-    check "a wrong size is caught" sh -c "! clang -std=gnu11 -w -fsyntax-only -D_GNU_SOURCE -I '${generated%/programs/*}' '$work/wrong.c' 2>/dev/null"
+    check "a wrong size is caught" sh -c "! clang -std=gnu11 -w -fsyntax-only -D_GNU_SOURCE -I '$headers' '$work/wrong.c' 2>/dev/null"
 fi
 for t in 'Flags	sl_T[0-9]*	object	64	8	1	14' 'Shape	sl_T[0-9]*	object	48	8	1	4' 'Flags?	sl_T[0-9]*	value	16	8	1	7' 'Node	sl_T[0-9]*	object	48	8	1	0' 'int | string	sl_T[0-9]*	value	16	8	1	4'; do
     check "layout: $t" grep -q "^layout	$t\$" "$work/layout.tsv"
@@ -114,7 +119,8 @@ check "and isn't without --std" sh -c "! grep -q '	std	' '$work/out'"
 
 build/sloppy build --std tests/loops/std.slop >"$work/out" 2>&1
 is "--std is only for loops" 2 "$?"
-SLOPPY_CC=gcc build/sloppy loops tests/loops/std.slop >"$work/out" 2>&1
+# Through C, it's clang's remarks it reads. A strict build's are LLVM's, from the kit's writer, whatever SLOPPY_CC says.
+SLOPPY_CC=gcc build/sloppy loops --backend c tests/loops/std.slop >"$work/out" 2>&1
 code=$?
 is "another C compiler is refused" 1 "$code"
 check "and it says why" grep -q 'reads what clang says' "$work/out"

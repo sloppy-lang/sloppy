@@ -62,14 +62,25 @@ using namespace llvm;
 
 namespace {
 
+// What this writer writes for, as the compiler last said through lab_target: a target's triple, as `--target` names it, or empty for this
+// machine's, x86-64 Linux with glibc. Emits on several threads read it, and the compiler says it each time it loads the writer.
+std::mutex target_lock;
+std::string target_name;
+
+std::string current_target() {
+    std::lock_guard<std::mutex> hold(target_lock);
+    return target_name;
+}
+
 // A target machine for each emit, so emits on several threads don't wait
-// for each other. Making one takes well under a millisecond.
+// for each other. Making one takes well under a millisecond. x86-64 as
+// clang's `x86-64`, and AArch64 as clang's for Linux, `generic` with NEON.
 struct X86 {
     Triple triple{"x86_64-pc-linux-gnu"};
     std::string error;
     std::unique_ptr<TargetMachine> machine;
 
-    explicit X86(CodeGenOptLevel level, bool sections = false) {
+    explicit X86(CodeGenOptLevel level, bool sections = false, const std::string &name = current_target()) {
         static std::once_flag once;
         std::call_once(once, [] {
             LLVMInitializeX86TargetInfo();
@@ -77,7 +88,19 @@ struct X86 {
             LLVMInitializeX86TargetMC();
             LLVMInitializeX86AsmPrinter();
             LLVMInitializeX86AsmParser();
+            LLVMInitializeAArch64TargetInfo();
+            LLVMInitializeAArch64Target();
+            LLVMInitializeAArch64TargetMC();
+            LLVMInitializeAArch64AsmPrinter();
+            LLVMInitializeAArch64AsmParser();
         });
+        if (!name.empty())
+            triple = Triple(Triple::normalize(name));
+        const bool arm = triple.getArch() == Triple::aarch64;
+        if (!arm && triple.getArch() != Triple::x86_64) {
+            error = "no target " + name;
+            return;
+        }
         const Target *target = TargetRegistry::lookupTarget(triple, error);
         if (!target)
             return;
@@ -86,10 +109,10 @@ struct X86 {
         // As clang has it on Linux: a constructor, such as the runtime's that reports a fatal signal, goes in .init_array, which glibc runs;
         // LLVM's default is .ctors, which it doesn't.
         options.UseInitArray = true;
-        machine.reset(target->createTargetMachine(triple, "x86-64", "", options,
+        machine.reset(target->createTargetMachine(triple, arm ? "generic" : "x86-64", arm ? "+v8a,+fp-armv8,+neon" : "", options,
             Reloc::PIC_, std::nullopt, level));
         if (!machine)
-            error = "cannot create x86-64 target machine";
+            error = "cannot create a target machine for " + triple.str();
     }
 };
 
@@ -173,6 +196,8 @@ struct Params {
         for (unsigned i = 0; i < sig.count; ++i)
             if (sig.params[i] == LAB_BOOL)
                 site->addParamAttr(at[i].arg, Attribute::ZExt);
+            else if (sig.params[i] == LAB_SRET) // which AArch64 passes in x8
+                site->addParamAttr(at[i].arg, Attribute::getWithStructRetType(site->getContext(), Type::getInt8Ty(site->getContext())));
         for (auto [arg, array] : runs) {
             site->addParamAttr(arg, Attribute::getWithByValType(site->getContext(), array));
             site->addParamAttr(arg, Attribute::getWithAlignment(site->getContext(), Align(8)));
@@ -494,7 +519,8 @@ struct Writer {
         case LAB_I64: return ir.getInt64Ty();
         case LAB_STR:
         case LAB_OBJ:
-        case LAB_ADDR: return ir.getPtrTy();
+        case LAB_ADDR:
+        case LAB_SRET: return ir.getPtrTy();
         case LAB_OPTIONAL: return StructType::get(ir.getInt64Ty(), ir.getInt64Ty());
         case LAB_F64: return ir.getDoubleTy();
         case LAB_PAIR_F64: return StructType::get(ir.getInt64Ty(), ir.getDoubleTy());
@@ -542,11 +568,21 @@ struct Writer {
         return made;
     }
 
+    // Which of a signature's parameters is LAB_SRET, or -1. LLVM has a function with one return nothing, so the result the IR says it
+    // has, the address it was given, is that parameter's.
+    static int sret(const LabSig &sig) {
+        for (unsigned i = 0; i < sig.count; ++i)
+            if (sig.params[i] == LAB_SRET)
+                return int(i);
+        return -1;
+    }
+    Type *result_type(const LabSig &sig) { return sret(sig) >= 0 ? ir.getVoidTy() : type(sig.result); }
+
     Function *declare(const LabSig &sig) {
         if (Function *fn = module.getFunction(sig.name))
             return fn;
         const Params to = params(sig);
-        auto *ty = FunctionType::get(type(sig.result), to.types, false);
+        auto *ty = FunctionType::get(result_type(sig), to.types, false);
         auto *fn = Function::Create(ty, Function::ExternalLinkage, sig.name, module);
         to.attributes(fn, sig);
         if (nounwind)
@@ -590,10 +626,10 @@ struct Writer {
         // A variadic function's type names the parameters before its `...`, and LLVM passes the rest as C passes them, with how many
         // float registers they use in %al.
         const bool variadic = ins.value && (ins.op == OP_CALL || ins.op == OP_CALL_PTR);
-        FunctionType *callee = FunctionType::get(type(sig.result), to.types, false);
+        FunctionType *callee = FunctionType::get(result_type(sig), to.types, false);
         if (variadic) {
             const unsigned named = unsigned(std::clamp<int64_t>(ins.value - 1, 0, sig.count)); // the compiler checked it
-            callee = FunctionType::get(type(sig.result), ArrayRef<Type *>(to.types).take_front(named ? to.at[named - 1].arg + 1 : 0), true);
+            callee = FunctionType::get(result_type(sig), ArrayRef<Type *>(to.types).take_front(named ? to.at[named - 1].arg + 1 : 0), true);
         }
         // A symbol whose address was taken first is there already, without a type.
         Value *target = ins.op == OP_CALL_PTR ? as(values[ins.a], LAB_OBJ) : module.getNamedValue(sig.name);
@@ -613,6 +649,8 @@ struct Writer {
         to.attributes(result, sig);
         if (nounwind)
             result->setDoesNotThrow();
+        if (const int at = sret(sig); at >= 0)
+            return as(args[to.at[at].arg], LAB_I64);
         return sig.result == LAB_F64 ? as(result, LAB_I64) : result;
     }
 
@@ -653,12 +691,14 @@ struct Writer {
                 ++at;
             converted.push_back(at < sig.count && own.params[at] != LAB_STACK ? convert(args[i], own.params[at]) : args[i]);
         }
-        CallInst *made = ir.CreateCall(FunctionType::get(type(own.result), from.types, false), target, converted);
+        CallInst *made = ir.CreateCall(FunctionType::get(result_type(own), from.types, false), target, converted);
         from.attributes(made, own);
         if (nounwind)
             made->setDoesNotThrow();
         if (sig.result == LAB_VOID)
             return made;
+        if (const int at = sret(own); at >= 0)
+            return as(converted[from.at[at].arg], LAB_I64);
         Value *back = convert(made, sig.result);
         return sig.result == LAB_F64 ? as(back, LAB_I64) : back;
     }
@@ -705,6 +745,8 @@ struct Writer {
         std::vector<Value *> stores;
         std::vector<SmallVector<AllocaInst *, 1>> clears;
         std::vector<DIScope *> scopes;
+        // Where each loop starts, for the jump back to it: see OP_JUMP.
+        std::map<size_t, DILocation *> starts;
         if (sp && f.names && f.lines) {
             std::map<std::pair<uint16_t, uint16_t>, DILexicalBlock *> made;
             scopes = lines->blocks(sp, f, made);
@@ -753,6 +795,9 @@ struct Writer {
             case OP_LOAD: v = ir.CreateLoad(type(ins.kind), values[ins.a]); break;
             case OP_STORE: ir.CreateStore(word(values[ins.b]), values[ins.a]); break;
             case OP_LOOP:
+                if (DILocation *here = ir.getCurrentDebugLocation().get(); here && here->getLine())
+                    starts[i] = here;
+                break;
             case OP_DEFER_PUSH: break;
             case OP_READ: {
                 auto *raw = ir.CreateAlignedLoad(ir.getIntNTy(ins.few[0] * 8), at(values[ins.a], ins.value), Align(1));
@@ -881,7 +926,17 @@ struct Writer {
                 break;
             }
             case OP_TRAP: ir.CreateIntrinsic(Intrinsic::trap, ArrayRef<Type *>{}, {}); break;
-            case OP_JUMP: ir.CreateBr(blocks[ins.target]); break;
+            case OP_JUMP: {
+                BranchInst *back = ir.CreateBr(blocks[ins.target]);
+                // A loop's jump back says where it starts, as clang's for a C loop does, so what LLVM says of the loop, as its vectorizer's
+                // remarks for `sloppy loops`, is at its first line rather than wherever its header ends up after rotation.
+                if (auto start = starts.find(ins.target); start != starts.end() && ins.target <= i) {
+                    MDNode *loop = MDNode::getDistinct(context, {nullptr, start->second});
+                    loop->replaceOperandWith(0, loop);
+                    back->setMetadata(LLVMContext::MD_loop, loop);
+                }
+                break;
+            }
             case OP_LT: case OP_LE: case OP_GT: case OP_GE: case OP_EQ: case OP_NE: {
                 static constexpr CmpInst::Predicate cmp[] = {
                     CmpInst::ICMP_SLT, CmpInst::ICMP_SLE, CmpInst::ICMP_SGT,
@@ -936,7 +991,7 @@ struct Writer {
                 branch(ir.CreateICmpSLT(v, ir.getInt64(0)));
                 break;
             case OP_RETURN:
-                if (f.sig.result == LAB_VOID) ir.CreateRetVoid();
+                if (f.sig.result == LAB_VOID || sret(f.sig) >= 0) ir.CreateRetVoid();
                 else ir.CreateRet(as(values[ins.a], f.sig.result));
                 break;
             case OP_SOME:
@@ -1821,8 +1876,9 @@ Plan plan(const LabModule &input, size_t parts, const StringMap<Datum> *data, st
 void constants(const object::ObjectFile &file, StringMap<Datum> &data) {
     using namespace object;
     auto *elf = dyn_cast<ELFObjectFileBase>(&file);
-    if (!elf || file.getArch() != Triple::x86_64)
+    if (!elf || file.getArch() != Triple::x86_64 && file.getArch() != Triple::aarch64)
         return;
+    const uint64_t absolute = file.getArch() == Triple::x86_64 ? 1 /* R_X86_64_64 */ : 257 /* R_AARCH64_ABS64 */;
     // The relocations of each constant section, by offset; -1 marks one that can't be kept.
     DenseMap<uint64_t, std::vector<std::tuple<uint64_t, std::string, int64_t>>> relocated;
     for (const SectionRef &rela : file.sections()) {
@@ -1837,7 +1893,7 @@ void constants(const object::ObjectFile &file, StringMap<Datum> &data) {
         for (const RelocationRef &r : rela.relocations()) {
             std::string name;
             symbol_iterator to = r.getSymbol();
-            bool usable = r.getType() == 1 /* R_X86_64_64 */ && to != file.symbol_end();
+            bool usable = r.getType() == absolute && to != file.symbol_end();
             if (usable) {
                 auto flags = to->getFlags();
                 auto named = to->getName();
@@ -2537,6 +2593,8 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
         BLAKE3 hasher;
         hasher.update(id);
         hasher.update(mode.tag);
+        if (std::string name = current_target(); !name.empty())
+            hasher.update("|target=" + name);
         hash_ir(hasher, input, plan.own[p]);
         if (setting("LAB_LLVM_PAD", 0) && p == 0)
             hasher.update(StringRef("pad", 4));
@@ -2618,6 +2676,8 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
         BLAKE3 hasher;
         hasher.update(id);
         hasher.update(mode.tag);
+        if (std::string name = current_target(); !name.empty())
+            hasher.update("|target=" + name);
         SmallVector<char, 0> bitcode;
         raw_svector_ostream stream(bitcode);
         WriteBitcodeToFile(writer.module, stream);
@@ -2894,6 +2954,21 @@ extern "C" int lab_emit_tsan_parts(const LabModule *input, const char *const *pa
 // What clang made of the runtime, with each name local to it made a hidden
 // one, so code inlined into another object can refer to it. The object is
 // written from the same bitcode, as clang would at -O2 with sections.
+extern "C" int lab_target(const char *triple, char *error, size_t capacity) {
+    const std::string name = triple ? triple : "";
+    if (!name.empty()) {
+        X86 probe(CodeGenOptLevel::None, false, name);
+        if (!probe.machine) {
+            if (error && capacity)
+                std::snprintf(error, capacity, "LLVM: %s", probe.error.c_str());
+            return 1;
+        }
+    }
+    std::lock_guard<std::mutex> hold(target_lock);
+    target_name = name;
+    return 0;
+}
+
 extern "C" int lab_prepare_runtime(const char *bitcode, const char *promoted, const char *object,
                                    char *error, size_t capacity) {
     auto fail = [&](const std::string &detail) {

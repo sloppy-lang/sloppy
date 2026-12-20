@@ -391,7 +391,7 @@ lab_dead_return :: proc(l: ^Lab_Lowering) {
 	case .Optional:
 		lab_finish(l)
 		lab_add(l, {op = .None})
-	case .Void, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64:
+	case .Void, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64, .Sret:
 	}
 }
 

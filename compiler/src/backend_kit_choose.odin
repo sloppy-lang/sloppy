@@ -4,6 +4,7 @@ package sloppy
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 
@@ -36,6 +37,8 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 			backend = backend_named(command, said)
 		} else if command != "check" && runtime^ == "" && plugin^ == "" && strict_by_default(command, options) {
 			backend = options.release ? .LLVM : .Native
+			// The native writer writes x86-64 alone, so a debug build for AArch64 is LLVM's, unoptimized, as `--backend llvm` writes one.
+			if cross_target != "" && kit_target_arch(cross_target) != .X86_64 do backend = .LLVM
 			backend_implied = true
 		}
 	} else {
@@ -69,13 +72,27 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 	}
 	switch command {
 	case "emit-c": refuse("sloppy: `emit-c` prints the C that `--backend c` compiles, and %s writes no C.", name)
-	case "loops": refuse("sloppy: `loops` reads what the C compiler says of a release build's loops, so it's `--backend c` for now.")
+	case "loops": if backend == .Native do refuse("sloppy: `loops` reads what LLVM says as it optimizes a release build, which `--backend native` doesn't write. `--backend llvm` does.")
 	}
 	when ODIN_OS != .Linux || ODIN_ARCH != .amd64 {
 		refuse("sloppy: %s builds on Linux x86-64 for now, and this is %v %v. `--backend c` builds here.", name, ODIN_OS, ODIN_ARCH)
 	}
-	if cross_target != "" do refuse("sloppy: %s builds for this machine only for now, so `--target %s` is `--backend c`.", name, cross_target)
-	if options.static do refuse("sloppy: `--static` is `--backend c` for now.")
+	// Another target, and `--static`, are built with what the kit beside the compiler holds for them, and the lab's variables name none.
+	if cross_target != "" || options.static {
+		if runtime^ != "" do refuse("sloppy: %s builds for another target, or `--static`, with the kit beside the compiler, and SLOPPY_LAB_IR_ONLY names a runtime for this machine.", name)
+		kit := find_kit()
+		if cross_target != "" && kit_target_dir(kit, cross_target) == "" {
+			refuse("sloppy: %s builds for %s with the kit's runtime for it, and the kit%s has none. `compiler/kit/build.sh --target %s` prepares one, with zig; `--backend c` builds it with `zig cc`.",
+			       name, cross_target, kit == "" ? "" : fmt.tprintf(" at %s", kit), cross_target)
+		}
+		if cross_target == "" && !kit_has_static(kit) {
+			refuse("sloppy: %s links `--static` as the kit's runtime/link-static.txt says, and the kit%s has none. `compiler/kit/build.sh` prepares it where this machine's C library has libc.a; `--backend c` links it with clang.",
+			       name, kit == "" ? "" : fmt.tprintf(" at %s", kit))
+		}
+		if backend == .Native && kit_target_arch(cross_target) != .X86_64 {
+			refuse("sloppy: `--backend native` writes x86-64, and not %s. `--backend llvm` writes it, unoptimized without `--release`.", cross_target)
+		}
+	}
 	if backend == .Native && options.release do refuse("sloppy: `--backend native` writes debug builds. An optimized one is `--backend llvm --release`.")
 	ir_only_build = true
 	// `--bench` measures an optimized build, which LLVM writes whichever backend was named, as stock's is `--release`.
@@ -93,28 +110,48 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 		refuse("sloppy: %s builds with the kit, the writers and the runtime prepared for this machine, and there's none beside the compiler: not in %s/kit, nor in %s. In a checkout of the compiler, `compiler/kit/build.sh` builds it into compiler/build/kit; SLOPPY_KIT names one elsewhere, and `--backend c` builds without one.",
 		       name, at, installed)
 	}
+	if older := kit_glibc_problem(kit_dir); older != "" {
+		refuse("sloppy: %s: %s %s `--backend c` builds it with clang.", name, older, KIT_GLIBC_FROM)
+	}
 	kit_beside = true
 	runtime^ = aprintf("%s/runtime", kit_dir)
 	plugin^ = aprintf("%s/%s", kit_dir, writer)
+	if cross_target != "" {
+		// The writer is the same for every target, and told which it writes for. What runs while this builds is built with this machine's runtime.
+		lab_target = {triple = cross_target, arch = kit_target_arch(cross_target), dir = kit_target_dir(kit_dir, cross_target), host_runtime = runtime^, host_plugin = plugin^}
+		runtime^ = aprintf("%s/runtime", lab_target.dir)
+	}
+	lab_static = options.static
 	if !path_exists(fmt.tprintf("%s/runtime.id", runtime^)) {
 		refuse("sloppy: the kit at %s has no runtime, or one that isn't finished. `compiler/kit/build.sh` prepares it, and `--backend c` builds without it.", kit_dir)
 	}
 	if !path_exists(plugin^) {
 		refuse("sloppy: the kit at %s has no %s, which %s writes with. `compiler/kit/build.sh` builds it, and needs `llvm-config` for llvm.so.", kit_dir, filepath.base(plugin^), name)
 	}
+	// A kit built without the sanitizers' runtimes, as a release's is, says so, rather than that it's out of date.
+	if (options.sanitize || options.tsan) && cross_target == "" {
+		variant := options.tsan ? "tsan" : "asan"
+		if !path_exists(fmt.tprintf("%s/%s", runtime^, variant)) {
+			refuse("sloppy: %s: %s %s `--backend c` builds it with clang's sanitizers.", name, kit_no_sanitizer(kit_dir, variant), KIT_SANITIZERS_FROM)
+		}
+	}
 	// `--release`, `-g` and the sanitizers write with LLVM, whatever writes a plain debug build.
-	if (options.release || options.symbols || options.sanitize || options.tsan || test_bench) && !path_exists(fmt.tprintf("%s/llvm.so", kit_dir)) {
+	if (options.release || options.symbols || options.sanitize || options.tsan || test_bench || lab_target.arch != .X86_64) && !path_exists(fmt.tprintf("%s/llvm.so", kit_dir)) {
 		refuse("sloppy: the kit at %s has no llvm.so, which %s builds with. `compiler/kit/build.sh` builds it where there's `llvm-config`.", kit_dir,
-		       options.release ? "`--release`" : options.symbols ? "`-g`" : test_bench ? "`--bench`" : "a sanitizer")
+		       options.release ? "`--release`" : options.symbols ? "`-g`" : test_bench ? "`--bench`" : lab_target.arch != .X86_64 ? fmt.tprintf("`--target %s`", lab_target.triple) : "a sanitizer")
 	}
 }
 
-// Whether a build given no backend can be strict, by how it was asked for: on Linux x86-64, for this machine, dynamically linked, and a
-// command that builds a program through a writer. `emit-c` prints C and `loops` reads what the C compiler says, so they're the C path's.
+// Whether a build given no backend can be strict, by how it was asked for: on Linux x86-64, and a command that builds a program through a
+// writer. `emit-c` prints C, so it's the C path's. Another target, or `--static`, is strict where
+// the kit beside the compiler has it (kit/TRIPLE, runtime/link-static.txt), and the C path's otherwise, without a word, as before there were any.
 strict_by_default :: proc(command: string, options: ^Options) -> bool {
 	when ODIN_OS != .Linux || ODIN_ARCH != .amd64 do return false
-	if command == "emit-c" || command == "loops" do return false
-	return cross_target == "" && !options.static
+	if command == "emit-c" do return false
+	if cross_target == "" && !options.static do return true
+	if command != "build" || options.sanitize || options.tsan || cross_target != "" && options.static do return false
+	kit := find_kit()
+	return cross_target != "" ? kit_target_dir(kit, cross_target) != "" : kit_has_static(kit)
 }
 
 // Whether the kit is there and has what a build given no backend takes: a writer, LLVM's for an optimized build, `-g`, `debug`, `--bench`
@@ -126,21 +163,83 @@ kit_has_what_it_takes :: proc(command: string, options: ^Options) -> bool {
 	if os.get_env("SLOPPY_KIT", context.temp_allocator) != "" do return true
 	dir := find_kit()
 	missing := ""
-	llvm := options.release || options.symbols || options.sanitize || options.tsan || test_bench || command == "debug"
+	llvm := options.release || options.symbols || options.sanitize || options.tsan || test_bench || command == "debug" || cross_target != "" && kit_target_arch(cross_target) != .X86_64
 	variant := options.tsan ? "tsan" : options.sanitize ? "asan" : ""
+	if dir != "" {
+		if older := kit_glibc_problem(dir); older != "" {
+			// As with the sanitizers: through C where there's a C compiler, and said plainly where there isn't.
+			if os.get_env("SLOPPY_CC", context.temp_allocator) == "" && !on_path("clang") {
+				fmt.eprintfln("sloppy: %s %s Through C, clang would build it, and there's no clang on the PATH. %s", older, KIT_GLIBC_FROM, KIT_CLANG_FROM)
+				os.exit(2)
+			}
+			fmt.eprintfln("sloppy: %s %s So this builds through C, as `--backend c` does, which takes longer. SLOPPY_BACKEND=c chooses C without this note.", older, KIT_GLIBC_FROM)
+			return false
+		}
+	}
 	if dir == "" {
 		missing = "there's no kit beside the compiler"
 	} else if !path_exists(fmt.tprintf("%s/native.so", dir)) && !llvm {
 		missing = fmt.tprintf("the kit at %s has no native.so", dir)
 	} else if llvm && !path_exists(fmt.tprintf("%s/llvm.so", dir)) {
 		missing = fmt.tprintf("the kit at %s has no llvm.so, which %s writes with, as it was built without `llvm-config`", dir,
-		                      options.release ? "`--release`" : variant != "" ? "a sanitizer" : test_bench ? "`--bench`" : "`-g`")
+		                      options.release ? "`--release`" : variant != "" ? "a sanitizer" : test_bench ? "`--bench`" : cross_target != "" ? fmt.tprintf("`--target %s`", cross_target) : "`-g`")
 	} else if variant != "" && !path_exists(fmt.tprintf("%s/runtime/%s", dir, variant)) {
-		missing = fmt.tprintf("the kit at %s has no %s runtime, as it was built with `--no-sanitizers`", dir, variant)
+		// A release's kit has no sanitizers' runtimes. Through C, clang's sanitizers build it; without a C compiler that would only fail later,
+		// saying the program's C needs one, which isn't what's missing.
+		if os.get_env("SLOPPY_CC", context.temp_allocator) == "" && !on_path("clang") {
+			fmt.eprintfln("sloppy: %s Through C, clang's sanitizers would build it, and there's no clang on the PATH. %s %s", kit_no_sanitizer(dir, variant),
+			              KIT_CLANG_FROM, KIT_SANITIZERS_FROM)
+			os.exit(2)
+		}
+		fmt.eprintfln("sloppy: %s So this builds through C, with clang's sanitizers, as `--backend c` does. %s SLOPPY_BACKEND=c chooses C without this note.",
+		              kit_no_sanitizer(dir, variant), KIT_SANITIZERS_FROM)
+		return false
 	}
 	if missing == "" do return true
 	fmt.eprintfln("sloppy: %s, so this builds through C, as `--backend c` does, which takes longer and needs clang. `compiler/kit/build.sh` builds the kit in a checkout of the compiler; SLOPPY_BACKEND=c chooses C without this note.", missing)
 	return false
+}
+
+// Where a kit for an older glibc comes from.
+KIT_GLIBC_FROM :: "A kit built on this machine, from the compiler's source at the commit `sloppy version` names, by `compiler/kit/build.sh`, works here, and SLOPPY_KIT names it."
+
+// Whether this machine's glibc is older than the one the kit was built with, which kit/build.sh writes in its `glibc`: its writers and runtime
+// need that one or newer, and without this the loader would say so of llvm.so, or the link of a missing symbol. A sentence saying so, or "" where
+// it's as new, or either isn't known (a kit from before the file, or a C library that isn't glibc).
+kit_glibc_problem :: proc(dir: string) -> string {
+	data, err := os.read_entire_file(fmt.tprintf("%s/glibc", dir), context.temp_allocator)
+	if err != nil do return ""
+	needs := strings.trim_space(string(data))
+	buf: [64]u8
+	// _CS_GNU_LIBC_VERSION, "glibc 2.44"; musl knows no such name.
+	n := posix.confstr(posix.CS(2), raw_data(buf[:]), len(buf))
+	if n == 0 || int(n) > len(buf) do return ""
+	has := strings.trim_prefix(string(cstring(raw_data(buf[:]))), "glibc ")
+	if !glibc_older(has, needs) do return ""
+	return fmt.tprintf("the kit at %s was built with glibc %s, and its writers and the programs it builds need that or newer, and this machine has glibc %s.", dir, needs, has)
+}
+
+// Whether glibc version `a` is older than `b`, number by number: 2.9 before 2.36.
+@(private = "file")
+glibc_older :: proc(a, b: string) -> bool {
+	x, y := strings.split(a, ".", context.temp_allocator), strings.split(b, ".", context.temp_allocator)
+	for i in 0 ..< max(len(x), len(y)) {
+		p, q := 0, 0
+		if i < len(x) do p, _ = strconv.parse_int(x[i])
+		if i < len(y) do q, _ = strconv.parse_int(y[i])
+		if p != q do return p < q
+	}
+	return false
+}
+
+// Where a kit with the sanitizers' runtimes comes from, which a release's kit leaves out.
+KIT_SANITIZERS_FROM :: "A kit with them is built from the compiler's source, at the commit `sloppy version` names, by `compiler/kit/build.sh`, and SLOPPY_KIT names it."
+
+// That the kit has no runtime for `--sanitize` (asan) or `--tsan` (tsan), as a sentence.
+@(private = "file")
+kit_no_sanitizer :: proc(dir, variant: string) -> string {
+	return fmt.tprintf("%s builds with the kit's %s runtime, and the kit at %s has none: it was built without the sanitizers' runtimes, as a release's kit is.",
+	                   variant == "tsan" ? "`--tsan`" : "`--sanitize`", variant == "tsan" ? "TSan" : "ASan", dir)
 }
 
 // The kit's directory: SLOPPY_KIT, or `kit/` beside the compiler, or `../lib/sloppy/kit` from it, as an install has it. "" if there's none.

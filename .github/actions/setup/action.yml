@@ -10,6 +10,12 @@ inputs:
   wasm:
     description: Also keep wasi-sdk and what sql/deps.sh wasm builds, for build_wasm.sh and the site's toolchain.
     default: "false"
+  kit:
+    description: >
+      Also LLVM 22 for the kit, so a build given no backend is strict, as a user's is: the part of LLVM's own release compiler/kit/llvm.sh
+      keeps (about 140 MB packed), first on the PATH, with its clang, and as KIT_LLVM, so kit/build.sh links it into llvm.so; and the kit
+      test.sh builds, kept between runs, since kit/build.sh builds again only what changed. Without it, test.sh takes the C path, and says so.
+    default: "false"
 
 runs:
   using: composite
@@ -66,3 +72,36 @@ runs:
           compiler/sql/lib/wasm
         key: wasi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/sql/deps.sh', 'compiler/sql/wasm/**') }}
         restore-keys: wasi-${{ runner.os }}-${{ runner.arch }}-
+
+    # Ubuntu's LLVM is 18, older than what kit/llvm.cpp calls, and a release's kit is LLVM 22.1.8's: this is that one. compiler/kit/llvm.sh
+    # checks what it fetches against the SHA-256 it pins.
+    - name: LLVM 22, kept
+      if: inputs.kit == 'true'
+      id: llvm
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/llvm-22
+        key: llvm-22-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/kit/llvm.sh') }}
+
+    - name: LLVM 22
+      if: inputs.kit == 'true' && steps.llvm.outputs.cache-hit != 'true'
+      shell: bash
+      run: compiler/kit/llvm.sh ~/llvm-22
+
+    - name: LLVM 22 for the kit
+      if: inputs.kit == 'true'
+      shell: bash
+      run: |
+        echo "$HOME/llvm-22/bin" >>"$GITHUB_PATH"
+        echo "KIT_LLVM=$HOME/llvm-22" >>"$GITHUB_ENV"
+        ~/llvm-22/bin/clang --version | head -1
+
+    # What test.sh builds with kit/build.sh. Each part is checked against what it was built from, so one kept from before is only built again
+    # where that changed.
+    - name: The kit, kept
+      if: inputs.kit == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: compiler/build/kit
+        key: kit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/kit/**', 'compiler/runtime/**', 'compiler/lib/**', 'compiler/src/prelude*.slop', 'compiler/sql/deps.sh') }}
+        restore-keys: kit-${{ runner.os }}-${{ runner.arch }}-

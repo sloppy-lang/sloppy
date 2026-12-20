@@ -94,7 +94,10 @@ lab_adapter_object :: proc(items: []Lab_Small_Item, literals: []Lab_Data, makers
 	EH :: 4
 	SYMTAB :: 5
 	STRTAB :: 6
-	ABS64 :: 1
+	// For AArch64 (another target's strict build) only data and the units' entries are written, which a strict build is all that asks for.
+	arm := lab_target.arch == .AArch64
+	assert(!arm || len(items) + len(indirects) + len(indices) + len(makers) + len(lifetimes) + len(callbacks) + len(updates) + len(walks) + len(tags) + len(floats) + len(stores) == 0)
+	ABS64 := u32le(arm ? 257 : 1) // R_AARCH64_ABS64, R_X86_64_64
 	PC32 :: 2
 	PLT32 :: 4
 
@@ -123,7 +126,7 @@ lab_adapter_object :: proc(items: []Lab_Small_Item, literals: []Lab_Data, makers
 	// CIE: "zR", code alignment 1, data alignment -8, return register
 	// RIP, PC-relative sdata4. CFA = rsp+8; RIP saved at CFA-8.
 	eh: [dynamic]u8
-	append(&eh,
+	if !arm do append(&eh,
 		20,0,0,0, 0,0,0,0, 1,'z','R',0, 1,0x78,16,1,
 		0x1b, 0x0c,7,8, 0x90,1, 0,0,
 	)
@@ -675,7 +678,13 @@ lab_adapter_object :: proc(items: []Lab_Small_Item, literals: []Lab_Data, makers
 		append(&data, 1 | (2<<32), 0, u64le(unit.tag))
 		if unit.entry == "" do continue
 		append(&symbols, Lab_ELF_Symbol{name = lab_elf_string(&names, unit.entry), info = 0x12, other = 2,
-		                               section = TEXT, value = u64le(len(text)), size = 8})
+		                               section = TEXT, value = u64le(len(text)), size = arm ? 12 : 8})
+		if arm {
+			// adrp x0, unit; add x0, x0, :lo12:unit; ret
+			append(&code_relocs, Lab_ELF_Rela{u64le(len(text)), 275, DATA, i64le(at)}, Lab_ELF_Rela{u64le(len(text)+4), 277, DATA, i64le(at)})
+			append(&text, 0x00,0x00,0x00,0x90, 0x00,0x00,0x00,0x91, 0xc0,0x03,0x5f,0xd6)
+			continue
+		}
 		append(&code_relocs, Lab_ELF_Rela{u64le(len(text)+3), PC32, DATA, i64le(at-4)})
 		append(&text, 0x48,0x8d,0x05,0,0,0,0,0xc3) // lea unit(%rip), %rax; ret
 	}
@@ -846,7 +855,7 @@ lab_fields_elf :: proc(loads: []Lab_Field_Load, refs: []Lab_Variant_Ref) -> []u8
 
 lab_elf_object :: proc(sections: []Lab_ELF_Section, contents: [][]u8, strtab: u16le) -> []u8 {
 	header := Lab_ELF_Header{
-		ident = {0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0}, kind = 1, machine = 62, version = 1,
+		ident = {0x7f,'E','L','F',2,1,1,0,0,0,0,0,0,0,0,0}, kind = 1, machine = lab_target.arch == .AArch64 ? 183 : 62, version = 1, // EM_AARCH64, EM_X86_64
 		ehsize = size_of(Lab_ELF_Header), shentsize = size_of(Lab_ELF_Section),
 		shnum = u16le(len(sections)), shstrndx = strtab,
 	}

@@ -1178,7 +1178,6 @@ Program_Run :: struct {
 	release:         bool,
 	backend:         string, // `--backend` given, if any
 	env:             []string,
-	build_env:       []string, // what it's built with, if not this process's: see `debug_with_limits_shows_what_debug_does`
 	expected_lines:  [dynamic]string,
 	expected_exit:   int,
 	expected_stderr: string,
@@ -1190,7 +1189,7 @@ Program_Run :: struct {
 }
 
 @(private = "file")
-program_run :: proc(path: string, sanitize := true, release := false, debug_both := "", backend := "") -> Program_Run {
+program_run :: proc(path: string, sanitize := true, release := false, named := "", backend := "") -> Program_Run {
 	r := Program_Run{path = path, sanitize = sanitize, release = release, backend = backend, expected_lines = make([dynamic]string)}
 	for line in strings.split_lines(load_file(path).text) { // a directory's expectations are in the order its files are
 		if at := strings.index(line, "// expect: "); at >= 0 {
@@ -1204,16 +1203,10 @@ program_run :: proc(path: string, sanitize := true, release := false, debug_both
 		}
 	}
 	// Each way of building has its own binary, so the same program built two ways can run at once.
-	r.binary = fmt.aprintf("build/run_%s%s%s", strings.trim_suffix(filepath.base(path), ".slop"), debug_both != "" ? "_debug_both" : sanitize ? "" : release ? "_release" : "_plain", backend != "" ? fmt.tprintf("_%s", backend) : "")
+	r.binary = fmt.aprintf("build/run_%s%s%s", strings.trim_suffix(filepath.base(path), ".slop"), named != "" ? fmt.tprintf("_%s", named) : sanitize ? "" : release ? "_release" : "_plain", backend != "" ? fmt.tprintf("_%s", backend) : "")
 	env := make([dynamic]string)
 	environ, _ := os.environ(context.allocator)
 	append(&env, ..environ)
-	if debug_both != "" {
-		build_env := make([dynamic]string)
-		append(&build_env, ..environ)
-		append(&build_env, fmt.aprintf("SLOPPY_TEST_DEBUG_BOTH=%s", debug_both))
-		r.build_env = build_env[:]
-	}
 	append(&env, "SLOPPY_CHECK_LEAKS=1")
 	// For a program that writes a file of its own, so each way it's built gets its own file.
 	append(&env, fmt.aprintf("SLOPPY_TEST_BINARY=%s", r.binary))
@@ -1270,7 +1263,7 @@ build_and_run :: proc(r: ^Program_Run) {
 	else if slice.contains(C_PATH_PROGRAMS, strings.trim_suffix(filepath.base(r.path), ".slop")) do append(&command, "--backend", "c")
 	append(&command, "-o", r.binary, r.path)
 	build_command := command[:]
-	build_state, _, build_err, _ := exec_through_signals(os.Process_Desc{command = build_command, env = r.build_env})
+	build_state, _, build_err, _ := exec_through_signals(os.Process_Desc{command = build_command})
 	r.built = build_state.exit_code == 0
 	r.build_err = string(build_err)
 	if !r.built do return
@@ -1383,30 +1376,136 @@ programs_produce_the_right_output :: proc(t: ^testing.T) {
 	fmt.printfln("ran %d programs, %d at a time", len(runs), program_jobs())
 }
 
-// `debug` with no limit given shows a value as `debug` without limits does. Each program here that calls `debug` is built so that every value it
-// shows is written both ways, and standard error says where they differ, which two built to differ show it does: one of a record, and one
-// of a record holding a value of an interface, which each shows as what it holds would be. Its own output has to be what it says too.
+// `debug` with no limit given shows a value as `debug` without limits does. Each program here that calls `debug` is built from a copy of it
+// whose every `debug(` goes through `debugBothWays`, which also writes the value with limits too large to cut anything and says on standard
+// error where the two differ, and two built to differ show that it does: one of a record, and one of a record holding a value of an
+// interface, which each shows as what it holds would be. Its own output has to be what it says too. It's Sloppy, so it checks whichever way
+// the copies are built: the default's, as a user's are.
 @(test)
 debug_with_limits_shows_what_debug_does :: proc(t: ^testing.T) {
-	on_the_c_path("SLOPPY_TEST_DEBUG_BOTH is the C generator's")
+	dir :: "build/debug_both"
+	_ = os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(dir + "/run") == nil, dir)
 	runs := make([dynamic]Program_Run)
-	for path in list_slop(TESTS_DIR + "/run") do if strings.contains(load_file(path).text, "debug(") do append(&runs, program_run(path, sanitize = false, debug_both = "1"))
+	// The copies are in a directory like tests/run, with the rest of it, and what's beside it, linked, so what a program finds there is there.
+	beside, _ := os.read_all_directory_by_path(TESTS_DIR, context.allocator)
+	for e in beside do if e.name != "run" {
+		whole, _ := filepath.abs(e.fullpath, context.allocator)
+		testing.expect(t, os.symlink(whole, fmt.tprintf("%s/%s", dir, e.name)) == nil, e.fullpath)
+	}
+	entries, err := os.read_all_directory_by_path(TESTS_DIR + "/run", context.allocator)
+	testing.expect(t, err == nil, "tests/run should be there")
+	for e in entries {
+		whole, _ := filepath.abs(e.fullpath, context.allocator)
+		copied := fmt.aprintf("%s/run/%s", dir, e.name)
+		main := e.type == .Directory ? fmt.aprintf("%s/main.slop", e.fullpath) : e.fullpath
+		text, read := os.read_entire_file(main, context.allocator)
+		name := strings.trim_suffix(e.name, ".slop")
+		if !strings.has_suffix(main, ".slop") || read != nil || !calls_debug(string(text)) || slice.contains(DEBUG_BOTH_LEFT_OUT, name) {
+			testing.expect(t, os.symlink(whole, copied) == nil, copied)
+			continue
+		}
+		if e.type == .Directory {
+			testing.expect(t, os.make_directory_all(copied) == nil, copied)
+			inside, _ := os.read_all_directory_by_path(e.fullpath, context.allocator)
+			for f in inside do if f.name != "main.slop" {
+				linked, _ := filepath.abs(f.fullpath, context.allocator)
+				testing.expect(t, os.symlink(linked, fmt.tprintf("%s/%s", copied, f.name)) == nil, f.fullpath)
+			}
+			testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", copied), debug_both_ways(string(text))) == nil, copied)
+		} else {
+			testing.expect(t, os.write_entire_file(copied, debug_both_ways(string(text))) == nil, copied)
+		}
+		by_c := false
+		for pinned in DEBUG_BOTH_ON_THE_C_PATH do by_c ||= pinned[0] == name
+		append(&runs, program_run(copied, sanitize = false, named = "debug_both", backend = by_c ? "c" : ""))
+	}
 	testing.expect(t, len(runs) >= 100, "the programs that call `debug` should be there")
 	// And two where they're different, as the check writes the value with `total: 1` for `short`: what's compared is said, for a record,
 	// and for one holding a value of an interface, which is compared as well.
-	dir :: "build/debug_both_differs"
-	held_dir :: "build/debug_both_differs_held"
-	write_program(t, dir, {{"a.slop", "type R = { a: int, s: string }\nfn main() {\n  print(debug(R { a: 1, s: \"x\" })) // expect: R { a: 1, s: \"x\" }\n}\n"}})
-	write_program(t, held_dir, {{"held.slop", "type H = { s: Shown }\nfn main() {\n  print(debug(H { s: \"x\" })) // expect: H { s: \"x\" }\n}\n"}})
-	append(&runs, program_run(dir + "/a.slop", sanitize = false, debug_both = "short"))
-	append(&runs, program_run(held_dir + "/held.slop", sanitize = false, debug_both = "short"))
+	write_program(t, dir + "/differs", {
+		{"a.slop", debug_both_ways("type R = { a: int, s: string }\nfn main() {\n  print(debug(R { a: 1, s: \"x\" })) // expect: R { a: 1, s: \"x\" }\n}\n", short = true)},
+		{"held.slop", debug_both_ways("type H = { s: Shown }\nfn main() {\n  print(debug(H { s: \"x\" })) // expect: H { s: \"x\" }\n}\n", short = true)},
+	})
+	append(&runs, program_run(dir + "/differs/a.slop", sanitize = false, named = "debug_both"))
+	append(&runs, program_run(dir + "/differs/held.slop", sanitize = false, named = "debug_both"))
 	run_all(t, runs[:])
 	for r in runs[:len(runs) - 2] do testing.expectf(t, !strings.contains(r.stderr, "debug with limits wrote"), "%s: %s", r.path, r.stderr)
 	control, held := runs[len(runs) - 2], runs[len(runs) - 1]
 	testing.expectf(t, strings.contains(control.stderr, "debug with limits wrote R… where debug wrote R { a: 1, s: \"x\" }"), "a value written two ways that differ is said: %s", control.stderr)
 	testing.expectf(t, strings.contains(held.stderr, "debug with limits wrote H… where debug wrote H { s: \"x\" }"), "a value holding an interface's is compared: %s", held.stderr)
 	_ = os.remove_all(dir)
-	_ = os.remove_all(held_dir)
+}
+
+// What's compared built by `--backend c`, as a strict build can't build its copy yet, and why: each is a gap in strict builds' `debug` with
+// limits that this test found, but for the two whose C is prepared for where they are in tests/run.
+DEBUG_BOTH_ON_THE_C_PATH :: [][2]string{
+	{"debug_hides_nothing_it_reads", "a strict build refuses `debug` with limits of a type of one value"},
+	{"float_callback_results", "a strict build refuses `debug` with limits of a type of one value"},
+	{"float_rule", "a strict build refuses `debug` with limits of a type of one value"},
+	{"made_by_fields", "a strict build refuses `debug` with limits of a type of one value"},
+	{"one_value_f32", "a strict build refuses `debug` with limits of a type of one value"},
+	{"one_value_named", "a strict build refuses `debug` with limits of a type of one value"},
+	{"own_underscore_names", "a strict build refuses `debug` with limits of a type of one value"},
+	{"record_of", "a strict build refuses `debug` with limits of a type of one value"},
+	{"where", "a strict build refuses `debug` with limits of a type of one value"},
+	{"wrapper_names", "a strict build refuses `debug` with limits of a type of one value"},
+	{"wrapper_names_package", "a strict build refuses `debug` with limits of a type of one value"},
+	{"decimal", "a strict build refuses `debug` with limits of a `Decimal`"},
+	{"sqlite_decimal", "a strict build refuses `debug` with limits of a `Decimal`"},
+	{"tasks_within", "a strict build's `debug` with limits writes `Ok(())` of `withTimeout`'s `Result<void>`, where `debug` writes `Ok()`"},
+	{"c_names", "its header is prepared for tests/run/support, where a strict build looks for it"},
+	{"extern_struct_rest", "its header is prepared for tests/run/support, where a strict build looks for it"},
+}
+
+// What isn't compared, as a copy can't be built anywhere but in tests/run: only the compiler's own tests there may use names that start with `$`.
+DEBUG_BOTH_LEFT_OUT :: []string{"marshal_union", "template"}
+
+// Whether a program's code calls `debug` itself, and not a method of that name.
+@(private = "file")
+calls_debug :: proc(text: string) -> bool {
+	return debug_both_ways(text, helper = false) != text
+}
+
+// A program with each call of `debug` in its code, outside comments, made a call of `debugBothWays`, added at its end so no line moves.
+// `short` cuts what's written with limits at a byte, so a difference is said.
+@(private = "file")
+debug_both_ways :: proc(text: string, short := false, helper := true) -> string {
+	b := strings.builder_make()
+	rest := text
+	for line in strings.split_lines_after_iterator(&rest) {
+		code := line
+		if at := strings.index(line, "//"); at >= 0 do code = line[:at]
+		for i := 0; i < len(code); i += 1 {
+			before := i > 0 ? code[i - 1] : ' '
+			if strings.has_prefix(code[i:], "debug(") && !(before == '.' || before == '_' || before >= 'a' && before <= 'z' || before >= 'A' && before <= 'Z' || before >= '0' && before <= '9') {
+				strings.write_string(&b, "debugBothWays(")
+				i += len("debug(") - 1
+				continue
+			}
+			strings.write_byte(&b, code[i])
+		}
+		strings.write_string(&b, line[len(code):])
+	}
+	if !helper do return strings.to_string(b)
+	fmt.sbprintf(&b, `
+import std/io as debugBothIo
+
+// For debug_with_limits_shows_what_debug_does in the compiler's tests: what %s shows, said on standard error if limits that cut nothing show otherwise.
+fn debugBothWays<T>(value: T, depth: int? = None, items: int? = None, chars: int? = None, total: int? = None): string {{
+  if depth != None || items != None || chars != None || total != None {{
+    return debug(value, depth: depth, items: items, chars: chars, total: total)
+  }}
+  let plain = debug(value)
+  let most = 9223372036854775807
+  let cut = debug(value, depth: most, items: most, chars: most, total: %s)
+  if cut != plain {{
+    debugBothIo.stderr.print("debug with limits wrote ${{cut}} where debug wrote ${{plain}}")
+  }}
+  return plain
+}}
+`, "`debug`", short ? "1" : "most")
+	return strings.to_string(b)
 }
 
 // `debug` without limits is the printer it always was, as a value too, so a program that gives none has nothing of runtime/cut.c; one that
