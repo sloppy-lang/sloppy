@@ -54,14 +54,15 @@ backend_problem :: proc(prefix, why: string) -> string {
 	text := why
 	// The kit's own checks name the lab's tools.
 	if at := strings.index(text, "; run prepare29.py"); at >= 0 {
-		return fmt.tprintf("sloppy: the kit at %s is out of date or incomplete (%s). `compiler/kit/build.sh` builds it again, and `--backend c` builds without it.", kit_dir, text[:at])
+		return fmt.tprintf("sloppy: the kit at %s is out of date or incomplete (%s). `compiler/kit/build.sh` builds it again.", kit_dir, text[:at])
 	}
 	// A package's own C that couldn't be prepared: what's wrong is the C's, or the machine's, and not the backend's.
 	if at := strings.index(text, "can't prepare it: "); at >= 0 {
 		return fmt.tprintf("sloppy: %s", strings.trim_prefix(text, "unsupported: "))
 	}
 	if strings.has_prefix(text, "unsupported: ") {
-		return fmt.tprintf("sloppy: %s can't build this yet: %s. `--backend c` can.", name, text[len("unsupported: "):])
+		// What isn't supported yet, said as that: not where else it might be built.
+		return fmt.tprintf("sloppy: %s can't build this yet: %s.", name, text[len("unsupported: "):])
 	}
 	return fmt.tprintf("sloppy: %s: %s", name, text)
 }

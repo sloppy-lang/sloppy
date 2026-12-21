@@ -9,7 +9,7 @@ import "core:fmt"
 import "core:os"
 import "core:time"
 
-USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
+USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] [--c-sigs FILE] PATH
        sloppy emit-c [--time] [--tests] PATH
        sloppy emit-ll --c-sigs FILE [--tests] PATH
        sloppy fmt [--check] [PATH | -]
@@ -60,6 +60,10 @@ main :: proc() {
 			if i + 1 >= len(args) do usage()
 			i += 1
 			set_stdin_as(args[i])
+		case "--c-sigs":
+			if command != "check" || i + 1 >= len(args) do usage()
+			i += 1
+			if !check_with_c_sigs(args[i]) do os.exit(1)
 		case:
 			if path != "" do usage()
 			path = args[i]
@@ -69,10 +73,13 @@ main :: proc() {
 	file := load_file(program_path(path))
 	started := time.tick_now()
 	check_program(file)
-	run_pending_rules(file)
+	if command == "check" do ask_rules_to_check(file)
+	else do run_pending_rules(file)
 	if command == "check" {
-		if !program_has_errors(file) do check_generated_code(file)
+		check_externs(file)
+		if !program_has_errors(file) do check_as_built(file)
 		if show_time do fmt.eprintfln("%v", time.tick_since(started))
+		say_not_built()
 		stop_on_errors(file)
 		return
 	}

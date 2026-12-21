@@ -123,6 +123,28 @@ print_machine_diagnostics :: proc(source: ^Source_File) {
 	}
 }
 
+// What `check` found it can't build yet (`Not_Built`), as warnings, which don't change what it exits with, as no warning does. Each is
+// `file:line:column: warning: ...` and its help, as the compiler's other warnings are, and with `--machine` a `warning` line with an error's
+// fields, which the page and an editor show as a warning.
+say_not_built :: proc() {
+	for w in c.not_built {
+		path := path_at(w.file, w.pos.offset)
+		if machine {
+			whole, err := absolute_path(path, context.allocator)
+			length := machine_length(w.file, Diagnostic{pos = w.pos, end = w.end})
+			fmt.printfln("warning\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t\t", machine_text(err == nil ? whole : path), w.pos.line, w.pos.col, length, machine_text(w.message), machine_text(w.help), NOT_BUILT_CODE)
+		} else {
+			fmt.eprintfln("%s:%d:%d: warning: %s\n  help: %s", shown_path(path), w.pos.line, w.pos.col, w.message, w.help)
+		}
+	}
+}
+
+// What the last `check_as_built` found `build` can't make yet, for a file where `c` is C's.
+not_built_found :: proc() -> []Not_Built {return c.not_built[:]}
+
+// The code a `Not_Built` warning has, where an error has its own: see `error_code`.
+NOT_BUILT_CODE :: "not-built-yet"
+
 stop_on_errors :: proc(file: ^Source_File) {
 	sources := files_with_errors(file)
 	if len(sources) == 0 do return

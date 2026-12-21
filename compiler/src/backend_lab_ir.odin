@@ -86,10 +86,22 @@ lab_ir_ahead :: proc(file: ^Source_File, p: ^Lab_IR_Program, copy: ^Lab_IR_Copy)
 			posix.dup2(quiet, 2)
 		}
 		lab_stage_on = false
-		copy := Lab_IR_Program{imports = p.imports, facts = p.facts}
 		walk := Lab_IR_Start{until = remembered}
+		// The walk the build made without the codecs, made with them, as a build that didn't remember would have made it, and which must say
+		// nothing and ask nothing. Its passes then start from the walk's marks, as that build's would, and get to where the build's pass started
+		// once they know whether the program has tasks: whether that pass came to each mark is the build's to say (see below).
+		if lab_ir_walk_cheap {
+			walk_concrete(file, program = true, tests = false, codecs = true)
+			if program_has_errors(file) || len(pending_rules) != 0 || len(comptime_uses) != 0 do posix._exit(0)
+			walk.walked = true
+		}
+		copy := Lab_IR_Program{imports = p.imports, facts = p.facts}
 		lab_ir_program(file, &copy, nil, &walk)
-		if walk.reached do posix.write(ends[1], raw_data(remembered), len(remembered))
+		if walk.reached {
+			// And whether what the walk reached takes zstd's encoder at every level, as `lab_ir_zstd_all_levels` reads it.
+			answer := lab_ir_walk_cheap && lab_ir_zstd_all_levels() ? strings.concatenate({remembered, LAB_IR_WALKED_ZSTD}) : remembered
+			posix.write(ends[1], raw_data(answer), len(answer))
+		}
 		posix._exit(0)
 	}
 	posix.close(ends[1])
@@ -100,6 +112,8 @@ lab_ir_ahead :: proc(file: ^Source_File, p: ^Lab_IR_Program, copy: ^Lab_IR_Copy)
 	posix.fcntl(ends[0], .SETFD, posix.FD_CLOEXEC)
 	problem = lab_ir_program(file, p, nil, &start)
 	taken = start.stable && start.state == remembered && len(pending_rules) == 0 && len(comptime_uses) == 0 && !program_has_errors(file)
+	// The copy's passes started from the walk's marks, so this pass, which is the last, has to come to each, as a build's from the walk's marks does.
+	if lab_ir_walk_cheap do for key in start.marks do if key not_in g.marks do taken = false
 	if taken {
 		copy^ = {pid = pid, answer = ends[0], remembered = remembered}
 		return
@@ -112,6 +126,36 @@ lab_ir_ahead :: proc(file: ^Source_File, p: ^Lab_IR_Program, copy: ^Lab_IR_Copy)
 	for source in files_with_errors(file) do resize(&source.diagnostics, 0)
 	lab_stage("dropped")
 	return "", false
+}
+
+// Set for a build that walks without the codecs, and leaves the walk with them to its copy: see `lab_ir_walks_cheaply`.
+lab_ir_walk_cheap: bool
+
+// What the copy's walk said of zstd's levels, for such a build, which the program links by.
+lab_ir_walked_zstd: bool
+
+// The copy's answer ends with this where what its walk reached takes zstd's encoder at every level.
+@(private = "file")
+LAB_IR_WALKED_ZSTD :: "walked zstd\n"
+
+/*
+Whether this build can walk without the codecs (`walk_concrete`), and leave the walk with them to the copy of itself that makes sure of where
+its passes start (`lab_ir_ahead`): a build of a program whose last build remembered where its passes started. Following the codecs finds the
+marks a codec's body holds, for the passes to start from, and these start from the remembered state instead; on a large program it's 60 ms of the
+walk's 108, as its only mark is in a codec and the walk then goes again.
+
+What the walk with them says is still what's said. The copy walks with them, as a build that remembered nothing would, and the build counts
+only if that walk says nothing and asks nothing, and its passes, from the walk's marks, come to where the build's pass started, which comes to
+each of them. A build that's stopped before its copy has walked, by what the walk without them said or anything after it, is built again from
+scratch (`lab_ir_start_over`), which walks with them. Only where the last build's last pass came to every mark it started from, as otherwise
+this one's wouldn't either, and it would be built again each time. Not a test program, whose walk goes through its tests, nor a watched build,
+which hears what's read as the walk reads it.
+*/
+lab_ir_walks_cheaply :: proc(command: string) -> bool {
+	if command != "build" && command != "run" && command != "debug" do return false
+	if watch_inputs_fd >= 0 || test_since do return false
+	return lab_ir_passes_path != "" && os.get_env(LAB_IR_FROM_SCRATCH, context.temp_allocator) != "1" && path_exists(lab_ir_passes_path) &&
+	       path_exists(lab_ir_whole_path())
 }
 
 // The copy of this process walking from scratch, whose answer is still to come.
@@ -136,8 +180,13 @@ lab_ir_confirm :: proc(copy: ^Lab_IR_Copy) -> bool {
 	for posix.waitpid(copy.pid, nil, {}) < 0 && posix.errno() == .EINTR {}
 	posix.close(copy.answer)
 	copy.pid = 0
-	if string(reached[:]) == copy.remembered {
+	answer := string(reached[:])
+	if lab_ir_walk_cheap && answer == strings.concatenate({copy.remembered, LAB_IR_WALKED_ZSTD}, context.temp_allocator) {
+		lab_ir_walked_zstd, answer = true, copy.remembered
+	}
+	if answer == copy.remembered {
 		posix.utimes(strings.clone_to_cstring(lab_ir_passes_path, context.temp_allocator), nil)
+		if lab_ir_walk_cheap do posix.utimes(strings.clone_to_cstring(lab_ir_whole_path(), context.temp_allocator), nil)
 		lab_stage("confirmed")
 		return true
 	}
@@ -165,14 +214,23 @@ lab_ir_start_over :: proc(dir: string) -> string {
 @(private = "file")
 LAB_IR_FROM_SCRATCH :: "SLOPPY_LAB_FROM_SCRATCH"
 
-// Keeps the state the final pass started from, for the next build.
-lab_ir_remember :: proc(state: string) {
+// Keeps the state the final pass started from, for the next build, and beside it whether that pass came to every mark it started from, which
+// a build that walks without the codecs needs of it (`lab_ir_walks_cheaply`).
+lab_ir_remember :: proc(state: string, whole: bool) {
+	// A build that remembers nothing (a `test --since`, say) has no path, and the mark beside it would land in the working directory.
+	if lab_ir_passes_path == "" do return
 	if state == "tasks false\n" {
 		os.remove(lab_ir_passes_path)
+		os.remove(lab_ir_whole_path())
 		return
 	}
 	if make_directories(filepath.dir(lab_ir_passes_path)) == nil do try_write_atomic(lab_ir_passes_path, state)
+	if whole do try_write_atomic(lab_ir_whole_path(), "")
+	else do os.remove(lab_ir_whole_path())
 }
+
+@(private = "file")
+lab_ir_whole_path :: proc() -> string {return aprintf("%s-whole", lab_ir_passes_path)}
 
 // Where a linked evaluator is kept, or nothing without a cache. The key
 // covers the compiler, the linker, each argument, and the contents of each
@@ -263,12 +321,17 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		from_scratch = true
 		posix.unsetenv(LAB_IR_FROM_SCRATCH)
 	}
+	// A build that walked without the codecs (`lab_ir_walk_cheap`) says nothing of its own before its copy has walked with them, as a build
+	// that walked with them might have stopped at what that walk said: what would stop it is built again from scratch, which walks with them.
+	copied := false
+	defer if lab_ir_walk_cheap && len(roots) == 0 && problem != "" && !copied do problem = lab_ir_start_over("")
 	// Until the copy that walks from scratch agrees, a problem found since
 	// may be one a walk from scratch wouldn't have.
 	copy: Lab_IR_Copy
 	defer if copy.pid > 0 && !lab_ir_confirm(&copy) do problem = lab_ir_start_over("")
 	if len(roots) == 0 && (len(pending_rules) > 0 || len(comptime_uses) > 0) {
 		if why := lab_ir_ask(file, ask_runtime, ask_plugin, release); why != "" do return why
+		if lab_ir_walk_cheap && program_has_errors(file) do return lab_ir_start_over("")
 		stop_on_errors(file)
 		lab_stage("ask")
 	}
@@ -335,13 +398,17 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if ahead {
 			ahead = false
 			why, taken = lab_ir_ahead(file, &p, &copy)
+			copied = copy.pid > 0
+			if !taken && lab_ir_walk_cheap do return lab_ir_start_over("")
 			if !taken do p = {imports = imports, facts = facts}
 		}
-		start: Lab_IR_Start
+		start := Lab_IR_Start{walked = len(roots) == 0}
 		if !taken do why = lab_ir_program(file, &p, roots, &start)
 		if len(pending_rules) == 0 && len(comptime_uses) == 0 {
+			// Said where it stopped, but through the lab's variables, whose tools read the refusal as it was.
+			if why != "" && len(roots) == 0 && p.stopped.message != "" && (kit_beside || backend != .Default) do return lab_ir_say_stopped(p.stopped)
 			if why != "" do return aprintf("unsupported: %s", why)
-			if len(roots) == 0 && !taken do lab_ir_remember(start.state)
+			if len(roots) == 0 && !taken do lab_ir_remember(start.state, start.whole)
 			break
 		}
 		if len(roots) != 0 do return "unsupported: nested build-time evaluator"
@@ -356,6 +423,8 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	stop_on_errors(file)
 	lab_stage("discover")
+	// The copy's walk is short, and done by now: what it reached says which of zstd's parts are linked, before anything's chosen to link.
+	if lab_ir_walk_cheap && copy.pid > 0 && !lab_ir_confirm(&copy) do return lab_ir_start_over("")
 	// SLOPPY_LAB_DEBUG_PARTS=1 makes a debug build in parts too, with a writer
 	// that has lab_emit_debug_parts (LLVM unoptimized), to measure it.
 	debug_parts := !release && (ir_only_symbols || backend == .LLVM || os.get_env("SLOPPY_LAB_DEBUG_PARTS", context.temp_allocator) != "") &&
@@ -540,7 +609,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	// the link reads. It still runs on every build.
 	kept := len(roots) > 0 ? lab_ir_kept_link(command[:], dir, output, lines[0], kit) : ""
 	if kept == "" || !lab_ir_copy(kept, output) {
-		if !exec(command[:]) do return "link failed"
+		if said, linked := lab_ir_link(command[:]); !linked do return said
 		if kept != "" do lab_ir_copy(output, kept)
 	}
 	lab_stage("link")
@@ -728,6 +797,7 @@ lab_ir_checks_end :: proc(k: ^Lab_IR_Checks, later: ^string, objects: ^[dynamic]
 // literals.o and globals.o, in the order they're linked.
 @(private = "file")
 lab_ir_data_objects :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]string) -> string {
+	lab_ir_unasked_settle(p)
 	if len(p.module.data) != 0 || len(p.gen.lab_units) != 0 || len(p.shares) != 0 {
 		data := aprintf("%s/literals.o", dir)
 		if os.write_entire_file(data, lab_adapter_object(nil, p.module.data, nil, units = p.gen.lab_units[:], shares = p.shares[:])) != nil do return "can't write literal data"
@@ -805,7 +875,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 		// zstd's is an archive, so a program that only decodes links none of its encoder, as stock's compiles none of it.
 		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.%s", runtime, lib.name, lib.name == "zstd" ? "a" : "o"))
 		// And its level-dependent parts, for every level or without the match finders above 4: see lab_ir_zstd_all_levels.
-		if lib.name == "zstd" && lib.name in p.bundles do append(objects, aprintf("%s/zstd-%s.a", runtime, lab_ir_zstd_all_levels() ? "all" : "low"))
+		if lib.name == "zstd" && lib.name in p.bundles do append(objects, aprintf("%s/zstd-%s.a", runtime, (lab_ir_walk_cheap && !evaluator ? lab_ir_walked_zstd : lab_ir_zstd_all_levels()) ? "all" : "low"))
 	}
 	if "pgparse" in p.bundles do append(objects, aprintf("%s/libpg_query_runtime.a", runtime))
 	if "gooey" in p.bundles {
@@ -874,4 +944,34 @@ lab_libc_packs :: proc(lines: []string) -> bool {
 		if err == nil do return strings.contains(string(data), "GLIBC_ABI_DT_RELR\x00")
 	}
 	return false
+}
+
+// Links, as `exec` runs a command, and says why a link failed where that's the program's, in the compiler's words: C of the program's that
+// calls `sl_cancelled` from a library linked as it was built, an archive, which no C this build reads names, so nothing answers it. A strict
+// build links what answers it where the C it compiles has its name, as the C path does (see `asks_cancelled`). Anything else the linker says
+// is shown as it said it.
+@(private = "file")
+lab_ir_link :: proc(command: []string) -> (said: string, linked: bool) {
+	run := run_child(command, capture = true)
+	exit_if_told_to_stop()
+	if run.cant_start != "" {
+		fmt.eprintfln("sloppy: can't run %s: %s", command[0], run.cant_start)
+		return "link failed", false
+	}
+	if run.code == 0 do return "", true
+	told := string(run.stderr)
+	undefined := 0
+	cancelled := false
+	for line in strings.split_lines(told, context.temp_allocator) {
+		if at := strings.index(line, "undefined symbol: "); at >= 0 {
+			undefined += 1
+			cancelled ||= strings.trim_space(line[at + len("undefined symbol: "):]) == "sl_cancelled"
+		}
+	}
+	if cancelled && undefined == 1 {
+		return strings.concatenate({LAB_IR_WRONG, "C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n",
+		                            "  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names."}), false
+	}
+	fmt.eprintfln("sloppy: %s failed:\n%s", command[0], told)
+	return "link failed", false
 }

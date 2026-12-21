@@ -2737,6 +2737,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 				l.locals[b], l.owned[at] = slot, slot
 			}
 		}
+		lab_ir_unasked_prologue(l, inst)
 	}
 	if lab_callers_place(f) {
 		// Save before any callee can overwrite the thread's sl_where.

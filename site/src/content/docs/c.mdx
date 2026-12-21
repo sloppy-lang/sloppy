@@ -4,7 +4,7 @@ group: Language
 order: 13
 ---
 
-A program compiles to C, so calling C takes only a declaration. An `extern` block names a header and declares what's in it. A declaration is trusted, unless its block is [`checked`](#checking-against-the-header).
+Calling C takes only a declaration. An `extern` block names a header and declares what's in it, and the compiler reads the header to call it as C would. A declaration is trusted, unless its block is [`checked`](#checking-against-the-header).
 
 ## What a header has
 
@@ -412,21 +412,26 @@ hhhiii
 
 ## Checking against the header
 
-`extern "zlib.h" checked { ... }` has the C compiler compare each function, constant and struct in the block with the header. One that differs fails the build at its own line. With `fn strlen(text: string): int` in a checked block, where C has a `size_t`:
+`extern "zlib.h" checked { ... }` has the compiler compare each function, constant and struct in the block with the header. One that differs is an error at its own line, which `check` says as a build does. With `fn strlen(text: string): int` in a checked block, where C has a `size_t`:
 
 ```text
-main.slop:2:16: error: static assertion failed due to requirement '__builtin_types_compatible_p(unsigned long, long)': `strlen` doesn't return what string.h has it return. This `extern` makes it return `int64_t`, and the next error says what the header has. Write C's own types where they differ, as `csize` for a `size_t`.
-main.slop:2:317: error: controlling expression type 'sl_extern_returned' (aka 'unsigned long') not compatible with any generic association type
+main.slop:2:28: error: `strlen` returns `size_t`, which is `unsigned long` in /usr/include/string.h:439, and this declares `int`, which is `int64_t` in C
+    fn strlen(text: string): int
+                             ^^^
+  help: Write `csize` for it, C's `size_t`.
 ```
 
-That's clang. The second error is the C compiler saying what the header has, in its own words, and gcc's are `'_Generic' selector of type 'long unsigned int' is not compatible with any association`. A check adds nothing to the program.
+It says what the header has and where, what the declaration is in C, and what to write instead. A check adds nothing to the program.
 
 What a function returns is compared exactly, and so is a constant. So an `int` here, which is C's `int64_t`, doesn't pass for a `long` on every machine, and `clong` does. A `string` passes for `char *` and `const char *`, and an opaque type for `T *` and `const T *`.
 
-C can't be asked for the type of one parameter, so the parameters are compared through a call. The C compiler is given a call of the function with what a call from here passes, and whatever it would convert with something lost is an error. With `fn write(to: cint, data: pointer Bytes, size: cint = lengthOf data): cssize`, where C has a `size_t`:
+A parameter is compared with the type the header gives it, as what a call from here passes, and whatever C would convert with something lost is an error. With `fn write(to: cint, data: pointer Bytes, size: cint = lengthOf data): cssize`, where C has a `size_t`:
 
 ```text
-main.slop:2:27: error: implicit conversion changes signedness: 'int' to 'size_t' (aka 'unsigned long') [-Werror,-Wsign-conversion]
+main.slop:2:43: error: `write` takes `size_t`, which is `unsigned long` for `size` in /usr/include/unistd.h:378, and this declares `cint`
+    fn write(to: cint, data: pointer Bytes, size: cint = lengthOf data): cssize
+                                            ^^^^^^^^^^
+  help: Write `csize` for it, C's `size_t`.
 ```
 
 - **A number** passes where every value of its type reaches C as it is. So `cint` passes for a `long`, and `clong` doesn't pass for an `int`, nor `cint` for an `unsigned int`.
@@ -435,15 +440,38 @@ main.slop:2:27: error: implicit conversion changes signedness: 'int' to 'size_t'
 - **An `out` or an `inout`** passes for a pointer to its own type, of the same sign.
 - **An opaque type** passes for `T *`, `const T *` and a pointer to `void`.
 
-As it's a call that's compared, a function can be a macro that takes arguments, as `WEXITSTATUS` is. It can take `...` too, as `open` and `printf` do: declare the parameters before the `...`, and those are what a call passes.
+A function can be a macro that takes arguments, as `WEXITSTATUS` is. A macro has no types to compare, so it's compared through a call, with what a call from here passes. It can take `...` too, as `open` and `printf` do: declare the parameters before the `...`, and those are what a call passes.
 
-A struct in the block has each of its fields compared too: that the header's struct has one of that name, and of exactly that type. A field that isn't there is the C compiler's own error, at the field's line.
+A struct in the block has each of its fields compared too: that the header's struct has one of that name, and of exactly that type. A field that isn't there is an error at the field's line. With `tv_nano: clong` in a `struct "struct timespec"`, whose field is `tv_nsec`:
+
+```text
+main.slop:2:61: error: `struct timespec` in /usr/include/bits/types/struct_timespec.h:11 has no field `tv_nano`
+    type Timespec = struct "struct timespec" { tv_sec: clong, tv_nano: clong }
+                                                              ^^^^^^^^^^^^^^
+  help: Check the name against time.h.
+```
 
 The standard library's own blocks are `checked`, for the functions a program calls.
 
 ## What nobody checks
 
-Outside a `checked` block a declaration is trusted. One that's badly wrong fails when the C is compiled, with the C compiler's message, not this one's: a string where C returns a number, or a function the header doesn't declare, which the compiler names first. One that's nearly right, an `i32` where C has a `long`, compiles and does the wrong thing.
+Outside a `checked` block a declaration is trusted, but one that's badly wrong is still an error at its line: a string where C returns a number, or a function the header doesn't declare. `fn abs(n: cint): string` and `fn strnope(text: string): csize` say:
+
+```text
+main.slop:2:20: error: `abs` returns `int` in /usr/include/stdlib.h:1008, and this declares `string`, which is `const char *` in C
+    fn abs(n: cint): string
+                     ^^^^^^
+  help: Write `cint` for it, C's `int`.
+```
+
+```text
+main.slop:2:6: error: `strnope` isn't declared in string.h, so there's nothing to call
+    fn strnope(text: string): csize
+       ^^^^^^^
+  help: Check the name against string.h, or declare it there.
+```
+
+One that's nearly right, an `i32` where C has a `long`, builds and does the wrong thing.
 
 Two things are held to the header in any block, as C reaches them through memory and not by value:
 

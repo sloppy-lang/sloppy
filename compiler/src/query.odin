@@ -1995,8 +1995,8 @@ checked_program_of :: proc(path: string) -> ^Source_File {
 	if strings.has_prefix(key, "<") do return nil
 	file := load_file(target_of_file(key).path)
 	check_program(file)
-	run_pending_rules(file)
-	if !program_has_errors(file) do check_generated_code(file)
+	ask_rules_to_check(file)
+	if !program_has_errors(file) do check_as_built(file)
 	return file
 }
 

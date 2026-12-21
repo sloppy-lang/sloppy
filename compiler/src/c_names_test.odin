@@ -4,11 +4,25 @@ package sloppy
 import "core:strings"
 import "core:testing"
 
+// codegen.odin, and the files what a strict build needs of the generator moved to out of it, which write C names as it does: what the tests
+// below read for the names the generator writes.
+@(private = "file")
+generator_sources := [?]string {
+	#load("codegen.odin", string), #load("assert_parts.odin", string), #load("build_limits.odin", string), #load("called_ways.odin", string),
+	#load("call_facts.odin", string), #load("conversions.odin", string), #load("described_names.odin", string),
+	#load("externs.odin", string), #load("gen_state.odin", string), #load("instances.odin", string), #load("literals.odin", string),
+	#load("lowering_driver.odin", string), #load("lowering_support.odin", string), #load("marshal_targets.odin", string),
+	#load("ownership.odin", string), #load("shown_values.odin", string), #load("source_positions.odin", string),
+	#load("stable_ids.odin", string), #load("test_options.odin", string), #load("top_lets.odin", string), #load("types_canon.odin", string),
+	#load("types_drops.odin", string), #load("types_layout.odin", string), #load("types_memory.odin", string),
+	#load("types_tables.odin", string), #load("unasked_params.odin", string),
+}
+
 // Each prefix codegen.odin numbers a name of its own with is one an `extern` is refused: a local's, from `local_name("t")`, and the rest's,
 // from a format such as `"show_%d"` or `", %s sl_a%d"`. So a new one can't be added and forgotten here.
 @(test)
 c_names_follow_the_generator :: proc(t: ^testing.T) {
-	text := #load("codegen.odin", string)
+	text := strings.concatenate(generator_sources[:], context.temp_allocator)
 	listed :: proc(prefix: string) -> bool {
 		for each in GENERATED_NUMBERED do if each == prefix do return true
 		for each in GENERATED_GLOBALS do if each == prefix do return true
@@ -127,7 +141,7 @@ generated_c_is_all_listed :: proc(t: ^testing.T) {
 	known := make(map[string]bool, context.temp_allocator)
 	for name in runtime_c_names() do known[name] = true
 	for lib in LIBRARIES do if lib.h != "" do declared_in_c(lib.h, &known)
-	text := #load("codegen.odin", string)
+	text := strings.concatenate(generator_sources[:], context.temp_allocator)
 	is_part :: proc(ch: u8) -> bool {return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')}
 	for i := 0; i < len(text); i += 1 {
 		if strings.has_prefix(text[i:], "//") {

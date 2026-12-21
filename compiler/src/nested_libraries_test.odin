@@ -51,7 +51,7 @@ with_nested_libraries :: proc() -> []Library {
 checked :: proc(path: string) -> string {
 	file := load_file(path)
 	check_program(file)
-	if !program_has_errors(file) do check_generated_code(file)
+	if !program_has_errors(file) do check_as_built(file)
 	b := strings.builder_make()
 	for source in files_with_errors(file) do strings.write_string(&b, format_diagnostics(source))
 	return strings.to_string(b)

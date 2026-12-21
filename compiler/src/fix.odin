@@ -147,7 +147,7 @@ run_fix :: proc(args: []string) -> int {
 		file := load_file(path)
 		check_program(file)
 		// What only shows where a template is made for a type, once nothing else is wrong. Few of those have a fix, as most depend on the type.
-		if !program_has_errors(file) do check_generated_code(file)
+		if !program_has_errors(file) do check_as_built(file)
 		before := error_count(file)
 		texts, count := fixed_texts(file)
 		if count == 0 do break
@@ -158,7 +158,7 @@ run_fix :: proc(args: []string) -> int {
 		}
 		again := load_file(path)
 		check_program(again)
-		if !program_has_errors(again) do check_generated_code(again)
+		if !program_has_errors(again) do check_as_built(again)
 		after := error_count(again)
 		if after >= before {
 			for changed, text in originals do write_fixed(changed, text)
@@ -170,8 +170,8 @@ run_fix :: proc(args: []string) -> int {
 	if applied > 0 do fmt.printfln("fixed %d error%s", applied, applied == 1 ? "" : "s")
 	file := load_file(path)
 	check_program(file)
-	run_pending_rules(file)
-	if !program_has_errors(file) do check_generated_code(file)
+	ask_rules_to_check(file)
+	if !program_has_errors(file) do check_as_built(file)
 	if !program_has_errors(file) {
 		if applied == 0 do fmt.println("nothing to fix")
 		return 0

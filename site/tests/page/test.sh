@@ -3,8 +3,8 @@
 # (`emit-ll`, Run's other route), with wasi-sdk's clang in place of the page's and the page's own objects (objects.sh), and run under Node by
 # the page's own src/program.ts (run.mjs), with JavaScript Promise Integration for tasks and the page's broker for a file of tests. A sample
 # that `emit-ll` writes has to print what it prints through C, both streams and the exit code, or else what the native compiler's
-# `sloppy run` or `sloppy test` prints, and how many print what the native one does is counted too. What `emit-ll` refuses the page builds
-# through C, so it's counted and not failed.
+# `sloppy run` or `sloppy test` prints, and how many print what the native one does is counted too. What `emit-ll` refuses, Run says it
+# can't build, in the compiler's words, so it's counted and not failed.
 #
 #   site/tests/page/test.sh              every sample
 #   site/tests/page/test.sh NAME...      only these, as src/samples/NAME.slop
@@ -63,7 +63,7 @@ for name in "${names[@]}"; do
         (cd "$dir/home" && node --no-warnings "$site/tests/page/run.mjs" "$dir/$1.wasm" "${beside[@]}" >"$dir/$1.out" 2>&1 </dev/null; echo $? >"$dir/$1.exit")
     }
     if ! (cd "$dir/src" && "$sloppy" "${ll[@]}" "$name.slop" >"$dir/ll.ll" 2>"$dir/ll.err"); then
-        if grep -q unsupported "$dir/ll.err"; then refused=$((refused + 1)); else neither=$((neither + 1)); fi
+        if grep -q -e unsupported -e "isn't available in a build for WebAssembly" "$dir/ll.err"; then refused=$((refused + 1)); else neither=$((neither + 1)); fi
         continue
     fi
     if ! page ll "$dir/ll.ll"; then
@@ -86,5 +86,5 @@ for name in "${names[@]}"; do
     alike=$((alike + 1))
     $as_native && native_too=$((native_too + 1))
 done
-[ "$failures" -gt 0 ] || pass "through IR and through C alike for $alike samples, $native_too of them as natively, and through IR as natively where C isn't for $righter; $refused refused by emit-ll, which the page builds through C, and $neither stopped by the compiler either way"
+[ "$failures" -gt 0 ] || pass "through IR and through C alike for $alike samples, $native_too of them as natively, and through IR as natively where C isn't for $righter; $refused refused by emit-ll, which Run says it can't build, and $neither stopped by the compiler either way"
 finish_tests

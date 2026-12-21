@@ -262,6 +262,13 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		}
 	}
 	if !reached do return 0, false
+	// What the program's own import gives back is laid out before its adapter is made, which reads a handle's drop from the layout: a
+	// result used once, as `thing_new().isSome()`, has no local of its type that would have asked for it.
+	if l.gen.ir_only != nil && lab_ir_own_import(l.gen, f) {
+		held := canon(f.ret)
+		if held.kind == .Named && held.info == option_info && len(held.args) == 1 do held = canon(held.args[0])
+		if lab_extern_handle(held) && !lab_ir_require(l.gen, held) do return 0, false
+	}
 	// User declarations can have no c_sig or extra slots for lengths and
 	// out parameters. Only the actual Sloppy arguments cross the IR boundary.
 	adapted := lab_adapted_extern(f) || l.gen.ir_only != nil && !is_sql_pkg(f.pkg) && f.pkg.lib != nil && f.pkg.lib.lends_strings && lab_ir_bundled(f)

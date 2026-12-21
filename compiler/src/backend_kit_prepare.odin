@@ -78,7 +78,9 @@ kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
 	if k.clang == "" do return k, fmt.tprintf("preparing a package's own C for `--backend` takes clang, once, and %s", no_clang)
 	run := run_child({k.clang, "-dumpmachine"}, capture = true)
 	machine := strings.trim_space(string(run.stdout))
-	if run.code != 0 || !strings.has_prefix(machine, "x86_64-") || !strings.contains(machine, "linux") {
+	// wasm32's facts, for the page's table, are prepared by wasi-sdk's clang, which is for that machine: see page_facts.odin.
+	wasm := strings.has_prefix(lab_target.triple, "wasm32-") && strings.has_prefix(machine, "wasm32-")
+	if run.code != 0 || !wasm && (!strings.has_prefix(machine, "x86_64-") || !strings.contains(machine, "linux")) {
 		return k, fmt.aprintf("preparing a package's own C needs a Linux x86-64 clang, and %s is %s", k.clang, machine)
 	}
 	if err := make_directories(prepared); err != nil do return k, fmt.aprintf("can't make %s: %s", prepared, os.error_string(err))
@@ -572,10 +574,11 @@ kit_functions_in :: proc(tu: Kit_JSON, wanted: map[string]bool) -> (typedefs: ma
 	return
 }
 
+// Where a header is, as a message says it: from the package's directory for its own, and whole for a system header's, as
+// `/usr/include/string.h`, which isn't anywhere in the package.
 @(private = "file")
 kit_shown :: proc(file_at, package_dir: string) -> string {
-	if strings.has_prefix(file_at, package_dir) && len(file_at) > len(package_dir) && file_at[len(package_dir)] == '/' do return file_at[len(package_dir) + 1:]
-	if package_dir == "/" && strings.has_prefix(file_at, "/") do return file_at[1:]
+	if package_dir != "/" && strings.has_prefix(file_at, package_dir) && len(file_at) > len(package_dir) && file_at[len(package_dir)] == '/' do return file_at[len(package_dir) + 1:]
 	return file_at
 }
 
@@ -1622,13 +1625,6 @@ kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string
 	return ""
 }
 
-// Whether a package's header goes with one of its links: the only link, the same name, or a header the C file includes.
-kit_belongs :: proc(source, header: string, links: int) -> bool {
-	if links == 1 || filepath.stem(source) == filepath.stem(header) do return true
-	text, err := os.read_entire_file(source, context.temp_allocator)
-	return err == nil && strings.contains(string(text), fmt.tprintf("\"%s\"", filepath.base(header)))
-}
-
 // The headers a preparation was made with, from its manifest, so another program's build that links the same C adds its own to them rather than
 // taking them away: a helper several programs link is prepared with every header any of them declares from it.
 kit_prepared_headers :: proc(dir: string) -> []string {
@@ -1723,6 +1719,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 	}
 	units := make([dynamic]Unit, context.temp_allocator)
 	runtime := false
+	results := make([]string, len(macros), context.temp_allocator) // what each entry returns, in C, for what's said when its check fails
 	for m, i in macros {
 		d := m.decl
 		sig := d.c_sig
@@ -1751,6 +1748,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 		names[d] = symbol
 		append(&u.entries, symbol)
 		result, _ := lab_ir_macro_spelling(sig.ret_resolved, sig.ret_c_type, u.p.typedefs, true)
+		results[i] = result
 		formal := make([dynamic]string, context.temp_allocator)
 		actual := make([dynamic]string, context.temp_allocator)
 		for x, n in sig.params {
@@ -1790,7 +1788,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 		fmt.sbprintf(&u.text, "%s%s %s(%s) {{ %s%s; }}\n", line, result, symbol, formal_text, result == "void" ? "" : "return ", call)
 	}
 	base := cache_dir(context.temp_allocator)
-	if base == "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, "is a macro, which a strict build calls through an entry it keeps in the cache, and there's no cache directory: set HOME or XDG_CACHE_HOME")
+	if base == "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, "is a macro, which is called through an entry kept in the cache, and there's no cache directory: set HOME or XDG_CACHE_HOME")
 	dir := fmt.tprintf("%s/macros", base)
 	flags := make([dynamic]string, context.temp_allocator)
 	append(&flags, ..LAB_IR_PREPARED_FLAGS)
@@ -1852,6 +1850,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 			if !kit_compile(&k, k.flags[:], u.flags[:], extra, {fmt.tprintf("-I%s", k.headers), "-c", source, "-o", object}) {
 				// What stock's C compiler says of the same call: the declaration is wrong for every backend.
 				said := strings.trim_prefix(k.problem, "clang failed:\n")
+				if kit_macro_said(macros, results, said) do return made, LAB_IR_REPORTED
 				return made, fmt.aprintf("%sthe C compiler refuses the program's call of a C macro:\n%s", LAB_IR_WRONG, said)
 			}
 			bytes, read_err := os.read_entire_file(object, context.temp_allocator)
@@ -1910,4 +1909,69 @@ kit_archive :: proc(members: []Kit_Archive_Member) -> []u8 {
 		if len(m.bytes) % 2 == 1 do strings.write_byte(&out, '\n')
 	}
 	return out.buf[:]
+}
+
+// What's wrong with the declarations of macros whose entries didn't compile, said at each declaration in the compiler's own words, from what
+// the C compiler said at the line the entry has: see extern_returns_check, whose `_Generic` names what the macro gives back. False when
+// nothing it said is at a declaration's line, and then its own words are shown.
+@(private = "file")
+kit_macro_said :: proc(macros: []Lab_IR_Macro, results: []string, said: string) -> bool {
+	reported := make([]bool, len(macros), context.temp_allocator)
+	any := false
+	for text in strings.split_lines(said, context.temp_allocator) {
+		at := strings.index(text, ": error: ")
+		if at < 0 do continue
+		place := text[:at]
+		message := text[at + len(": error: "):]
+		// `path:line:col`
+		parts := strings.split(place, ":", context.temp_allocator)
+		if len(parts) < 3 do continue
+		line, ok := strconv.parse_int(parts[len(parts) - 2])
+		if !ok do continue
+		path := strings.join(parts[:len(parts) - 2], ":", context.temp_allocator)
+		for m, i in macros {
+			d := m.decl
+			if reported[i] || int(d.pos.line) != line || filepath.base(path) != filepath.base(m.pkg.file.path) do continue
+			name := d.c_name != "" ? d.c_name : d.name
+			sig := d.c_sig
+			header := filepath.base(sig.header)
+			// What the macro gives back, as the `_Generic` that compares it names it: `'sl_extern_returned' (aka 'int')`.
+			returned := ""
+			if strings.contains(message, "sl_extern_returned") {
+				if k := strings.index(message, "(aka '"); k >= 0 {
+					rest := message[k + len("(aka '"):]
+					if e := strings.index_byte(rest, '\''); e >= 0 do returned = rest[:e]
+				}
+				if returned == "" do continue
+				// A result declared as nothing is asked about as a pointer to one.
+				if results[i] == "void" do returned = strings.trim_space(strings.trim_suffix(strings.trim_space(returned), "*"))
+			} else if strings.contains(message, "static assertion failed") {
+				continue
+			}
+			reported[i], any = true, true
+			end := d.pos.offset + len(d.name)
+			if returned != "" {
+				ret_at, ret_end := d.pos, end
+				if d.ret != nil do ret_at, ret_end = d.ret.pos, d.ret.end
+				if results[i] == "void" {
+					report(m.pkg.file, ret_at, ret_end, fmt.tprintf("`%s` is a macro in %s that gives `%s`, and this declares no result", name, header, returned),
+					       lab_ir_macro_result_help(returned))
+				} else {
+					written := lab_ir_type_written(m.pkg, d.ret, results[i])
+					report(m.pkg.file, ret_at, ret_end, fmt.tprintf("`%s` is a macro in %s that gives `%s`, and this declares `%s`, which is `%s` in C", name, header, returned, written, results[i]),
+					       lab_ir_write_help({returned, returned}))
+				}
+			} else {
+				report(m.pkg.file, d.pos, end, fmt.tprintf("`%s` is a macro in %s, and what it expands to doesn't take what this declares", name, header),
+				       "A macro has no types to compare: declare the C types its expansion takes and gives, as `cint` for an `int`.")
+			}
+		}
+	}
+	return any
+}
+
+// What to write for what a macro gives in a `checked` block: the type that's C's, or what one is where there's none to name.
+lab_ir_macro_result_help :: proc(returned: string) -> string {
+	if written := lab_ir_type_for({returned, returned}); written != "" do return fmt.tprintf("In a `checked` block what C gives back is declared: write `: %s`, C's `%s`.", written, returned)
+	return fmt.tprintf("In a `checked` block what C gives back is declared: declare a result that's C's `%s`.", returned)
 }

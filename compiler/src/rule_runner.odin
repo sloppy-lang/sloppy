@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:hash"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import libc "core:c"
 import "core:sys/posix"
@@ -252,18 +253,61 @@ give_up_on_runner :: proc(r: ^Runner) {
 }
 
 
+// `check --backend c`, or SLOPPY_BACKEND=c, which asks a check's rules through C as before.
+rules_through_c: bool
+
+// The runtime and the native writer a program of rules is built with where it's built strictly: SLOPPY_LAB_IR_ONLY's, or the kit beside the
+// compiler. Nothing without either.
+kit_for_rules :: proc() -> (runtime_dir, plugin: string) {
+	runtime_dir = os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
+	if runtime_dir != "" do return runtime_dir, fmt.tprintf("%s/native.so", filepath.dir(runtime_dir))
+	kit := find_kit()
+	if kit == "" do return "", ""
+	return fmt.tprintf("%s/runtime", kit), fmt.tprintf("%s/native.so", kit)
+}
+
+// `check`'s rules, and `lint`'s, `fix`'s and an editor's, asked as a strict build asks them: a program of them built with the kit's native
+// writer and run (`lab_ir_ask`), after which the program checked goes on as it was. All of them, as C asks them, and not first what a build
+// knows without running anything (`lab_ir_rules`): a value that breaks one of those is an error that would keep the rest from being asked.
+// False, with the rules still to ask, where there's no kit or the program of rules can't be built that way, for `run_pending_rules` to ask
+// through C, until there's no C to ask through.
+rules_by_kit_to_check :: proc(file: ^Source_File) -> bool {
+	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return true
+	if rules_through_c || os.get_env("SLOPPY_BACKEND", context.temp_allocator) == "c" do return false
+	runtime_dir, plugin := kit_for_rules()
+	if runtime_dir == "" do return false
+	pending, uses := slice.clone(pending_rules[:]), slice.clone(comptime_uses[:])
+	sources := make([dynamic]^Source_File)
+	append(&sources, file)
+	if c.prelude != nil do append(&sources, c.prelude.file)
+	for pkg in c.packages do if pkg.file != file do append(&sources, pkg.file)
+	// What's said already is only values that broke a rule, or nothing would be asked (`run_pending_rules`). It's set aside while the program of
+	// rules is built, as a build stops at what's said, and put back after: it changes nothing the program of rules is made of.
+	said := make([][]Diagnostic, len(sources))
+	for source, i in sources {
+		for d in source.diagnostics do if !d.broken_rule do return false
+		said[i] = slice.clone(source.diagnostics[:])
+		clear(&source.diagnostics)
+	}
+	problem := lab_ir_ask(file, runtime_dir, plugin, false, checking = true)
+	for source, i in sources {
+		if problem != "" do clear(&source.diagnostics)
+		inject_at(&source.diagnostics, 0, ..said[i])
+	}
+	if problem == "" do return true
+	// Asked again through C from where it started, with nothing said of what wasn't answered.
+	clear(&pending_rules)
+	clear(&comptime_uses)
+	append(&pending_rules, ..pending)
+	append(&comptime_uses, ..uses)
+	return false
+}
+
 // The answers of `emit-ll`'s program of rules, which is IR for wasm32 and can't run here: the same roots built strictly with the kit beside
 // the compiler, or SLOPPY_LAB_IR_ONLY's, and run, as a strict build runs its own (lab_ir_ask). Without a kit, `ok` is false.
 rules_answered_by_kit :: proc(file: ^Source_File, roots: []Rule_Root, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
-	runtime_dir := os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
-	plugin := ""
-	if runtime_dir != "" {
-		plugin = fmt.tprintf("%s/native.so", filepath.dir(runtime_dir))
-	} else {
-		kit := find_kit()
-		if kit == "" do return nil, false
-		runtime_dir, plugin = fmt.tprintf("%s/runtime", kit), fmt.tprintf("%s/native.so", kit)
-	}
+	runtime_dir, plugin := kit_for_rules()
+	if runtime_dir == "" do return nil, false
 	base := os.get_env("TMPDIR", context.temp_allocator)
 	if base == "" do base = "/tmp"
 	template := strings.clone_to_cstring(fmt.tprintf("%s/sloppy-eval-XXXXXX", base))

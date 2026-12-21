@@ -45,8 +45,10 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 		// What this run starts of itself gets the same: a project's packages, a watched program, a `--since` run.
 		posix.setenv("SLOPPY_BACKEND", strings.clone_to_cstring(BACKEND_NAMES[backend]), true)
 	}
-	// Checking builds nothing, and is the same whichever writes the program: what it builds to answer a rule is the C backend's, as ever.
+	// Checking builds nothing, and is the same whichever writes the program. What it builds to answer a rule is built with the kit, where
+	// there is one, unless C was asked for by name, which is how the C path's own is tested while there is one: see `rules_by_kit_to_check`.
 	if command == "check" {
+		rules_through_c = backend == .C
 		backend = .Default
 		posix.unsetenv("SLOPPY_BACKEND")
 		return

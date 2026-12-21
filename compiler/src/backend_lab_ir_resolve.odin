@@ -185,7 +185,8 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 		}
 		if (lab_extern_handle(ct.type) || lab_json_in(ct.type) || lab_json_out(ct.type) || lab_db_handle(ct.type)) && (lab_ir_bundled(ct.type.info.drops) || lab_ir_own_import(p.gen, ct.type.info.drops)) {
 			drops := ct.type.info.drops
-			drop := lab_con_close(p.gen, ct.drop_fn, drops.decl != nil && drops.decl.drops_only ? p.gen.ir_only.imports[drops.decl] : drops.name)
+			// The program's own import is called by the name it was given: a static function's or a macro's entry, as a call of it is.
+			drop := lab_con_close(p.gen, ct.drop_fn, lab_ir_own_import(p.gen, drops) ? p.gen.ir_only.imports[drops.decl] : drops.name)
 			if drop == nil do return aprintf("unsupported handle cleanup for `%s`", type_name(ct.type))
 			append(entries, drop^)
 			if p.gen.needs_shares && !is_shared_handle(ct.type.info) {
@@ -738,9 +739,9 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 	if helper != nil {
 		append(entries, helper^)
 	} else if t, shown := p.gen.lab_shown[name]; shown && strings.has_prefix(name, "fn_assert_show_") {
-		return aprintf("%s: no IR implementation for showing a `%s` in an assertion", lab_ir_job_site(job), type_name(t))
+		return aprintf("%s: showing a `%s` in an assertion isn't supported yet", lab_ir_job_site(job), type_name(t))
 	} else {
-		return aprintf("%s: no IR implementation for `%s`", lab_ir_job_site(job), name)
+		return aprintf("%s: a part of this isn't supported yet (the compiler's `%s`)", lab_ir_job_site(job), name)
 	}
 	return ""
 }

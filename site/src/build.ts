@@ -1,12 +1,12 @@
-// A C compiler in the page, in a worker of its own so that checking goes on while it works: clang and wasm-ld as one WebAssembly module,
-// over a file system that's only in memory. It's given a program as the C `sloppy emit-c` wrote, or as the LLVM IR `sloppy emit-ll`
-// wrote (`ll`), and gives back a WebAssembly module, linked against the runtime, the scheduler, SQLite and libc, which `toolchain.sh`
-// compiled ahead of time. Nothing is fetched until the first program arrives.
+// A compiler in the page, in a worker of its own so that checking goes on while it works: clang and wasm-ld as one WebAssembly module,
+// over a file system that's only in memory. It's given a program as the LLVM IR `sloppy emit-ll` wrote, and gives back a WebAssembly
+// module, linked against the runtime, the scheduler, SQLite and libc, which `toolchain.sh` compiled ahead of time. Nothing is fetched
+// until the first program arrives.
 import { ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI, type Inode } from "@bjorn3/browser_wasi_shim";
 import "./files";
 
 // Each file is in pieces, as toolchain.sh cut it, and `bytes` is its whole size.
-export type Toolchain = { llvm: { files: string[]; bytes: number }; sysroot: { files: string[]; bytes: number }; sigs?: string };
+export type Toolchain = { llvm: { files: string[]; bytes: number }; sysroot: { files: string[]; bytes: number }; sigs: string };
 export type Built = { id: number } & ({ fetched: number; of: number } | { compiling: true } | { wasm: ArrayBuffer } | { failed: string });
 
 const text = new TextDecoder();
@@ -148,42 +148,11 @@ function buildText(module: WebAssembly.Module, root: Map<string, Inode>, ll: str
   return { wasm: (work.get("main.wasm") as File).data };
 }
 
-// The flags `sloppy build --target wasm32-wasi` gives clang for a debug build, in compiler/src/main.odin, without debugging information.
-// One thing is the page's own: a program's memory stops at 512 MiB, where it would otherwise grow until the tab's is gone.
-function build(module: WebAssembly.Module, root: Map<string, Inode>, c: string) {
-  const sloppy = (root.get("sloppy") as Directory).contents;
-  const objects = ["/sloppy/sloppy.o"];
-  const flags: string[] = [];
-  if (c.includes('#include "sloppy_sqlite.h"')) objects.push("/sloppy/sqlite3.o");
-  // SQLite's decimal extension, which the compiler links only for a schema with a decimal column, as `sqlite_decimal` in codegen.odin says.
-  if (/^#define SL_SQLITE_DECIMAL$/m.test(c)) objects.push("/sloppy/sl_sqlite_decimal.o");
-  // The prelude's Unicode text, which the compiler links only for a program that calls it, as `needs_unicode` in codegen.odin says.
-  if (/\bsl_(unicode|grapheme)_\w+\(/.test(c)) objects.push("/sloppy/sl_unicode.o");
-  if (/^#define SLOPPY_USES_TASKS$/m.test(c)) {
-    objects.push("/sloppy/tasks.o");
-    flags.push("-Dmain=sl_program_main");
-  }
-  // A library with C of its own. One that isn't here has no header either, and clang says so.
-  for (const [, name] of c.matchAll(/^#include "(\w+)\.h"$/gm)) {
-    if (!name.startsWith("sloppy") && name !== "tasks" && sloppy.has(`${name}.o`)) objects.push(`/sloppy/${name}.o`);
-  }
-  const work = new Map<string, Inode>([["main.c", new File(new TextEncoder().encode(c))]]);
-  const files = new Map<string, Inode>([...root, ["work", new Directory(work)], ["tmp", new Directory(new Map())]]);
-  const args = ["--target=wasm32-wasip1", "-D_WASI_EMULATED_GETPID", "-mllvm", "-wasm-enable-sjlj"];
-  args.push("-std=gnu11", "-w", "-g0", "-O0", "-D_GNU_SOURCE", "-fwrapv", "-I/sloppy", "-I/work", ...flags, "/work/main.c", ...objects);
-  args.push("-lwasi-emulated-getpid", "-lsetjmp", "-Wl,-z,stack-size=8388608", "-Wl,--max-memory=536870912", "-lm", "-o", "/work/main.wasm");
-  for (const step of commands(module, files, args)) {
-    const ran = llvm(module, files, step);
-    if (ran.exit !== 0) return { failed: ran.said };
-  }
-  return { wasm: (work.get("main.wasm") as File).data };
-}
-
 // One at a time, in the order they were asked for.
 let last: Promise<unknown> = Promise.resolve();
 
-self.onmessage = (event: MessageEvent<{ id: number; c: string; ll?: boolean; toolchain: Toolchain }>) => {
-  const { id, c, ll, toolchain } = event.data;
+self.onmessage = (event: MessageEvent<{ id: number; ll: string; toolchain: Toolchain }>) => {
+  const { id, ll, toolchain } = event.data;
   const say = (what: object, move: Transferable[] = []) => self.postMessage({ id, ...what }, { transfer: move });
   last = last.then(async () => {
     try {
@@ -194,7 +163,7 @@ self.onmessage = (event: MessageEvent<{ id: number; c: string; ll?: boolean; too
         throw error;
       });
       say({ compiling: true });
-      const built = ll ? buildText(module, root, c) : build(module, root, c);
+      const built = buildText(module, root, ll);
       if (built.wasm === undefined) return say(built);
       const wasm = built.wasm.slice().buffer;
       say({ wasm }, [wasm]);

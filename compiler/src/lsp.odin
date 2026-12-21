@@ -988,19 +988,25 @@ answer_check :: proc(job: ^Job) -> string {
 	if strings.has_suffix(job.path, ".slop") do file = checked_program_of(job.path)
 	// `sloppy lint`'s findings, as warnings, only once there are no errors: half-typed code is full of things not used yet.
 	if file != nil && !program_has_errors(file) do lint_program(file)
+	add :: proc(found: ^[dynamic]Found, source: ^Source_File, d: Diagnostic) {
+		path, item := diagnostic_text(source, d)
+		list: ^Found
+		for &candidate in found do if candidate.path == path do list = &candidate
+		if list == nil {
+			append(found, Found{path = path})
+			list = &found[len(found) - 1]
+		}
+		append(&list.items, item)
+	}
 	if file != nil {
 		for source in files_with_errors(file) {
 			format_diagnostics(source) // which puts them in order
-			for d in source.diagnostics {
-				path, item := diagnostic_text(source, d)
-				list: ^Found
-				for &candidate in found do if candidate.path == path do list = &candidate
-				if list == nil {
-					append(&found, Found{path = path})
-					list = &found[len(found) - 1]
-				}
-				append(&list.items, item)
-			}
+			for d in source.diagnostics do add(&found, source, d)
+		}
+		// What `build` can't make yet, as `check` warns of it: a warning, as a lint finding is.
+		for said in not_built_found() {
+			warning := Diagnostic{pos = said.pos, end = said.end, message = said.message, help = said.help, lint = NOT_BUILT_CODE}
+			add(&found, said.file, warning)
 		}
 	}
 	// The file asked about always gets an answer, so its old errors go away.

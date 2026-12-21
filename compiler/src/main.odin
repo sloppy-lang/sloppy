@@ -105,6 +105,7 @@ main :: proc() {
 	context.allocator = batch ? bump_allocator(&bump) : context.allocator
 	context.temp_allocator = batch ? context.allocator : context.temp_allocator
 	if command == "emit-ll" do os.exit(run_emit_ll(args[1:]))
+	if command == "__page-facts" do os.exit(run_page_facts(args[1:]))
 	ir_runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.allocator)
 	ir_only_build = ir_runtime != ""
 	// The broker a test run starts for its fixtures builds nothing, and neither does what empties the cache or prunes it.
@@ -198,6 +199,12 @@ main :: proc() {
 		case "--stdin-as":
 			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
 			set_stdin_as(args[i])
+			i += 1
+		case "--c-sigs":
+			// The page's check, as the compiler for WebAssembly takes it: see check_with_c_sigs.
+			if command != "check" do no_such_flag(command, arg)
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			if !check_with_c_sigs(args[i]) do os.exit(1)
 			i += 1
 		case "--only":
 			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
@@ -380,7 +387,7 @@ main :: proc() {
 		if backend == .Default do options.lab_emitter = os.get_env("SLOPPY_LAB_EMITTER", context.allocator)
 		options.lab_plugin = backend_plugin
 		if ir_only_build && (!lab_supported || options.lab_plugin == "" || options.lab_emitter != "") {
-			if backend != .Default do fmt.eprintfln("sloppy: %s can't build this combination of flags yet; `--backend c` can.", backend_said())
+			if backend != .Default do fmt.eprintfln("sloppy: %s can't build this combination of flags yet.", backend_said())
 			else do fmt.eprintln("IR-only mode requires an ordinary Linux x86-64 build and SLOPPY_LAB_PLUGIN")
 			os.exit(1)
 		}
@@ -432,8 +439,10 @@ main :: proc() {
 		parse_file(file)
 	case "check":
 		check_program(file)
-		run_pending_rules(file)
-		if !program_has_errors(file) do check_generated_code(file)
+		ask_rules_to_check(file)
+		// What a build says of the program's `extern`s first, as it stops at them before it lowers anything.
+		check_externs(file)
+		if !program_has_errors(file) do check_as_built(file)
 	case "emit-c", "build", "run", "test", "debug", "loops":
 		check_program(file)
 		if lab_supported && options.lab_emitter == "" do rule_plugin = options.lab_plugin
@@ -444,12 +453,19 @@ main :: proc() {
 			lab_stage("check")
 			lab_ir_rules(file)
 			lab_stage("rules")
-			// What's wrong in what it reaches, which no lowering says. A test program starts from its tests, as stock's does.
-			if !program_has_errors(file) do walk_concrete(file, program = command != "test", tests = command == "test")
-			lab_stage("walk")
 			if remembered := passes_path_of(path); remembered != "" && os.get_env("SLOPPY_LAB_IN_TURN", context.temp_allocator) != "1" {
 				lab_ir_passes_path = fmt.aprintf("%s-strict", remembered)
 			}
+			// What's wrong in what it reaches, which no lowering says. A test program starts from its tests, as stock's does. A build that
+			// starts its passes where the last one did walks without the codecs, and leaves the walk with them to its copy: see
+			// `lab_ir_walks_cheaply`.
+			lab_ir_walk_cheap = !program_has_errors(file) && lab_ir_walks_cheaply(command)
+			if !program_has_errors(file) do walk_concrete(file, program = command != "test", tests = command == "test", codecs = !lab_ir_walk_cheap)
+			if lab_ir_walk_cheap && program_has_errors(file) {
+				fmt.eprintln(backend_problem("IR-only build", lab_ir_start_over("")))
+				os.exit(1)
+			}
+			lab_stage("walk")
 			if command == "test" do note_rerun_inputs(path)
 			write_watch_inputs(path)
 			stop_on_errors(file)
@@ -467,6 +483,8 @@ main :: proc() {
 				}
 			}
 			if err := lab_ir_build(file, ir_runtime, options.lab_plugin, output, options.show_time, options.release); err != "" {
+				// The program's own mistakes in its C imports, said as the checker's are.
+				if err == LAB_IR_REPORTED || program_has_errors(file) do stop_on_errors(file)
 				fmt.eprintln(backend_problem("IR-only build", err))
 				os.exit(1)
 			}
@@ -555,6 +573,7 @@ main :: proc() {
 		fmt.eprintfln("%v", time.tick_since(started))
 		print_phases()
 	}
+	say_not_built()
 	stop_on_errors(file)
 }
 

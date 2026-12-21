@@ -37,7 +37,7 @@ habits_get_a_next_step :: proc(t: ^testing.T) {
 	for path in list_slop(TESTS_DIR + "/habits") {
 		file := load_file(path)
 		check_program(file)
-		if !program_has_errors(file) do check_generated_code(file)
+		if !program_has_errors(file) do check_as_built(file)
 		first, has_error := first_error(file)
 		if !has_error do continue
 		rejected += 1

@@ -201,7 +201,7 @@ lab_any_label :: proc(l: ^Lab_Lowering, e: ^Expr) {
 	                       args = slice.clone([]int{lab_literal(l, label), lab_literal(l, place)})})
 }
 
-// The prelude's helpers of `any`, whose panics stock says at the call of `any` that asked (names_callers_place in codegen.odin).
+// The prelude's helpers of `any`, whose panics stock says at the call of `any` that asked (names_callers_place in call_facts.odin).
 lab_any_helper :: proc(f: ^Fn_Info) -> bool {
 	if f == nil || f.library != "prelude" || f.decl == nil || f.decl.body == nil do return false
 	return f.owner == nil && strings.has_prefix(f.name, "$any") || f.owner != nil && f.owner.name == "Choices"

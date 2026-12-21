@@ -4,6 +4,7 @@ package sloppy
 import "base:runtime"
 import "core:c"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:strconv"
@@ -281,4 +282,23 @@ size_in_words :: proc(bytes: i64) -> string {
 	case bytes >= 1 << 10: return fmt.tprintf("%.1f KB", f64(bytes) / f64(1 << 10))
 	}
 	return fmt.tprintf("%d bytes", bytes)
+}
+
+// Set before generating, so `compile` doesn't have to have worked out its own directories.
+passes_path_of :: proc(path: string) -> string {return remembered_path(path, "passes")}
+lab_kept_path_of :: proc(path: string) -> string {return remembered_path(path, "bodies")}
+
+@(private = "file")
+remembered_path :: proc(path, kind: string) -> string {
+	base, compiler := cache_dir(context.temp_allocator), compiler_identity()
+	if base == "" || compiler == "" do return ""
+	whole := path
+	if !filepath.is_abs(whole) {
+		cwd, err := os.get_working_directory(context.temp_allocator)
+		if err != nil do return ""
+		whole = fmt.tprintf("%s/%s", cwd, whole)
+	}
+	whole, _ = filepath.clean(whole, context.temp_allocator)
+	key := hash.fnv64a(transmute([]u8)strings.concatenate({compiler, "\x00", whole}, context.temp_allocator))
+	return fmt.aprintf("%s/%s/%x", base, kind, key)
 }

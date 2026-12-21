@@ -309,6 +309,8 @@ Checker :: struct {
 	words_written: map[string]map[string]bool, // by the text of a file of a package, the words it writes: see `name_clash`
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
 	walked:       [dynamic]^Instance, // each instance `walk_concrete` made, in the order it made them
+	walked_marks: []string, // each `$mark` `walk_concrete` came to, which lowering starts from: see `Lab_IR_Start`
+	not_built:    [dynamic]Not_Built, // what `lower_to_check` came to and couldn't lower, which `check` warns of: see `say_not_built`
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own
 	// What `sloppy fix` needs to make a function that fails with a rule's `Refusal` declare it: see `offer_refusal_fixes`.
@@ -3094,7 +3096,7 @@ assignable :: proc(got, want: ^Type) -> bool {
 	if want.kind == .Named && want.info.kind == .Interface do return implements(got, want) == ""
 
 	// What gives a value where nothing is wanted, or never returns where a value is, is called through a closure that calls it as what it is
-	// (`fn_adapter` in codegen.odin), as its C function gives something else.
+	// (`fn_adapter` in conversions.odin), as its C function gives something else.
 	if got.kind == .Fn && want.kind == .Fn {
 		if len(got.params) != len(want.params) do return false
 		for p, i in got.params {
@@ -5206,7 +5208,7 @@ wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 }
 
 // Whether this is a function by name that gives a value, going where a `fn` that gives nothing is wanted. Making it a closure here is only
-// quicker: any function value is called that way through `fn_adapter` in codegen.odin, which is what every other value goes through. A
+// quicker: any function value is called that way through `fn_adapter` in conversions.odin, which is what every other value goes through. A
 // closure the checker writes calls the function directly, and the adapter calls the value's own closure, which calls it: through a loop
 // that calls a function by name, that measured 25 to 40% slower.
 @(private = "file")
@@ -9426,7 +9428,7 @@ by_name_only :: proc(v: Call, params: []Param_Info, f: ^Fn_Info, placed: [][2]in
 }
 
 // A generic function's call of another, or use of one as a value, kept for the code generator to ask, once their types are settled, which hand on a
-// type parameter as it is (see `sees` in codegen.odin). Only a generic's: a function with none has nothing to hand on.
+// type parameter as it is (see `sees` in instances.odin). Only a generic's: a function with none has nothing to hand on.
 @(private = "file")
 note_generic_use :: proc(e: ^Expr, to: []^Type) {
 	f := c.in_fn
@@ -10017,7 +10019,7 @@ caller_name_misplaced :: proc(at: Pos, end: int) {
 }
 
 // `panicAtCaller` and `callerPlace` mark the function they're written in as about its caller: each call to it says where it is first, as for a
-// built-in function that can panic (see `builtin_panics` in codegen.odin). Where nothing calls that function, or where what runs isn't the
+// built-in function that can panic (see `builtin_panics` in call_facts.odin). Where nothing calls that function, or where what runs isn't the
 // function itself, there's no caller to name.
 @(private = "file")
 check_about_caller :: proc(e: ^Expr, name: string, at: Pos, end: int) {
@@ -11997,8 +11999,11 @@ check_lambda :: proc(e: ^Expr, v: Lambda, expected: ^Type) -> ^Type {
 	}
 	if x_ret != nil && x_ret.kind == .Var do unify(x_ret, settled_as(t.ret, x_ret))
 	if open_error != nil {
-		// A `try` then falling off the end has returned nothing, which a `Result` can't be.
-		falls_off := body.is_result && is_block && !block_diverges(block_expr.block) && prune(value).kind == .Void
+		// A `try` then falling off the end has returned nothing, which a `Result` can't be, and ending with another value, as `try n()` that gives
+		// an `int` does, hasn't returned one either: what it ends with is held to the `Result`, as it is where the `Result` is known.
+		pv := prune(value)
+		falls_off := body.is_result && !(is_block && block_diverges(block_expr.block)) && pv.kind != .Never && pv.kind != .Poison &&
+		             !(pv.kind == .Named && pv.info == result_info) && (is_block || pv.kind != .Void)
 		if !coerce(falls_off ? value : t.ret, expected_ret, v.body, "this closure's result") {
 			t.ret = expected_ret
 			for arg in x_ret.args {

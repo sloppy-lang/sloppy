@@ -1,0 +1,118 @@
+// A parameter whose default is `[]`: what a function does with it when no call gives it anything, when some do, when it's passed on to another
+// function that every call gives it to, and when it's kept, grown or captured. A strict build takes the empty list in its place where nothing
+// gives it, and has `[]` itself as one object that's never counted, so each of these has to come out as it would with a list of its own.
+type Box = { items: List<int> }
+
+// No call gives `names`, and it's passed on as it is.
+fn greet(who: string, names: List<string> = []): string {
+  return greeting(who, names)
+}
+
+fn greeting(who: string, names: List<string>): string {
+  if names.isEmpty() { return "hello ${who}" }
+  return "hello ${who} and ${names.join(", ")}"
+}
+
+// Some calls give `extra`, some don't.
+fn total(base: int, extra: List<int> = []): int {
+  var sum = base
+  for x in extra { sum = sum + x }
+  return sum
+}
+
+// Passed on to one that's also called with a list of its own.
+fn sizes(xs: List<int> = []): int { return measure(xs) }
+fn measure(xs: List<int>): int { return xs.length }
+
+// Kept in a record, grown, and captured by a closure.
+fn boxed(items: List<int> = []): Box { return Box { items } }
+fn grown(items: List<int> = []): List<int> { return items.add(items.length + 1).add(7) }
+fn later(items: List<int> = []): fn(): int { return () => items.length * 10 + 1 }
+
+// Called with `[]` written out, which is the same as leaving it out, and with a list.
+fn first(xs: List<int> = []): int? {
+  if xs.isEmpty() { return None }
+  return Some(xs[0])
+}
+
+// Calls itself, passing on what it was given, and with a longer list.
+fn countDown(n: int, seen: List<int> = []): int {
+  if n == 0 { return seen.length }
+  if n % 2 == 0 { return countDown(n - 1, seen: seen) }
+  return countDown(n - 1, seen: seen.add(n))
+}
+
+// Called without it, and through a function's value, which gives it whatever it likes.
+fn pick(xs: List<int> = []): int {
+  if xs.isEmpty() { return 0 }
+  return xs[0]
+}
+fn through(f: fn(List<int>): int): int { return f([9, 8]) }
+
+// Called without it, and through an interface's table.
+interface Sized { fn size(self, extra: List<int>): int }
+type Bag: Sized, SizedLate = { n: int }
+fn Bag.size(self, extra: List<int> = []): int {
+  if extra.isEmpty() { return self.n }
+  return self.n + extra.length
+}
+fn sizeOf(s: Sized): int { return s.size([1, 2]) }
+
+// The same three, where what leaves it out is lowered before what gives it something: a strict build lowers the last call it comes to
+// first, so the function is lowered while no call has given it anything yet, and the calls that do come after.
+fn pickLate(xs: List<int> = []): int {
+  if xs.isEmpty() { return 0 }
+  return xs[0]
+}
+fn countLate(extra: List<int> = []): int {
+  if extra.isEmpty() { return 0 }
+  return extra.length
+}
+fn Bag.sizeLate(self, extra: List<int> = []): int {
+  if extra.isEmpty() { return self.n }
+  return self.n + extra.length
+}
+interface SizedLate { fn sizeLate(self, extra: List<int>): int }
+fn givesByValue(): int { return deeper(() => through(pickLate)) }
+fn givesByCall(): int { return deeper(() => countLate(extra: [4, 5, 6])) }
+fn givesByTable(): int { return deeper(() => sizeLateOf(Bag { n: 1 })) }
+fn sizeLateOf(s: SizedLate): int { return s.sizeLate([3]) }
+fn deeper(f: fn(): int): int { return f() }
+fn leavesOut(): string { return "${pickLate()} ${countLate()} ${Bag { n: 2 }.sizeLate()}" }
+
+fn Box.with(self, more: List<int> = []): Box { return Box { items: self.items.concat(more) } }
+
+fn main() {
+  print(greet("ann")) // expect: hello ann
+  print(greet("bo")) // expect: hello bo
+  print("${total(1)}") // expect: 1
+  print("${total(1, extra: [2, 3])}") // expect: 6
+  print("${sizes()}") // expect: 0
+  print("${measure([1, 2, 3])}") // expect: 3
+  print("${boxed().items.length}") // expect: 0
+  let b = boxed()
+  print("${b.items == []}") // expect: true
+  print("${grown()}") // expect: [1, 7]
+  print("${grown().add(9)}") // expect: [1, 7, 9]
+  print("${later()()}") // expect: 1
+  print("${first(xs: []) ?? -1}") // expect: -1
+  print("${first() ?? -1}") // expect: -1
+  print("${first(xs: [4, 5]) ?? -1}") // expect: 4
+  print("${countDown(3)}") // expect: 2
+  print("${Box { items: [1] }.with().items}") // expect: [1]
+  print("${Box { items: [1] }.with(more: [2]).items}") // expect: [1, 2]
+  print("${pick()}") // expect: 0
+  print("${through(pick)}") // expect: 9
+  print("${Bag { n: 5 }.size()}") // expect: 5
+  print("${sizeOf(Bag { n: 5 })}") // expect: 7
+  let byValue = givesByValue()
+  let byCall = givesByCall()
+  let byTable = givesByTable()
+  let left = leavesOut()
+  print("${byValue} ${byCall} ${byTable} ${left}") // expect: 9 3 2 0 0 2
+  var acc: List<int> = []
+  for i in 0..3 { acc = acc.add(i) }
+  print("${acc}") // expect: [0, 1, 2]
+  let none: List<string> = []
+  print("${none.isEmpty()}") // expect: true
+}

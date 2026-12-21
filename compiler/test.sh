@@ -98,12 +98,12 @@ failed=()
 # The steps that take the default, a strict build, for what they build without `--backend`, as a user's build does: each was run that way and
 # passed. The rest are held on the C path, with SLOPPY_BACKEND=c, until one is. Round 44 ran every step strictly (history/speed-lab-flip-round44.md
 # and history/speed-lab-libs-round44.md and history/speed-lab-behave-round44.md in sloppy-dev say which failed and why): what's left here
-# needs what isn't here (wasm's wasi-sdk), or checks what the C path's code does (loops: in a program with tasks, a strict build looks at
+# checks what the C path's code does (loops: in a program with tasks, a strict build looks at
 # the task's flag after a checked index whether it passed or not, where C looks only when it failed, so five loops of tests/loops/tasks.slop
 # that C vectorizes aren't; and C inlines a print into known.slop's withCall, whose loop is then looked at as a call's; see
 # history/speed-lab-loops-round46.md in sloppy-dev). A step moves here when it passes strictly.
 # The compiler's own tests pin what's about the C path in the test itself (`on_the_c_path`).
-STRICT_STEPS="|SQL analyzer|JWT|zstd|WebSocket|xml shapes|fetch|gRPC|OpenAPI|gallery|fixtures|deflate|brotli|mail|xsd|drops|money|html|decimal|snapshots|HTTP errors|csv|unicode|OIDC|s3|gherkin|compiler|site lists|VS Code grammar|crash|bytes|paths|system|random|semver|toml|yaml|binary|time|cache|notify|counters|generated inputs|url|sim|xml|zip|tar|select|since|LSP|chat|mutate.sh|lib.sh|changed|container|install|layers|processes|repeat|TLS|JSON arrays|SSE|bodies|chunked|multipart|queue/admin as a user's package|h2|DNS|proto|sendfile|session|sql pull|vector|net|workers|cross|log|FIFOs|stall|term|window|watch|crypto|shutdown|otel|parallel|D-Bus|debug|"
+STRICT_STEPS="|SQL analyzer|JWT|zstd|WebSocket|xml shapes|fetch|gRPC|OpenAPI|gallery|fixtures|deflate|brotli|mail|xsd|drops|money|html|decimal|snapshots|HTTP errors|csv|unicode|OIDC|s3|gherkin|compiler|site lists|VS Code grammar|crash|bytes|paths|system|random|semver|toml|yaml|binary|time|cache|notify|counters|generated inputs|url|sim|xml|zip|tar|select|since|LSP|chat|mutate.sh|lib.sh|changed|container|install|layers|processes|repeat|TLS|JSON arrays|SSE|bodies|chunked|multipart|queue/admin as a user's package|h2|DNS|proto|sendfile|session|sql pull|vector|net|workers|cross|log|FIFOs|stall|term|window|watch|crypto|shutdown|otel|parallel|D-Bus|debug|wasm|"
 # Each step's output goes to a log of its own, and a line says how it went as it finishes, so steps can run alongside each other without their output mixing.
 step() { # what to call it, then what to run
 	local name=$1 started=$SECONDS code log

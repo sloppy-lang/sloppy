@@ -192,7 +192,7 @@ Type :: struct {
 	kind:     Type_Kind,
 	prim:     Prim,
 	literal:  Literal_Kind, // Var
-	canon_id: u32, // the code generator's number for a concrete type, set on its one interned copy: see `intern` in codegen.odin
+	canon_id: u32, // the code generator's number for a concrete type, set on its one interned copy: see `intern` in types_canon.odin
 	mutable:  bool, // Fn: `mutable fn`, which may capture mutable state
 	captured_written: bool, // Fn: `captured` is assigned to, or a field or item of it is, so the error's help is about sharing it
 	went_plain: bool, // Fn: passed where a plain `fn` is expected, so its captures are checked again once generics are concrete
