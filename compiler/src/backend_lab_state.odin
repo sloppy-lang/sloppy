@@ -30,7 +30,7 @@ LAB_SHARED_FIELDS :: []string{
 	"changes_nothing_of", "sees_of", "droppable_of", "drop_facts", "called_ways", "as_it_was", "made_without", "on_cycle", "reachable",
 	"both_said",
 	// what something reached needs, which only ever goes one way
-	"needs_tasks", "needs_shares", "cut_used", "uses_decimal", "shown_declared", "absent_declared", "retry_known", "grew_said",
+	"needs_tasks", "needs_shares", "cut_used", "uses_decimal", "shown_declared", "locals_declared", "absent_declared", "retry_known", "grew_said",
 	"lab_ref_runtime", "has_roots",
 	// the main thread's storage kept for the next function to reuse, which `gf.worker` points at, and empty between functions: see
 	// `lab_recycle`

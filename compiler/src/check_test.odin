@@ -2646,7 +2646,7 @@ a_program_leaves_the_last_ones_memory_alone :: proc(t: ^testing.T) {
 		file.path, file.text = "first.slop", text
 		check_program(file)
 		testing.expectf(t, !program_has_errors(file), "should check:\n%s", format_diagnostics(file))
-		check_generated_code(file)
+		check_as_built(file)
 	}
 	// Marked, so any write to it shows.
 	for b := first.curr_block; b != nil; b = b.prev do slice.fill(b.base[:b.used], 0xAA)
@@ -2659,7 +2659,7 @@ a_program_leaves_the_last_ones_memory_alone :: proc(t: ^testing.T) {
 		file.path, file.text = "second.slop", text
 		check_program(file)
 		testing.expectf(t, !program_has_errors(file), "should check:\n%s", format_diagnostics(file))
-		check_generated_code(file)
+		check_as_built(file)
 	}
 	for b := first.curr_block; b != nil; b = b.prev {
 		for x, i in b.base[:b.used] {
@@ -3098,6 +3098,53 @@ imports_start_in_src_unless_the_manifest_says :: proc(t: ^testing.T) {
 	write_program(t, dir, {{"sloppy.scoop", "source: lib\n"}, {"main.slop", "fn main() {}\n"}})
 	code, output = sloppy_in(dir, "check", "main.slop")
 	testing.expectf(t, code == 1 && strings.contains(output, "this has to be a plain value"), "not a string. exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// What `build` can't make yet is a warning from `check`, where the program asks for it, and not an error, as there's nothing wrong with the
+// program: `check` exits as it would without it, `--machine` gives it as a `warning` line, which a page and an editor show as one, `lint` says
+// it too, and `build` refuses the same place. A function with more words of arguments than the strict lowering takes is one, for now.
+@(test)
+what_cant_be_built_yet_is_a_warning :: proc(t: ^testing.T) {
+	dir := "build/not_built_yet"
+	params := make([dynamic]string)
+	args := make([dynamic]string)
+	for i in 0 ..< LAB_MAX_PARAMS + 1 {
+		append(&params, fmt.aprintf("a%d: int", i))
+		append(&args, fmt.aprintf("%d", i))
+	}
+	text := fmt.aprintf("fn sum(%s): int {{\n  return a0 + a%d\n}}\n\nfn main() {{\n  print(\"${{sum(%s)}}\")\n}}\n", strings.join(params[:], ", "), LAB_MAX_PARAMS, strings.join(args[:], ", "))
+	write_program(t, dir, {{"many.slop", text}})
+	sum_said := fmt.aprintf("many.slop:1:4: warning: `build` can't make `sum` yet: it takes more than %d words of arguments\n  help: %s\n", LAB_MAX_PARAMS, NOT_BUILT_HELP)
+	main_said := fmt.aprintf("many.slop:6:12: warning: `build` can't make `main` yet: it stops at this call to `sum`\n  help: %s\n", NOT_BUILT_HELP)
+	code, output := sloppy_in(dir, "check", "many.slop")
+	testing.expectf(t, code == 0 && output == strings.concatenate({sum_said, main_said}), "check warns of each, and exits 0. exit %d:\n%s", code, output)
+	testing.expectf(t, !strings.contains(output, "--backend"), "and names no backend:\n%s", output)
+	code, output = sloppy_in(dir, "check", "--machine", "many.slop")
+	lines := strings.split_lines(strings.trim_right(output, "\n"))
+	testing.expectf(t, code == 0 && len(lines) == 2, "two lines. exit %d:\n%s", code, output)
+	if len(lines) == 2 {
+		fields := strings.split(lines[1], "\t")
+		testing.expectf(t, len(fields) == 10 && fields[0] == "warning" && strings.has_suffix(fields[1], "/many.slop") && fields[2] == "6" && fields[3] == "12" &&
+			fields[5] == "`build` can't make `main` yet: it stops at this call to `sum`" && fields[7] == NOT_BUILT_CODE, "as an error's fields:\n%s", lines[1])
+	}
+	code, output = sloppy_in(dir, "lint", "many.slop")
+	testing.expectf(t, strings.contains(output, main_said), "lint says it too. exit %d:\n%s", code, output)
+	// `build` stops at the first, and says it there in the same words, with what can be done until the compiler can.
+	code, output = sloppy_in(dir, "build", "-o", "many", "many.slop")
+	built_said := fmt.aprintf("many.slop:6:12: error: `build` can't make `main` yet: it stops at this call to `sum`\n")
+	testing.expectf(t, code == 1 && strings.has_prefix(output, built_said) && strings.contains(output, fmt.aprintf("  help: %s\n", NOT_BUILT_BUILD_HELP)),
+	                "and build refuses it there. exit %d:\n%s", code, output)
+	testing.expectf(t, !strings.contains(output, "--backend") && !strings.contains(output, "can't lower"), "in the program's words:\n%s", output)
+	// A test's body is named as the test, and `test` says it.
+	write_program(t, dir, {{"many_test.slop", strings.concatenate({text[:strings.index(text, "fn main")], fmt.aprintf("test \"adds\" {{\n  assert sum(%s) == %d\n}}\n", strings.join(args[:], ", "), LAB_MAX_PARAMS)})}})
+	code, output = sloppy_in(dir, "test", "many_test.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "error: `test` can't make the test \"adds\" yet: it stops at this call to `sum`") &&
+	                strings.contains(output, fmt.aprintf("  help: %s\n", NOT_BUILT_TEST_HELP)), "and test refuses a test that calls it. exit %d:\n%s", code, output)
+	// With a mistake in it, the mistake is what's said, as a build stops at it.
+	write_program(t, dir, {{"many.slop", strings.concatenate({text, "fn wrong(): int { return \"no\" }\n"})}})
+	code, output = sloppy_in(dir, "check", "many.slop")
+	testing.expectf(t, code == 1 && !strings.contains(output, "warning") && strings.contains(output, "1 error"), "a mistake alone. exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 }
 
@@ -3630,7 +3677,6 @@ programs_that_dont_log_pay_nothing_for_it :: proc(t: ^testing.T) {
 // The other half, and what that says about what's linked: nothing of `log` without it, and no scheduler for it alone.
 @(test)
 the_rest_of_the_programs_that_dont_log :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
 	keep: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&keep) == nil)
 	defer virtual.arena_destroy(&keep)
@@ -4197,7 +4243,6 @@ sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
 // error that says nothing answers it.
 @(test)
 c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
 	env, cache := fresh_cache("asks_unseen")
 	cwd, _ := os.get_working_directory(context.allocator)
 	dir := fmt.aprintf("%s/%s/program", cwd, cache)
@@ -4732,10 +4777,11 @@ lld_that_only_clang_finds_still_links :: proc(t: ^testing.T) {
 // A health route with no checks has none of the code that runs them, documented or not. The code that runs checks is some 45 KB, and the rest of the
 // route is under 20. `checks` is `[]` in every call there is, passed on to `healthHandler`, so that function is told so as its first line, which the C
 // compiler sees without inlining anything (`emit_unasked`): before, clang 20 and later found it by inlining the handler into `main`, and gcc and clang 18
-// didn't, so it's built with gcc too where there's one, as one file, and cut into files and linked as ThinLTO.
+// didn't, so it's built with gcc too where there's one, as one file, and cut into files and linked as ThinLTO. A strict build reads it from a word of
+// constant data (backend_lab_unasked.odin), and its parts leave out at the link what only the folded branch reached; SLOPPY_ONE_FILE and SLOPPY_CC are
+// the C path's, so it's the same build three times there.
 @(test)
 a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
 	program :: proc(health: string) -> string {
 		return strings.concatenate({"import std/http\nimport std/openapi\n\nfn main(): Result<void> {\n  let api = http.api(collect: openapi.collector()).get(\"/x\", _ => Ok(1))", health, "\n  print(openapi.document(api, title: \"T\", version: \"1\"))\n  return api.listen(\"127.0.0.1\", 0)\n}\n"})
 	}
@@ -6217,35 +6263,38 @@ an_assert_in_a_closure_fails_only_its_test :: proc(t: ^testing.T) {
 }
 
 // `--bench` and `--counters` measure the program as it ships, so a test program for them has tasks only where the program needs them, as it did
-// before every test program had them. Said by the C each test program is built from, which the cache keeps.
+// before every test program had them. Said by the test program that's built, which the cache keeps: the scheduler's name or its own words
+// are in it only if it's linked. Held on the C path: a strict build's test program has tasks however it's run, as its `assert` and `bench` are lowered
+// through them (round 52).
+MEASURED_WITH_TASKS :: "a strict test program has tasks for `--bench` and `--counters` too"
+
 @(test)
 measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
+	on_the_c_path(MEASURED_WITH_TASKS)
 	env, cache := fresh_cache("measured_tests")
 	dir := "build/measured_tests"
 	write_program(t, dir, {{"a.slop", "fn add(a: int, b: int): int { return a + b }\ntest \"adds\" {\n  bench() { let _ = add(1, 2) }\n  assert add(1, 2) == 3\n}\n"}})
-	program_c :: proc(t: ^testing.T, env: []string, cache: string, dir: string, flag: string) -> string {
+	has_tasks :: proc(t: ^testing.T, env: []string, cache: string, dir: string, flag: string) -> bool {
 		_ = os.remove_all(fmt.aprintf("%s/sloppy", cache))
 		command := make([dynamic]string)
 		append(&command, "build/sloppy", "test")
 		if flag != "" do append(&command, flag)
 		append(&command, dir)
-		_, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], env = env})
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], env = env})
+		testing.expectf(t, state.exit_code == 0, "%s: exit %d:\n%s%s", flag, state.exit_code, string(stdout), string(stderr))
 		for file in cache_entries(cache) {
-			if strings.has_suffix(file.name, ".c") && strings.contains(file.fullpath, "/programs/") {
-				text, _ := os.read_entire_file(file.fullpath, context.allocator)
-				return string(text)
-			}
+			if !strings.contains(file.fullpath, "/programs/") || file.type != .Regular || strings.contains(file.name, ".") || .Execute_User not_in file.mode do continue
+			program, _ := os.read_entire_file(file.fullpath, context.allocator)
+			// The scheduler's symbol, where symbols are kept, and what it says of a deadlock, which a stripped program keeps.
+			return strings.contains(string(program), "sl_scope_new") || strings.contains(string(program), "deadlock: every task is waiting")
 		}
-		testing.expectf(t, false, "%s: no program's C in the cache:\n%s%s", flag, string(stdout), string(stderr))
-		return ""
+		testing.expectf(t, false, "%s: no test program in the cache:\n%s%s", flag, string(stdout), string(stderr))
+		return false
 	}
 	for flag in ([]string{"--bench", "--counters"}) {
-		text := program_c(t, env, cache, dir, flag)
-		testing.expectf(t, text != "" && !strings.contains(text, "SLOPPY_USES_TASKS") && !strings.contains(text, "sl_unwinding") && !strings.contains(text, "sl_unwound"), "%s: the test program has tasks", flag)
+		testing.expectf(t, !has_tasks(t, env, cache, dir, flag), "%s: the test program has tasks", flag)
 	}
-	text := program_c(t, env, cache, dir, "")
-	testing.expectf(t, strings.contains(text, "SLOPPY_USES_TASKS") && strings.contains(text, "sl_unwound"), "a test program that doesn't measure has tasks")
+	testing.expectf(t, has_tasks(t, env, cache, dir, ""), "a test program that doesn't measure has tasks")
 	_ = os.remove_all(cache)
 	_ = os.remove_all(dir)
 }

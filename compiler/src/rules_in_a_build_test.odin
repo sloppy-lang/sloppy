@@ -269,10 +269,11 @@ fn main() {
 `}})
 	cwd, _ := os.get_working_directory(context.allocator)
 	env := make([dynamic]string)
-	append(&env, fmt.aprintf("XDG_CACHE_HOME=%s/%s/cache", cwd, dir), "SLOPPY_SPLIT_BYTES=2000")
+	// The C path's, which `check` takes for its rules only when asked for by name, as it builds them with the kit where there is one.
+	append(&env, fmt.aprintf("XDG_CACHE_HOME=%s/%s/cache", cwd, dir), "SLOPPY_SPLIT_BYTES=2000", "SLOPPY_BACKEND=c")
 	environ, _ := os.environ(context.allocator)
 	for each in environ {
-		if !strings.has_prefix(each, RULES_VARIABLE + "=") && !strings.has_prefix(each, "XDG_CACHE_HOME=") && !strings.has_prefix(each, "SLOPPY_SPLIT_BYTES=") do append(&env, each)
+		if !strings.has_prefix(each, RULES_VARIABLE + "=") && !strings.has_prefix(each, "XDG_CACHE_HOME=") && !strings.has_prefix(each, "SLOPPY_SPLIT_BYTES=") && !strings.has_prefix(each, "SLOPPY_BACKEND=") do append(&env, each)
 	}
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", "--machine", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
 	testing.expectf(t, state.exit_code == 1 && strings.contains(string(stdout), "this isn't a valid `Email`"), "exit %d:\n%s%s", state.exit_code, string(stdout), string(stderr))

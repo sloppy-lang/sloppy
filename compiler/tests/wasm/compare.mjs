@@ -19,8 +19,10 @@ import { loadCompiler, runCompiler } from "./run.mjs"
 
 const [native, scratch] = process.argv.slice(2)
 // A rule that calls a function is asked while a program is built, in a program of the rules. The native compiler runs that itself, and this one
-// leaves its questions in SLOPPY_RULES_DIR for whoever runs it to answer, which a page does with a C compiler of its own. Here the native compiler
-// answers: it writes what it was told there too. So a case with such a rule only comes out the same once the native one has run, and is run again then.
+// leaves its questions in SLOPPY_RULES_DIR for whoever runs it to answer, which a page does with what it has of its own. Here the native compiler
+// answers: given the table (`--c-sigs`), it writes what it was told there too. So a case with such a rule only comes out the same once the native
+// one has run, and is run again then. Without the table, the native compiler asks through its kit and this one leaves the rules waiting, so
+// test.sh compares those programs only with it.
 const env = { XDG_CACHE_HOME: resolve(scratch, "cache"), SLOPPY_RULES_DIR: resolve(scratch, "rules") }
 const cases = readFileSync(0, "utf8").split("\n").filter(Boolean).map((line) => {
 	const [kind, stdin, ...args] = line.split("\t")

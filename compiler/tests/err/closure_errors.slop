@@ -11,6 +11,10 @@ fn main() {
     let _ = try fa()
   })
   let b = run(() => 5) // error: this closure's result
+  // Ending with what a `try` gives isn't returning a `Result`, any more than falling off the end is.
+  let e = run(() => { // error: this closure's result: expected `Result<_>`, but this is `int`
+    try fa()
+  })
   let c: Result<int, A> = run(() => {
     let _ = try fa()
     return 5 // error: this return
@@ -21,7 +25,7 @@ fn main() {
     let q = try fb() // error: this `try` can return `B`, but this closure only declares `A`
     return Ok(p + q)
   })
-  print("${debug(a)}${debug(b)}${debug(c)}${d}")
+  print("${debug(a)}${debug(b)}${debug(c)}${d}${debug(e)}")
 }
 
 // A block after a call with no `=>` has nothing saying it's a closure, so what would leave it is refused.

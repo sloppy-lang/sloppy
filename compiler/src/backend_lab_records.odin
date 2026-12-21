@@ -1051,7 +1051,7 @@ lab_moves_receiver :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> bool {
 	       types_equal(t, lab_body_type(l, e)) && types_equal(t, lab_body_type(l, res.receiver))
 }
 
-// `s.items = s.items.add(x)` on a `var` field, as stock's `replaces_receiver` (codegen.odin) has it: the receiver is read, the
+// `s.items = s.items.add(x)` on a `var` field, as stock's `replaces_receiver` (ownership.odin) has it: the receiver is read, the
 // arguments are worked out, and then the field lets go of the receiver if it still holds it, so the call has the only reference and
 // changes the list in place rather than copying it. The field is empty until the exchange puts the result back; the call runs no
 // Sloppy, so nothing sees it empty, and a panic in between leaves it empty, as stock's does.

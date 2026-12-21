@@ -5,7 +5,7 @@ import { For, Show, createSignal } from "solid-js";
 import { render } from "@solidjs/web";
 import { checks, isTest } from "../compiler";
 import type { Sample } from "../samples";
-import { pieces, status } from "../shown";
+import { pieces, showsProblems, status, tone } from "../shown";
 import { Problems, Progress, QueryRows, RunButton, TableRows, VimButton, editing, linkTo, linked } from "./sample";
 
 type Group = { name: string; examples: { label: string; sample: Sample }[] };
@@ -57,7 +57,8 @@ function Playground(props: { groups: Group[]; others: Sample[] }) {
   const tab = () => {
     const chosen = picked();
     if (sample.stage() !== undefined) return "output";
-    return chosen !== undefined && chosen.of === sample.answer() ? chosen.tab : problems() > 0 ? "problems" : "output";
+    const now = sample.answer();
+    return chosen !== undefined && chosen.of === now ? chosen.tab : now !== undefined && showsProblems(now) ? "problems" : "output";
   };
 
   // Run by its keys from anywhere on the page. In the editor they're the editor's own: see its keymap.
@@ -136,7 +137,7 @@ function Playground(props: { groups: Group[]; others: Sample[] }) {
             <div class="tools">
               <Show when={sample.answer()}>
                 {now => (
-                  <span class={now().problems.length > 0 ? "status bad" : "status"}>
+                  <span class={`status ${tone(now())}`.trim()}>
                     <i />
                     {status(now())}
                   </span>
@@ -160,7 +161,7 @@ function Playground(props: { groups: Group[]; others: Sample[] }) {
               <button aria-selected={tab() === "problems" ? "true" : "false"} onClick={() => setPicked({ tab: "problems", of: sample.answer() })}>
                 Problems
                 <Show when={problems() > 0}>
-                  <i>{problems()}</i>
+                  <i class={tone(sample.answer()!)}>{problems()}</i>
                 </Show>
               </button>
               <span class="spacer" />

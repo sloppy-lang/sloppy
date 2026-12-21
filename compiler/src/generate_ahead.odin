@@ -2,7 +2,6 @@
 package sloppy
 
 import "core:fmt"
-import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -27,25 +26,6 @@ ahead_names: map[string]bool
 
 // For a test: how many passes on a remembered state counted, and how many didn't.
 passes_taken, passes_dropped: int
-
-// Set before generating, so `compile` doesn't have to have worked out its own directories.
-passes_path_of :: proc(path: string) -> string {return remembered_path(path, "passes")}
-lab_kept_path_of :: proc(path: string) -> string {return remembered_path(path, "bodies")}
-
-@(private = "file")
-remembered_path :: proc(path, kind: string) -> string {
-	base, compiler := cache_dir(context.temp_allocator), compiler_identity()
-	if base == "" || compiler == "" do return ""
-	whole := path
-	if !filepath.is_abs(whole) {
-		cwd, err := os.get_working_directory(context.temp_allocator)
-		if err != nil do return ""
-		whole = fmt.tprintf("%s/%s", cwd, whole)
-	}
-	whole, _ = filepath.clean(whole, context.temp_allocator)
-	key := hash.fnv64a(transmute([]u8)strings.concatenate({compiler, "\x00", whole}, context.temp_allocator))
-	return fmt.aprintf("%s/%s/%x", base, kind, key)
-}
 
 // What a pass starts from, a line for each thing: tasks, the marks, and the functions that keep a parameter some calls leave out. With
 // `exact`, a function is the one at its place in this run's source, which tells any two apart. Otherwise it's named as another build

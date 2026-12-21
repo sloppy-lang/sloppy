@@ -144,7 +144,7 @@ a_library_template_reaches_only_what_it_could_call :: proc(t: ^testing.T) {
 	file.path = "main.slop"
 	file.text = "import std/reaching\n\ntype Code: Marshal<string> = { n: int }\nfn Code.marshal(self): string { return \"c\" }\nfn Code.unmarshal(raw: string): Result<Code> { return Ok(Code { n: 1 }) }\nfn Code.secret(self): string { return \"s\" }\n\nfn main() {\n  print(reaching.told(Code { n: 1 }))\n  print(reaching.sent(Code { n: 1 }))\n  print(reaching.secret(Code { n: 1 }))\n}\n"
 	check_program(file)
-	if !program_has_errors(file) do check_generated_code(file)
+	if !program_has_errors(file) do check_as_built(file)
 	b := strings.builder_make(context.temp_allocator)
 	for source in files_with_errors(file) do strings.write_string(&b, format_diagnostics(source))
 	got := strings.to_string(b)

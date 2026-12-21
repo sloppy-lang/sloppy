@@ -13,9 +13,9 @@
 #   SLOPPY_WASM=/path/to/sloppy.wasm tests/emits.sh   with another, as one a workflow built
 #
 # Where there's a table of what the runtime's C takes on wasm32, the one toolchain.sh put in public/toolchain or SLOPPY_C_SIGS, it asks
-# both for each sample as LLVM IR too (`emit-ll`, or `emit-ll --tests` for a file of tests: Run's other route), and that is held to the
-# byte: there's no rule for the two to answer differently, as `emit-ll` refuses a program that has one, and the same refusal from both is
-# as good.
+# both for each sample as LLVM IR too (`emit-ll`, or `emit-ll --tests` for a file of tests: what Run asks for), and that is held to the
+# byte, and the same refusal from both is as good. The native one goes first and answers a program of rules where it has a kit to, and
+# leaves the answers for the page's; where it hasn't, the page's is left the program of rules to run, as a page is.
 #
 # It needs Node 22 for WASI. Where a workflow runs it, having no Node or no sloppy.wasm is a failure, and anywhere else it's skipped.
 set -u
@@ -54,6 +54,7 @@ sigs=${SLOPPY_C_SIGS:-$(ls "$site"/public/toolchain/c-sigs-*.ll 2>/dev/null | he
 texts=0
 refused=0
 left=0
+rules=0
 for sample in "$site"/src/samples/*.slop; do
     name=$(basename "$sample" .slop)
     # A sample by itself in a directory, with the files it has beside it, as a page gives it to the compiler.
@@ -91,12 +92,15 @@ for sample in "$site"/src/samples/*.slop; do
     esac
     cp "$sigs" "$dir/.c-sigs.ll"
     rm -rf "$dir/.rules" && mkdir "$dir/.rules"
-    (cd "$dir" && "$sloppy" "${ll[@]}" >"$work/$name.native.ll" 2>"$work/$name.native.ll.err")
+    (cd "$dir" && SLOPPY_RULES_DIR="$dir/.rules" "$sloppy" "${ll[@]}" >"$work/$name.native.ll" 2>"$work/$name.native.ll.err")
     native=$?
     (cd "$dir" && SLOPPY_WASM=$wasm node --single-threaded "$work/page.mjs" "${ll[@]}" >"$work/$name.wasm.ll" 2>"$work/$name.wasm.ll.err")
     page=$?
     if [ "$native" = 0 ] && [ "$page" != 0 ] && ls "$dir"/.rules/*.make.slop >/dev/null 2>&1; then
         left=$((left + 1))
+    elif [ "$native" = 0 ] && [ "$page" = 3 ] && ls "$dir"/.rules/*.ll >/dev/null 2>&1; then
+        # Waiting for the page to run its program of rules (EMIT_LL_WAITING in src/answers.ts), which the native one answered without a kit's.
+        rules=$((rules + 1))
     elif [ "$page" -ge 128 ]; then
         fail "src/samples/$name.slop: Node itself was stopped by signal $((page - 128)) running emit-ll in the page: $(node --version)"
     elif [ "$native" != "$page" ]; then
@@ -111,5 +115,5 @@ for sample in "$site"/src/samples/*.slop; do
 done
 [ "$same" -gt 0 ] || fail "no sample was read from src/samples, so this no longer reads it"
 [ "$failures" -gt 0 ] || pass "the page's compiler and the native one end the same way for $same samples, and it left the page a package to make for $asked"
-[ -z "$sigs" ] || [ "$failures" -gt 0 ] || pass "emit-ll wrote the same IR natively and in the page for $texts samples, and both refused $refused alike, and left the page a package to make for $left"
+[ -z "$sigs" ] || [ "$failures" -gt 0 ] || pass "emit-ll wrote the same IR natively and in the page for $texts samples, and both refused $refused alike, and left the page a package to make for $left and a program of rules to run for $rules"
 finish_tests

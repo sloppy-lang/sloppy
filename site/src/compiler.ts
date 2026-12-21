@@ -1,7 +1,7 @@
 // What the page asks of a compiler. Checking, types, hovers and formatting come from the compiler as WebAssembly, in a worker, where the
 // site was built with one (`bun run wasm` copies it in). Running a program is in the page too where the site was built with a C
 // toolchain as well (`bun run toolchain`) and the browser can switch stacks for WebAssembly, which tasks need: the compiler writes
-// the program as C, build.ts compiles and links that, and program.ts runs it, each in a worker of its own. A file of tests is run the
+// the program as LLVM IR (`sloppy emit-ll`), build.ts compiles and links that, and program.ts runs it, each in a worker of its own. A file of tests is run the
 // same way, as the program `sloppy test` would build. Otherwise only `astro dev` runs anything, with the native compiler, through the
 // dev server. Without the WebAssembly compiler, `astro dev` asks the native one for everything.
 import type { Built, Toolchain } from "./build";
@@ -11,8 +11,9 @@ import type { Made, Pending } from "./worker";
 // What a program has with it: the files beside it, by name, and the packages already made for it when the site was built.
 export type With = { beside?: Record<string, string>; known?: Made[] };
 
-// `file` is there when it's a file beside the program, as a `.feature` file whose line no step matches.
-export type Problem = { line: number; column: number; length: number; message: string; help: string; file?: string };
+// `file` is there when it's a file beside the program, as a `.feature` file whose line no step matches. A `warning` is something the
+// compiler says that isn't a mistake in the program, as what `build` can't make yet: it leaves the program one that can be run.
+export type Problem = { severity: "error" | "warning"; line: number; column: number; length: number; message: string; help: string; file?: string };
 export type Field = { name: string; type: string };
 // A query in the program: `text` is a few words of it, `takes` its `${...}` values, and `gives` a row's fields, or `[{ name: "", type }]`
 // for a query that gives one value.
@@ -33,9 +34,8 @@ const toolchain = inPage && "Suspending" in WebAssembly && "promising" in WebAss
 export const checks = inPage || import.meta.env.DEV;
 export const isTest = (file: string) => file.endsWith("_test.slop");
 export const runsInPage = toolchain !== null;
-// Run writes a program as LLVM IR (`sloppy emit-ll`) where the compiler can, which needs the toolchain's `sigs`, and as C where it can't.
-// With `?c` in the page's address, it's always C, as it was before. See build.ts.
-const viaText = toolchain?.sigs !== undefined && !(typeof location !== "undefined" && new URLSearchParams(location.search).has("c"));
+// What `emit-ll` reads of the runtime's C and the system headers, which the compiler is given with each program it writes: see build.ts.
+const sigs = toolchain?.sigs;
 export const runs = import.meta.env.DEV || runsInPage;
 
 async function server<T>(what: object): Promise<T> {
@@ -77,18 +77,21 @@ function said<T>(what: object): Promise<Said<T>> {
 const page = <T,>(what: object): Promise<T> => said<T>(what).then(one => one.answer);
 
 // `file` is the program's name, which says whether it's a file of tests: those are run by `sloppy test`. A check only asks a program's rules
-// once something has been run, as that's what fetches the C compiler: until then they wait for Run, which asks them first.
+// once something has been run, as that's what fetches clang: until then they wait for Run, which asks them first. Then the program
+// of rules is LLVM IR, as Run's is, where Run's program is: the check is given the same table (`sigs`), and Run finds its answers.
 // A package the program names that isn't made yet is made whenever it's checked, as there's no program without it.
 export const check = (code: string, file: string, has: With = {}) =>
-  inPage ? settled<Answer>({ what: "ask", code, file, ...has }, has, builder !== undefined) : server<Answer>({ code, file, run: false, beside: has.beside });
+  inPage
+    ? settled<Answer>({ what: "ask", code, file, ...(builder !== undefined ? { sigs } : {}), ...has }, has, builder !== undefined)
+    : server<Answer>({ code, file, run: false, beside: has.beside });
 
-// The C compiler's worker, which is started by the first program, and fetches its toolchain then.
+// The worker that compiles a program, which is started by the first program, and fetches its toolchain then.
 let builder: Worker | undefined;
 const building = new Map<number, (said: Built | Error) => void>();
 
 type Building = Extract<Built, { fetched: number } | { compiling: true }>;
 
-function build(c: string, heard: (said: Building) => void, ll = false): Promise<{ wasm: ArrayBuffer } | { failed: string }> {
+function build(ll: string, heard: (said: Building) => void): Promise<{ wasm: ArrayBuffer } | { failed: string }> {
   if (builder === undefined) {
     const started = (builder = new Worker(new URL("./build.ts", import.meta.url), { type: "module" }));
     started.onmessage = (event: MessageEvent<Built>) => {
@@ -97,13 +100,13 @@ function build(c: string, heard: (said: Building) => void, ll = false): Promise<
       else building.get(event.data.id)?.(event.data);
     };
     started.onerror = event => {
-      for (const hear of building.values()) hear(new Error(event.message || "the C compiler couldn't start"));
+      for (const hear of building.values()) hear(new Error(event.message || "the compiler that builds a program couldn't start"));
       started.terminate();
       builder = undefined;
     };
   }
   const id = ++asked;
-  builder.postMessage({ id, c, ll, toolchain });
+  builder.postMessage({ id, ll, toolchain });
   return new Promise((done, failed) =>
     building.set(id, said => {
       if (!(said instanceof Error) && ("fetched" in said || "compiling" in said)) return heard(said);
@@ -151,7 +154,7 @@ stream for everything a program writes. After a question that ended it, the prog
 compiler does. Nothing if the program didn't build, and the rules then wait for when the program itself runs.
 */
 async function answersTo(one: Extract<Pending, { kind: "rules" }>, heard: (said: Building) => void): Promise<string | undefined> {
-  const built = await build(one.c, heard, one.ll === true);
+  const built = await build(one.ll, heard);
   if ("failed" in built) return undefined;
   const questions = one.asks.split("\n").filter(line => line !== "");
   const lines: string[] = [];
@@ -168,16 +171,14 @@ async function answersTo(one: Extract<Pending, { kind: "rules" }>, heard: (said:
 }
 
 /*
-A package the program names with a top-level `let`, made here: the compiler writes the program that makes it as C, which may itself
+A package the program names with a top-level `let`, made here: the compiler writes the program that makes it as LLVM IR, which may itself
 leave rules to answer, and that's built and run with the program's files beside it. What it prints is the package's source. If it
 doesn't build, or ends with anything but 0, what it said is why the package couldn't be made.
 */
 async function make(one: Extract<Pending, { kind: "make" }>, has: With, heard: (said: Building) => void): Promise<{ source?: string; failed?: string }> {
-  const sigs = viaText ? toolchain?.sigs : undefined;
-  const maker = await settled<{ c?: string; ll?: string; failed?: string }>({ what: "maker", key: one.key, sigs }, has, true, heard);
-  const source = maker.ll ?? maker.c;
-  if (source === undefined) return { failed: maker.failed ?? "the program that makes it wasn't written" };
-  const built = await build(source, heard, maker.ll !== undefined);
+  const maker = await settled<{ ll?: string; failed?: string }>({ what: "maker", key: one.key, sigs }, has, true, heard);
+  if (maker.ll === undefined) return { failed: maker.failed ?? "the program that makes it wasn't written" };
+  const built = await build(maker.ll, heard);
   if ("failed" in built) return { failed: built.failed.trim() };
   const ran = await asks(built.wasm, "", has.beside);
   if (ran.late) return { failed: `making it didn't end in ${RULES_PATIENCE / 1000} seconds` };
@@ -215,13 +216,12 @@ function here(code: string, file: string, at: (stage: Stage) => void, has: With)
       since = 0;
       at({ at: "fetching", done: said.fetched, of: said.of });
     };
-    const sigs = viaText ? toolchain?.sigs : undefined;
-    const { answer, c, ll } = await settled<{ answer: Answer; c?: string; ll?: string }>({ what: "emit", code, file, sigs, ...has }, has, true, heard);
-    if (c === undefined && ll === undefined) return answer;
+    const { answer, ll } = await settled<{ answer: Answer; ll?: string }>({ what: "emit", code, file, sigs, ...has }, has, true, heard);
+    if (ll === undefined) return answer;
     // Started now, to be ready by the time there's something to run. Ending it is how a program is stopped.
     const program = new Worker(new URL("./program.ts", import.meta.url), { type: "module" });
     try {
-      const built = await build((ll ?? c)!, heard, ll !== undefined);
+      const built = await build(ll, heard);
       if ("failed" in built) return { ...answer, output: built.failed.trimEnd(), exit: 1 };
       return await new Promise<Answer>(done => {
         let output = "";

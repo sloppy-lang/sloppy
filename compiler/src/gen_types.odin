@@ -581,13 +581,140 @@ Rule_Root :: struct {
 // Where discovery starts and how far it goes. With `once`, a single pass from `tasks` and
 // `marks`, and `stable` says whether it was the last one. With `until`, the passes in turn,
 // stopping before the pass that would start from exactly that state, and `reached` says so.
-// `state` is what the last pass started from.
+// `state` is what the last pass started from. With `walked`, the passes start from the marks
+// `walk_concrete` found, which are those a pass from nothing would come to, and so save the
+// pass that finds them; if the last pass doesn't come to each of them, they start again from nothing.
+// `whole` says the last pass came to every mark it started from.
 Lab_IR_Start :: struct {
 	tasks:   bool,
 	marks:   []string,
+	walked:  bool,
 	once:    bool,
 	until:   string,
 	stable:  bool,
 	reached: bool,
 	state:   string,
+	whole:   bool,
+}
+
+// What's needed to mark something as shared with another thread: see `share_text`.
+Share_Field :: struct {
+	ct:    ^C_Type,
+	value: string, // C, in terms of `x`
+	when_: string, // C that says whether it's there, or nothing
+}
+
+// A loop's counter that only goes through positions of a list, or of guarded immutable bytes.
+In_Range :: struct {
+	list, index: ^Binding,
+}
+
+// A list a loop indexes, with the C locals that hold its length and where its items are.
+Read_Once :: struct {
+	list:          ^Binding,
+	length, items: string,
+}
+
+// A piece of an assert's condition, and where its value is until the end of the statement.
+Assert_Part :: struct {
+	e:     ^Expr,
+	value: string,
+	type:  ^Type,
+	place: bool, // read where it is, rather than a temporary of its own
+}
+
+// The interned copies of types `canon_in` and `intern` found last, by a hash of their shape: each a guess, checked before it's used, so
+// one thread's are its own and any thread's would do. They're a pass's, like the types (`g.interned`), and start empty with it.
+Type_Caches :: struct {
+	prim_types: [Prim]^Type,
+	named_leaves: [256]^Type,
+	named_single: [256]^Type, // as above, with one interned type argument
+	recent_shapes: [512]^Type, // other concrete shapes, checked in full before reuse
+}
+
+// What a strict pass found for one interned type: its number and the key
+// and layout that number spells. The number of a type's identity doesn't
+// change once given, so asking `stable_id` again would give the same.
+Lab_IR_Id :: struct {
+	id:     int, // plus one, or 0 for not yet asked
+	key:    string,
+	layout: ^C_Type,
+}
+
+Gen_Error :: struct {
+	file:    ^Source_File,
+	pos:     Pos,
+	end:     int,
+	message: string,
+	taker:   Related, // where a type took the default this was found in, made for it: see `default_taker`
+}
+
+// What a number from `stable_id` was given to.
+Taken_Id :: struct {
+	hash:     u64,
+	identity: string,
+}
+
+// A table reached just for lookup still needs its key's equality and
+// both hashes. Only insertion can rebuild the index or turn the table;
+// copying inserts into a fresh table. Keep these helpers with their
+// original type and cut, dropping only spans no builtin can reach.
+Lab_Table_Op :: enum {Put, Take, Copy}
+Lab_Table_Part :: struct {
+	id: int,
+	op: Lab_Table_Op,
+	span: [2]int,
+}
+
+// A function whose body is Sloppy, called with a parameter whose default is `None` left out, is made for that call without it: the
+// parameter's gone from its C, and in its body it's `None` (`Fn_Ctx.dropped`), so a `let ... else` or `if let` on it is only what it is
+// then. A call that gives it calls the function with it, and that's another C function only where both are called. A function's value,
+// an interface's table and whatever else isn't a call written out have every parameter. So a program whose calls leave one out has the
+// C it would have if the function didn't take it: its name, and what its body comes to. Not a built-in or an `extern`, whose C names
+// its parameters by their places, nor a function with `comptime` parameters or a template, which are made for each call already.
+Without_Key :: struct {
+	f:    ^Fn_Info, // with every parameter
+	left: u64, // those left out, by their places among those written
+}
+
+// A local someone named, which the C calls `sl_v7`, and the parameter it starts as a copy of, if it's one.
+Named_Local :: struct {
+	c, source, param: string,
+}
+
+// A table `vtable` made, for `dispatch` to find, and where: what's made for it later is asked for there, as its table's own thunks are, since
+// that's where the type became a value of the interface.
+Table_Made :: struct {
+	name:     string,
+	concrete: ^Type,
+	iface:    ^Type,
+	at:       ^Expr,
+	file:     ^Source_File,
+	by:       ^Instance,
+}
+
+Held_Shows :: enum u8 {
+	None,
+	Plain, // as `debug` with no limits shows it
+	Cut, // as `debug` with limits does
+}
+
+Sight :: enum u8 {
+	Meant, // a variant matched out or written out, from its union
+	Handed, // a variant only handed on, from its union
+	Tells, // the one from the other
+}
+
+Seen :: bit_set[Sight; u8]
+
+Seen_Of :: struct {
+	seen: Seen,
+	busy: bool,
+}
+
+Builtin_Arm :: struct {
+	at: int, // the tag or the answer
+	member: int, // which member is passed, or -1 for what was given
+	target: ^Instance,
+	convert: string,
 }

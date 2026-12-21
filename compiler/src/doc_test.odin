@@ -71,7 +71,7 @@ sample_compiles :: proc(t: ^testing.T, path: string, text: string) {
 	file.path = strings.clone(path)
 	file.text = strings.clone(text)
 	check_program(file)
-	if !program_has_errors(file) do check_generated_code(file)
+	if !program_has_errors(file) do check_as_built(file)
 	for source in files_with_errors(file) {
 		testing.expectf(t, false, "the sample at %s doesn't compile:\n%s", file.path, format_diagnostics(source))
 	}
@@ -119,7 +119,7 @@ fenced_samples_in_libraries_compile :: proc(t: ^testing.T) {
 				file.text = fmt.aprintf("%s\n// ```slop\n%s// ```\nfn main() {{}}\n", strings.to_string(imports), strings.to_string(body))
 			}
 			check_program(file)
-			if !program_has_errors(file) do check_generated_code(file)
+			if !program_has_errors(file) do check_as_built(file)
 			for source in files_with_errors(file) {
 				testing.expectf(t, false, "the sample at %s doesn't compile, as the program this is:\n%s\n%s", file.path, file.text, format_diagnostics(source))
 			}

@@ -349,11 +349,16 @@ It follows what generating it would: a call to the instance made for its types, 
 bound to that type's own, and a value made an interface's to its type's table, whose methods are reached too, as is what a method with type
 parameters of its own is called with through an interface, for each table made (`walk_dispatch`). A branch on what's known of the types, as
 `$isType`, and an arm no value can take, are passed over, as they're never generated.
+
+Without `codecs`, it doesn't follow `$marshal<T>` and the other codecs to the bodies a strict build makes for them (`walk_codec`). That's only
+for a build that leaves the walk to the copy of itself that makes sure of where its passes start, which walks with them: see
+`lab_ir_walks_cheaply`.
 */
-walk_concrete :: proc(file: ^Source_File, program := true, tests := true) {
+walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs := true) {
 	main, ok := c.root.fns["main"]
 	has_main := program && ok && main.decl.body != nil && main.owner == nil
 	with_tests := tests && len(c.user_ast.tests) > 0
+	c.walked_marks = nil
 	if !has_main && !with_tests do return
 	// It's checking, for `--time`, as the templates it makes are.
 	phase := enter_phase(.Check)
@@ -366,11 +371,13 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true) {
 	c.generating = true
 	marks_known = make(map[string]bool)
 	// Again for each `$mark` found, as a branch on one is only taken once it's known there's one.
+	from_main: map[string]bool
 	for {
-		w := Concrete_Walk{file = file}
+		w := Concrete_Walk{file = file, codecs = codecs}
 		walk_gen_fresh(file)
 		walk_pass(&w, has_main ? main : nil, with_tests)
 		c.walked = w.made_order
+		from_main = w.from_main
 		grew := false
 		for mark in w.marks {
 			if mark in marks_known do continue
@@ -379,6 +386,11 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true) {
 		}
 		if program_has_errors(file) || !grew do break
 	}
+	// What a build lowers is what `main` reaches, so it starts from what `main` marks, and not what the tests mark as well.
+	marks := make([dynamic]string, 0, len(from_main))
+	for mark in from_main do append(&marks, mark)
+	slice.sort(marks[:])
+	c.walked_marks = marks[:]
 }
 
 // What `walk_concrete` has come to, and what's still to come to. Each table, `dispatch` and `let` is a node by a name of its own, as each instance
@@ -386,6 +398,7 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true) {
 @(private = "file")
 Concrete_Walk :: struct {
 	file:         ^Source_File,
+	codecs:       bool, // following the codecs to their bodies: see `walk_concrete`
 	instances:    map[string]^Instance,
 	quick:        map[Walk_Key]^Instance, // the same, by `f` and the numbers of up to four interned types
 	work:         [dynamic]^Instance,
@@ -402,6 +415,7 @@ Concrete_Walk :: struct {
 	dispatch_of:  map[string]^Walk_Dispatch,
 	said:         map[^Specialization]bool,
 	marks:        map[string]bool,
+	from_main:    map[string]bool, // the `$mark`s of what `main` reaches, before the tests are walked
 	shown:        map[string]bool, // each type shown, and whether inside another value
 	shows:        [dynamic]Walk_Shows, // each interface whose values are shown by what they hold
 	made:         map[^Expr][dynamic]Box_Use, // of the body being walked, by where it's made
@@ -484,6 +498,8 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 	if main != nil {
 		walk_instance(w, main, nil, nil)
 		walk_drain(w)
+		w.from_main = make(map[string]bool, len(w.marks))
+		for mark in w.marks do w.from_main[mark] = true
 		if program_has_errors(w.file) || !tests {
 			walk_order_lets(w)
 			return
@@ -855,6 +871,7 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 	if f.decl.body == nil {
 		// Its being in the program is all a `$mark` does.
 		if f.pkg == c.prelude && f.owner == nil && f.name == "$mark" && len(to) == 2 do w.marks[strings.clone(marked_key(to))] = true
+		if w.codecs && f.pkg == c.prelude && f.owner == nil && len(to) == 1 do walk_codec(w, f, to[0])
 		// What `debug` and a list's `join` show.
 		if f.pkg == c.prelude && f.owner == nil && f.name == "debug" && len(res.slots) > 0 && res.slots[0] != nil do walk_show(w, walk_type(w, res.slots[0].type), true)
 		if f.owner == list_info && f.name == "join" && res.receiver != nil {
@@ -863,6 +880,32 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 		return
 	}
 	walk_instance(w, f, from, to)
+}
+
+// What `$marshal<T>` and the other codecs come to for a `T`: the body a strict build makes for it, as `lab_ir_codec_target` finds it, or each of
+// a union's. A `$mark` is often in one, as `$unmarshalMap`'s is, and a branch on `$marked` anywhere is taken by it, so a walk that left them out
+// would find fewer marks than lowering does, and lowering would have to start again. An interface's is through its table, as for any method.
+@(private = "file")
+walk_codec :: proc(w: ^Concrete_Walk, f: ^Fn_Info, t: ^Type) {
+	switch f.name {
+	case "$writeJson", "$writeJsonSpelled", "$readJson", "$readJsonSpelled", "$marshal", "$unmarshal", "$wireOf":
+	case: return
+	}
+	t := canon(t)
+	if t.kind == .Set && f.name == "$wireOf" || lab_interface(t) do return
+	if t.kind == .Never && f.name != "$wireOf" do t = t_void
+	if t.kind == .Set && f.name != "$readJson" && f.name != "$readJsonSpelled" {
+		for m in type_members(t) {
+			if lab_interface(m) do continue
+			if target := marshal_target_of(m, f.name); target != nil && target.f.decl.body != nil do walk_instance(w, target.f, target.from, target.to)
+		}
+		return
+	}
+	to := []^Type{t}
+	asked := Instance{f = f, to = to}
+	target := lab_ir_codec_target(&asked)
+	if target == nil || target.f == f || target.f.decl.body == nil do return
+	walk_instance(w, target.f, target.from, target.to)
 }
 
 // The template `f` made for `types`, and what checking it said, once a pass.

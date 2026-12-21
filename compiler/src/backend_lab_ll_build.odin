@@ -20,11 +20,28 @@ Lab_LL_C_Sigs :: struct {
 	sigs:    map[string]Lab_LL_C_Sig,
 	refused: map[string]string,
 	globals: map[string]int, // C's data narrower than a word, by its size: see Lab_LL.c_globals
+	// What each system header the page has prepared declares and lays out, its facts.txt as a strict build's preparation writes it, from the
+	// table's `;facts\tHEADER\tLINE` lines: what a program's own `extern "stdlib.h"` is checked against (lab_ll_system_prepared).
+	headers: map[string]string,
 }
 
 lab_ll_c_sigs :: proc(text: string) -> (out: Lab_LL_C_Sigs) {
 	types := make(map[string]string, context.temp_allocator)
+	facts: map[string]^strings.Builder
+	facts.allocator = context.temp_allocator
 	for line in strings.split_lines(text) {
+		if strings.has_prefix(line, ";facts\t") {
+			header, _, rest := strings.partition(line[len(";facts\t"):], "\t")
+			b := facts[header]
+			if b == nil {
+				b = new(strings.Builder, context.temp_allocator)
+				strings.builder_init(b, context.temp_allocator)
+				facts[header] = b
+			}
+			strings.write_string(b, rest)
+			strings.write_byte(b, '\n')
+			continue
+		}
 		at := strings.index(line, " = type ")
 		if at > 0 && line[0] == '%' do types[line[:at]] = line[at + len(" = type "):]
 		at = strings.index(line, " = global ")
@@ -36,6 +53,7 @@ lab_ll_c_sigs :: proc(text: string) -> (out: Lab_LL_C_Sigs) {
 			}
 		}
 	}
+	for header, b in facts do out.headers[strings.clone(header)] = strings.clone(strings.to_string(b^))
 	structs := make(map[string]^Lab_LL_C_Struct, context.temp_allocator)
 	for line in strings.split_lines(text) {
 		rest: string
@@ -214,6 +232,13 @@ LAB_LL_WAITING :: "waiting for the page to answer what the build asks"
 // build asks of them, as lab_ir_ask has a strict build make one, which reads its questions from standard input (runtime/sl_rules_ir.c).
 lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Root = nil) -> (text, problem: string) {
 	unsupported :: proc(why: string, args: ..any) -> (string, string) {return "", fmt.aprintf(why, ..args)}
+	// A program's own `extern`s of system headers, checked against the facts the table has for them for wasm32 (lab_ll_system_prepared). Its
+	// own C, a header beside it or an archive, isn't on the page.
+	imports, archives, prepared, import_err := lab_ir_imports()
+	if import_err != "" do return "", strings.has_prefix(import_err, LAB_IR_WRONG) ? import_err : aprintf("unsupported: %s", import_err)
+	if len(archives) > 0 do return unsupported("a prebuilt library, `%s`, %s", archives[0], LAB_LL_NOT_HERE)
+	for one in prepared do if !one.system do return unsupported("the program's own C, `%s`, %s", one.source, LAB_LL_NOT_HERE)
+	facts := len(prepared) > 0 ? prepared[0].read : nil
 	p: Lab_IR_Program
 	// As a strict build asks (lab_ir_build): what's left of the rules and the `inline for`s before it starts, and again each time making the
 	// program leaves more, as a template's instance can.
@@ -228,10 +253,11 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 			if rules_left_for_page do return "", LAB_LL_WAITING
 			stop_on_errors(file)
 		}
-		p = {}
-		start: Lab_IR_Start
+		p = {imports = imports, facts = facts}
+		start := Lab_IR_Start{walked = len(roots) == 0}
 		why := lab_ir_program(file, &p, roots, &start)
 		if len(pending_rules) == 0 && len(comptime_uses) == 0 {
+			if why != "" && len(roots) == 0 && p.stopped.message != "" do return "", lab_ir_say_stopped(p.stopped)
 			if why != "" do return unsupported("unsupported: %s", why)
 			break
 		}
@@ -260,7 +286,7 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 		}
 		known := false
 		for lib in LIBRARIES do known ||= lib.name == key
-		if !known do return unsupported("unsupported in emit-ll: `%s`", key)
+		if !known do return "", lab_ll_not_here(key, "")
 		append(&links, key)
 	}
 	slice.sort(links[:])
@@ -324,7 +350,7 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 		if ins.callee == nil || ins.op == .Call_Ptr do continue
 		name := string(ins.callee.name)
 		if name in defined do continue
-		if refused, found := sigs.refused[name]; found do return unsupported("unsupported in emit-ll: `%s` %s", name, refused)
+		if refused, found := sigs.refused[name]; found do return "", lab_ll_not_here(lab_ll_library_of(&p, name), fmt.tprintf("`%s` %s", name, refused))
 		// C that fills a list of strings writes an address in each 4 bytes, where the program reads 8: it's called through what moves them
 		// into 8 (runtime/sl_list_words.c). Sorting by strings reads them 8 bytes apart.
 		if name == "sl_string_split" || name == "sl_string_split_on" || name == "sl_list_dir" || name == "sl_sort_order" {
@@ -334,7 +360,7 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 			name = string(wide.name)
 			words = true
 		}
-		if name not_in sigs.sigs && ins.value == 0 do return unsupported("unsupported in emit-ll: `%s`, which the runtime for wasm32 hasn't got", name)
+		if name not_in sigs.sigs && ins.value == 0 do return "", lab_ll_not_here(lab_ll_library_of(&p, name), name)
 		// As many words as C takes, counting a struct's as the IR passes it: see ll_c_fits.
 		if c, known := &sigs.sigs[name]; known {
 			wanted := 0
@@ -353,6 +379,7 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 		       Lab_Datum{name = "sl_test_host_names", bytes = make([]u8, hosts), fixed = true},
 		       Lab_Datum{name = "sl_test_host_hashes", bytes = make([]u8, hosts), fixed = true})
 	}
+	lab_ir_unasked_settle(&p)
 	for item in p.const_data do append(&slots, item)
 	lab_ir_trace_data(p.traces[:], &slots)
 	data := Lab_LL_Data{literals = p.module.data, units = p.gen.lab_units[:], shares = p.shares[:], slots = slots[:]}
@@ -361,4 +388,47 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	fmt.sbprintf(&out, "; sloppy-link:%s%s\n", len(links) > 0 ? " " : "", strings.join(links[:], " "))
 	strings.write_string(&out, lab_ll_program_text(&module, sigs.sigs, &data, natural, sigs.globals))
 	return strings.to_string(out), ""
+}
+
+// What's said of what a build for WebAssembly can't have, as `emit-ll` makes one and the playground runs one: true of both, so it's said the
+// same way in either. See lab_ll_not_here.
+LAB_LL_NOT_HERE :: "isn't available in a build for WebAssembly, as the playground's is"
+
+// The library a function of the runtime that wasm32's hasn't got is called for: the one whose C the program's IR asks for it, or else the
+// one its name starts with, as `sl_http_` is `http`'s. Empty if it's none of them.
+lab_ll_library_of :: proc(p: ^Lab_IR_Program, name: string) -> string {
+	for key, signatures in p.gen.ir_only.bundles do if key != "prelude" && key != "math" && name in signatures do return key
+	for lib in LIBRARIES {
+		if lib.c_name == "" do continue
+		prefix := strings.has_prefix(lib.c_name, "sl_") ? lib.c_name : tprintf("sl_%s", lib.c_name)
+		if strings.has_prefix(name, tprintf("%s_", prefix)) do return lib.name
+	}
+	for lib in LIBRARIES do if strings.has_prefix(name, tprintf("sl_%s_", lib.name)) do return lib.name
+	return ""
+}
+
+// That `std/KEY` isn't available here, at the program's `import` of it where it has one, with what it needs that wasm32's runtime hasn't
+// got where that's known; or, for no library, what isn't there (`detail`).
+lab_ll_not_here :: proc(key, detail: string) -> string {
+	if key == "" do return tprintf("unsupported: `%s` %s: the runtime for wasm32 hasn't got it", detail, LAB_LL_NOT_HERE)
+	shown := key
+	for lib in LIBRARIES do if lib.name == key && lib.shown_as != "" do shown = lib.shown_as
+	why := ""
+	switch shown {
+	case "http": why = ": it serves over sockets, which its runtime hasn't got"
+	case "fetch": why = ": it connects over sockets, which its runtime hasn't got"
+	case "net": why = ": it listens and connects over sockets, which its runtime hasn't got"
+	case "process": why = ": it starts processes, which its runtime can't"
+	case "term": why = ": it reads and draws on a terminal, which its runtime hasn't got"
+	}
+	message := tprintf("`std/%s` %s%s", shown, LAB_LL_NOT_HERE, why)
+	// Where the program imports it, in one of its own packages.
+	for pkg in c.packages {
+		if pkg.ast == nil || pkg.lib != nil || is_compilers_own(pkg) do continue
+		for d in pkg.ast.imports do if d.path == tprintf("std/%s", shown) {
+			report(pkg.file, d.pos, d.path_end > d.pos.offset ? d.path_end : d.end, message)
+			return LAB_IR_REPORTED
+		}
+	}
+	return tprintf("unsupported: %s", message)
 }

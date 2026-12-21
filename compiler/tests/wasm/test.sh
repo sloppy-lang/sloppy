@@ -5,7 +5,7 @@
 #
 # It doesn't fetch anything. Without Node, or before ./build_wasm.sh has been run once, it's skipped.
 set -u
-guard_seconds=300
+guard_seconds=600
 . "$(dirname "$0")/../guard.sh"
 cd "$(dirname "$0")/../.."
 test_area="wasm"
@@ -50,13 +50,29 @@ fi
 
 # A kind, what's on standard input, and the arguments: see compare.mjs.
 one() { (IFS=$'\t'; printf '%s\n' "$*"); }
+# A program with a rule that calls a function. The native compiler asks it through the kit, as a build does, and this one, before a page
+# has the table, leaves it waiting for Run, so their plain `check` and `lint` needn't agree: those are compared as the page's check once it
+# has the table (`check --c-sigs`), whose program of rules is IR, and which the native compiler answers in SLOPPY_RULES_DIR as this one reads.
+# Which they are is what the native check with the table leaves answers for.
+rules_of() {
+    local dir
+    dir=$work/rules-of/$(printf '%s' "$1" | tr / _)
+    mkdir -p "$dir"
+    SLOPPY_RULES_DIR=$dir build/sloppy check --machine --c-sigs build/wasm/c-sigs.ll "$1" >/dev/null 2>&1
+    compgen -G "$dir/*.answers" >/dev/null && printf '%s\n' "$1"
+}
+export -f rules_of
+export work
+grep -lE 'where |inline for' tests/run/*.slop tests/ok/*.slop tests/sql/*.slop tests/err/*.slop tests/wasm/*.slop |
+    xargs -P 4 -I{} bash -c 'rules_of {}' | sort >"$work/rule-programs"
+asks_rules() { grep -qxF "$1" "$work/rule-programs"; }
 {
     for f in tests/run/*.slop tests/ok/*.slop tests/sql/*.slop tests/wasm/*.slop; do
-        one check "" check "$f"
+        asks_rules "$f" || one check "" check "$f"
         # Not the one that takes in a directory with links in it: WASI can't say where a link goes, so a link there is left out, and the files differ.
         [ "$f" = tests/run/http_static_cache.slop ] || one emit-c "" emit-c "$f"
         one fmt "$f" fmt -
-        one lint "" lint --machine "$f"
+        asks_rules "$f" || one lint "" lint --machine "$f"
     done
     # The C of a file's tests, which is what `sloppy test` builds and a page runs, for the files that have any.
     for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop tests/sql/*.slop); do
@@ -70,9 +86,15 @@ one() { (IFS=$'\t'; printf '%s\n' "$*"); }
     for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop); do
         one "emit-ll --tests" "" emit-ll --c-sigs build/wasm/c-sigs.ll --tests "$f"
     done
+    # The page's check once it has the table: its programs of rules are IR, as Run's are (`check --c-sigs`), and answered by the same key.
+    for f in $(grep -lE 'where |inline for' tests/run/*.slop tests/ok/*.slop) $(grep -v -e ^tests/run/ -e ^tests/ok/ "$work/rule-programs"); do
+        one "check --c-sigs" "" check --machine --c-sigs build/wasm/c-sigs.ll "$f"
+    done
     for f in tests/err/*.slop tests/wasm/wide_int_mistakes.slop; do
-        one "check, of mistakes" "" check "$f"
-        one "check --machine" "" check --machine "$f"
+        if ! asks_rules "$f"; then
+            one "check, of mistakes" "" check "$f"
+            one "check --machine" "" check --machine "$f"
+        fi
         one fmt "$f" fmt -
     done
     # Directories that are one program, and projects with packages. Not `symlinked`: a path's real name is something WASI can't be asked for, so a package that's
@@ -101,6 +123,8 @@ one() { (IFS=$'\t'; printf '%s\n' "$*"); }
     one editor "" symbols tests/run/inline_for.slop
     one editor "" complete --machine tests/run/atom_sqlite.slop:11:3
     one editor tests/wasm/wide_int_mistakes.slop check --machine --stdin-as "$wide" "$wide"
+    # What `build` can't make yet, as warnings, for an editor and the page too.
+    one "check --machine" "" check --machine tests/wasm/not_built_yet.slop
 } >"$work/cases"
 
 # Shared out over a few Nodes, each of which runs its share of the native ones alongside.

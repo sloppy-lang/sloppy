@@ -12,10 +12,9 @@
 //   tests/run.sh --table                 only the program with a file beside it, which a package is made from
 //   tests/run.sh --gherkin               only the steps with a `.feature` file beside them
 //   tests/run.sh --vim                   Vim keys in the playground and on cards
+//   tests/run.sh --warnings              only a program with warnings, of what `build` can't make yet
 //   tests/run.sh --programs FILE...      only these programs, each run in the page and natively, which have to agree. One named
 //                                        `_test.slop` is a file of tests
-//   tests/run.sh --c                     every check with Run's other route, `?c` in the playground's address: a program always as C,
-//                                        where it's otherwise LLVM IR wherever the compiler can write it so
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -27,7 +26,6 @@ const site = resolve(import.meta.dirname, "..");
 const scratch = resolve(site, ".astro/tests");
 const sloppy = resolve(site, "../compiler/build/sloppy");
 const sizes = process.argv.includes("--sizes");
-const route = process.argv.includes("--c") ? "c" : "";
 const programs = process.argv.includes("--programs") ? process.argv.slice(process.argv.indexOf("--programs") + 1) : [];
 
 let failed = 0;
@@ -59,12 +57,11 @@ rmSync(profile, { recursive: true, force: true });
 // The toolchain at 40 MB a second, so that there's something to watch arrive. `--gzip` has the host compress what it sends.
 const server = await serve({ gzip: process.argv.includes("--gzip"), pace: 40e6 });
 const browser = await chromium.launchPersistentContext(profile, { executablePath: process.env.CHROME, headless: true, viewport: { width: 1440, height: 900 } });
-// How many files the toolchain is in, as toolchain.sh cut it, and, but with `--c`, the table of what the runtime's C takes, which only the IR
-// route fetches.
+// How many files the toolchain is in, as toolchain.sh cut it, and the table of what the runtime's C takes.
 const pieces =
   Object.values(JSON.parse(readFileSync(resolve(site, "dist/toolchain/toolchain.json"), "utf8")))
     .filter(part => typeof part === "object")
-    .reduce((sum, part) => sum + part.files.length, 0) + (route ? 0 : 1);
+    .reduce((sum, part) => sum + part.files.length, 0) + 1;
 const toolchain = () => server.sent.filter(each => each.path.startsWith("/toolchain/") && each.path !== "/toolchain/toolchain.json");
 const complaints = [];
 
@@ -72,9 +69,7 @@ async function open(path, context = browser) {
   const page = await context.newPage();
   page.on("console", said => said.type() === "error" && complaints.push(`${path}: ${said.text()}`));
   page.on("pageerror", error => complaints.push(`${path}: ${error.message}`));
-  const url = new URL(server.url + path);
-  if (route && url.pathname.startsWith("/playground")) url.searchParams.set(route, "");
-  await page.goto(url.href, { waitUntil: "networkidle" });
+  await page.goto(server.url + path, { waitUntil: "networkidle" });
   await page.waitForSelector(".cm-editor");
   return page;
 }
@@ -139,7 +134,7 @@ same("and leaves out what constrains it", /<span[^>]*>id<\/span><u>([^<]*)<\/u>/
 
 /*
 A rule that calls a function is asked while a program is built, about a value that's written out. The native compiler runs a program of
-the rules for that, and the page does the same with its own C compiler before a run: the compiler in the page leaves the questions, and
+the rules for that, and the page does the same with its own compiler before a run: the compiler in the page leaves the questions, and
 compiler.ts builds and runs what answers them. So a value that breaks such a rule is said in the page in the rule's own words, a rule
 that panics is said where the value is, and a program whose values all hold runs as it does natively.
 */
@@ -319,6 +314,48 @@ async function vim(page) {
   same("and undo gets back to the original program", await line.innerText(), before);
 }
 
+/*
+What `build` can't make yet, which `check` warns of: a warning, which isn't a mistake in the program, so it's shown as a warning and
+not as a problem, and it doesn't stop Run. The build then refuses, in its own words, as it does natively, and that's what Run shows.
+*/
+const ARGUMENTS = Array.from({ length: 33 }, (_, at) => at);
+const NOT_BUILT = `fn sum(${ARGUMENTS.map(at => `a${at}: int`).join(", ")}): int {
+  return a0 + a32
+}
+
+fn main() {
+  print("\${sum(${ARGUMENTS.join(", ")})}")
+}
+`;
+
+async function warnings(page) {
+  await example(page, "Rows with types");
+  await write(page, NOT_BUILT);
+  await page.waitForFunction(() => document.querySelector(".tools .status")?.innerText === "2 warnings", null, { timeout: 60_000 }).catch(() => {});
+  const warned = await shown(page);
+  holds(
+    "what `build` can't make yet is a warning, and not counted as a problem",
+    warned.status === "2 warnings" && (warned.tab ?? "").startsWith("Problems") && (warned.output ?? "").includes("can't make main yet"),
+    JSON.stringify(warned),
+  );
+  holds("the status says so in a warning's colour", (await page.locator(".tools .status.warned").count()) === 1 && (await page.locator(".tools .status.bad").count()) === 0);
+  same("it's marked as a warning in the code", await page.locator(".cm-lintRange-warning").count(), 2);
+  same("and not as an error", await page.locator(".cm-lintRange-error").count(), 0);
+  same("its rows are a warning's", await page.locator(".panel .problems li.warning").count(), 2);
+  const refused = await agrees(page, "Run builds a program with only warnings", NOT_BUILT);
+  holds("and what it shows is the build's refusal", /error: `build` can't make `main` yet: it stops at this call to `sum`/.test(refused.output ?? "") && (refused.tab ?? "").startsWith("Output"), JSON.stringify(refused));
+  same("the warnings are still counted", refused.status, "2 warnings");
+}
+
+if (process.argv.includes("--warnings")) {
+  await warnings(page);
+  await browser.close();
+  await server.close();
+  for (const complaint of complaints) fail("the page complained", complaint);
+  console.log(failed === 0 ? "\nall passed" : `\n${failed} failed`);
+  process.exit(failed === 0 ? 0 : 1);
+}
+
 if (process.argv.includes("--gherkin") || process.argv.includes("--vim")) {
   if (process.argv.includes("--vim")) await vim(page);
   else await gherkin(page);
@@ -478,10 +515,22 @@ same("import system: its exit code", exit(machine.meta), 0);
 const slept = await agrees(page, "a sleep", 'fn main() {\n  print("a")\n  sleep(Duration.millis(400))\n  print("b")\n}\n');
 holds("a sleep takes its time", Number(/· (\d+) ms/.exec(slept.meta ?? "")?.[1]) >= 400, slept.meta);
 
-// What the page can't give a program: the C compiler says so, and nothing hangs.
+// What the page can't give a program: the compiler says so, and nothing hangs.
 await write(page, 'import std/http\n\nfn main(): Result<void> {\n  return http.app().get("/", req => "hello").listen("127.0.0.1", 8080)\n}\n');
 const sockets = await run(page);
-holds("a program that needs sockets fails with clang's own words", /http\.h/.test(sockets.output ?? "") && exit(sockets.meta) === 1, JSON.stringify(sockets));
+holds("a program that needs sockets fails with the compiler's own words", /`std\/http` isn't available in a build for WebAssembly, as the playground's is: it serves over sockets/.test(sockets.output ?? "") && exit(sockets.meta) === 1, JSON.stringify(sockets));
+
+await warnings(page);
+
+// A declaration its header disagrees with is a mistake in the program, said where it is, in the words a native build says it in, and
+// nothing runs.
+await write(page, 'extern "string.h" checked {\n  fn strlen(text: string): int\n}\n\nfn main() {\n  print("${strlen("hello")}")\n}\n');
+const disagrees = await run(page);
+holds(
+  "an extern its header disagrees with is a problem at its place, and nothing runs",
+  (disagrees.tab ?? "").startsWith("Problems") && disagrees.status === "1 problem" && (disagrees.output ?? "").includes("strlen returns size_t") && disagrees.meta === undefined,
+  JSON.stringify(disagrees),
+);
 
 // A file of tests, which the page runs as `sloppy test` does: the tests in one instance of the program, and a fixture of the whole
 // run in another, which is made once, however many tests ask.

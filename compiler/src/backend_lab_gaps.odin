@@ -14,11 +14,12 @@ Lab_Gap :: struct {
 	reason, detail: string,
 	param: ^Type,
 	pos: Pos,
+	end: int, // where what `pos` starts ends, when it's an expression or a statement, for a warning to underline it: see `note_not_built`
 }
 
 lab_gap_expr :: proc(gap: ^Lab_Gap, e: ^Expr) {
 	if gap.reason != "" do return
-	gap.pos = e.pos
+	gap.pos, gap.end = e.pos, e.end
 	// What has no strict layout at all is said by its type, wherever it's first met: in what failed, or in a part of it, as a number's
 	// lowering doesn't say where it stopped.
 	found: ^Type
@@ -44,7 +45,7 @@ lab_gap_stmt :: proc(gap: ^Lab_Gap, s: ^Stmt) {
 		lab_gap_expr(gap, v.expr)
 		return
 	}
-	gap.pos, gap.reason, gap.detail = s.pos, "statement", aprintf("%v", reflect.union_variant_typeid(s.v))
+	gap.pos, gap.end, gap.reason, gap.detail = s.pos, s.end, "statement", aprintf("%v", reflect.union_variant_typeid(s.v))
 	// What it gives, takes or goes over, as a refusal of a part of it that has no walk of its own doesn't say.
 	value: ^Expr
 	#partial switch v in s.v {

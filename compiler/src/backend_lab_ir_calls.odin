@@ -39,6 +39,7 @@ Lab_IR_Program :: struct {
 	symbols: map[string]string,
 	shapes: map[string]Lab_Shape,
 	gen: ^Gen,
+	stopped: Not_Built, // where the last pass stopped, at something the lowering can't make yet, which a build says as an error there
 	unicode: bool,
 	bundles: map[string]map[string]string,
 	codecs: map[^Instance]^Instance,
@@ -65,6 +66,10 @@ Lab_IR_Program :: struct {
 	const_bindings: map[^Binding]string,
 	const_objects: map[string]bool,
 	const_data: [dynamic]Lab_Datum,
+	unasked: map[^Instance]Lab_IR_Unasked, // parameters whose default is `[]`: see backend_lab_unasked.odin
+	unasked_flags: map[string]Lab_IR_Unasked_Flag,
+	unasked_settled: bool,
+	empty_lists: map[string]Lab_Datum,
 	lambdas: map[string]Lab_IR_Lambda,
 	lambdas_in: map[u64]int, // how many of each function's with the same words have been made, which names the next: see `lab_ir_lambda`
 	blocks: map[Lab_IR_Block]i32, // where each block met in naming a lambda ends: see `lab_ir_block_end`
@@ -143,7 +148,7 @@ lab_ir_publish_ready :: proc(l: ^Lab_Lowering) -> bool {
 		if site.f == nil || site.name == "" || g.ir_only.imports[site.f.decl] != site.name do return false
 	}
 	for _, global in l.globals {
-		if global not_in g.let_of && !g.ir_only.const_objects[global] do return false
+		if global not_in g.let_of && !g.ir_only.const_objects[global] && global not_in g.ir_only.unasked_flags do return false
 	}
 	// More than one operation can need the same unsupported layout.
 	// Publish in a stable order so both writers report the same first use.
@@ -437,8 +442,13 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 			l.gen.needs_tasks = true
 			return
 		case ".$locals", ".$setLocals", ".$same":
-			l.gen.needs_tasks = true
-			if !l.gen.tasks do return
+			// One slot, per task where there are tasks. Without them it's a slot of the program's, as `$shownDepth`'s is, so a program
+			// that uses a `TaskLocal` (as `log` does) and no tasks doesn't link the scheduler: see lab_con_builtin.
+			if !l.gen.tasks && f.name != "$same" && !l.gen.locals_declared {
+				lab_log_taint(.Constant)
+				l.gen.locals_declared = true
+				append(&l.gen.ir_only.const_data, Lab_Datum{name = "sl_locals", bytes = make([]u8, 8)})
+			}
 			private_cell = true
 		case ".$as", ".$atomRead", ".$atomReadDone", ".$atomWriteBegin", ".$atomWriteEnd", ".$atomMakeLeaf":
 			if f.name == "$as" && is_sql_pkg(gf.emitting.f.pkg) {
@@ -565,7 +575,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 			}
 		}
 	}
-	inst := lab_ir_instance(f, res.from, to)
+	inst := lab_ir_instance(f, res.from, to, called = true)
 	if codec && to[0].kind == .Set && f.name != "$readJson" && f.name != "$readJsonSpelled" {
 		if !lab_ir_union_codec(l.gen, inst, to[0]) do return
 	} else if codec {
@@ -594,6 +604,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		}
 	}
 	gf.fc.lab_calls[e] = inst
+	if !builtin do lab_ir_unasked_call(inst, f, res.slots)
 	if builtin {
 		for t in inst.params do if !lab_ir_require(l.gen, t) do return
 		if !lab_ir_require(l.gen, inst.ret) do return

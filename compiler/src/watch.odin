@@ -62,7 +62,7 @@ noted: strings.Builder
 noted_paths: map[string]bool
 
 // What `stat` says of a path, as a program made to make a package writes it when it reads the path: size, modified and changed times to the
-// nanosecond, inode and device, or `-` where there's nothing. See `LIMITED_READS` in codegen.odin, which this has to match.
+// nanosecond, inode and device, or `-` where there's nothing. See `LIMITED_READS` in build_limits.odin, which this has to match.
 read_identity :: proc(path: string) -> string {
 	info: posix.stat_t
 	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &info) != .OK do return "-"

@@ -10,7 +10,7 @@ Read these first:
 
 1. `docs/internals.md`: how the compiler works inside, from a file to a program.
 2. `src/check.odin`: the checker. It decides what's allowed and what each type is inferred to be, and it reports most of the errors `sloppy check` prints.
-3. `src/codegen.odin`: the code generator, which turns the checked tree into C, with liveness and ownership.
+3. `src/codegen.odin`: the code generator, which turns the checked tree into C. What a strict build needs of it is in files of its own: liveness and ownership in `src/ownership.odin`, instances in `src/instances.odin`, type layout in `src/types_layout.odin`, and the generator's state in `src/gen_state.odin`.
 4. `runtime/sloppy.h`: what every generated program links against: objects, strings and the checks the language promises. `sloppy.c` is the rest of it, and `tasks.h` the scheduler.
 5. `src/libraries.odin`: the table of what `import std/NAME` brings in, with each library's C and the packages it asks `pkg-config` for. The library itself is `lib/NAME.slop`, beside its C, and one nested under another's, as `queue/admin`, is `lib/queue_admin.slop`.
 
@@ -71,7 +71,10 @@ No test runs on a Mac by itself. On Linux, `test.sh` builds for macOS in `tests/
 | `src/types.odin` | How types are represented |
 | `src/check.odin` | Declarations, inference, patterns and exhaustiveness |
 | `src/diagnostics.odin` | Error messages with the source line |
-| `src/codegen.odin` | Liveness, ownership and C generation |
+| `src/codegen.odin` | C generation, and the build that mixes C with the strict lowering |
+| `src/gen_state.odin`, `gen_types.odin` | The generator's state, `g` and each thread's `gf`, which the strict lowering works through too |
+| `src/ownership.odin`, `instances.odin`, `types_*.odin`, `conversions.odin`, `shown_values.odin` and the rest moved out of codegen.odin | Liveness and ownership, instances, interned types and their layouts, and the rest that the strict lowering and the C generator share |
+| `src/lowering_driver.odin`, `lowering_support.odin` | The strict build's passes, and what the lowering asks of the generator's state |
 | `src/c_files.odin` | A build's C split into files, so an edit recompiles only the files it changed |
 | `src/c_errors.odin` | What the compiler says of a C compiler's or a linker's error before their own lines |
 | `src/main.odin`, `program.odin` | The command line, loading a program, and running the C compiler |

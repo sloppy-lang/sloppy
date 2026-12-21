@@ -24,3 +24,34 @@ lab_break_release :: proc(f: ^Lab_Function, code: []Lab_ABI_Inst, lines: [^]u32,
 }
 
 lab_con_cover_enter :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {return nil}
+
+// What a strict build's imports (backend_lab_ir_imports.odin) reach of the kit and its preparation, which the compiler for WebAssembly hasn't
+// got: it prepares nothing, has no kit and builds no sanitized or simulated program. `emit-ll` checks a program's own `extern`s of system
+// headers against the facts its table has for wasm32 (lab_ll_system_prepared), and refuses the program's own C.
+Lab_Kit :: struct {}
+
+lab_sanitizer: string
+lab_sim: bool
+
+lab_kit_variant :: proc() -> string {return ""}
+lab_ir_prepared_sanitized :: proc() -> []string {return nil}
+lab_ir_target_flags :: proc() -> (flags: []string, problem: string) {return nil, ""}
+kit_prepared_root :: proc() -> string {return ""}
+
+lab_kit_file_digest :: proc(kit: ^Lab_Kit, path: string) -> (digest: string, ok: bool) {return "", false}
+
+kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, declared: []string, kit: ^Lab_Kit) -> (p: Lab_IR_Prepared, why: string) {
+	return p, "the page can't compile C"
+}
+
+kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, root: string, system: bool) -> string {
+	return "the page can't compile C"
+}
+
+// A C macro is called through an entry compiled for the program, which the page would have to compile.
+kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, names: ^map[^Fn_Decl]string) -> (made: Lab_IR_Prepared, why: string) {
+	return made, tprintf("unsupported in emit-ll: `%s` is a C macro, which takes an entry compiled for the program", macros[0].decl.name)
+}
+
+// The compiler for WebAssembly has no kit: its `check` compares a program's `extern`s with the page's table, given one (check_externs).
+check_externs_with_kit :: proc() {}

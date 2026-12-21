@@ -31,9 +31,17 @@ function problems(text: string, program: string): Problem[] {
     .split("\n")
     .filter(line => line.startsWith("error\t") || line.startsWith("warning\t"))
     .map(line => {
-      const [, path, at, column, length, message, help] = line.split("\t");
+      const [severity, path, at, column, length, message, help] = line.split("\t");
       const file = path.split("/").pop();
-      return { line: Number(at), column: Number(column), length: Number(length), message, help, ...(file && file !== program ? { file } : {}) };
+      return {
+        severity: severity === "warning" ? ("warning" as const) : ("error" as const),
+        line: Number(at),
+        column: Number(column),
+        length: Number(length),
+        message,
+        help,
+        ...(file && file !== program ? { file } : {}),
+      };
     });
 }
 
@@ -155,15 +163,20 @@ function types(tool: Tool, code: string, as: string, beside: Files): Types | und
   return { queries, tables };
 }
 
-// A check, and whether the program is one that can be run: no mistakes, and no warnings either.
-function checked(tool: Tool, code: string, file: string, beside: Files) {
-  const said = tool.sloppy(["check", "--machine", file], { ...beside, [file]: code });
+// A check, and whether the program is one that can be run: no mistakes. A warning doesn't stop it. The only one `check --machine` gives
+// is of what `build` can't make yet, and then it's the build that refuses, in its own words, which are what Run shows. With `sigs`, what
+// `emit-ll` reads, the compiler writes a program of rules as LLVM IR, as `emit-ll` does, and not as C.
+function checked(tool: Tool, code: string, file: string, beside: Files, sigs?: string) {
+  const said =
+    sigs === undefined
+      ? tool.sloppy(["check", "--machine", file], { ...beside, [file]: code })
+      : tool.sloppy(["check", "--machine", "--c-sigs", ".c-sigs.ll", file], { ...beside, [file]: code, ".c-sigs.ll": sigs });
   const found = problems(said.out, file);
-  return { found, good: found.length === 0 && said.exit === 0 };
+  return { found, good: found.every(problem => problem.severity === "warning") && said.exit === 0 };
 }
 
-export function ask(tool: Tool, code: string, run: boolean, file = "main.slop", beside: Files = {}): Answer {
-  const { found, good } = checked(tool, code, file, beside);
+export function ask(tool: Tool, code: string, run: boolean, file = "main.slop", beside: Files = {}, sigs?: string): Answer {
+  const { found, good } = checked(tool, code, file, beside, sigs);
   const about = { problems: found, types: types(tool, code, file, beside) };
   if (!good || !run || tool.run === undefined) return about;
   const started = performance.now();
@@ -171,39 +184,30 @@ export function ask(tool: Tool, code: string, run: boolean, file = "main.slop", 
   return { ...about, output: ran.out.trimEnd(), exit: ran.exit, ms: Math.round(performance.now() - started) };
 }
 
-// The same check, and then the program as C, or its tests as the program that runs them, for a page that compiles and runs it itself. Without `c`, the answer is all there is to show.
+// The same check, and then the program as LLVM IR, or its tests as the program that runs them, for a page that compiles and runs it
+// itself. Without `ll`, the answer is all there is to show.
 // It says nothing of the program's types, which is several more runs of the compiler and is what `ask` is for: this is between Run and
 // the output.
-// With `sigs`, the program as LLVM IR where the compiler can write it so (`ll`), and as C where it says it can't yet.
-export function emit(tool: Tool, code: string, file: string, beside: Files = {}, sigs?: string): { answer: Answer; c?: string; ll?: string } {
-  const { found, good } = checked(tool, code, file, beside);
+// `sigs` is what `emit-ll` reads of the runtime's C. What the compiler can't write as IR, as what isn't available in a build for WebAssembly, is what Run says.
+export function emit(tool: Tool, code: string, file: string, beside: Files = {}, sigs: string): { answer: Answer; ll?: string } {
+  const { found, good } = checked(tool, code, file, beside, sigs);
   if (!good) return { answer: { problems: found } };
-  if (sigs !== undefined) {
-    const text = tool.sloppy(["emit-ll", "--c-sigs", ".c-sigs.ll", ...(isTest(file) ? ["--tests"] : []), file], { ...beside, [file]: code, ".c-sigs.ll": sigs });
-    if (text.exit === 0) return { answer: { problems: found }, ll: text.out };
-    // It left a program of rules for the page to run (EMIT_LL_WAITING), and is asked again once that's answered.
-    if (text.exit === EMIT_LL_WAITING) return { answer: { problems: found } };
-    if (!(text.err ?? "").includes("unsupported")) return { answer: { problems: found, output: (text.err ?? "").trimEnd(), exit: text.exit } };
-  }
-  const made = tool.sloppy(isTest(file) ? ["emit-c", "--tests", file] : ["emit-c", file], { ...beside, [file]: code });
-  if (made.exit === 0) return { answer: { problems: found }, c: made.out };
-  return { answer: { problems: found, output: (made.err ?? "").trimEnd(), exit: made.exit } };
+  const text = tool.sloppy(["emit-ll", "--c-sigs", ".c-sigs.ll", ...(isTest(file) ? ["--tests"] : []), file], { ...beside, [file]: code, ".c-sigs.ll": sigs });
+  if (text.exit === 0) return { answer: { problems: found }, ll: text.out };
+  // It left a program of rules for the page to run (EMIT_LL_WAITING), and is asked again once that's answered.
+  if (text.exit === EMIT_LL_WAITING) return { answer: { problems: found } };
+  return { answer: { problems: found, output: (text.err ?? "").trimEnd(), exit: text.exit } };
 }
 
 // What `emit-ll` ends with when it has left a program of rules to run first: see emit_ll.odin.
 const EMIT_LL_WAITING = 3;
 
-// The program that makes a package, which `path` is in the rules' directory: as LLVM IR with `sigs`, where the compiler can write it so,
-// and otherwise as C.
-export function maker(tool: Tool, path: string, sigs?: string): { c?: string; ll?: string; failed?: string } {
-  if (sigs !== undefined) {
-    const text = tool.sloppy(["emit-ll", "--c-sigs", ".c-sigs.ll", path], { ".c-sigs.ll": sigs });
-    if (text.exit === 0) return { ll: text.out };
-    if (text.exit === EMIT_LL_WAITING) return {};
-    if (!(text.err ?? "").includes("unsupported")) return { failed: (text.err ?? "").trim() || "the program that makes it didn't compile" };
-  }
-  const emitted = tool.sloppy(["emit-c", path], {});
-  return emitted.exit === 0 ? { c: emitted.out } : { failed: (emitted.err ?? "").trim() || "the program that makes it didn't compile" };
+// The program that makes a package, which `path` is in the rules' directory, as LLVM IR.
+export function maker(tool: Tool, path: string, sigs: string): { ll?: string; failed?: string } {
+  const text = tool.sloppy(["emit-ll", "--c-sigs", ".c-sigs.ll", path], { ".c-sigs.ll": sigs });
+  if (text.exit === 0) return { ll: text.out };
+  if (text.exit === EMIT_LL_WAITING) return {};
+  return { failed: (text.err ?? "").trim() || "the program that makes it didn't compile" };
 }
 
 export function hover(tool: Tool, code: string, file: string, line: number, column: number, beside: Files = {}): { text?: string; doc?: string } {

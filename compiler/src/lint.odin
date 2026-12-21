@@ -860,8 +860,9 @@ run_lint :: proc(args: []string) -> int {
 		file := load_file(part ? path : program_path(path))
 		start_linting()
 		check_program(file)
-		run_pending_rules(file)
-		if !program_has_errors(file) do check_generated_code(file)
+		ask_rules_to_check(file)
+		if !program_has_errors(file) do check_as_built(file)
+		say_not_built()
 		broken := program_has_errors(file)
 		if !broken do lint_program(file)
 		for source in files_with_errors(file) {

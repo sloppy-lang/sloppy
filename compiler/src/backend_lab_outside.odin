@@ -406,7 +406,8 @@ lab_ir_struct_arm :: proc(use: Lab_IR_Struct_Use) -> (doubles: int, ok: bool) {
 lab_ir_struct_words :: proc(use: Lab_IR_Struct_Use, ints, floats: ^int) -> (kinds: []u8, ok: bool) {
 	s := use.facts
 	count := (s.size + 7) / 8
-	if count == 0 || s.align > 8 do return nil, false
+	// A union's members overlap, and how C passes one by value isn't worked out here.
+	if count == 0 || s.align > 8 || s.tag != "struct" do return nil, false
 	kinds = make([]u8, count, context.temp_allocator)
 	if lab_arm() {
 		if s.size > 16 {
@@ -448,6 +449,7 @@ lab_ir_struct_words :: proc(use: Lab_IR_Struct_Use, ints, floats: ^int) -> (kind
 // registers, and one double in a float register.
 lab_ir_struct_result :: proc(use: Lab_IR_Struct_Use) -> (how: u8, ok: bool) {
 	s := use.facts
+	if s.tag != "struct" do return 0, false
 	if lab_arm() {
 		if s.size > 16 do return 'm', s.align <= 8
 		doubles := lab_ir_struct_arm(use) or_return

@@ -10,6 +10,22 @@ import "core:os"
 // WebAssembly as here.
 // Whether this run is `emit-ll`'s: see mapped.odin, where the page's compiler takes a package it made as `emit-c` there does.
 lab_ll_emitting: bool
+// Whether a program of rules is written as IR for wasm32, as `emit-ll` writes one, where this run isn't `emit-ll`'s: `check --c-sigs FILE`, the
+// page's check, which then leaves `KEY.ll` for the page to run where it would leave `KEY.c` (rule_asks.odin).
+lab_ll_rules: bool
+
+// `--c-sigs FILE` on `check`: the table `emit-ll` reads (site/c-sigs.sh), for the programs of rules a check writes. False if it can't be read.
+check_with_c_sigs :: proc(path: string) -> bool {
+	text, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		fmt.eprintfln("sloppy: can't read %s", path)
+		return false
+	}
+	sigs := new(Lab_LL_C_Sigs)
+	sigs^ = lab_ll_c_sigs(string(text))
+	lab_ll_sigs, lab_ll_rules = sigs, true
+	return true
+}
 
 run_emit_ll :: proc(args: []string) -> int {
 	path, sigs_path := "", ""
@@ -43,8 +59,8 @@ run_emit_ll :: proc(args: []string) -> int {
 	if tests {
 		// A `sim test` runs in the simulation, which the page's runtime isn't built with.
 		for d in c.user_ast.tests do if d.is_sim {
-			fmt.eprintln("sloppy: emit-ll: unsupported in emit-ll: a `sim test`")
-			return 1
+			report(file, d.pos, d.pos.offset + len("sim test"), fmt.tprintf("a `sim test` %s: it runs in the simulation, which its runtime isn't built with", LAB_LL_NOT_HERE))
+			stop_on_errors(file)
 		}
 		// As lab_ir_test_build sets a strict test build up, without the kit, the files or the choice of tests, which the runner makes as it runs.
 		roots := make([]Lab_Test_Root, len(c.user_ast.tests))
@@ -61,6 +77,7 @@ run_emit_ll :: proc(args: []string) -> int {
 		fmt.eprintfln("sloppy: emit-ll: %s", problem)
 		return 3
 	}
+	if problem == LAB_IR_REPORTED || problem != "" && problem != LAB_LL_WAITING && program_has_errors(file) do stop_on_errors(file)
 	if problem != "" {
 		fmt.eprintfln("sloppy: emit-ll: %s", problem)
 		return 1

@@ -56,6 +56,7 @@ lab_ir_test_build :: proc(file: ^Source_File, path, runtime: string, options: Op
 	// The child `--since` starts writes no program, and the one that started it can be holding this one's directory.
 	output := since_identities_out != "" ? "" : fmt.aprintf("%s-tests", ir_run_path(path, runtime, options))
 	if err := lab_ir_build(file, runtime, options.lab_plugin, output, options.show_time, options.release); err != "" {
+		if err == LAB_IR_REPORTED || program_has_errors(file) do stop_on_errors(file)
 		fmt.eprintln(backend_problem("IR-only build", err))
 		os.exit(1)
 	}

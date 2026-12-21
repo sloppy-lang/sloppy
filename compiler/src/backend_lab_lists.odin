@@ -745,6 +745,8 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 	// standalone IR representation (such as a generic one-value wrapper).
 	if item == .Void && n != 0 do return 0, false
 	key := lab_list_key(list) or_return
+	// A strict build's `[]` is one immortal object for each type of list, made once, as a top-level constant's is.
+	if n == 0 && l.gen.ir_only != nil do return lab_ir_empty_list(l, e.pos, list, key)
 	width := item == .Optional ? 2 : 1
 	words := n * width
 	call := Lab_Call{instance = aprintf("fn_list_make_%s_%d", key, n), result = .Obj,

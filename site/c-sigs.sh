@@ -4,14 +4,40 @@
 # what its data narrower than a word is (`@sl_where = global ptr`).
 # CLANG is wasi-sdk's. toolchain.sh runs it; so can a test with wasi-sdk. The SQLite driver's functions are in it only where SQLite's
 # sqlite3.h is in OUT's directory.
+#
+# After those, what each of the system headers below declares and lays out, as `;facts\tHEADER\tLINE`: what a strict build prepares of a
+# system header for this machine (`extern "stdlib.h" { ... }` in a program), prepared for wasm32 by the native compiler (SLOPPY, or
+# compiler/build/sloppy) with CLANG, so that `emit-ll` checks a program's own `extern`s against them and lowers their calls, as no C compiler is
+# there to read the header. The functions they declare that wasi-libc defines are declared above with the rest.
 set -euo pipefail
 cd "$(dirname "$0")"
 compiler=$PWD/../compiler
+sloppy=${SLOPPY:-$compiler/build/sloppy}
 clang=$1
 out=$2
 shift 2
 work=$(mktemp -d "${TMPDIR:-/tmp}/c-sigs.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+# A program in the page can declare from these. Any other system header, emit-ll says the page hasn't prepared.
+headers="assert.h ctype.h errno.h fenv.h inttypes.h locale.h math.h stdio.h stdlib.h string.h strings.h time.h uchar.h wchar.h wctype.h
+  dirent.h fcntl.h fnmatch.h libgen.h unistd.h sys/stat.h sys/time.h"
+# As a kit for another target has it (compiler/src/page_facts.odin): the flags the page compiles C with, and what its C library defines.
+mkdir -p "$work/target/runtime"
+printf '%s\n' --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -D_GNU_SOURCE >"$work/target/runtime/cflags.txt"
+"$(dirname "$clang")/llvm-nm" --defined-only --extern-only --format=just-symbols --quiet "$("$clang" --target=wasm32-wasip1 -print-file-name=libc.a)" |
+  grep -v ':$' | grep . | LC_ALL=C sort -u >"$work/target/runtime/libc.functions"
+# Where a header is, as a place in the facts says it, is from the sysroot's or clang's include directory, and not this machine's.
+sysroot=$(cd "$(dirname "$clang")/../share/wasi-sysroot/include/wasm32-wasip1" && pwd -P)
+resources=$(cd "$("$clang" -print-resource-dir)/include" && pwd -P)
+# shellcheck disable=SC2086
+SLOPPY_CC=$clang TMPDIR=$work "$sloppy" __page-facts "$work/target" $headers |
+  sed -E "s#\t${sysroot}/#\t#g; s#\t${resources}/#\tclang/#g" >"$work/facts"
+{
+  for header in $headers; do echo "#include <$header>"; done
+  echo "void *sl_c_sigs_headers[] = {"
+  awk -F'\t' '$3 == "export" { print "  " $4 "," }' "$work/facts" | LC_ALL=C sort -u
+  echo "};"
+} >"$work/headers.c"
 cc=("$clang" --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj -std=gnu11 -w -g0 -O0 -D_GNU_SOURCE -fwrapv
   "-I$compiler/runtime" "-I$compiler/lib" -S -emit-llvm)
 # libc's functions the lowering calls by name, whose addresses make clang declare them.
@@ -45,6 +71,8 @@ C
     "${cc[@]}" "${flags[@]}" -o - "$compiler/lib/$library.c"
   done
   "${cc[@]}" -o - "$work/libc.c"
+  "${cc[@]}" -D_WASI_EMULATED_GETPID -o - "$work/headers.c"
 } | grep -E '^(define |declare |%(struct|union)\.[A-Za-z0-9_.]* = type |@[A-Za-z_][A-Za-z0-9_]* = [a-z_ ()]*global (ptr|i32|i16|i8) )' |
   grep -vE '^@[A-Za-z0-9_]+ = (internal|private)' |
   sed -E 's/ *\{$//; s/( #[0-9]+)+$//; s/^(@[A-Za-z0-9_]+) = [a-z_ ()]*global (ptr|i32|i16|i8) .*/\1 = global \2/' | LC_ALL=C sort -u > "$out"
+cat "$work/facts" >>"$out"

@@ -51,9 +51,26 @@ rules_run_in_a_build :: proc() -> bool {
 	return on
 }
 
+// The rules of a program `check`, `lint`, `fix` and an editor look at. Where this compiler can start a program, through the kit if there is one
+// (`rules_by_kit_to_check`), and through C if not. The compiler as WebAssembly can't, and leaves them waiting with no program of rules made:
+// the page asks its rules with `check --c-sigs`, as IR, once it has the table. `check --c-sigs` itself goes on through IR as `emit-ll` does.
+ask_rules_to_check :: proc(file: ^Source_File) {
+	if lab_ll_rules || lab_ll_emitting {
+		run_pending_rules(file)
+		return
+	}
+	when CAN_START_PROGRAMS {
+		if rules_by_kit_to_check(file) do return
+		run_pending_rules(file)
+	} else {
+		run_pending_rules(file, wait = true)
+	}
+}
+
 // Asks the rule of each value `check_rule_use` couldn't judge. One that holds is known to, so it isn't asked again when the program runs, and one that
 // doesn't is an error where it's written.
-run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
+// With `wait`, no program of rules is made: they're left for when the program runs, as they would be anyway.
+run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil, wait := false) {
 	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return
 	// Taken, so what a template's instances add once code is generated is asked in a round of its own. Making the program of rules can add more.
 	pending := slice.clone(pending_rules[:], context.temp_allocator)
@@ -138,7 +155,11 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 	}
 	if len(pending) == 0 && len(loops) == 0 do return
 	c_source, ll_source: string
-	if strict == nil && lab_ll_emitting {
+	// `check --c-sigs`'s is lowered as `emit-ll`'s is, a strict build's way, and so are its answers where this compiler can start a program.
+	strict_kept := ir_only_build
+	defer ir_only_build = strict_kept
+	if strict == nil && lab_ll_rules do ir_only_build = true
+	if strict == nil && (lab_ll_emitting || lab_ll_rules) {
 		// `emit-ll`'s: the program of rules as IR for wasm32 too, which the page runs, and which is what its answers are kept by.
 		made, why := lab_ll_build(file, lab_ll_sigs, roots[:])
 		if why != "" {
@@ -157,6 +178,7 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 			for _, i in roots do append(&rule_root_names, fmt.aprintf("%d", i))
 		}
 	} else {
+		if wait do return
 		made: bool
 		c_source, made = generate_rules_c(file, roots[:])
 		if !made || len(rule_root_names) != len(roots) {

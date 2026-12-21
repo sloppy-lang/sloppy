@@ -2335,6 +2335,7 @@ struct Mode {
     bool ir_key = false; // key kept objects on lab IR instead of bitcode
     bool align = true;   // start each function at a cache line (align_functions)
     bool unwind = false; // every function has an unwind table and a frame pointer, for a debugger: `-g`'s parts
+    bool sections = false; // each function and datum in a section of its own, which the link's --gc-sections leaves out if nothing names it
     std::string sanitizer; // "address" or "thread": see lower_sanitized
 };
 
@@ -2612,7 +2613,7 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
         }
         out.hashed = since(clock);
     }
-    X86 target(mode.level);
+    X86 target(mode.level, mode.sections);
     if (!target.machine) {
         out.error = target.error;
         return;
@@ -2874,6 +2875,10 @@ static Mode release_mode() {
         mode.tag += setting("LAB_LLVM_AGREE", 1) != 0 ? "agree|" : "|";
     }
     mode.tag += layout_tag();
+    // A function no other names goes at the link, as it does from the runtime and from C, rather than staying while its part does: a
+    // function only what's folded away reached, as a health route's check runner, or one inlined everywhere it's called.
+    mode.sections = true;
+    mode.tag += "|sections";
     return mode;
 }
 

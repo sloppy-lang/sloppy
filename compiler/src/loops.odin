@@ -843,7 +843,7 @@ calls_in :: proc(text: string) -> C_Calls {
 	return out
 }
 
-// The name `c_field` in codegen.odin wrote, without its `f_`: `__` is `$`, `_u` is `_`, and `_` and two hex digits a byte.
+// The name `c_field` in types_layout.odin wrote, without its `f_`: `__` is `$`, `_u` is `_`, and `_` and two hex digits a byte.
 c_field_name :: proc(written: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for i := 0; i < len(written); i += 1 {

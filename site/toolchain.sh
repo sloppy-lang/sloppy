@@ -4,7 +4,8 @@
 #   llvm-HASH-N.wasm    clang and wasm-ld as one WebAssembly module, from the npm package @yowasp/clang, as package.json pins it
 #   sysroot-HASH-N.tar  what that clang reads: C's headers and libc, the runtime's headers, and the runtime, the scheduler, SQLite and the
 #                       libraries that have C of their own, compiled here ahead of time
-#   c-sigs-HASH.ll      what the runtime's C functions take on wasm32, as clang declares them, for `sloppy emit-ll`: see c-sigs.sh
+#   c-sigs-HASH.ll      what the runtime's C functions take on wasm32, as clang declares them, and what the system headers a program can
+#                       declare from have, for `sloppy emit-ll` and the page's `check`: see c-sigs.sh
 #   toolchain.json      their names and sizes, which the build reads into the page
 #
 # Each is cut into pieces of 20 MiB, numbered from 0, as some hosts take no file over 25 MiB (Cloudflare Pages is one). The page
@@ -16,6 +17,7 @@
 # not through `wasm-opt`. libc is wasi-sdk's too, as the objects were compiled against it. Clang's own headers are the package's, as
 # they belong to the clang that reads them.
 #
+# The system headers' facts in the table are prepared by the native compiler, compiler/build/sloppy (or SLOPPY), so build that first.
 # Run it again after a change to compiler/runtime or compiler/lib. `bun run build` then finds what's here.
 set -euo pipefail
 cd "$(dirname "$0")"
