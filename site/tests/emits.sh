@@ -12,6 +12,11 @@
 #   tests/emits.sh                                    with compiler/build/sloppy and compiler/build/sloppy.wasm
 #   SLOPPY_WASM=/path/to/sloppy.wasm tests/emits.sh   with another, as one a workflow built
 #
+# Where there's a table of what the runtime's C takes on wasm32, the one toolchain.sh put in public/toolchain or SLOPPY_C_SIGS, it asks
+# both for each sample as LLVM IR too (`emit-ll`, or `emit-ll --tests` for a file of tests: Run's other route), and that is held to the
+# byte: there's no rule for the two to answer differently, as `emit-ll` refuses a program that has one, and the same refusal from both is
+# as good.
+#
 # It needs Node 22 for WASI. Where a workflow runs it, having no Node or no sloppy.wasm is a failure, and anywhere else it's skipped.
 set -u
 guard_seconds=900
@@ -45,6 +50,10 @@ process.exitCode = runCompiler(loadCompiler(), process.argv.slice(2), { env: { S
 EOF
 same=0
 asked=0
+sigs=${SLOPPY_C_SIGS:-$(ls "$site"/public/toolchain/c-sigs-*.ll 2>/dev/null | head -n 1)}
+texts=0
+refused=0
+left=0
 for sample in "$site"/src/samples/*.slop; do
     name=$(basename "$sample" .slop)
     # A sample by itself in a directory, with the files it has beside it, as a page gives it to the compiler.
@@ -75,7 +84,32 @@ for sample in "$site"/src/samples/*.slop; do
     else
         same=$((same + 1))
     fi
+    [ -n "$sigs" ] || continue
+    case $name in
+    *_test) ll=(emit-ll --c-sigs .c-sigs.ll --tests "$name.slop") ;;
+    *) ll=(emit-ll --c-sigs .c-sigs.ll "$name.slop") ;;
+    esac
+    cp "$sigs" "$dir/.c-sigs.ll"
+    rm -rf "$dir/.rules" && mkdir "$dir/.rules"
+    (cd "$dir" && "$sloppy" "${ll[@]}" >"$work/$name.native.ll" 2>"$work/$name.native.ll.err")
+    native=$?
+    (cd "$dir" && SLOPPY_WASM=$wasm node --single-threaded "$work/page.mjs" "${ll[@]}" >"$work/$name.wasm.ll" 2>"$work/$name.wasm.ll.err")
+    page=$?
+    if [ "$native" = 0 ] && [ "$page" != 0 ] && ls "$dir"/.rules/*.make.slop >/dev/null 2>&1; then
+        left=$((left + 1))
+    elif [ "$page" -ge 128 ]; then
+        fail "src/samples/$name.slop: Node itself was stopped by signal $((page - 128)) running emit-ll in the page: $(node --version)"
+    elif [ "$native" != "$page" ]; then
+        fail "src/samples/$name.slop: emit-ll ended with $native natively and $page in the page: $(grep -m 1 . "$work/$name.wasm.ll.err" "$work/$name.native.ll.err" | cut -c1-300)"
+    elif [ "$native" = 0 ] && ! cmp -s "$work/$name.native.ll" "$work/$name.wasm.ll"; then
+        fail "src/samples/$name.slop: emit-ll wrote different IR natively and in the page, from byte $(cmp "$work/$name.native.ll" "$work/$name.wasm.ll" | grep -o 'byte [0-9]*')"
+    elif [ "$native" = 0 ]; then
+        texts=$((texts + 1))
+    else
+        refused=$((refused + 1))
+    fi
 done
 [ "$same" -gt 0 ] || fail "no sample was read from src/samples, so this no longer reads it"
 [ "$failures" -gt 0 ] || pass "the page's compiler and the native one end the same way for $same samples, and it left the page a package to make for $asked"
+[ -z "$sigs" ] || [ "$failures" -gt 0 ] || pass "emit-ll wrote the same IR natively and in the page for $texts samples, and both refused $refused alike, and left the page a package to make for $left"
 finish_tests

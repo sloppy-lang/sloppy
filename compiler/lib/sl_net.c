@@ -798,9 +798,34 @@ static bool half_take(SlNet *h) {
     return false;
 }
 
+/* What went wrong in the last call on a half that came back with nothing, on this thread, for `sl_net_half_failure`, which net.slop calls straight after, with
+ * nothing in between that could take the task off the thread. It's taken out of the half before the call leaves it, as from then on another task can be in the
+ * half before this one asks: a reader that was stopped and has only now run, on another core, would find a timeout there, which is said once, and clear it. */
+static _Thread_local char *said;
+
+static void say(char *why) {
+    free(said);
+    said = why;
+}
+
+/* For a call that's leaving the half with nothing to show: what to say, which a timeout says once and the half forgets, and anything else says each time. */
+static void tell(SlNet *h) {
+    char *why = h->why;
+    if (why && h->why_once) {
+        h->why = NULL;
+        h->why_once = false;
+    } else if (why && !(why = strdup(why))) {
+        sl_panic("net", "out of memory");
+    }
+    say(why);
+}
+
 static bool half_enter(SlNet *h) {
     Split *sp = h->split;
-    if (!half_take(h)) return false;
+    if (!half_take(h)) {
+        say(NULL);
+        return false;
+    }
     if (h->why && h->why_once) {
         free(h->why);
         h->why = NULL;
@@ -816,6 +841,7 @@ static bool half_enter(SlNet *h) {
         }
         half_fail(h, HALF_CLOSED, false);
     }
+    tell(h);
     atomic_store(&sp->busy[h->writes], false);
     return false;
 }
@@ -830,6 +856,7 @@ static void half_leave(SlNet *h, bool worked) {
     }
     if (h->cut) atomic_store(&sp->cut, true);
     if (!worked && side_closed(sp, h->writes)) half_fail(h, HALF_CLOSED, false);
+    if (!worked) tell(h);
     fd_done(sp);
     atomic_store(&sp->busy[h->writes], false);
 }
@@ -931,15 +958,12 @@ void sl_net_half_shut(SlNet *h) {
     fd_done(sp);
 }
 
+/* Why the last call on a half failed, as that call left it on this thread, or None if nothing went wrong but its ending, or it was stopped. */
 SlString *sl_net_half_failure(SlNet *h) {
-    if (!half_take(h)) return NULL;
-    SlString *why = h->why ? sl_string_copy_valid(h->why, (int64_t)strlen(h->why)) : NULL;
-    if (h->why_once) {
-        free(h->why);
-        h->why = NULL;
-        h->why_once = false;
-    }
-    atomic_store(&h->split->busy[h->writes], false);
+    (void)h;
+    if (!said) return NULL;
+    SlString *why = sl_string_copy_valid(said, (int64_t)strlen(said));
+    say(NULL);
     return why;
 }
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The compiler as WebAssembly, under Node, says what the native one says: the same output and exit code from `check`, `fmt`, `emit-c`, `emit-c --tests`, `lint`, `doc` and what an
+# The compiler as WebAssembly, under Node, says what the native one says: the same output and exit code from `check`, `fmt`, `emit-c`, `emit-c --tests`, `emit-ll`, `lint`, `doc` and what an
 # editor asks, over the programs in tests/run, tests/ok and tests/sql, the mistakes in tests/err, the projects, and wide_ints.slop and wide_int_mistakes.slop
 # here, which are about whole numbers past the 32 bits its own `int` has. The C is the same to the byte, names and all.
 #
@@ -36,6 +36,18 @@ if ! ./build_wasm.sh >"$work/build.log" 2>&1; then
 fi
 pass "build_wasm.sh: build/sloppy.wasm is $(($(wc -c <build/sloppy.wasm) / 1024)) KiB"
 
+# What the runtime's C takes on wasm32, as the page has it, with the libraries site/objects.sh builds for it: what `emit-ll` reads. With
+# SQLite's header beside it, the SQLite driver's too: the amalgamation's, where sql/deps.sh left it, or this machine's.
+for header in build/sqlite-amalgamation-*/sqlite3.h /usr/include/sqlite3.h; do
+    [ -f "$header" ] && cp "$header" "$work/sqlite3.h" && break
+done
+if ../site/c-sigs.sh "$PWD/build/wasi-sdk/bin/clang" "$work/c-sigs.ll" sl_binary sl_crypto sl_gzip sl_regex sl_system sl_time >"$work/c-sigs.log" 2>&1; then
+    pass "c-sigs.sh: what the runtime's C takes on wasm32"
+else
+    fail "c-sigs.sh: $(tail -3 "$work/c-sigs.log")"
+    finish_tests
+fi
+
 # A kind, what's on standard input, and the arguments: see compare.mjs.
 one() { (IFS=$'\t'; printf '%s\n' "$*"); }
 {
@@ -49,6 +61,14 @@ one() { (IFS=$'\t'; printf '%s\n' "$*"); }
     # The C of a file's tests, which is what `sloppy test` builds and a page runs, for the files that have any.
     for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop tests/sql/*.slop); do
         one "emit-c --tests" "" emit-c --tests "$f"
+    done
+    # The LLVM IR the page compiles in place of C where it can (`emit-ll`, Run's other route), and a file's tests as IR: the same to the byte,
+    # or refused alike.
+    for f in tests/run/*.slop tests/ok/*.slop; do
+        one emit-ll "" emit-ll --c-sigs build/wasm/c-sigs.ll "$f"
+    done
+    for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop); do
+        one "emit-ll --tests" "" emit-ll --c-sigs build/wasm/c-sigs.ll --tests "$f"
     done
     for f in tests/err/*.slop tests/wasm/wide_int_mistakes.slop; do
         one "check, of mistakes" "" check "$f"
@@ -105,6 +125,15 @@ while IFS=$'\t' read -r _ kind command how; do
     fail "$kind: \`sloppy $command\`: $how"
 done < <(grep "^differs"$'\t' "$work/said")
 [ -s "$work/said" ] || fail "nothing was compared"
+
+# The page's Run, through C and through IR, under this Node with the page's own program.ts: see site/tests/page/test.sh, which says what it
+# needs besides what's here, and is skipped without it.
+bash ../site/tests/page/test.sh >"$work/page.log" 2>&1
+case $? in
+0) pass "site/tests/page/test.sh: $(tail -n 1 "$work/page.log")" ;;
+77) skip "site/tests/page/test.sh" "$(tail -n 1 "$work/page.log")" ;;
+*) fail "site/tests/page/test.sh: $(grep -m 5 FAILED "$work/page.log")" ;;
+esac
 
 # What isn't there says so, and isn't mistaken for a file to check.
 node tests/wasm/run.mjs build tests/run/hello.slop >"$work/build-out" 2>&1

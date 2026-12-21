@@ -265,3 +265,16 @@ LAB_FIELD_ABI :: `_Static_assert(sizeof(SlObj) == 16 && sizeof(bool) == 1 && siz
                _Alignof(int64_t) == 8 && _Alignof(void *) == 8 &&
                sizeof(struct { SlObj h; bool b; int64_t i; bool c; void *p; }) == 48, "lab field layout");
 `
+
+// define_by_value_union writes a byte tag, then a union of structs. If
+// each nonempty variant holds one word, the payload starts at 8 and the
+// whole field takes 16 bytes. Only step past these, never load one.
+lab_word_union :: proc(slots: [][]Slot) -> bool {
+	payload := false
+	for s in slots {
+		if len(s) == 0 do continue
+		if len(s) != 1 || !lab_slot_word(s[0].ct) do return false
+		payload = true
+	}
+	return payload
+}

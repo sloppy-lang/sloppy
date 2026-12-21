@@ -153,6 +153,7 @@ lab_con_take :: proc(c: ^Lab_Con, base, at: int, t: ^Type, kind: Lab_Kind, moves
 // Only the mixed path supplies a quoted literal. Strict IR keeps the
 // file and line as raw text, including quotes or backslashes in a path.
 lab_con_location :: proc(c: ^Lab_Con, literal: string) -> int {
+	if c.place > 0 do return c.place - 1
 	raw, ok := literal, true
 	if c.g.ir_only == nil do raw, ok = lab_plain_location(literal)
 	c.ok &&= ok

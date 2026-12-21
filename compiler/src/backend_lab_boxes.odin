@@ -226,7 +226,7 @@ lab_box_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, b: ^Binding) -> bool {
 			lab_end_expr(l)
 			return true
 		}
-		op: Lab_Opcode
+		op: Binary_Op
 		#partial switch v.op {
 		case .Add: op = .Add
 		case .Sub: op = .Sub
@@ -234,7 +234,7 @@ lab_box_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, b: ^Binding) -> bool {
 		case:
 			return false
 		}
-		value = lab_add(l, {op = op, kind = .I64, a = old, b = value, line = int(v.target.pos.line)})
+		value = lab_checked_sum(l, op, old, value, v.target.pos)
 		lab_box_set(l, v.target.pos, local, value)
 		lab_end_expr(l)
 		return true

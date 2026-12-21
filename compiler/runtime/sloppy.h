@@ -98,6 +98,14 @@ enum {
     SL_LEAF = 64,      /* an `Atom.leaf`'s cell: see `sl_atom_make_leaf` */
 };
 
+/* A word for a pointer that a program compiled from its IR reads and writes as 8 bytes, as it does on a 64-bit machine, where C on
+   wasm32 has 4: the address in the low half and 0 above it. So SlBuilder, SlShowing and SlClosure have the same layout on both. */
+#if UINTPTR_MAX == 0xffffffffu
+#define SL_WORD_POINTER(declared, word) union { declared; uint64_t word; }
+#else
+#define SL_WORD_POINTER(declared, word) declared
+#endif
+
 typedef struct SlObj {
     union {
         struct {
@@ -312,7 +320,7 @@ SlString *sl_json_in_last_key(SlJsonIn *r);
 /* Closures all start like this. `fn` is called with the closure as its first argument. */
 typedef struct SlClosure {
     SlObj h;
-    void *fn;
+    SL_WORD_POINTER(void *fn, fn_word); /* at 16 on wasm32 too, where a program compiled from its IR puts it */
 } SlClosure;
 
 #define SL_LITERAL(text) {{{{1, SL_IMMORTAL}}, NULL}, (int64_t)sizeof(text) - 1, text}
@@ -366,17 +374,26 @@ SlString *sl_int_radix(int64_t value, int64_t radix); /* in digits and lowercase
 /* Builds strings for interpolation and for showing values. Most are short, so they start here on the stack and end up as one allocation. So `bytes` can
  * point into the builder, which therefore can't be copied or returned. */
 /* A mutable value being shown, and the one it's inside, on the C stack of the functions showing them, so a cycle through one ends. */
+
 typedef struct SlShowing {
-    const void *value;
-    const struct SlShowing *outer;
+    SL_WORD_POINTER(const void *value, value_word);
+    SL_WORD_POINTER(const struct SlShowing *outer, outer_word);
 } SlShowing;
 
 typedef struct SlBuilder {
     char *bytes;
     int64_t len, cap;
-    const SlShowing *showing;
+    SL_WORD_POINTER(const SlShowing *showing, showing_word); /* written with sl_b_unshown, so all of its word is 0 */
     char small[112];
 } SlBuilder;
+
+static inline void sl_b_unshown(SlBuilder *b) {
+#if UINTPTR_MAX == 0xffffffffu
+    b->showing_word = 0;
+#else
+    b->showing = NULL;
+#endif
+}
 
 /* Whether `value` is already being shown into `b`, further out. */
 static inline bool sl_b_showing(const SlBuilder *b, const void *value) {

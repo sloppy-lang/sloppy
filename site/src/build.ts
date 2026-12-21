@@ -1,12 +1,12 @@
 // A C compiler in the page, in a worker of its own so that checking goes on while it works: clang and wasm-ld as one WebAssembly module,
-// over a file system that's only in memory. It's given a program as the C `sloppy emit-c` wrote and gives back a WebAssembly module,
-// linked against the runtime, the scheduler, SQLite and libc, which `toolchain.sh` compiled ahead of time. Nothing is fetched until the
-// first program arrives.
+// over a file system that's only in memory. It's given a program as the C `sloppy emit-c` wrote, or as the LLVM IR `sloppy emit-ll`
+// wrote (`ll`), and gives back a WebAssembly module, linked against the runtime, the scheduler, SQLite and libc, which `toolchain.sh`
+// compiled ahead of time. Nothing is fetched until the first program arrives.
 import { ConsoleStdout, Directory, File, OpenFile, PreopenDirectory, WASI, type Inode } from "@bjorn3/browser_wasi_shim";
 import "./files";
 
 // Each file is in pieces, as toolchain.sh cut it, and `bytes` is its whole size.
-export type Toolchain = { llvm: { files: string[]; bytes: number }; sysroot: { files: string[]; bytes: number } };
+export type Toolchain = { llvm: { files: string[]; bytes: number }; sysroot: { files: string[]; bytes: number }; sigs?: string };
 export type Built = { id: number } & ({ fetched: number; of: number } | { compiling: true } | { wasm: ArrayBuffer } | { failed: string });
 
 const text = new TextDecoder();
@@ -121,6 +121,33 @@ function commands(module: WebAssembly.Module, files: Map<string, Inode>, args: s
   return found;
 }
 
+// A program as LLVM IR: what it links besides the runtime is on its first line, `; sloppy-link: NAME...`, by the names the compiler
+// has for them (backend_lab_ll_build.odin), and its `main` is C's. A library that isn't here fails the link, which says what's missing.
+function buildText(module: WebAssembly.Module, root: Map<string, Inode>, ll: string) {
+  const named: Record<string, string> = {
+    unicode: "sl_unicode.o",
+    cut: "cut.o",
+    decimal: "decimal.o",
+    tasks: "tasks_ir.o",
+    tests: "tests.o",
+    words: "words.o",
+    rules: "rules.o",
+    "sqlite-extension": "sl_sqlite_decimal.o",
+  };
+  const links = (/^; sloppy-link:(.*)$/m.exec(ll)?.[1] ?? "").split(" ").filter(name => name !== "");
+  // SQLite and its driver (sqlite3, sqlite-tasks-decimal...) by their own names, and a library by its C's.
+  const objects = ["/sloppy/sloppy.o", ...links.map(name => `/sloppy/${named[name] ?? (name.startsWith("sqlite") ? `${name}.o` : `sl_${name}.o`)}`)];
+  const work = new Map<string, Inode>([["main.ll", new File(new TextEncoder().encode(ll))]]);
+  const files = new Map<string, Inode>([...root, ["work", new Directory(work)], ["tmp", new Directory(new Map())]]);
+  const args = ["--target=wasm32-wasip1", "-w", "-O0", "/work/main.ll", ...objects];
+  args.push("-lwasi-emulated-getpid", "-lsetjmp", "-Wl,-z,stack-size=8388608", "-Wl,--max-memory=536870912", "-lm", "-o", "/work/main.wasm");
+  for (const step of commands(module, files, args)) {
+    const ran = llvm(module, files, step);
+    if (ran.exit !== 0) return { failed: ran.said };
+  }
+  return { wasm: (work.get("main.wasm") as File).data };
+}
+
 // The flags `sloppy build --target wasm32-wasi` gives clang for a debug build, in compiler/src/main.odin, without debugging information.
 // One thing is the page's own: a program's memory stops at 512 MiB, where it would otherwise grow until the tab's is gone.
 function build(module: WebAssembly.Module, root: Map<string, Inode>, c: string) {
@@ -155,8 +182,8 @@ function build(module: WebAssembly.Module, root: Map<string, Inode>, c: string) 
 // One at a time, in the order they were asked for.
 let last: Promise<unknown> = Promise.resolve();
 
-self.onmessage = (event: MessageEvent<{ id: number; c: string; toolchain: Toolchain }>) => {
-  const { id, c, toolchain } = event.data;
+self.onmessage = (event: MessageEvent<{ id: number; c: string; ll?: boolean; toolchain: Toolchain }>) => {
+  const { id, c, ll, toolchain } = event.data;
   const say = (what: object, move: Transferable[] = []) => self.postMessage({ id, ...what }, { transfer: move });
   last = last.then(async () => {
     try {
@@ -167,7 +194,7 @@ self.onmessage = (event: MessageEvent<{ id: number; c: string; toolchain: Toolch
         throw error;
       });
       say({ compiling: true });
-      const built = build(module, root, c);
+      const built = ll ? buildText(module, root, c) : build(module, root, c);
       if (built.wasm === undefined) return say(built);
       const wasm = built.wasm.slice().buffer;
       say({ wasm }, [wasm]);

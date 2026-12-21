@@ -17,13 +17,22 @@ const decoder = new TextDecoder();
 /*
 A rule that calls a function is asked while a program is built, in a program made of the rules, which this compiler can't run. It leaves
 `KEY.c` and `KEY.asks` here, the program and its standard input, and reads `KEY.answers` if it's there: see rule_asks.odin in the compiler.
+`emit-ll` leaves its program of rules as LLVM IR, `KEY.ll`, and says it's waiting for the answers.
 The page builds and runs that program and gives back what it printed, and the question is then asked again. This directory is the one thing
 kept from one command to the next.
 */
 const rules = new Map<string, Inode>();
+
+// What the runtime's C takes on wasm32, for `emit-ll`, fetched the first time it's asked for: see build.ts.
+let sigsText: Promise<string> | undefined;
+const sigsOf = (name: string) =>
+  (sigsText ??= fetch(`/toolchain/${name}`).then(async fetched => {
+    if (!fetched.ok) throw new Error(`/toolchain/${name}: ${fetched.status}`);
+    return fetched.text();
+  }));
 // And a package that a top-level `let` names, which the compiler can't make either: it leaves `KEY.make.slop`, the program that prints the
 // package's source, and reads `KEY/NAME/NAME.slop`, or `KEY.failed`. See mapped.odin.
-export type Pending = { kind: "rules"; key: string; c: string; asks: string } | { kind: "make"; key: string; name: string };
+export type Pending = { kind: "rules"; key: string; c: string; ll?: boolean; asks: string } | { kind: "make"; key: string; name: string };
 export type Made = { key: string; name: string; source: string };
 
 function pending(): Pending[] {
@@ -36,9 +45,10 @@ function pending(): Pending[] {
     }
     if (!name.endsWith(".asks")) continue;
     const key = name.slice(0, -5);
-    const c = rules.get(`${key}.c`);
+    const ll = rules.get(`${key}.ll`);
+    const c = ll ?? rules.get(`${key}.c`);
     if (rules.has(`${key}.answers`) || !(asks instanceof File) || !(c instanceof File)) continue;
-    found.push({ kind: "rules", key, c: decoder.decode(c.data), asks: decoder.decode(asks.data) });
+    found.push({ kind: "rules", key, c: decoder.decode(c.data), ...(ll === undefined ? {} : { ll: true }), asks: decoder.decode(asks.data) });
   }
   return found;
 }
@@ -53,6 +63,7 @@ function made(key: string, name: string, source?: string, failed?: string) {
 // With no answer, the questions go too, so that they aren't handed to the page again, and are asked afresh by the next check.
 function answered(key: string, answers?: string) {
   rules.delete(`${key}.c`);
+  rules.delete(`${key}.ll`);
   rules.delete(`${key}.asks`);
   if (answers !== undefined) rules.set(`${key}.answers`, new File(text.encode(answers)));
   // What was asked before the last few edits isn't asked again.
@@ -83,11 +94,11 @@ const tool = (module: WebAssembly.Module): Tool => ({
 type Program = { code: string; file: string; beside?: Record<string, string>; known?: Made[] };
 type Asked =
   | ({ id: number; what: "ask" } & Program)
-  | ({ id: number; what: "emit" } & Program)
+  | ({ id: number; what: "emit"; sigs?: string } & Program)
   | ({ id: number; what: "hover"; line: number; column: number } & Program)
   | { id: number; what: "format"; code: string }
   | { id: number; what: "answered"; key: string; answers?: string }
-  | { id: number; what: "maker"; key: string }
+  | { id: number; what: "maker"; key: string; sigs?: string }
   | { id: number; what: "made"; key: string; name: string; source?: string; failed?: string };
 
 self.onmessage = async (event: MessageEvent<Asked>) => {
@@ -98,14 +109,15 @@ self.onmessage = async (event: MessageEvent<Asked>) => {
       return self.postMessage({ id: asked.id, answer: {}, pending: [] });
     }
     if (asked.what === "made") {
-      made(asked.key, asked.name, asked.source, asked.failed);
+      // A check as one types and a Run can both be making the same package. The first to finish has it, and the other's is dropped, as what it
+      // read may have gone while it was making it.
+      if (rules.has(`${asked.key}.make.slop`)) made(asked.key, asked.name, asked.source, asked.failed);
       return self.postMessage({ id: asked.id, answer: {}, pending: [] });
     }
     const sloppy = tool(await compiler);
     if (asked.what === "maker") {
-      // The program that makes a package, as C, for the page to build and run.
-      const emitted = sloppy.sloppy(["emit-c", `.rules/${asked.key}.make.slop`], {});
-      const answer = emitted.exit === 0 ? { c: emitted.out } : { failed: (emitted.err ?? "").trim() || "the program that makes it didn't compile" };
+      // The program that makes a package, as C, or with `sigs` as LLVM IR where the compiler can write it so, for the page to build and run.
+      const answer = answers.maker(sloppy, `.rules/${asked.key}.make.slop`, asked.sigs === undefined ? undefined : await sigsOf(asked.sigs));
       return self.postMessage({ id: asked.id, answer, pending: pending().filter(one => one.kind === "rules") });
     }
     if (asked.what !== "format") {
@@ -115,7 +127,7 @@ self.onmessage = async (event: MessageEvent<Asked>) => {
       asked.what === "ask"
         ? answers.ask(sloppy, asked.code, false, asked.file, asked.beside)
         : asked.what === "emit"
-          ? answers.emit(sloppy, asked.code, asked.file, asked.beside)
+          ? answers.emit(sloppy, asked.code, asked.file, asked.beside, asked.sigs === undefined ? undefined : await sigsOf(asked.sigs))
           : asked.what === "hover"
             ? answers.hover(sloppy, asked.code, asked.file, asked.line, asked.column, asked.beside)
             : answers.format(sloppy, asked.code);

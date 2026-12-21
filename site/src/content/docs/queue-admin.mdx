@@ -6,7 +6,7 @@ order: 4.2
 
 `import std/queue/admin` is a set of routes for looking at a program's [job queue](/docs/jobs) while it runs: how many jobs wait, run and have died, the jobs themselves a page at a time, one job, and what's scheduled. The program adds them to a group of its own, under a prefix it picks and behind a guard it writes. Nothing is served until it does, and nothing here changes a job.
 
-<Sample file="queue_admin.slop" />
+<Sample file="queue_admin.slop" locked="it needs a server" />
 
 `admin.reads(group, pool)` adds the routes and gives the group back. `pool` is called when a request comes rather than when the routes are made, so the routes can be described by [`openapi.describe`](/docs/openapi) without a database. The package uses only what `http` and `queue` give any package, so a library of a program's own can come with routes the same way.
 

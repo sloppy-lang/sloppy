@@ -1667,7 +1667,7 @@ static bool scope_run_on_end(SlScope *s) {
         SlOnEnd *e = s->on_end;
         s->on_end = e->next;
         SlDefer saved = sl_defer_begin();
-        ((SlUnit(*)(SlClosure *))e->f->fn)(e->f);
+        SL_CLOSURE_RUN(e->f);
         sl_defer_end(saved);
         sl_release(e->f);
         free(e);
@@ -1823,7 +1823,7 @@ static void task_entry(void) {
     if (t->c_fn) {
         t->c_fn(t->c_arg);
     } else {
-        ((SlUnit(*)(SlClosure *))t->fn->fn)(t->fn);
+        SL_CLOSURE_RUN(t->fn);
         sl_release(t->fn);
     }
     sl_release(t->locals);
@@ -1851,7 +1851,7 @@ void sl_hold_still(SlClosure *f) {
     t->interrupted++;
     t->held++;
     t->held_where = called_at;
-    ((SlUnit(*)(SlClosure *))f->fn)(f);
+    SL_CLOSURE_RUN(f);
     t->held_where = outer;
     t->held--;
     t->interrupted--;
@@ -1986,7 +1986,7 @@ uint8_t sl_cancel_run(SlCancel *c, SlClosure *f) {
         sched.sleepers++;
         timer_push((Timer){c->deadline_ns, token});
     }
-    ((SlUnit(*)(SlClosure *))f->fn)(f);
+    SL_CLOSURE_RUN(f);
     if (run.timer) {
         run.timer->cancel = NULL;
         run.timer->run = NULL;
@@ -3380,7 +3380,7 @@ static void run_items(void *arg) {
         if (from >= r->count) break;
         const int64_t to = grab < r->count - from ? from + grab : r->count;
         const uint64_t began = sl_now_ns();
-        ((SlUnit(*)(SlClosure *, int64_t, int64_t))r->body->fn)(r->body, from, to);
+        SL_CLOSURE_RUN_RANGE(r->body, from, to);
         const uint64_t took = sl_now_ns() - began;
         if (took < GRAB_MORE_NS && grab < r->most) grab *= 2;
         else if (took > GRAB_LESS_NS && grab > 1) grab /= 2;
@@ -3442,7 +3442,7 @@ static void run_remote(void *arg) {
     /* A cancel that came while it waited for its turn found no task to tell. From here on one finds this. It runs up to its first blocking point, as any task does. */
     if (atomic_load(&r->cancel)) current_task->cancelled = true;
     if (r->locals) sl_task_set_locals(r->locals);
-    ((SlUnit(*)(SlClosure *))r->body->fn)(r->body);
+    SL_CLOSURE_RUN(r->body);
     if (sl_unwinding == SL_UNWIND_PANIC) r->panic = sl_take_panic();
     sl_unwinding = SL_UNWIND_NONE;
     sl_release(r->body);

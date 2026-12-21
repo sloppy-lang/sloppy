@@ -54,7 +54,7 @@ export function serve({ root = resolve(import.meta.dirname, "../dist"), port = 0
     const send = from => (pace > 0 && path.startsWith("/toolchain/") ? from.pipe(paced(pace)) : from).pipe(response);
     const stat = statSync(file);
     const tag = `"${stat.size}-${Math.round(stat.mtimeMs)}"`;
-    const forGood = path.startsWith("/_astro/") || /^\/toolchain\/\w+-[0-9a-f]{12}-\d+\.\w+$/.test(path);
+    const forGood = path.startsWith("/_astro/") || /^\/toolchain\/[\w-]+-[0-9a-f]{12}(-\d+)?\.\w+$/.test(path);
     const headers = {
       "content-type": TYPES[extname(file)] ?? "application/octet-stream",
       "cache-control": forGood ? "public, max-age=31536000, immutable" : "no-cache",

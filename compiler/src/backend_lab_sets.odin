@@ -131,7 +131,8 @@ lab_set_read :: proc(l: ^Lab_Lowering, t: ^Type, box: int, pos: Pos, member := -
 	l.results[read.instance] = {op = member < 0 ? .Set_Tag : .Set_Value, type = t, member = member}
 	read.symbol = read.instance
 	append(&l.fn.calls, read)
-	return lab_invoke(l, {op = .Call, kind = read.result, a = len(l.fn.calls) - 1, line = int(pos.line)})
+	// An option of a word, as `int?` in `int? | int`, is a pair, whose second value follows the call's: see lab_option_pair.
+	return lab_invoke(l, {op = .Call, kind = read.result == .Optional ? .I64 : read.result, a = len(l.fn.calls) - 1, line = int(pos.line)})
 }
 
 // The same member selection applies inside Err, where the reader can
@@ -208,7 +209,7 @@ lab_set_pattern :: proc(l: ^Lab_Lowering, t: ^Type, box, tag: int, p: ^Pattern, 
 	if pat, typed := p.v.(Pat_Typed); typed && pat.name == "_" do return true
 	item := members[at]
 	item_kind := lab_result_value_kind(item)
-	if !lab_reference(item_kind) && !lab_simple_type(item) && !lab_ref_option(item) && !lab_held_option(item) && !lab_result_type(item) &&
+	if !lab_reference(item_kind) && !lab_simple_type(item) && !lab_ref_option(item) && !lab_held_option(item) && !lab_option_type(item) && !lab_result_type(item) &&
 	   !lab_number_type(item) && !lab_char_type(item) && !lab_float_type(item) && !lab_f32_type(item) && !lab_float_word(item) && !lab_interface(item) {
 		return false
 	}

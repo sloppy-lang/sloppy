@@ -33,6 +33,9 @@ const toolchain = inPage && "Suspending" in WebAssembly && "promising" in WebAss
 export const checks = inPage || import.meta.env.DEV;
 export const isTest = (file: string) => file.endsWith("_test.slop");
 export const runsInPage = toolchain !== null;
+// Run writes a program as LLVM IR (`sloppy emit-ll`) where the compiler can, which needs the toolchain's `sigs`, and as C where it can't.
+// With `?c` in the page's address, it's always C, as it was before. See build.ts.
+const viaText = toolchain?.sigs !== undefined && !(typeof location !== "undefined" && new URLSearchParams(location.search).has("c"));
 export const runs = import.meta.env.DEV || runsInPage;
 
 async function server<T>(what: object): Promise<T> {
@@ -85,7 +88,7 @@ const building = new Map<number, (said: Built | Error) => void>();
 
 type Building = Extract<Built, { fetched: number } | { compiling: true }>;
 
-function build(c: string, heard: (said: Building) => void): Promise<{ wasm: ArrayBuffer } | { failed: string }> {
+function build(c: string, heard: (said: Building) => void, ll = false): Promise<{ wasm: ArrayBuffer } | { failed: string }> {
   if (builder === undefined) {
     const started = (builder = new Worker(new URL("./build.ts", import.meta.url), { type: "module" }));
     started.onmessage = (event: MessageEvent<Built>) => {
@@ -100,7 +103,7 @@ function build(c: string, heard: (said: Building) => void): Promise<{ wasm: Arra
     };
   }
   const id = ++asked;
-  builder.postMessage({ id, c, toolchain });
+  builder.postMessage({ id, c, ll, toolchain });
   return new Promise((done, failed) =>
     building.set(id, said => {
       if (!(said instanceof Error) && ("fetched" in said || "compiling" in said)) return heard(said);
@@ -148,7 +151,7 @@ stream for everything a program writes. After a question that ended it, the prog
 compiler does. Nothing if the program didn't build, and the rules then wait for when the program itself runs.
 */
 async function answersTo(one: Extract<Pending, { kind: "rules" }>, heard: (said: Building) => void): Promise<string | undefined> {
-  const built = await build(one.c, heard);
+  const built = await build(one.c, heard, one.ll === true);
   if ("failed" in built) return undefined;
   const questions = one.asks.split("\n").filter(line => line !== "");
   const lines: string[] = [];
@@ -170,9 +173,11 @@ leave rules to answer, and that's built and run with the program's files beside 
 doesn't build, or ends with anything but 0, what it said is why the package couldn't be made.
 */
 async function make(one: Extract<Pending, { kind: "make" }>, has: With, heard: (said: Building) => void): Promise<{ source?: string; failed?: string }> {
-  const maker = await settled<{ c?: string; failed?: string }>({ what: "maker", key: one.key }, has, true, heard);
-  if (maker.c === undefined) return { failed: maker.failed };
-  const built = await build(maker.c, heard);
+  const sigs = viaText ? toolchain?.sigs : undefined;
+  const maker = await settled<{ c?: string; ll?: string; failed?: string }>({ what: "maker", key: one.key, sigs }, has, true, heard);
+  const source = maker.ll ?? maker.c;
+  if (source === undefined) return { failed: maker.failed ?? "the program that makes it wasn't written" };
+  const built = await build(source, heard, maker.ll !== undefined);
   if ("failed" in built) return { failed: built.failed.trim() };
   const ran = await asks(built.wasm, "", has.beside);
   if (ran.late) return { failed: `making it didn't end in ${RULES_PATIENCE / 1000} seconds` };
@@ -210,12 +215,13 @@ function here(code: string, file: string, at: (stage: Stage) => void, has: With)
       since = 0;
       at({ at: "fetching", done: said.fetched, of: said.of });
     };
-    const { answer, c } = await settled<{ answer: Answer; c?: string }>({ what: "emit", code, file, ...has }, has, true, heard);
-    if (c === undefined) return answer;
+    const sigs = viaText ? toolchain?.sigs : undefined;
+    const { answer, c, ll } = await settled<{ answer: Answer; c?: string; ll?: string }>({ what: "emit", code, file, sigs, ...has }, has, true, heard);
+    if (c === undefined && ll === undefined) return answer;
     // Started now, to be ready by the time there's something to run. Ending it is how a program is stopped.
     const program = new Worker(new URL("./program.ts", import.meta.url), { type: "module" });
     try {
-      const built = await build(c, heard);
+      const built = await build((ll ?? c)!, heard, ll !== undefined);
       if ("failed" in built) return { ...answer, output: built.failed.trimEnd(), exit: 1 };
       return await new Promise<Answer>(done => {
         let output = "";

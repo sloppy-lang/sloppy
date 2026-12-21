@@ -307,7 +307,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		// The normal tuple projections read the C result and out slots.
 		for raw in ret.args {
 			part := prune(raw)
-			if !lab_simple_type(part) && !lab_number_type(part) && !lab_extern_struct(part) &&
+			// A double C returned beside its slots, too, as frexp's: see lab_ir_slot_float.
+			if !lab_simple_type(part) && !lab_number_type(part) && !lab_float_type(part) && !lab_extern_struct(part) &&
 			   !lab_extern_handle(part) && !lab_ref_option(part) && !lab_option_type(part) &&
 			   !lab_bytes(part) && !lab_mut_bytes(part) {
 				return 0, false

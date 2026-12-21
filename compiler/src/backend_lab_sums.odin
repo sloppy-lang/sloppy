@@ -11,6 +11,7 @@ Lab_Sum :: struct {
 	from, to: Prim, // the same for arithmetic
 	name:     string, // what the type that's converted to is called
 	at:       string, // a C string with where it is
+	caller:   bool, // takes a third word, its caller's place, which it names in place of `at`: see lab_checked_sum
 }
 
 lab_sum_at :: proc(gen: ^Gen, pos: Pos) -> string {
@@ -77,12 +78,16 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	for p in call.params do if p != .I64 do return nil
 	c: Lab_Con
 	if !lab_con_adapter(&c, g, call) do return nil
+	if sum.caller {
+		if sum.convert || len(call.params) != 3 do return nil
+		c.place = 3
+	}
 	if sum.convert {
 		if len(call.params) != 1 || !lab_con_conversion(&c, sum) do return nil
 		return lab_con_end(&c)
 	}
 	size, sign, whole := lab_con_int(sum.to)
-	if !whole || len(call.params) != 2 do return nil
+	if !whole || len(call.params) != (sum.caller ? 3 : 2) do return nil
 	a, op := lab_con_cast(&c, 0, sum.to), Lab_Opcode.Unset
 	#partial switch sum.op {
 	case .Div, .Rem:

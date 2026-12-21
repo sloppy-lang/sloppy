@@ -1,0 +1,13 @@
+// C functions with capitals in their names, which a header declares with a prototype, as zlib's `compressBound` and SDL's are, and a macro
+// with capitals beside them.
+link "capitals.c"
+
+extern "capitals.h" checked {
+  fn Caps_Twice(n: int): int
+  fn capsBound(n: int): int
+  fn CAPS_HALF(n: int): int
+}
+
+fn main() {
+  print("${Caps_Twice(21)} ${capsBound(1000)} ${CAPS_HALF(9)}") // expect: 42 1014 4
+}

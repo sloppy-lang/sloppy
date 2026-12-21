@@ -26,6 +26,7 @@ Lab_Con :: struct {
 	params:  []Lab_Con_Value,
 	variadic: string, // the C function this calls that takes `...`, after the first `named` words it's passed
 	named:    int,
+	place:    int, // 1 + the value that says where a check fails, the caller's place, which lab_con_location gives; or 0
 }
 
 // Which of a value's words holds something other than a float, or false if its C isn't known.

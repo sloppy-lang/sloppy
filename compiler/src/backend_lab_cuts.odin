@@ -116,6 +116,15 @@ lab_con_cut_fn :: proc(g: ^Gen, t: ^Type, name, prim: string) -> ^Lab_Function {
 		self = v.words[0]
 		c.fn.params[self], c.fn.code[self].kind = .Obj, .Obj
 	}
+	// A type of one number, which a strict build lays out as its own and C as the number's, mutable or not: written as `show` writes it.
+	if g.ir_only != nil && t.kind == .Named && !ct.heap && (lab_float_word(t) || lab_f32_type(t) || lab_nominal_int(t) && t.info.kind != .Prim) {
+		leaf := lab_float_word(t) ? t_float : lab_f32_type(t) ? lab_wrapper_leaf(t) : lab_nominal_int_base(t)
+		lab_con_show_prim(&c, b, leaf != nil ? prim_shown(ct, leaf) : "sl_b_int", v)
+		over(&c, b, k)
+		if !c.ok do return nil
+		lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
+		return lab_con_end(&c)
+	}
 	showing, outer := t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info), -1
 	if showing {
 		if self < 0 do return nil
@@ -125,8 +134,12 @@ lab_con_cut_fn :: proc(g: ^Gen, t: ^Type, name, prim: string) -> ^Lab_Function {
 	case .Void, .Never, .Poison, .Var: lab_con_cut_say(&c, b, k, "()")
 	case .Fn: lab_con_cut_say(&c, b, k, "<fn>")
 	case .Prim:
-		if prim == "sl_b_dec" do return nil // it's in a header, and only there
-		if is_string_ct(ct) {
+		if prim == "sl_b_dec" {
+			// It's in a header, and only there. A strict build's runtime has it as a function, which takes the decimal's address.
+			if g.ir_only == nil do return nil
+			lab_con_words(&c, "sl_ir_dec_show", {b, lab_con_room(&c, v)})
+			over(&c, b, k)
+		} else if is_string_ct(ct) {
 			run(&c, "sl_out_cut_quoted", {word(b), word(k), v})
 		} else {
 			lab_con_show_prim(&c, b, prim, v)
@@ -241,6 +254,8 @@ lab_con_cut_at :: proc(g: ^Gen, t: ^Type, name: string, top: bool) -> ^Lab_Funct
 	v := lab_con_load(&c, at, 0, lab_box_ctype(t))
 	show(&c, c.params[0].words[0], c.params[1].words[0], t, v, top)
 	lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
+	// The one `debug` gives the runtime (sl_out_cut_debug), which C calls with three addresses.
+	if top do c.fn.c_form, c.fn.c_addresses = true, true
 	return lab_con_end(&c)
 }
 
@@ -341,7 +356,9 @@ variant :: proc(c: ^Lab_Con, i: int, d: Arms) {
 	for slot, j in slots {
 		raw := j < len(variant.fields) ? variant.fields[j].type : variant.payload[j - len(variant.fields)]
 		t := subst(raw, d.type.info.params, d.type.args)
-		if prune(t).kind == .Void do continue // `Ok()`, as it's written
+		// `Ok()`, as it's written. A union whose payload is `never` has its layout, and so its cut, which then may be the one for `void`:
+		// a `Result<never>`'s `Ok` is never made, so it's written as the other's.
+		if k := prune(t).kind; k == .Void || k == .Never do continue
 		if shown == 0 do in_it = open(c, d.b, d.k, aprintf("%s%s", variant.name, named ? " { " : "("), named ? " }" : ")")
 		comma := shown > 0 ? ", " : ""
 		next(c, &in_it, lab_mem_const(&c.b, shown), text(c, named ? tprintf("%s%s: ", comma, variant.fields[shown].name) : comma))

@@ -48,6 +48,17 @@ typedef struct SlScope {
     struct SlOnEnd *on_end; /* what `onEnd` was given, last first. Made by the first */
 } SlScope;
 
+/* Calls a closure the program made, with its arguments after it. A program compiled from its IR for wasm32 (`sloppy emit-ll`) makes its
+ * functions take and give 8-byte words, where C's take an address and give SlUnit, and wasm checks that a call and what it calls
+ * agree: the scheduler it links is built with SL_CLOSURE_WORDS (site/objects.sh's tasks_ir.o). Elsewhere the two are the same. */
+#if defined(__wasm__) && defined(SL_CLOSURE_WORDS)
+#define SL_CLOSURE_RUN(f) ((uint64_t(*)(uint64_t))(f)->fn)((uint64_t)(uintptr_t)(f))
+#define SL_CLOSURE_RUN_RANGE(f, from, to) ((uint64_t(*)(uint64_t, int64_t, int64_t))(f)->fn)((uint64_t)(uintptr_t)(f), from, to)
+#else
+#define SL_CLOSURE_RUN(f) ((SlUnit(*)(SlClosure *))(f)->fn)(f)
+#define SL_CLOSURE_RUN_RANGE(f, from, to) ((SlUnit(*)(SlClosure *, int64_t, int64_t))(f)->fn)(f, from, to)
+#endif
+
 SlScope *sl_scope_new(void);
 void sl_scope_spawn(SlScope *s, SlClosure *task); /* takes the closure, and lends the scope */
 void sl_scope_on_end(SlScope *s, SlClosure *f); /* takes the closure, and lends the scope */

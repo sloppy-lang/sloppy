@@ -17,7 +17,7 @@ import "core:thread"
 // does a body that isn't what was written, which its hash says, as after a machine that stopped while the file was being written.
 
 @(private = "file")
-MAGIC :: 0x3730_5942_4c53 // "SLBY07"
+MAGIC :: 0x3830_5942_4c53 // "SLBY08"
 
 // What a body says, and the text it names.
 @(private = "file")
@@ -431,7 +431,7 @@ lab_save_tables :: proc(l: ^Lab_Lowering) {
 		put_text(s, it.at == "" ? "" : name) // nothing for one without
 		if it.at == "" do return
 		put(&s.body, it.convert); put(&s.body, it.op); put(&s.body, it.from); put(&s.body, it.to)
-		put_text(s, it.name); put_text(s, it.at)
+		put_text(s, it.name); put_text(s, it.at); put(&s.body, it.caller)
 	}
 	put(b, u32(len(l.formats) + len(l.assert_formats)))
 	for name, t in l.formats {put_text(s, name); put_type(g, t)}
@@ -1054,6 +1054,7 @@ lab_reuse_tables :: proc(g: ^Gen, r: ^Reader, types: []^Type) -> bool {
 		if r.bad do return false
 		if name == "" do continue
 		it := Lab_Sum{convert = get(r, bool), op = get(r, Binary_Op), from = get(r, Prim), to = get(r, Prim), name = get_text(r), at = get_text(r)}
+		it.caller = get(r, bool)
 		if r.bad do return false
 		g.lab_sums[name] = it
 	}

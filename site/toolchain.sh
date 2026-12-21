@@ -4,6 +4,7 @@
 #   llvm-HASH-N.wasm    clang and wasm-ld as one WebAssembly module, from the npm package @yowasp/clang, as package.json pins it
 #   sysroot-HASH-N.tar  what that clang reads: C's headers and libc, the runtime's headers, and the runtime, the scheduler, SQLite and the
 #                       libraries that have C of their own, compiled here ahead of time
+#   c-sigs-HASH.ll      what the runtime's C functions take on wasm32, as clang declares them, for `sloppy emit-ll`: see c-sigs.sh
 #   toolchain.json      their names and sizes, which the build reads into the page
 #
 # Each is cut into pieces of 20 MiB, numbered from 0, as some hosts take no file over 25 MiB (Cloudflare Pages is one). The page
@@ -44,29 +45,9 @@ for lib in crt1-command.o libc.a libm.a libsetjmp.a libwasi-emulated-getpid.a; d
 done
 cp "$sdk"/lib/clang/*/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a "$stage/usr/lib/wasm32-unknown-wasip1/"
 
-# The libraries with C that builds for WASI. The others need sockets, signals, processes or a library that isn't here, and a program
-# that imports one is told its header isn't found.
-libraries="sl_binary sl_crypto sl_gzip sl_regex sl_system sl_time"
-on_tasks="sl_gzip"
-cp "$compiler"/runtime/{sloppy.h,tasks.h,sloppy_sqlite.h,sloppy_db.h,sl_decimal.h} "$sqlite/sqlite3.h" "$stage/sloppy/"
-for library in $libraries; do cp "$compiler/lib/$library.h" "$stage/sloppy/"; done
-
-cc=("$sdk/bin/clang" --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj
-  -std=gnu11 -w -g0 -O2 -D_GNU_SOURCE "-I$stage/sloppy" -ffunction-sections -fdata-sections)
-tasks=(-fwrapv -fstack-clash-protection -DSLOPPY_USES_TASKS)
-"${cc[@]}" -fwrapv -DSL_TRACE -c "$compiler/runtime/sloppy.c" -o "$stage/sloppy/sloppy.o"
-"${cc[@]}" "${tasks[@]}" -DSL_WASM_JSPI -c "$compiler/runtime/tasks.c" -o "$stage/sloppy/tasks.o"
-# Unicode text, for a program that calls `lower`, `trim`, `normalize`, `graphemes` or a `Char` question: see sl_unicode.c.
-"${cc[@]}" "-I$compiler/runtime" -c "$compiler/runtime/sl_unicode.c" -o "$stage/sloppy/sl_unicode.o"
-"${cc[@]}" -DSQLITE_THREADSAFE=2 -DSQLITE_DQS=0 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATED -DSQLITE_DEFAULT_FOREIGN_KEYS=1 \
-  -DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_OMIT_WAL -DSQLITE_OMIT_SHARED_CACHE -c "$sqlite/sqlite3.c" -o "$stage/sloppy/sqlite3.o"
-# SQLite's decimal extension, for a program whose schema has a decimal column.
-"${cc[@]}" -c "$compiler/runtime/sl_sqlite_decimal.c" -o "$stage/sloppy/sl_sqlite_decimal.o"
-for library in $libraries; do
-  flags=()
-  case " $on_tasks " in *" $library "*) flags=("${tasks[@]}") ;; esac
-  "${cc[@]}" "${flags[@]}" -c "$compiler/lib/$library.c" -o "$stage/sloppy/$library.o"
-done
+# The runtime, the scheduler, SQLite and the libraries, with their headers and the table emit-ll reads: see objects.sh.
+./objects.sh "$sdk" "$stage/sloppy" "$sqlite"
+mv "$stage/sloppy/c-sigs.ll" "$stage/c-sigs.ll"
 
 # The same bytes from the same inputs, so its name only changes when what's in it does.
 tar --format=ustar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$stage" -cf "$stage.tar" usr sloppy
@@ -82,5 +63,7 @@ pieces() {
 llvm=$(pieces llvm "$package/llvm.core.wasm" wasm)
 sysroot=$(pieces sysroot "$stage.tar" tar)
 rm "$stage.tar"
-echo "{ \"llvm\": $llvm, \"sysroot\": $sysroot }" > "$out/toolchain.json"
+sigs=c-sigs-$(sha256sum "$stage/c-sigs.ll" | cut -c1-12).ll
+cp "$stage/c-sigs.ll" "$out/$sigs"
+echo "{ \"llvm\": $llvm, \"sysroot\": $sysroot, \"sigs\": \"$sigs\" }" > "$out/toolchain.json"
 cat "$out/toolchain.json"

@@ -14,6 +14,8 @@
 //   tests/run.sh --vim                   Vim keys in the playground and on cards
 //   tests/run.sh --programs FILE...      only these programs, each run in the page and natively, which have to agree. One named
 //                                        `_test.slop` is a file of tests
+//   tests/run.sh --c                     every check with Run's other route, `?c` in the playground's address: a program always as C,
+//                                        where it's otherwise LLVM IR wherever the compiler can write it so
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -25,6 +27,7 @@ const site = resolve(import.meta.dirname, "..");
 const scratch = resolve(site, ".astro/tests");
 const sloppy = resolve(site, "../compiler/build/sloppy");
 const sizes = process.argv.includes("--sizes");
+const route = process.argv.includes("--c") ? "c" : "";
 const programs = process.argv.includes("--programs") ? process.argv.slice(process.argv.indexOf("--programs") + 1) : [];
 
 let failed = 0;
@@ -56,8 +59,12 @@ rmSync(profile, { recursive: true, force: true });
 // The toolchain at 40 MB a second, so that there's something to watch arrive. `--gzip` has the host compress what it sends.
 const server = await serve({ gzip: process.argv.includes("--gzip"), pace: 40e6 });
 const browser = await chromium.launchPersistentContext(profile, { executablePath: process.env.CHROME, headless: true, viewport: { width: 1440, height: 900 } });
-// How many files the toolchain is in, as toolchain.sh cut it.
-const pieces = Object.values(JSON.parse(readFileSync(resolve(site, "dist/toolchain/toolchain.json"), "utf8"))).reduce((sum, part) => sum + part.files.length, 0);
+// How many files the toolchain is in, as toolchain.sh cut it, and, but with `--c`, the table of what the runtime's C takes, which only the IR
+// route fetches.
+const pieces =
+  Object.values(JSON.parse(readFileSync(resolve(site, "dist/toolchain/toolchain.json"), "utf8")))
+    .filter(part => typeof part === "object")
+    .reduce((sum, part) => sum + part.files.length, 0) + (route ? 0 : 1);
 const toolchain = () => server.sent.filter(each => each.path.startsWith("/toolchain/") && each.path !== "/toolchain/toolchain.json");
 const complaints = [];
 
@@ -65,15 +72,17 @@ async function open(path, context = browser) {
   const page = await context.newPage();
   page.on("console", said => said.type() === "error" && complaints.push(`${path}: ${said.text()}`));
   page.on("pageerror", error => complaints.push(`${path}: ${error.message}`));
-  await page.goto(server.url + path, { waitUntil: "networkidle" });
+  const url = new URL(server.url + path);
+  if (route && url.pathname.startsWith("/playground")) url.searchParams.set(route, "");
+  await page.goto(url.href, { waitUntil: "networkidle" });
   await page.waitForSelector(".cm-editor");
   return page;
 }
 
 // The playground's parts, as a reader sees them.
 const button = page => page.locator(".tools .run");
-// The keyboard shortcut, where it's shown, is on a line of its own in innerText.
-const buttonLabel = async page => (await button(page).innerText()).split("\n")[0];
+// What the button says, without the keys that press it (`<kbd>`).
+const label = page => button(page).evaluate(run => [...run.childNodes].filter(node => node.nodeName !== "KBD").map(node => node.textContent).join("").trim());
 const shown = page =>
   page.evaluate(() => ({
     output: document.querySelector(".panel pre, .panel .problems")?.innerText,
@@ -90,7 +99,11 @@ async function write(page, code) {
 }
 
 // Whether nothing is running: the button is Run again, or Test for a file of tests.
-const idle = () => /^(Run|Test)\b/.test(document.querySelector(".tools .run:enabled")?.innerText ?? "");
+const idle = () => {
+  const run = document.querySelector(".tools .run");
+  const said = [...(run?.childNodes ?? [])].filter(node => node.nodeName !== "KBD").map(node => node.textContent).join("").trim();
+  return /^(Run|Test)$/.test(said) && !run.disabled;
+};
 const example = (page, label) => page.locator(`.examples button:has-text("${label}")`).click();
 
 // Run, and what's there once it's over. `took` is from the press to the answer being on the page.
@@ -118,7 +131,7 @@ async function agrees(page, what, code, within) {
 
 const page = await open("/playground");
 const examples = JSON.parse(await page.locator("#playground").getAttribute("data-groups")).flatMap(group => group.examples);
-same("the page has a Run button", await buttonLabel(page), "Run");
+holds("the page has a Run button", (await label(page)) === "Run");
 // A schema's panel has each column's whole type, up to what constrains it, which answers.ts works out for the build and the page alike.
 const decimals = readFileSync(resolve(site, "dist/docs/decimals/index.html"), "utf8");
 same("a schema's panel shows a column's whole type", /<span[^>]*>price<\/span><u>([^<]*)<\/u>/.exec(decimals)?.[1], "text(10, 2) collate decimal");
@@ -363,7 +376,9 @@ const seen = await page.evaluate(() => window.seen);
 const fetching = seen.filter(each => each.text.startsWith("Getting the compiler toolchain"));
 const amounts = fetching.map(each => /^Getting the compiler toolchain ([\d.]+) \/ ([\d.]+) MB$/.exec(each.text));
 holds("the first Run says how much of the toolchain has arrived", amounts.length >= 3 && amounts.every(found => found !== null), JSON.stringify(seen.slice(0, 6)));
-const sentMB = toolchain().reduce((sum, each) => sum + each.bytes, 0) / 1e6;
+// The bar counts the compiler and the sysroot. With `--ll` the table of what the runtime's C takes comes too, which the compiler fetches
+// for itself and the bar doesn't count.
+const sentMB = toolchain().filter(each => !each.path.startsWith("/toolchain/c-sigs-")).reduce((sum, each) => sum + each.bytes, 0) / 1e6;
 holds("and counts up to what the host sent", Math.abs(Number(amounts.at(-1)?.[2]) - sentMB) < 0.06 && Number(amounts[0]?.[1]) < Number(amounts.at(-1)?.[1]), `${amounts.at(-1)?.[0]}, and ${sentMB.toFixed(1)} MB were sent`);
 const compiling = seen.filter(each => /^Compiling books\.slop [\d.]+ s$/.test(each.text));
 holds("and then that it's compiling", compiling.length > 0 && compiling.at(-1).at > fetching.at(-1).at, JSON.stringify(seen.slice(-4)));
@@ -478,7 +493,7 @@ function fixtures(what, output, tests) {
   same(`${what}: and each test gets a copy`, count(output, "db: a copy of golden"), tests);
 }
 await example(page, "A golden database");
-same("a file of tests has a Test button", await buttonLabel(page), "Test");
+same("a file of tests has a Test button", await label(page), "Test");
 const testRuns = [];
 const testRunning = [];
 for (let nth = 0; nth < 5; nth++) {
@@ -665,7 +680,7 @@ for (const [what, body] of [
   holds(`${what}: the tests before it are shown as they go`, count(sofar, "ok      and nobody else sees it") === 1 && !sofar.includes("passed,"), sofar);
   await button(page).click();
   await page.waitForFunction(idle, null, { timeout: 5_000, polling: 5 });
-  same(`${what}: Stop gives Test back`, await buttonLabel(page), "Test");
+  same(`${what}: Stop gives Test back`, await label(page), "Test");
   same(`${what}: a stopped run has no exit code`, (await shown(page)).meta, undefined);
   await write(page, shelf.code);
   const next = await run(page);

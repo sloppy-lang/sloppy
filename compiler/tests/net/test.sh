@@ -165,7 +165,7 @@ fi
 # What `connect.slop` loads as the system's certificates: a FIFO nobody writes to, which waits for good.
 mkfifo "$work/cert-fifo"
 for flavour in ${SLOPPY_NET_FLAVOURS:---sanitize --release}; do
-    run_tests "$flavour" halves.slop 20
+    run_tests "$flavour" halves.slop 21
     NET_CERT_FIFO=$work/cert-fifo SSL_CERT_FILE=$work/cert-fifo SSL_CERT_DIR=/nonexistent run_tests "$flavour" connect.slop 5
     $unix && run_tests "$flavour" unix.slop 2
     $tls || continue
