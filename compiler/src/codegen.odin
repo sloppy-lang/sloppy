@@ -23,27 +23,6 @@ update it in place. Releasing zero is harmless, so scopes release all their vari
 Parameters that are only read are lent: see `Borrowing` below.
 */
 
-C_Type :: struct {
-	key:     string,
-	name:    string, // the C type
-	type:    ^Type,
-	rc:      bool, // holds a reference, so it needs retains and releases
-	heap:    bool, // a pointer to an object with a header
-	zero:    string,
-	id:      int,
-	lab_id:  string, // T<id> when the lab needs the numeric layout key
-	eq, hash, show, cmp: bool, // which generated helpers exist
-	khash:   bool, // its `khash_` helper exists: a map's once its runs grow long
-	clone:   bool,
-	drop:    string, // for a closure on the stack, which isn't freed: what releases what it captured
-	drop_fn: string, // for an object: the function in its header, which is what the runtime knows its kind by. See `define_drop`
-	root:    bool, // a mutable object that could be on a cycle, so it's registered while alive: see "Cycles"
-	visits:  bool, // its `trv_` helper exists
-	shares:  bool, // its `shv_` helper exists
-	held:    string, // for a value that isn't an object: the box it goes in as a value of an interface's type, once made: see `held_box`
-	held_drop: string, // and that box's drop, if what it holds is counted
-}
-
 // What's needed to mark something as shared with another thread: see `share_text`.
 Share_Field :: struct {
 	ct:    ^C_Type,
@@ -51,84 +30,9 @@ Share_Field :: struct {
 	when_: string, // C that says whether it's there, or nothing
 }
 
-Share_Def :: struct {
-	drop, struct_name: string,
-	fields: []Share_Field,
-	each:   bool, // once for each of its `f_length`, with `i`
-	ring:   bool, // once for each thing in a `Channel`'s buffer, with `i`
-	forget: bool, // it's on this thread's list of cycle-collector roots, and is about to stop being this thread's alone
-	refuse: string, // diagnostic name, before C quoting, for a thread-local type
-	table:  bool, // a map or set: up to its `used`, stepping over holes
-	names:  []string, // as in `Drop_Def`
-	layout: string,
-	plain_header: int, // bytes before a flat sequence of fields, or zero for other layouts
-	shape:  Lab_Mem_Shape,
-}
-
-Local :: struct {
-	name: string,
-	ct:   ^C_Type,
-}
-
-Frame :: struct {
-	locals: [dynamic]Local,
-	temps:  [dynamic]Local,
-	defers: [dynamic]^Expr,
-	scope:   string, // the handle of a `scope` whose block this frame surrounds
-	on_exit: string, // C to run first when leaving this frame
-	late:     string, // for the `scope` a fixture provides from: C to run if its tasks don't end in time, after which they're cancelled
-	panicked: string, // and C to run if one of them panicked, at any time
-}
-
 // How long a fixture's scope has to end in once its test is over: past the 5 s a server's requests get to drain by default, and under the 10 s the broker gives a
 // host for the whole run to end, which leaves its `defer`s the rest.
 FIXTURE_SCOPE_END_NS: i64 : 8_000_000_000 // an `i64`, as the compiler built for wasm has a 32-bit `int`
-
-Fn_Ctx :: struct {
-	lab_text: ^Lab_C_Text, // only the enclosing instance, not nested closure or adapter bodies
-	using facts: Body_Facts, // what this body's checked walk decided, for the native lowering
-	lab_discard, lab_tail: ^Expr, // direct statement; only callbacks set a terminal expression
-	lab_child: ^Expr, // current invocation-only literal, independent of caller lowering
-	lab_releases, lab_end_check: bool, // publish helpers only if this instance stays in C
-	b:       strings.Builder,
-	from:    []^Type,
-	to:      []^Type,
-	ret:     ^Type,
-	in_test: bool,
-	in_fixture: bool,
-	run_host: bool,
-	frames:  [dynamic]Frame,
-	loop_frame: int, // the frame of the loop `break` and `continue` leave
-	names:   map[^Binding]string,
-	parent:  ^Fn_Ctx,
-	name:    string, // the C function's, which what's only its own is named after
-	lab_top: string, // in a strict build's lambda, the name of the instance it's in, which names it: see `lab_ir_lambda`
-	next_local: int, // its own numbering, so its C doesn't depend on what came before it
-	wheres:  map[string]string, // where it can panic, by the text, in a debug build: see `where_text`
-	debug:   bool, // written by someone, in a build for a debugger, so its C says which line each statement came from: see `mark_line`
-	line:    int, // the line the C being written is said to be from, and in which file
-	line_file: string,
-	named:   [dynamic]Named_Local, // its locals that have names in the source, for `name_locals`
-	parts:   ^[dynamic]Assert_Part, // while an assert's condition is written, what it's made of, to show if it fails: see `note_part`
-	parts_depth: int, // the frame the assert's checks are in, since a deeper frame is gone before they run
-	moved:   [dynamic]string, // the locals an assert's condition has moved out of, which are empty from then on
-	written: map[^Expr]bool, // the assert condition's parts as written in it, not a default or a constant from elsewhere
-	written_from, written_to: int, // and where it is in this file
-	loops:   [dynamic]Test_Loop, // in a test's own body, the `for`s around what's being written, outermost first: see `emit_assert`
-	failed:  string, // in a test with an assert in a `for`, the local that says one failed, so the test can go on to the next item
-	in_range: [dynamic]In_Range, // positions the `for`s around what's being written go through, which `xs[i]` needs no check for: see `loop_in_range`
-	read_once: [dynamic]Read_Once, // lists whose length and items a `for` around what's being written read before it: see `read_lists_once`
-	callers_place: bool, // a function whose panics name the line that called it, which it keeps in `sl_at`: see `keeps_callers_place`
-	returning: string, // C: while a `return`'s `defer`s run, what releases the value it's returning, should one of them unwind instead: see `emit_return`
-	shown:   string, // in a build for `--since`, what its report calls this function, as `fn Order.cancel`, if someone wrote it: see test_since.odin
-	since_part: bool, // and whether it's made for a function someone wrote, as a query's is, so it's part of what that function is
-	fn_info: ^Fn_Info, // the function this is, for `callerName`; a closure has its `parent`'s
-	test_name: string, // or the test this is, as it's written, which is what `callerName` is in it
-	// In a function made without parameters its calls leave out (`without_params`), each of those, as the type it would have had. It's
-	// `None`, written where it's read (`local_place`), and a `let ... else` or `if let` on it is only what it is then.
-	dropped: map[^Binding]^Type,
-	cut:     bool, // a `let ... else` on one of `dropped` was only its `else`, so nothing after it in its block runs
-}
 
 // A loop's counter that only goes through positions of a list, or of guarded immutable bytes.
 In_Range :: struct {
@@ -141,48 +45,12 @@ Read_Once :: struct {
 	length, items: string,
 }
 
-// A `for` in a test's own body, and the frame its `continue` leaves.
-Test_Loop :: struct {
-	s:     ^Stmt,
-	frame: int,
-	lab:   rawptr, // the strict lowering it's in: see lab_test_loop_push
-}
-
 // A piece of an assert's condition, and where its value is until the end of the statement.
 Assert_Part :: struct {
 	e:     ^Expr,
 	value: string,
 	type:  ^Type,
 	place: bool, // read where it is, rather than a temporary of its own
-}
-
-Instance :: struct {
-	f:       ^Fn_Info,
-	from:    []^Type,
-	to:      []^Type,
-	name:    string, // takes everything owned, for what calls through a pointer
-	lent_name: string, // the function itself, if any parameter is only read
-	lab_simple: [2]bool, // `lab_simple_instance` said yes: for a call, and for lowering the body
-	prototype: [2]int, // owned signature in g.protos, immediately followed by the lent one if any
-	lab_entry: ^Lab_Entry,
-	lab_signature: u64, // what `lab_kept_calls` made of it, once it's been asked
-	params:  []^Type, // including self
-	ret:     ^Type,
-	// What first asked for it, so a template's error reached through generic functions is reported at the program's own call.
-	asked_in:  ^Source_File,
-	asked_at:  Pos,
-	asked_end: int,
-	asked_by:  ^Instance, // the instance whose body asked, if it was one
-	// Which of its parameters something may give a value: every one, unless all that asks for it is calls that leave one out, or that pass on a
-	// parameter of their own that's a constant (`passed`). `folds` is those whose default is a constant, or that every call passes on so, which
-	// the function's first lines set to that constant (`is`) when `given` says nothing gave it anything else: see `emit_unasked`.
-	given:     u64,
-	folds:     u64,
-	sets:      u64, // those of `folds` its first lines set
-	says:      u64, // those of `folds` whose `NAME_givenN` the C reads, which is all that's declared
-	is:        [dynamic]Unasked,
-	passed:    [dynamic]Passed_On,
-	let_of:    ^Binding, // a top-level `let` whose value this is, worked out at start
 }
 
 // What a parameter `emit_unasked` folds is when nothing gives it anything else: a C constant, as `false`, `((sl_T5){.tag = 1})` for `None`,
@@ -207,286 +75,6 @@ Passed_On :: struct {
 	from:       ^Instance,
 	from_index: int,
 	value:      Unasked,
-}
-
-// What generating one function reads and writes of its own, as against the program's tables in `Gen`. It's reached through `gf`. A strict pass
-// lowers each function with a fresh one (see `lab_ir_pass`), so nothing one function leaves here reaches the next. The C path and the work
-// between functions use the one in `g.fn_state`, which lasts the pass.
-Gen_Fn :: struct {
-	fc:       ^Fn_Ctx,
-	emitting: ^Instance, // what's being generated, if it's a function: it asks for the instances it calls
-	file:     ^Source_File, // the file it's in, which a strict pass starts each function from before it knows it
-	at:       ^Expr, // what's being generated, for saying where something went wrong
-	node:     string, // what's being generated, by its C name
-	written_at: ^Pos, // what's being generated was made from this, as it has no file of its own
-	in_decoder: bool, // generating a type's `$unmarshal`
-	sees_cycle: bool, // `sees` met a function it's still working out, so what it found may not be all yet
-	worker:   ^Lab_Worker, // the thread lowering it, with the storage a lowering takes and gives back empty, for the next to reuse
-	log:      ^Lab_Fn_Log, // what its lowering adds to what every function shares, until it's published: see `Lab_Fn_Log`
-	// The function's body is being lowered, which only reads the checker's tree: see `lab_tree_write`. `check` is the strict state check's,
-	// with SLOPPY_LAB_STATE_CHECK=1.
-	lowering: bool,
-	publishing: bool, // publishing a log: in order, on the pass's thread, where what lowering may not write can be (`lab_log_publish`)
-	// Lowered ahead: what only the pass's thread can do in order stops it (`lab_abandon`), back to `abandon`, a `jmp_buf`. `forced` is
-	// how many more bodies before it's stopped anyway, with SLOPPY_LAB_REDO=sample.
-	ahead:    bool,
-	abandon:  rawptr,
-	forced:   int,
-	check:    ^Lab_State_Check,
-	doors:    int, // how many `lab_door`s are open
-	// What `analyze_fn` keeps while it walks a body: how deep in lambdas it is, what's still needed after a `break` and at the top of the
-	// next iteration after a `continue`, and whether it's reading a `defer`, whose locals are still needed when the scope ends.
-	current_depth: int,
-	current_loop:  struct {
-		after, head: Live,
-	},
-	reading_defer: bool,
-	// While a test's body is read: its loops outside closures, innermost last. A failed assert directly inside such a `for` shows what
-	// each `for` is on, so those are still needed then. `asserted` says the test has one.
-	test_loops:    struct {
-		analyzing, asserted: bool,
-		around: [dynamic]^Stmt,
-	},
-}
-
-Gen :: struct {
-	fn_state: Gen_Fn, // what `gf` points at outside a strict pass's functions
-	ir_only: ^Lab_IR_Program,
-	lab: [dynamic]Lab_Function,
-	worker: Lab_Worker, // the main thread, as it lowers and generates: see `Lab_Worker`
-	lab_data: [dynamic]Lab_Data,
-	lab_ids: map[string]int,
-	lab_shapes: map[string]Lab_Shape,
-	lab_dispatches: map[string]Lab_Dispatch,
-	lab_externs: map[string]Lab_Extern,
-	lab_handle_owners: map[^Type]bool,
-	lab_globals: map[string]string,
-	lab_iface_globals: map[string]string,
-	lab_same_panics: map[string]string,
-	lab_formats: map[string]string,
-	lab_option_abis: map[string]^Instance,
-	lab_forwards: Lab_Forwards,
-	lab_lists: map[string]Lab_List,
-	lab_list_layouts: map[string]Lab_List_Layout,
-	lab_renamed: map[string]string, // what bodies call by another name than its IR has
-	lab_table_rooms: map[string]bool, // whether each has a place on the collector's list
-	lab_builtins: [dynamic]Lab_Builtin,
-	lab_helpers: [dynamic]Lab_Pending_Helper,
-	lab_lifetimes: [dynamic]Lab_Lifetime,
-	lab_drops: [dynamic]Lab_Pending_Drop,
-	lab_mem_unions: map[^C_Type]Lab_Mem_Union,
-	lab_mem_layouts: map[^C_Type]Lab_Mem_Layout,
-	lab_mem_traces, lab_mem_drops: [dynamic]Lab_Mem_Pending,
-	lab_con_later: [dynamic]Lab_Con_Again,
-	lab_mem_shapes: map[string]Lab_Mem_Shape, // by the struct's name
-	lab_mem_helpers: [dynamic][2]int, // the `trv_` functions in g.traces, for traces still in C
-	lab_memory: [dynamic]Lab_Function,
-	lab_constants: [dynamic]Lab_Const_Def,
-	lab_table_parts: [dynamic]Lab_Table_Part,
-	lab_table_uses: map[int]bit_set[Lab_Table_Op],
-	lab_indices: [dynamic]string,
-	lab_ref_lists: bool,
-	lab_ref_envs: bool,
-	lab_ref_releases: bool,
-	lab_ref_unwind: bool,
-	lab_math: map[string]string,
-	lab_sums: map[string]Lab_Sum,
-	lab_shown: map[string]^Type, // of lab_formats
-	lab_fixtures: [dynamic]^Instance, // a strict test program's fixtures for a test, whose bodies are lowered as `lab_NAME_setup`
-	lab_hosts: [dynamic]^Instance, // and the functions that host one for the whole run, with `--fixture KEY`
-	lab_written: map[string]^Instance, // those that have C, by its name
-	lab_float_ops: map[string]string,
-	lab_unions: map[string]Lab_Union,
-	lab_closures: map[string]Lab_Closure,
-	lab_makers: [dynamic]Lab_Maker,
-	lab_updates: [dynamic]Lab_Update,
-	lab_tags: [dynamic]Lab_Tag_Load,
-	lab_floats: [dynamic]Lab_Float_Const,
-	lab_stores: [dynamic]Lab_Store_Entry,
-	lab_blocking: map[^Fn_Info]string, // what calls one on the pool, where that's IR
-	lab_main: struct {inst: ^Instance, reached: [2]int}, // the program's `main`, and what C's reached
-	lab_indirects: [dynamic]string,
-	lab_callbacks: [dynamic]Lab_Callback_Entry,
-	lab_pending_callbacks: [dynamic]Lab_Pending_Callback,
-	lab_propagations: [dynamic]Lab_Callback_Entry,
-	lab_ref_runtime: enum {Undecided, Inline, Shared},
-	lab_boxes: map[string]Lab_Box,
-	lab_slots: map[[2]string]Lab_Field_Slot,
-	lab_word_unions: map[^C_Type]bool,
-	lab_inline_sizes: map[^C_Type]int, // aligned, one-word payload sets and held unions
-	lab_pointer_sets: map[^C_Type]bool, // every member retains a direct object pointer
-	lab_set_injections: map[string]int, // exact converter to member, no inner conversion
-	lab_share_tags: map[^C_Type]int, // bit i: variant i shares its one object pointer
-	lab_share_arms: map[^C_Type][2]int, // two-level held values, by active arm
-	lab_walks: [dynamic]Lab_Walk,
-	lab_loads: [dynamic]Lab_Field_Load,
-	lab_variant_slots: map[^C_Type][][]Slot,
-	lab_variant_refs: [dynamic]Lab_Variant_Ref,
-	lab_units: [dynamic]Lab_Unit,
-	lab_unit_ids: map[string]int,
-	lab_results: map[string]Lab_Result,
-	lab_proofs: [dynamic][2]string, // checks of a layout native code relies on, each a unit with a name
-	lab_fallbacks: [dynamic]Lab_Fallback,
-	lab_plan: Lab_Plan,
-	lab_total, lab_skipped, lab_cleanups, lab_startups: int,
-	lab_lambda_total, lab_lambda_bodies, lab_lambda_direct: int,
-	lab_bytes, lab_replaced, lab_wrappers: int,
-	lab_split_size, lab_deferred: int,
-	lab_in_bridges: bool,
-	lab_keeping: ^Lab_Keeping,
-	lab_saving:  ^Lab_Saving,
-	shifted_ids: u64, // which numbers had to go to the next free one, added up: see `lab_saving_stands`
-	grew_said: bool, // a function asked for at a type too deep to make has been reported, once
-	types:     strings.Builder,
-	protos:    strings.Builder,
-	funcs:     strings.Builder,
-	ctypes:    map[string]^C_Type,
-	instances: map[string]^Instance,
-	interned:  [dynamic]^Type, // the one copy of each concrete type, by `canon_id`: see `intern`
-	intern_slots: map[u64]u32, // which of those has a shape with this hash, or the next hash along on a collision
-	temp_names: [256]string, // the same short sequence of sl_t names starts again in each function
-	local_names: [128]string, // and sl_v for its bindings, including during discovery
-	interned_keys: [dynamic]string, // by `canon_id`: its `type_key`, once it's been asked for
-	ctype_of:  [dynamic]^C_Type, // by `canon_id`: what `ctype` found for it
-	lab_ir_ids: [dynamic]Lab_IR_Id, // by `canon_id`: what `lab_ir_type_id` and `lab_ir_layout` found for it, in a strict pass
-	plain_instances: map[^Fn_Info]^Instance, // no type arguments: the declaration alone identifies it
-	instance_of: map[Instance_Key]^Instance, // what `instance` found, by the numbers of its concrete types
-	made_of:   map[Instance_Key]^Specialization, // what `specialize` found, the same way: see `specialized_for`
-	work:      [dynamic]^Instance,
-	literals:  map[string]string,
-	changes_nothing_of: map[^Fn_Info]bool, // what `changes_nothing` found
-	sees_of:   map[^Fn_Info]Seen_Of, // what `sees` found
-	shows_apart: map[string]string, // the functions that show a type holding a variant its methods are made for, by its key: see `need_show`
-	cut_shows: map[string]string, // the functions `debug` with limits shows each type with, by its key: see `need_cut`
-	as_it_was: map[^Fn_Info]^Fn_Info, // `debug` without its limits and `spawn` without `on:`: see `as_it_was`
-	droppable_of: map[^Fn_Info]u64, // what `droppable_params` found
-	drop_facts: map[^Fn_Info]Drop_Facts, // and what it found it from
-	called_ways: map[string]Called_Ways, // which parameters each function's calls leave out, by `ways_key`: see `Called_Ways`
-	without:   map[Without_Key]^Fn_Info, // each function made without some parameters, by what it was made from: see `without_params`
-	made_without: map[^Fn_Info]Without_Key, // and what each was made from
-	cut_used:  bool, // `debug` was given a limit, so the program has runtime/cut.c
-	embeds:    map[string]string, // what `$embed`s reached define, by their C names, from the paths of their files: see embedded.odin
-	convs:     map[string]string,
-	marks:     map[string]bool, // each `$mark<Tag, T>()` this pass reached, by its types: see `marks_known`
-	vtables:   map[string]string,
-	tables_of: map[string][dynamic]Table_Made, // each table made, by its interface's `type_key`, in the order made: see `dispatch`
-	dispatches: [dynamic]^Dispatch, // each in the order first called
-	dispatch_of: map[string]^Dispatch, // by interface, method and types
-	both_said:  map[[2]^Named_Info]bool, // whether any type says both interfaces: see `could_be_both`
-	thunks:    map[string]string,
-	boxes:     map[string]string,
-	box_roots: map[string]bool, // by box: whether it's registered, as in `Cycles`
-	box_drops: map[string]string, // by box: its drop
-	drops_made: map[string]bool, // each drop, `trace_` and `share_` written, by name, so one that kinds share is written once: see "Drops"
-	traces_made: map[string]bool,
-	closures_made: map[string]bool, // each closure's struct written, and its function when they're merged, by name: see "Closures"
-	lab_env_ids: map[int]Taken_Id, // sharing C layouts must not claim numbers used by the lab module
-	units:     map[string]string,
-	unasked_objects: map[string]string, // the `static const` objects `emit_unasked` sets a parameter to, by what they hold
-	asked_of:  map[^Fn_Info]u64, // what `asked_params` found
-	next_id:   int,
-	lambda_scratch: ^Fn_Ctx, // one idle context per nesting level, linked through parent
-	free_locals: [dynamic][dynamic]Local, // storage from fully exited frames only
-	errors:    [dynamic]Gen_Error,
-	cmps:     map[string]string, // comparison functions that aren't just a type's own `cmp_`
-	constants: map[^Binding]string, // literal data, laid out once
-	// Top-level `let`s worked out at start: see `start_lets`.
-	lets:      map[^Binding]string, // each that's reached, and its static
-	let_of:    map[string]^Binding, // the other way around
-	let_work:  [dynamic]^Binding, // what's still to be given the function that fills it
-	lets_reached: [dynamic]^Binding, // in the order first reached, so the output doesn't depend on a map's order
-	entry:     string, // the program's own main, for placing its debug C
-	needs:     map[string][dynamic]string, // what each of those calls, uses and reads
-	node_names: map[string]string, // the program's own functions, by their C names, for saying what a circle goes through
-	reuse_field: string, // where the next call's receiver came from, when it's about to be assigned back there
-	reuse_when: string, // C: and that it's only to be taken if this is true
-	with_into: string, // where the next `with` is about to be assigned, when that's what it starts from
-	reuse_text: bool, // the next string being built starts with a variable that's about to be replaced with it
-	tasks:     bool, // generating for the scheduler: panics unwind, so whatever can fail is followed by a check
-	testing:   bool, // generating a test program, which always has tasks
-	needs_tasks: bool, // something reached needs the scheduler
-	stopped_for_tasks: bool, // and this pass, without them, stopped there
-	retry_known: bool, // a new mark or a mixed argument already requires another pass
-	test_skips:   bool, // a test says `skip`
-	fixture_runtime: bool, // FIXTURE_RUNTIME is written
-	cover_taken: map[int]string, // in a build for `--since`, which function has each coverage byte, so no two share one: see `write_function`
-	lab_cover: map[string]Lab_Cover_Fn, // in a strict build that records what tests enter, each function that has a byte, by its instance: see backend_lab_cover.odin
-	lab_cover_keys: map[string]string, // and which instance has each name, so two with the same are told apart
-	lab_cover_lambdas: map[string]int, // how many lambdas each of those has had lowered
-	test_includes: bool, // a test has a timeout or a fixture for the whole run, which need these
-	in_snapshot: bool, // the call to `snapshot` being written is the one its check is around
-	any_used:  bool, // something reached calls `any`, so the test program has runtime/any.c, and its `sim test`s shrink what fails
-	let_named: struct {value: ^Expr, name: string}, // the `let` whose value is being written, which names what `any` makes
-	benched:   bool, // the test being written calls `bench`, which `sloppy test --bench` runs it for
-	no_text:  bool, // `check`, or the rest of a pass that's being retried: visit the same instances, types, conversions and defers without keeping C
-	asked_in_a_build: bool, // this is the program a build asks rules of, which `$askedInABuild` says
-	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
-	checks_reached: [dynamic]^Fn_Info, // each `checked` declaration of the compiler's own that something reached calls: see `extern_checks`
-	checks_noted: map[^Fn_Decl]bool,
-	needs_tls:   bool, // something reached needs OpenSSL
-	needs_fetch_tls: bool, // something reached needs OpenSSL, for `import std/fetch`
-	needs_net_tls: bool, // and for `import std/net`
-	needs_http_h2: bool, // something reached serves HTTP/2
-	needs_fetch_h2: bool, // something reached speaks HTTP/2 without TLS, for `import std/fetch`
-	needs_openssl_crypto: bool, // something reached is in `import std/crypto`'s part that needs OpenSSL
-	needs_argon2: bool, // something reached is `crypto`'s Argon2id, which needs OpenSSL 3.2
-	needs_atomic_or_temp: bool, // `fs.writeText` or a temporary file was reached, whose C a release build otherwise leaves out of the runtime
-	needs_unicode: bool, // Unicode's case, `trim`, normalization, graphemes or `Char` questions were reached, which are in sl_unicode.c
-	needs_zstd_encoder: bool, // something reached compresses zstd
-	// The levels zstd is asked for, which decide how much of its encoder is built: see `note_zstd_level`.
-	zstd_all_levels: bool,
-	zstd_level_takers: [dynamic]^Fn_Info,
-	zstd_levels_passed_on: [dynamic]^Binding,
-	uses_decimal: bool, // a `Decimal` was reached, so `sl_decimal.h` is included
-	// `Age(n).expect("why")`, made with its rule asked in place, and the words its panic starts with. See `gen_expected`.
-	expected:     ^Expr,
-	expected_why: string,
-	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
-	shown_declared:  bool, // what `$shownDepth` uses when there are no tasks
-	absent_declared: bool, // the tree's `Null` that stands for a field that wasn't there
-	folded:    [dynamic]^Instance, // those with `folds`, in the order they were made
-	on_cycle:  map[string]bool, // see "Cycles"
-	reachable: map[string]map[string]^Type,
-	traces:    strings.Builder, // what the cycle collector needs, written out only if something could close a cycle
-	trace_protos: strings.Builder,
-	cycle_types: strings.Builder,
-	has_roots: bool,
-	shares:    [dynamic]Share_Def, // only written out if something reached goes to another core
-	needs_shares: bool,
-	cuts:      [dynamic]Cut, // where each definition in `funcs` ends, so the C can be cut into files there: see split_c
-	reached:   [dynamic]u32, // the `canon_id` of each expression's type, in the order they were generated: see `needs_of`
-	reached_from: int, // where the work item being generated started in it
-	ids_taken: map[int]Taken_Id, // by `stable_id`, what each number was given to
-	contents:  map[u64]bool, // by `content_id`, hashes of what's been named
-	instance_ids: map[u64]u64, // by `instance_id`, the hashes that name instances, each with the other half of its instance's hash
-	laid_out:  map[^Fn_Info]string, // what a function returns as constant data, as `returned_data` lays it out once
-	constants_laid_out: map[string]string, // each literal the checker made as a constant, as an `@` path, laid out once, by its type and contents: see `gen_record`
-	sharing_data: bool, // laying one out, whose objects are shared with any the same: see `constant_data`
-	data_shared: map[string]string, // those objects, by their C
-	refusals:  map[^Named_Info]string, // the `Refusal` each ruled type's make fails with, laid out once: see `rule_refusal`
-	interfaces_laid_out: map[string]string, // `interfacesOf`'s lists, by the names in them
-	// For a debugger, in a build that's for one: what each C type and function is in the source, as entries of the Python dicts `sloppy_load` takes,
-	// and the typedefs that give a type of one value a name of its own in C, by the type's key. See `write_debug_script`.
-	debug_types: strings.Builder,
-	debug_functions: strings.Builder,
-	debug_typedefs: strings.Builder,
-	debug_distinct: map[string]string,
-	specializations_said: map[^Specialization]bool, // what checking each template's instance said, reported once per pass: see `specialized`
-}
-
-// Where in the C a work item's definitions end, and their names, which decide which file they go in.
-Cut :: struct {
-	end:  int,
-	name: string,
-	// Only this function, which split_c leaves out if nothing names it: an owned entry or a C entry to a lab function. In one file clang would drop it
-	// as `static` and unused, and functions in separate files aren't `static`.
-	only_function: string,
-	lab_entry: ^Lab_Entry,
-	memory: ^Lab_Function, // the same as IR: if the C is split, it's written instead
-	kept: bool, // `only_function` is called from IR, where nothing is looked up
-	// Where in `g.reached` the types of what was worked out for it are, and then their C names: see `needs_of`.
-	reached: [2]int,
-	needs: []string,
 }
 
 // Whether positions go in strings of their own, so a line added above a function leaves its C unchanged. That's for a debug build, whose
@@ -531,20 +119,6 @@ start_thread :: proc(data: ^$T, fn: proc(data: ^T)) -> ^thread.Thread {
 	})
 }
 
-// What a thread that lowers functions works with, set up once on it by `lab_worker_start`: the state `gf` points at when it's between
-// functions (`state`), the storage its lowerings take and give back empty, for the next to reuse (`scratch`), and, on a thread of its own,
-// the arena it allocates from (`arena`). A strict pass's main thread is `g.worker`, and each function's `Gen_Fn` points at the worker
-// lowering it. Resolve's helper threads are workers too (`Lab_IR_Worker`), for their arenas: they lower no function, and keep the `gf`
-// they're started with.
-Lab_Worker :: struct {
-	state:   ^Gen_Fn,
-	scratch: Lab_Scratch,
-	arena:   Bump,
-	log:     Lab_Fn_Log, // the log of the function it's lowering, emptied as it's published
-	lowerings: [dynamic]^Lab_Lowering, // bodies' lowerings given back, for the next to use: see `lab_lowering_take`
-	types:   Type_Caches, // what it found interned lately, for finding it again without a lookup in the shared table
-}
-
 // The interned copies of types `canon_in` and `intern` found last, by a hash of their shape: each a guess, checked before it's used, so
 // one thread's are its own and any thread's would do. They're a pass's, like the types (`g.interned`), and start empty with it.
 Type_Caches :: struct {
@@ -573,12 +147,6 @@ lab_worker_context :: proc(w: ^Lab_Worker) -> runtime.Context {
 	return ctx
 }
 
-// The generator's state, kept and put back by what uses it on the way to something else: `walk_concrete`, for the types it interns and the
-// substitution `mono` reads while it walks an instance (see check_instances.odin), and a check that asks the rules strictly.
-Kept_Gen :: struct {
-	g:  ^Gen,
-	fn: ^Gen_Fn,
-}
 keep_gen :: proc() -> Kept_Gen {return {new_clone(g), gf}}
 restore_gen :: proc(kept: Kept_Gen) {
 	g = kept.g^
@@ -650,19 +218,6 @@ lab_forwards :: proc() -> []Lab_Forward {return g.lab_forwards.wrappers[:]}
 lab_shared_refs :: proc() -> bool {return g.lab_ref_runtime == .Shared}
 lab_strict_build :: proc() -> bool {return g.ir_only != nil} // a strict build, which has no C of its own to fall back to
 
-// define_by_value_union writes a byte tag, then a union of structs. If
-// each nonempty variant holds one word, the payload starts at 8 and the
-// whole field takes 16 bytes. Only step past these, never load one.
-lab_word_union :: proc(slots: [][]Slot) -> bool {
-	payload := false
-	for s in slots {
-		if len(s) == 0 do continue
-		if len(s) != 1 || !lab_slot_word(s[0].ct) do return false
-		payload = true
-	}
-	return payload
-}
-
 // Only a real eight-byte-aligned arm puts the payload at +24. A smaller
 // sibling fits in the same space but cannot establish that alignment.
 @(private = "file")
@@ -725,10 +280,6 @@ lab_field_object :: proc() -> []u8 {
 
 lab_callers_name :: proc() -> string {return callers_name()}
 
-lab_ordinary_fn :: proc(f: ^Fn_Info) -> bool {
-	return f.library == "" && f.owner == nil && !f.has_self && lab_ordinary_body(f)
-}
-
 lab_ordinary_body :: proc(f: ^Fn_Info, concrete := false) -> bool {
 	if f.specialization != nil {
 		// One made for its `comptime` arguments' values too has them unrolled already, which a strict build lowers as written.
@@ -740,14 +291,6 @@ lab_ordinary_body :: proc(f: ^Fn_Info, concrete := false) -> bool {
 	   (f.decl.is_fixture || f.decl.fixture_host) && !lab_testing || f.decl.is_extern || builtin_panics(f) && !(concrete && (keeps_callers_place(f) || lab_scope_checked(f) || lab_shared_checked(f))) {
 		return false
 	}
-	return true
-}
-
-// Early discovery needs a monomorphic function with no parameter folding.
-// Its checked signature already says exactly what finish_call will ask for.
-lab_plain_fn :: proc(f: ^Fn_Info) -> bool {
-	if len(f.tparams) != 0 || !lab_ordinary_fn(f) do return false
-	for arg in f.decl.args do if arg.default != nil do return false
 	return true
 }
 
@@ -832,22 +375,11 @@ lab_plan_field_target :: proc(v: Assign_Stmt, field: Field_Expr) -> ^Type {
 	return found ? mono(f.type) : nil
 }
 
-lab_plan_ret :: proc() -> ^Type {return gf.fc.ret}
 lab_plan_type :: proc(t: ^Type) -> ^Type {return mono(t)}
 
 lab_plan_same :: proc(t, want: ^Type) -> bool {
 	// A variant already has the layout of its parent union.
 	return types_equal(t, want) || t.kind == .Variant && parent_of(t) == want
-}
-
-lab_plan_update :: proc(t: ^Type) -> bool {
-	return lab_heap_record(t) && !t.info.is_prelude && !t.info.is_mutable && len(t.args) == 0 &&
-	       c_struct_of(t) == nil && rule_of(t.info) == nil
-}
-
-lab_plan_try :: proc(t: ^Type) -> bool {
-	ret := gf.fc.ret
-	return t.info == result_info && ret.info == result_info && types_equal(t.args[1], ret.args[1])
 }
 
 // Restrict the plan to calls for which gen_fn_call goes straight to
@@ -1650,7 +1182,7 @@ lab_math_bridge :: proc(gen: ^Gen, site: Lab_Math) {
 	if gen.ir_only != nil {
 		if site.operand != nil && site.operand.kind != .Prim do return
 		p := site.operand == nil ? Prim.Int : site.operand.prim
-		gen.lab_sums[site.name] = {op = site.op, from = p, to = p, at = lab_sum_at(gen, site.pos)}
+		gen.lab_sums[site.name] = {op = site.op, from = p, to = p, at = lab_sum_at(gen, site.pos), caller = site.caller}
 		return
 	}
 	if site.update_defer {
@@ -2109,62 +1641,6 @@ say_gen_errors :: proc() {
 	clear(&g.errors)
 }
 
-// What's wrong in code made for one type is said where the code is written, which for an interface's default is the interface's file: the
-// same for every type that takes it, and possibly a library's. So an error found while a default is made for a type, or in what that asked
-// for, also points at where the type took the default: its declaration, or the interface's list.
-note_default_taker :: proc(d: ^Diagnostic, file: ^Source_File) {
-	if d == nil do return
-	if taker := default_taker(); taker.label != "" do relate_taker(d, file, taker)
-}
-
-// Points a diagnostic in `file` at where a type took a default, which `default_taker` found.
-relate_taker :: proc(d: ^Diagnostic, file: ^Source_File, taker: Related) {
-	if d == nil do return
-	for r in d.related do if r.pos.offset == taker.pos.offset && r.label == taker.label do return
-	relate(d, taker.pos, taker.end, taker.label, taker.file != file ? taker.file : nil)
-}
-
-// Where the type that a default is being made for, or what it asked for, took the default: its declaration, or the interface's list, with
-// the file that's in. An empty label when nothing being made is a default.
-default_taker :: proc() -> Related {return default_taker_of(gf.emitting)}
-
-// The same for `inst` and what asked for it.
-default_taker_of :: proc(inst: ^Instance) -> Related {
-	for by := inst; by != nil; by = by.asked_by {
-		given := by.f
-		if given == nil || given.default_of == nil || len(by.to) == 0 do continue
-		taker := prune(by.to[0])
-		if taker.kind != .Named && taker.kind != .Prim && taker.kind != .Variant do return {}
-		of := given.default_of
-		label := fmt.aprintf("made for `%s`, which takes `%s` from `%s` here", type_name(taker), given.name, of.name)
-		if of.iface_decl != nil && len(of.listed) == len(of.iface_decl.listed) {
-			for listed, i in of.listed {
-				if prune(listed).info != taker.info do continue
-				at := of.iface_decl.listed[i]
-				return Related{at.pos, at.end, label, of.pkg != nil ? of.pkg.file : nil}
-			}
-		}
-		info := taker.info
-		if info == nil || info.type_decl == nil || info.pkg == nil || info.pkg.file == nil do return {}
-		return Related{info.pos, info.end, label, info.pkg.file}
-	}
-	return {}
-}
-
-// Where in the program's own code what's being generated was asked for: the call that made this instance, or the call that made the one
-// that asked for it, and so on, past the prelude and libraries. The start of the file when there's none, as for `main` itself.
-nearest_users_place :: proc() -> (file: ^Source_File, pos: Pos, end: int) {return users_place_of(gf.file, gf.at, gf.emitting)}
-
-// The same for `at`, in `file`, in what's being made for `inst`.
-users_place_of :: proc(file: ^Source_File, at: ^Expr, inst: ^Instance) -> (^Source_File, Pos, int) {
-	if at != nil && is_users(file) do return file, at.pos, at.end
-	for by := inst; by != nil; by = by.asked_by {
-		if is_users(by.asked_in) && by.asked_end > 0 do return by.asked_in, by.asked_at, by.asked_end
-	}
-	if inst != nil && inst.f.decl != nil && inst.f.pkg != nil && is_users(inst.f.pkg.file) do return inst.f.pkg.file, inst.f.decl.pos, inst.f.decl.pos.offset + len(inst.f.name)
-	return file, Pos{0, 1, 1}, 1
-}
-
 // How an object that's never counted or freed starts.
 @(private = "file")
 IMMORTAL_HEADER :: "{{{1, SL_IMMORTAL}}, NULL}"
@@ -2361,24 +1837,6 @@ w :: proc(format: string, args: ..any) {
 	if g.no_text do return
 	sbprintf(&gf.fc.b, format, ..args)
 	strings.write_byte(&gf.fc.b, '\n')
-}
-
-// Late lowering needs the ordinary walk (including moves, lending, defers
-// and discovery order), but usually throws away its C. Keep just the
-// operands of common lines until we know we need the fallback. Names and
-// initializers already live through emit_instance; never keep w's `any`
-// arguments or references into the frame stack. Cap scratch per drain so
-// one large function can't turn a short line into unbounded extra storage.
-@(private = "file")
-Lab_C_Text :: struct {
-	lines: [dynamic]struct {
-		at: int,
-		kind: enum u8 {Init, Parts, Call},
-		argc: i32,
-		type, name, value: string, // for Parts: prefix, operand, suffix
-	},
-	args: [dynamic]string, // in Call order, independently capped at LAB_TEXT_LIMIT
-	bytes: int,
 }
 
 @(private = "file")
@@ -2796,8 +2254,6 @@ type_key_of :: proc(t: ^Type) -> string {
 	return "?"
 }
 
-is_by_value_union :: proc(info: ^Named_Info) -> bool {return info == option_info || info == result_info}
-
 // A union whose variants hold nothing, as `type Color = | Red | Blue`. Each of its values is one immortal object, made once (see `gen_unit`), so
 // it's never counted: keeping one, or letting it go, does nothing.
 @(private = "file")
@@ -2806,10 +2262,6 @@ is_enum :: proc(info: ^Named_Info) -> bool {
 	for v in info.variants do if len(v.fields) > 0 || len(v.payload) > 0 do return false
 	return true
 }
-
-is_list :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name == "List" || info.name == "MutList")}
-
-is_table :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name == "Map" || info.name == "MutMap" || info.name == "Set" || info.name == "MutSet")}
 
 // A name as C can have it, after `f_`. Each `_` written starts an escape, so no two names are written alike: `$` is `__`, as in the
 // compiler's `$marshal`, a `_` of the name's own is `_u`, and a byte past ASCII is `_` and two hex digits, as `é` is `_c3_a9`. So a
@@ -3776,14 +3228,6 @@ C_WHOLE :: "c_whole"
 is_c_whole :: proc(t: ^Type) -> bool {
 	in_c := c_struct_of(t)
 	return in_c != nil && in_c.rest
-}
-
-// The fields a variant holds, as (C name, type) pairs.
-@(private = "file")
-Slot :: struct {
-	name: string,
-	ct:   ^C_Type,
-	type: ^Type,
 }
 
 @(private = "file")
@@ -5250,15 +4694,6 @@ Without_Key :: struct {
 	left: u64, // those left out, by their places among those written
 }
 
-// What leaving out `f`'s parameters turns on: those it can leave out as written, those a `let ... else` or an `if let` is on, and where it
-// hands one as it is to a function.
-@(private = "file")
-Drop_Facts :: struct {
-	allowed: u64,
-	folds:   u64,
-	handed:  []Handed_On,
-}
-
 @(private = "file")
 drop_facts :: proc(f: ^Fn_Info) -> Drop_Facts {
 	if f == nil do return {}
@@ -5335,15 +4770,6 @@ droppable_params :: proc(f: ^Fn_Info) -> u64 {
 	}
 	for x in group do g.droppable_of[x] = worth[x]
 	return worth[f]
-}
-
-// A function a program calls both with a parameter and without it would be two C functions, where it was one before, which only makes the
-// program bigger. So each pass notes, for each function and the types it's made for, which of those parameters every call leaves out and
-// which any does (`note_called_ways`), and one that's left out by some and not by others is kept by every call in the next pass
-// (`kept_both_ways`, from `marks_grew`), which makes the one function it was: a program that never does has one pass.
-@(private = "file")
-Called_Ways :: struct {
-	every, some: u64,
 }
 
 // What's kept, by `ways_key`, from the passes before: see `Called_Ways`.
@@ -7017,33 +6443,6 @@ Table_Made :: struct {
 	by:       ^Instance,
 }
 
-// A function that calls an interface's method with type parameters of its own, for one set of them, on whatever a value of the interface holds.
-// A table holds a function for each method, and this method is a function for each set of types it's called with, which only the calls say. So
-// the call goes here, with the value's table, and this compares the table with each one made for the interface. Both are found as the program
-// is generated: `cover_dispatches` adds a case for each table made since it last looked, which can reach more calls and tables, until there
-// are none, and `write_dispatches` writes them out. A program that never makes a value of the interface has no cases, and so no instance of
-// any type's method.
-Dispatch :: struct {
-	name:     string,
-	iface:    ^Type,
-	method:   string,
-	given:    []^Type,
-	params:   []^Type,
-	ret:      ^Type,
-	cases:    [dynamic]string,
-	calls:    [dynamic]Lab_Con_Case, // the same, where each is only a call
-	asked: [dynamic][2]string, // the tables it goes between, where it `asks`
-	held: [dynamic]Lab_Con_Held, // and what each table of one that shows them holds
-	covered:  int, // how many of the interface's tables have a case
-	written:  bool,
-	at:       ^Expr, // the call that asked for it first, and where, for what's made for it that grows
-	file:     ^Source_File,
-	by:       ^Instance,
-	names:    bool, // `nameOfValue`'s, which names each table's type rather than calling a method: see `held_name`
-	shows:    Held_Shows, // `debug`'s, which shows what each table's type holds rather than calling a method: see `held_show`
-	asks:     ^Type, // a `match`'s, which gives each table's type's table for this other interface, if it says it: see `held_as`
-}
-
 Held_Shows :: enum u8 {
 	None,
 	Plain, // as `debug` with no limits shows it
@@ -7362,14 +6761,6 @@ default_c :: proc(e: ^Expr, t: ^Type) -> string {
 	panic("a default through an interface that isn't written out")
 }
 
-// What `instance` found for a function and its concrete types, remembered when there are few enough types and each is the one interned copy
-// (see `intern`). Others are found by their keys, which this falls back to anyway.
-@(private = "file")
-Instance_Key :: struct {
-	f:   ^Fn_Info,
-	ids: [4]u32,
-}
-
 instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	inst := instance_called(f, from, to)
 	if inst.given != max(u64) {
@@ -7456,14 +6847,6 @@ Asks_Walk :: struct {
 	asked: u64,
 	folds: u64, // those a `let ... else` or an `if let` is on, outside a closure
 	handed: [dynamic]Handed_On, // and each place one is given as it is to a function a call names
-}
-
-// A parameter, by its place in `Asks_Walk.of`, given as it is to a function's parameter, by its place among those written.
-@(private = "file")
-Handed_On :: struct {
-	index: int,
-	to:    ^Fn_Info,
-	slot:  int,
 }
 
 // Which of the walk's bindings `e` is, by its place, or -1.
@@ -7745,44 +7128,6 @@ unasked_guard :: proc(value: ^Expr) -> string {
 	return ""
 }
 
-// How far a type is nested, as `List<List<int>>` is 2, stopping once it's past what's asked about.
-MAX_TYPE_NESTING :: 48
-
-type_nesting :: proc(t: ^Type, above: int) -> int {
-	x := prune(t)
-	if x == nil || above > MAX_TYPE_NESTING do return above
-	deepest := above
-	for arg in x.args do deepest = max(deepest, type_nesting(arg, above + 1))
-	for param in x.params do deepest = max(deepest, type_nesting(param, above + 1))
-	if x.ret != nil do deepest = max(deepest, type_nesting(x.ret, above + 1))
-	return deepest
-}
-
-// How many types make up `t`, counting each time one is named, as `(int, int)` is 3, stopping once it's past `MAX_TYPE_SIZE`. A type that
-// doubles each time, as `grow((b, b))` makes, is far too big to write out long before it's nested too deep. The biggest any program here gives
-// a generic is under 30.
-MAX_TYPE_SIZE :: 2000
-
-type_size :: proc(t: ^Type) -> int {
-	count :: proc(t: ^Type, seen: ^int) {
-		x := prune(t)
-		if x == nil || seen^ > MAX_TYPE_SIZE do return
-		seen^ += 1
-		for arg in x.args do count(arg, seen)
-		for param in x.params do count(param, seen)
-		for member in type_members(x) do count(member, seen)
-		if x.ret != nil do count(x.ret, seen)
-	}
-	seen := 0
-	count(t, &seen)
-	return seen
-}
-
-// Whether `t` is past what's made, nested too deep or too big. The size is asked first, as how deep a big one is nested takes as long to find.
-too_big :: proc(t: ^Type) -> bool {
-	return type_size(t) > MAX_TYPE_SIZE || type_nesting(t, 0) > MAX_TYPE_NESTING
-}
-
 // Whether what grows without end is still to be said, which it is once in a pass. Taken, as whoever asks says it: see `check_instance`.
 grown_to_say :: proc() -> bool {
 	if g.grew_said do return false
@@ -7992,43 +7337,6 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		inst.lab_entry.signature_bytes = len(instance_prototype(inst))
 	}
 	return inst
-}
-
-// An instance a function's lowering made, or found by its key and would have remembered by its function or its types' numbers (`fill`),
-// kept in the function's log (`Lab_Fn_Log`) until the function is published: then it's added to the tables `find_instance` looks in,
-// and a new one to the worklist, in the order they were asked for, which is the order a pass without a log made them in.
-Lab_Logged_Instance :: struct {
-	inst:       ^Instance,
-	key:        string,
-	quick:      Instance_Key,
-	plain, remembered, fill, push: bool,
-	id:         [2]u64, // the name's number, and the other half of its hash: see `instance_id`
-}
-
-// A call to `needs` a function's lowering made, kept until it's published: see `lab_log_need`.
-Lab_Logged_Need :: struct {
-	node, name: string, // what needs it, and what it needs
-	f:    ^Fn_Info,
-	self: bool, // a let read while it's worked out, which `started_let` notes as a circle of one
-}
-
-// What `find_instance` would have found in its tables had the instances in the log been added to them.
-lab_log_find_instance :: proc(log: ^Lab_Fn_Log, f: ^Fn_Info, plain := false, quick := Instance_Key{}, key := "") -> ^Instance {
-	for &x in log.instances {
-		if x.inst.f != f do continue
-		switch {
-		case plain: if x.plain && x.inst.f == f do return x.inst
-		case key != "": if !x.fill && x.key == key do return x.inst
-		case: if x.remembered && !x.plain && x.quick == quick do return x.inst
-		}
-	}
-	return nil
-}
-
-// Whether a new instance in the log took this name, and the other half of its hash.
-lab_log_instance_id :: proc(log: ^Lab_Fn_Log, name: u64) -> (u64, bool) {
-	for &x in log.instances do if !x.fill && x.id[0] == name do return x.id[1], true
-	return 0, false
 }
 
 // The instances in a function's log, and what it `needs`, added to the program's tables in the order they were made. In a pass that lowers
@@ -8435,17 +7743,6 @@ emit_owned_entry :: proc(inst: ^Instance) {
 	}
 	memory := lab_owned_memory(inst)
 	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = tprintf("owned_%s", inst.name), only_function = inst.name, memory = memory})
-}
-
-// A direct entry has no conversions or ownership adjustments. A split
-// caller needs only its symbol. Count the original bytes for placement.
-Lab_Entry :: struct {
-	signature_bytes: int,
-	symbol, result: string,
-	params: []Lab_Kind,
-	adapt: enum u8 {Direct, Unit, Ref_Option, Owned},
-	argc: u8,
-	releases: u16,
 }
 
 @(private = "file")
@@ -10928,11 +10225,6 @@ unit_object :: proc(ct: ^C_Type, index: int) -> string {
 	return name
 }
 
-Lab_Unit :: struct {
-	name, entry: string,
-	tag: int,
-}
-
 // Share the address between ordinary C and all backends. Neither the
 // spelling of a call alone nor a zero-argument constructor proves layout.
 lab_native_enum :: proc(call: ^Lab_Call) -> bool {
@@ -11630,15 +10922,6 @@ extern_checks :: proc(apart: bool) -> string {
 		return ""
 	}
 	return outside_text(checks[:])
-}
-
-// A check as one line for lab_outside_settle to answer: the C name, what it can return, what frees something of it, and each parameter after how
-// it's probed. These are what `extern_check` writes as C, which is still written for one that isn't plainly right.
-Outside_Check :: struct {
-	pkg:       ^Package,
-	decl:      ^Fn_Decl,
-	type_decl: ^Type_Decl,
-	ask:       string, // empty for checks only the C compiler can answer
 }
 
 @(private = "file")
@@ -14694,11 +13977,6 @@ emit_pattern_bindings :: proc(p: ^Pattern, place: string, t: ^Type) {
 	}
 }
 
-// Which locals are still needed, walking backwards through a function: a read of one that isn't is its last use. It's a bit for each local, by
-// the number `live_slot` gives it, so a branch's copy is a few words and joining two is an OR.
-@(private = "file")
-Live :: [dynamic]u64
-
 // Which walk through a function the numbers are for, and how many it's given out. A local is numbered when first seen, as a function's
 // declarations aren't listed anywhere, and its number holds only for that walk.
 @(private = "file")
@@ -16137,15 +15415,6 @@ push_bytes_body :: proc(n: int) -> string {
 	return strings.to_string(b)
 }
 
-// Preserve a concrete target or type comparison for split generation.
-Builtin_Choice :: struct {
-	forward: ^Instance,
-	truth: bool,
-	arms: []Builtin_Arm, // what each member of an unnamed union goes to
-	asks: string, // what says which, or nothing for the tag
-	takes: int, // what it's asked with
-}
-
 Builtin_Arm :: struct {
 	at: int, // the tag or the answer
 	member: int, // which member is passed, or -1 for what was given
@@ -16923,11 +16192,6 @@ Generate_Mode :: enum {
 	Rules, // the program a build asks rules of: see `rule_runner.odin`
 }
 
-// What a `Rules` pass is to make callable, and what C calls each, which is also what it's asked for by.
-Rule_Root :: struct {
-	f:    ^Fn_Info,
-	args: []^Type, // what a generic type's parameters are for the value that's asked about
-}
 rule_roots: []Rule_Root
 rule_root_names: [dynamic]string
 
@@ -17344,20 +16608,6 @@ lab_stage :: proc(name: string, detail := "") {
 // Where a strict build remembers the state its last pass started from: see `lab_ir_build`.
 lab_ir_passes_path: string
 
-// Where discovery starts and how far it goes. With `once`, a single pass from `tasks` and
-// `marks`, and `stable` says whether it was the last one. With `until`, the passes in turn,
-// stopping before the pass that would start from exactly that state, and `reached` says so.
-// `state` is what the last pass started from.
-Lab_IR_Start :: struct {
-	tasks:   bool,
-	marks:   []string,
-	once:    bool,
-	until:   string,
-	stable:  bool,
-	reached: bool,
-	state:   string,
-}
-
 // What a pass starts from, the same however it got there.
 lab_ir_state :: proc(tasks: bool) -> string {
 	lines := make([dynamic]string, context.temp_allocator)
@@ -17680,10 +16930,6 @@ test_measures :: proc() -> bool {return test_bench || test_counters}
 
 // `sloppy test --repeat N`, which the program is built for when N is more than 1, and told N when it runs. See emit_repeat_runtime.
 test_repeat: int
-COUNTERS_H :: #load("../runtime/counters.h", string)
-COUNTERS_C :: #load("../runtime/counters.c", string)
-SNAPSHOT_C :: #load("../runtime/snapshot.c", string)
-
 // One of the runtime's or a library's headers, which `-I` finds in the cache, named first. A file of the same name in the program's directory would be
 // found before it, through the `-iquote` that's there for the program's own headers, so then it's included as `<...>`, which `-iquote` isn't for.
 // The same for `sloppy.c`, which a one-file release build includes.
@@ -19012,9 +18258,6 @@ ANY_GOES_HERE :: "/*any*/"
 SIM_TEST_GOES_HERE :: "/*sim test*/"
 // And where a test with a timeout, in the process that's given it, says when that is, so shrinking stops in time to say what it found.
 ANY_DEADLINE_GOES_HERE :: "/*any deadline*/"
-ANY_C :: #load("../runtime/any.c", string)
-CUT_C :: #load("../runtime/cut.c", string)
-
 @(private = "file")
 fixture_hashes :: proc(program: string) -> string {
 	if watch_inputs_fd < 0 do return ""

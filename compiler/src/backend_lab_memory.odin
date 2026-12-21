@@ -234,6 +234,7 @@ lab_mem_arms :: proc(b: ^Lab_Mem_Builder, base, tag_at, payload, tag_size: int, 
 lab_mem_function :: proc(g: ^Gen, name: string, action: Lab_Mem_Action, shape: Lab_Mem_Shape) -> (fn: Lab_Function, ok: bool) {
 	b := Lab_Mem_Builder{g = g, action = action, ok = true}
 	b.fn.name = name
+	b.fn.c_form = true
 	append(&b.fn.params, .Obj)
 	if action == .Trace do append(&b.fn.params, .Obj)
 	object := lab_mem_op(&b, .Arg, .Obj, 0)

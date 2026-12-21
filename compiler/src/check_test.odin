@@ -1180,7 +1180,7 @@ Program_Run :: struct {
 	env:             []string,
 	expected_lines:  [dynamic]string,
 	expected_exit:   int,
-	expected_stderr: string,
+	expected_stderr: [dynamic]string, // each must be there
 	built:           bool,
 	build_err:       string,
 	run_err:         os.Error,
@@ -1199,7 +1199,7 @@ program_run :: proc(path: string, sanitize := true, release := false, named := "
 		} else if at := strings.index(line, "// expect-exit: "); at >= 0 {
 			r.expected_exit, _ = strconv.parse_int(strings.trim_space(line[at + len("// expect-exit: "):]))
 		} else if at := strings.index(line, "// expect-stderr: "); at >= 0 {
-			r.expected_stderr = strings.trim_space(line[at + len("// expect-stderr: "):])
+			append(&r.expected_stderr, strings.trim_space(line[at + len("// expect-stderr: "):]))
 		}
 	}
 	// Each way of building has its own binary, so the same program built two ways can run at once.
@@ -1281,7 +1281,7 @@ report_run :: proc(t: ^testing.T, r: ^Program_Run) {
 	if !testing.expectf(t, r.built, "%s didn't build:\n%s", path, r.build_err) do return
 	testing.expectf(t, r.run_err == nil, "%s couldn't run: %v", path, r.run_err)
 	testing.expectf(t, r.exit_code == r.expected_exit, "%s exited with %d, wanted %d. stderr:\n%s", path, r.exit_code, r.expected_exit, r.stderr)
-	if r.expected_stderr != "" do testing.expectf(t, strings.contains(r.stderr, r.expected_stderr), "%s: stderr should contain %q, but was:\n%s", path, r.expected_stderr, r.stderr)
+	for want in r.expected_stderr do testing.expectf(t, strings.contains(r.stderr, want), "%s: stderr should contain %q, but was:\n%s", path, want, r.stderr)
 	got := strings.split_lines(strings.trim_right(r.stdout, "\n"))
 	if len(r.expected_lines) == 0 do return
 	for want, i in r.expected_lines {
@@ -1437,23 +1437,9 @@ debug_with_limits_shows_what_debug_does :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
-// What's compared built by `--backend c`, as a strict build can't build its copy yet, and why: each is a gap in strict builds' `debug` with
-// limits that this test found, but for the two whose C is prepared for where they are in tests/run.
+// What's compared built by `--backend c`, as a strict build can't build its copy, and why: the two whose C is prepared for where they are in
+// tests/run. The gaps in strict builds' `debug` with limits that this test found are closed, and tests/run/debug_limits_strict.slop has them.
 DEBUG_BOTH_ON_THE_C_PATH :: [][2]string{
-	{"debug_hides_nothing_it_reads", "a strict build refuses `debug` with limits of a type of one value"},
-	{"float_callback_results", "a strict build refuses `debug` with limits of a type of one value"},
-	{"float_rule", "a strict build refuses `debug` with limits of a type of one value"},
-	{"made_by_fields", "a strict build refuses `debug` with limits of a type of one value"},
-	{"one_value_f32", "a strict build refuses `debug` with limits of a type of one value"},
-	{"one_value_named", "a strict build refuses `debug` with limits of a type of one value"},
-	{"own_underscore_names", "a strict build refuses `debug` with limits of a type of one value"},
-	{"record_of", "a strict build refuses `debug` with limits of a type of one value"},
-	{"where", "a strict build refuses `debug` with limits of a type of one value"},
-	{"wrapper_names", "a strict build refuses `debug` with limits of a type of one value"},
-	{"wrapper_names_package", "a strict build refuses `debug` with limits of a type of one value"},
-	{"decimal", "a strict build refuses `debug` with limits of a `Decimal`"},
-	{"sqlite_decimal", "a strict build refuses `debug` with limits of a `Decimal`"},
-	{"tasks_within", "a strict build's `debug` with limits writes `Ok(())` of `withTimeout`'s `Result<void>`, where `debug` writes `Ok()`"},
 	{"c_names", "its header is prepared for tests/run/support, where a strict build looks for it"},
 	{"extern_struct_rest", "its header is prepared for tests/run/support, where a strict build looks for it"},
 }

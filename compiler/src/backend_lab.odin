@@ -57,6 +57,9 @@ Lab_Function :: struct {
 	code: [dynamic]Lab_Op,
 	outside: [dynamic]string, // what it takes other C it calls to be: see lab_outside_settle
 	widens: [dynamic]Lab_Widen,
+	c_form: bool, // the runtime's C calls it through its address, with C's types: a drop, a share or a trace (lab_mem_function)
+	c_addresses: bool, // and each word it takes is an address, as `debug`'s writer's are (lab_con_cut_at): only wasm32's text reads it
+	c_gives_address: bool, // and the word it gives is an address, as frames_for_core's is (lab_con_frames): only wasm32's text reads it
 }
 
 // What a debugger calls a function someone wrote, as the source does: `total`, or `Order.total`. Nothing for what's generated or in a
@@ -536,6 +539,9 @@ Lab_Lowering :: struct {
 	early: bool,
 	settled: [32]struct{source, result: ^Type}, // only for this body's substitutions
 	caller: int, // saved sl_at, valid only when about_caller is set
+	// In a strict build, a check in a function that keeps its caller's place says where it fails with `caller`, as C's `sl_at` does: see
+	// lab_checked_sum. Every other build refuses such a check (lab_caller_safe).
+	caller_checks: bool,
 	caller_calls: map[string]bool,
 	private_owner: ^Type, // private layout for this prelude body
 	cancel_out: ^Binding, // the one captured option written by $cancelRun
@@ -2244,7 +2250,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			t = .I64
 		}
 		if t != .I64 do return 0, false
-		if (v.op == .Add || v.op == .Sub || v.op == .Mul) && !lab_local_site(l, e.pos) {
+		if (v.op == .Add || v.op == .Sub || v.op == .Mul) && (!lab_local_site(l, e.pos) || l.caller_checks) {
 			return lab_math_call(l, v.op, a, b, e.pos), true
 		}
 		op: Lab_Opcode
@@ -2736,6 +2742,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 		// Save before any callee can overwrite the thread's sl_where.
 		append(&l.fn.calls, Lab_Call{instance = "fn_caller_save", symbol = "fn_caller_save", result = .I64})
 		l.caller = lab_invoke(l, {op = .Call, kind = .I64, a = 0, line = int(f.decl.pos.line)})
+		l.caller_checks = g.ir_only != nil
 	}
 	lab_cover_enter(l, inst)
 	if result_tag {

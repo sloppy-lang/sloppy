@@ -249,3 +249,22 @@ lab_log_discard :: proc(log: ^Lab_Fn_Log) {
 	clear(&log.published)
 	lab_log_reset(log)
 }
+
+// What `find_instance` would have found in its tables had the instances in the log been added to them.
+lab_log_find_instance :: proc(log: ^Lab_Fn_Log, f: ^Fn_Info, plain := false, quick := Instance_Key{}, key := "") -> ^Instance {
+	for &x in log.instances {
+		if x.inst.f != f do continue
+		switch {
+		case plain: if x.plain && x.inst.f == f do return x.inst
+		case key != "": if !x.fill && x.key == key do return x.inst
+		case: if x.remembered && !x.plain && x.quick == quick do return x.inst
+		}
+	}
+	return nil
+}
+
+// Whether a new instance in the log took this name, and the other half of its hash.
+lab_log_instance_id :: proc(log: ^Lab_Fn_Log, name: u64) -> (u64, bool) {
+	for &x in log.instances do if !x.fill && x.id[0] == name do return x.id[1], true
+	return 0, false
+}

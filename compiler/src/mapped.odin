@@ -154,7 +154,9 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 	shared := os.get_env(RULES_DIR_VARIABLE, context.temp_allocator)
 	// The cross-compiler exchange uses source-only keys. A strict build
 	// must always load the copy validated against its own read manifest.
-	if ir_only_build do shared = ""
+	// `emit-ll` is the exception, which builds nothing and is the page's: there it can't run the maker, and is given the package as `emit-c`
+	// is, by whatever runs it (site/src/worker.ts), and natively it leaves what it made there as `emit-c` does (compiler/tests/wasm/test.sh).
+	if ir_only_build && !lab_ll_emitting do shared = ""
 	shared_key := hash.fnv64a(transmute([]u8)strings.concatenate(parts[:], context.temp_allocator))
 	said_by := fmt.tprintf("That's what `%s.%s` said.", qualifier.name, callee.name)
 	if ir_only_build && program_limited do return failed(pkg, d, "a restricted build can't start another package generator")

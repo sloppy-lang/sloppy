@@ -1,0 +1,12 @@
+// An overflow in a function that's about its caller names the line that called it, in a program with no tasks, where a panic stops it.
+fn scaled(n: int, by: int): int {
+  if by < 0 { panicAtCaller("${by} is negative") }
+  return n * by
+}
+
+fn main() {
+  print("${scaled(3, 4)}") // expect: 12
+  print("${scaled(4611686018427387904, 2)}") // expect-stderr: trap_caller_overflow.slop:9: panic: integer overflow in *
+  print("not reached")
+}
+// expect-exit: 101

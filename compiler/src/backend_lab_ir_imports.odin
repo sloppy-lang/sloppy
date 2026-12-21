@@ -89,9 +89,11 @@ lab_ir_import_signature :: proc(d: ^Fn_Decl) -> bool {
 
 // Lower-case identifiers keep stdint's macros and implementation-reserved
 // names out. Don't mistake a second type specifier for a parameter name.
-lab_ir_import_identifier :: proc(name: string) -> bool {
+// With `upper`, it's a function a prepared header declares with a prototype, which can't be one of those macros, so it may have capitals, as
+// zlib's `compressBound` and SDL's functions do.
+lab_ir_import_identifier :: proc(name: string, upper := false) -> bool {
 	if !is_c_name(name) || name[0] == '_' || strings.has_suffix(name, "_t") do return false
-	for b in transmute([]u8)name do if 'A' <= b && b <= 'Z' do return false
+	if !upper do for b in transmute([]u8)name do if 'A' <= b && b <= 'Z' do return false
 	switch name {
 	case "auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else",
 	     "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long", "register",
@@ -636,15 +638,20 @@ lab_ir_sloppy_kind :: proc(t: ^Type, c_type: string) -> Lab_IR_Want {
 	return .Unsupported
 }
 
+// A C type without its pointers' `restrict`.
+lab_ir_unrestricted :: proc(canon: string) -> string {
+	if !strings.contains(canon, "restrict") do return canon
+	out, _ := strings.replace_all(canon, "* restrict", "*", context.temp_allocator)
+	out, _ = strings.replace_all(out, "*restrict", "*", context.temp_allocator)
+	return out
+}
+
 // Does one Sloppy parameter or result agree with what the header says?
 // Returns the C type an unchecked declaration must be converted through.
 lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, result: bool, typedefs: map[string]string) -> (through: string, why: string) {
 	// `restrict` says nothing of what's passed, only what C may assume of it.
 	fact := fact
-	if strings.contains(fact.canon, "restrict") {
-		fact.canon, _ = strings.replace_all(fact.canon, "* restrict", "*", context.temp_allocator)
-		fact.canon, _ = strings.replace_all(fact.canon, "*restrict", "*", context.temp_allocator)
-	}
+	fact.canon = lab_ir_unrestricted(fact.canon)
 	kind := lab_ir_sloppy_kind(t, c_type)
 	shown := fact.spelled != fact.canon ? tprintf("%s (%s)", fact.spelled, fact.canon) : fact.canon
 	// `Bytes` lent to C as its bytes and how many: see `SlBytes` in sloppy.h.
@@ -855,8 +862,8 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 			structs ||= is_struct
 			// A string `out`, which C leaves a pointer to, and which `frees` names what frees.
 			text := x.kind == .Out && lab_ir_slot_text(x.resolved) && x.length_of.text == "" && (x.frees.text == "" || x.frees_fn != nil)
-			// And a handle `out`, which C leaves its pointer to, held at once. Not off the task's thread, where it would be held late.
-			handle := x.kind == .Out && lab_ir_slot_handle(x.resolved) && x.length_of.text == "" && !d.is_blocking
+			// And a handle `out`, which C leaves its pointer to, held at once: on the pool too, as soon as the task has it back.
+			handle := x.kind == .Out && lab_ir_slot_handle(x.resolved) && x.length_of.text == ""
 			// A buffer lent for the call, as its bytes' address, and how long a string or such a buffer is, passed or in a slot C can change.
 			// On the pool, a buffer and how long it is, but not yet a slot of its length.
 			lent := lab_ir_lent_bytes(x) && x.kind == .Plain && x.arg >= 0
@@ -870,7 +877,10 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 			}
 		}
 		ret_struct := sig.ret != nil && c_struct_of(sig.ret_resolved) != nil
-		if outs && sig.ret != nil && !lab_ir_slot_number(sig.ret_resolved) && !lab_ir_slot_text(sig.ret_resolved) && !ret_struct do return lab_ir_import_error(pkg, d.pos, name, "strict imports leave `out` slots beside a number, a string or a struct C returns, or none, so far")
+		ret_float := lab_ir_slot_float(sig.ret_resolved) && !d.is_blocking && sig.ret_c_type != "float" && sig.ret_c_type != "double"
+		if outs && sig.ret != nil && !lab_ir_slot_number(sig.ret_resolved) && !lab_ir_slot_text(sig.ret_resolved) && !ret_struct && !ret_float {
+			return lab_ir_import_error(pkg, d.pos, name, "strict imports leave `out` slots beside a number, a string, a struct or (on the task's thread) a double C returns, or none, so far")
+		}
 	}
 	takes := sig != nil ? len(sig.params) : len(f.params)
 	floats := make([]string, takes, context.temp_allocator)
@@ -926,6 +936,8 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		}
 		given := fact.params[i]
 		if sig != nil && (sig.params[i].kind == .Out || sig.params[i].kind == .Inout) {
+			// `restrict` says nothing of what's passed, as for lab_ir_agrees: stat's `struct stat *restrict` is a slot's address too.
+			given.canon = lab_ir_unrestricted(given.canon)
 			// C takes the address of a slot of what's declared.
 			if lab_ir_slot_text(t) && sig.params[i].kind == .Out {
 				// One it made for the caller, which `frees` frees, through a `char **`, or one of its own through a `const char **`, as extern_call has it.
@@ -1062,6 +1074,7 @@ Lab_IR_Lent :: enum {Value, Pointer, Slot}
 // Whether C's pointer can be lent a buffer: to bytes or to `void`, `const` where it only reads, which it has to be for `Bytes` in a
 // `checked` block, and never for `MutBytes`, as stock's C compiler has it.
 lab_ir_lent_agrees :: proc(t: ^Type, canon: string, checked: bool) -> string {
+	canon := lab_ir_unrestricted(canon) // as readlink's `char *restrict` is
 	reads := prune(t).info == bytes_info
 	pointee := strings.trim_space(strings.trim_suffix(canon, "*"))
 	constant := strings.has_prefix(pointee, "const ")
@@ -1079,6 +1092,8 @@ lab_ir_lent_agrees :: proc(t: ^Type, canon: string, checked: bool) -> string {
 // function takes or gives it: by value, through a pointer C only reads, or
 // through one it writes.
 lab_ir_struct_agrees :: proc(t: ^Type, given: Lab_IR_C_Type, how: Lab_IR_Lent, p: ^Lab_IR_Prepared) -> string {
+	given := given
+	given.canon = lab_ir_unrestricted(given.canon)
 	use, known := lab_ir_struct_use(p.read, t)
 	if !known do return tprintf("is %s; `%s` isn't a struct these headers lay out", given.canon, type_name(t))
 	key := use.facts.key
@@ -1198,8 +1213,10 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		// A macro is called through its entry, named once every one is known: see kit_macro_entries.
 		if ready[j].macros[name] do continue
 		// One the header links under another name is called by that one. See lab_ir_check_prepared.
-		if fact, known := ready[j].facts[name]; known && strings.has_prefix(fact.linkage, "asm:") do name = fact.linkage[len("asm:"):]
-		if !lab_ir_import_identifier(name) || strings.has_prefix(name, "lab_") || strings.has_prefix(name, "sl_") || strings.has_prefix(name, "fn_") {
+		fact, declared := ready[j].facts[name]
+		if declared && strings.has_prefix(fact.linkage, "asm:") do name, declared = fact.linkage[len("asm:"):], false
+		// lab_ir_check_prepared found the header's prototype of one it declares.
+		if !lab_ir_import_identifier(name, upper = declared && fact.prototype) || strings.has_prefix(name, "lab_") || strings.has_prefix(name, "sl_") || strings.has_prefix(name, "fn_") {
 			return covered, lab_ir_import_error(pkg, d.pos, name, lab_ir_reserved_why(name))
 		}
 		names[d] = ready[j].entries[name] or_else name

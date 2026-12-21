@@ -137,7 +137,8 @@ lab_ir_decimal :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Decimal, at: string) 
 lab_decimal_rule :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, value: int, skip := false) -> (int, bool) {
 	if l.early do return value, true
 	t := prune(t)
-	if skip || e == nil || t.kind != .Named || t.info == nil || rule_of(t.info) == nil || e.rule_proved {
+	// A generated decoder asks the rule itself, and says a field is wrong rather than panicking, as lab_wrapper's do.
+	if skip || e == nil || t.kind != .Named || t.info == nil || rule_of(t.info) == nil || e.rule_proved || gf.in_decoder {
 		return value, true
 	}
 	if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)

@@ -1,0 +1,91 @@
+// A function that calls `panicAtCaller` is about its caller, so every check in it names the line that called it, as C's does: a
+// division's, a remainder's, an overflow's, a narrow number's and a shift's, made in an expression, in `+=` and in a negation.
+
+import std/tasks { catchPanic }
+
+fn expectSome(n: int) { if n < 0 { panicAtCaller("${n} is negative") } }
+
+fn percent(part: int, whole: int): int {
+  if whole < 0 { panicAtCaller("negative") }
+  return part * 100 / whole
+}
+
+fn leftOver(a: int, b: int): int {
+  if b < 0 { panicAtCaller("negative") }
+  return a % b
+}
+
+fn total(a: int, b: int): int {
+  if a < 0 { panicAtCaller("negative") }
+  var n = a
+  n += b
+  return n
+}
+
+fn apart(a: int, b: int): int {
+  if a < 0 { panicAtCaller("negative") }
+  return a - b
+}
+
+fn turned(a: int): int {
+  if a < 0 { panicAtCaller("negative") }
+  return -(a - 1) - 2
+}
+
+fn flipped(a: int): int {
+  if a > 0 { panicAtCaller("positive") }
+  return -a
+}
+
+fn third(xs: List<int>): int {
+  if xs.length == 0 { panicAtCaller("empty") }
+  return xs[2]
+}
+
+fn small(a: i32, b: i32): i32 {
+  if int(a) < 0 { panicAtCaller("negative") }
+  return a * b
+}
+
+fn moved(a: int, by: int): int {
+  if a < 0 { panicAtCaller("negative") }
+  return a << by
+}
+
+fn mixed(a: int, b: int): int {
+  if a < 0 { panicAtCaller("negative") }
+  return (a & b) +% (a ^ b) *% 3
+}
+
+fn main() {
+  print("${percent(1, 4)}") // expect: 25
+  print("${leftOver(7, 3)}") // expect: 1
+  print("${total(2, 3)}") // expect: 5
+  print("${apart(2, 3)}") // expect: -1
+  print("${turned(5)}") // expect: -6
+  print("${flipped(-5)}") // expect: 5
+  print("${third([1, 2, 3])}") // expect: 3
+  print("${small(6, 7)}") // expect: 42
+  print("${moved(3, 2)}") // expect: 12
+  print("${mixed(6, 3)}") // expect: 17
+  print("${catchPanic(() => percent(1, 0)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:71: panic: division by zero
+  print("${catchPanic(() => leftOver(1, 0)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:73: panic: remainder by zero
+  print("${catchPanic(() => percent(4611686018427387904, 3)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:75: panic: integer overflow in *
+  print("${catchPanic(() => total(9223372036854775807, 1)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:77: panic: integer overflow in +
+  print("${catchPanic(() => apart(0, -9223372036854775807 - 1)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:79: panic: integer overflow in -
+  print("${catchPanic(() => small(65536, 65536)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:81: panic: integer overflow in *
+  print("${catchPanic(() => moved(1, 64)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:83: panic: a shift has to be by less than the type's width, and not negative
+  print("${catchPanic(() => flipped(-9223372036854775807 - 1)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:85: panic: integer overflow in -
+  print("${catchPanic(() => third([1])).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:87: panic: index 2 is out of range for a list of 1 item
+  print("${catchPanic(() => expectSome(-1)).isErr()}") // expect: true
+  // expect-stderr: caller_checks.slop:89: panic: -1 is negative
+}

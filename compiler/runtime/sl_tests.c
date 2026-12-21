@@ -4,38 +4,51 @@
  * what that generated `main` prints, line for line: see emit_test_main in codegen.odin.
  *
  * It's compiled with the runtime's headers and snapshot.c, and needs tasks: every test program has them, as a failed `assert` or a panic then ends only
- * the test it's in. */
+ * the test it's in.
+ *
+ * As WebAssembly, for a program the page compiled from its IR (`sloppy emit-ll --tests`), there's no other process, socket or shared memory: what runs the
+ * module is the broker, as for the C the page compiles (RUN_FIXTURE_RUNTIME and TIMED_TEST_WASI in codegen.odin), and the table's words are 8 bytes, as
+ * the IR writes them, where an address is 4. `--repeat`, `--machine` and coverage aren't there. */
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
-#include <sys/socket.h>
-#include <sys/un.h>
 #include <limits.h>
-#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef __wasi__
+#include <signal.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#endif
 #include "sloppy.h"
 #include "tasks.h"
 #include "snapshot.c"
 
+/* A function the compiler gives that returns an object, called from here: as WebAssembly from IR, it returns a word as all its functions do. */
+#ifdef __wasi__
+#define SL_TEST_OBJECT(f) ((void *)(uintptr_t)((uint64_t(*)(void))(f))())
+#else
+#define SL_TEST_OBJECT(f) ((f)())
+#endif
+
 /* One test, as the compiler lays it out: eight-byte words, in this order. */
 typedef struct {
-    int64_t (*run)(void); /* its body, which fails by panicking: an `assert` panics quietly, having said why */
-    const char *name;
-    const char *file;     /* the base name of the file it's in, for `--file` */
-    const char *tags;     /* a scenario's tags, each with a space before and after, or "" */
-    const char *source;   /* that file's absolute path, which its snapshots are kept beside */
-    const char *path;     /* that file as a message names it, for `--machine` */
+    SL_WORD_POINTER(int64_t (*run)(void), run_word); /* its body, which fails by panicking: an `assert` panics quietly, having said why */
+    SL_WORD_POINTER(const char *name, name_word);
+    SL_WORD_POINTER(const char *file, file_word);     /* the base name of the file it's in, for `--file` */
+    SL_WORD_POINTER(const char *tags, tags_word);     /* a scenario's tags, each with a space before and after, or "" */
+    SL_WORD_POINTER(const char *source, source_word); /* that file's absolute path, which its snapshots are kept beside */
+    SL_WORD_POINTER(const char *path, path_word);     /* that file as a message names it, for `--machine` */
     int64_t line;
     int64_t timeout_ms;   /* 0 for none */
-    const char *timeout;  /* as it's written, for the message when it's over */
-    const char *skipped;  /* why a scenario tagged `@skip` isn't run, or NULL */
+    SL_WORD_POINTER(const char *timeout, timeout_word); /* as it's written, for the message when it's over */
+    SL_WORD_POINTER(const char *skipped, skipped_word); /* why a scenario tagged `@skip` isn't run, or NULL */
     int64_t flags;
     int64_t unused;
 } SlTestRow;
@@ -144,6 +157,10 @@ static void sl_machine_end(bool passed) {
 static void sl_machine_on_exit(void) { sl_machine_end(false); }
 
 static void sl_machine_start(void) {
+#ifdef __wasi__
+    /* No file of its own to keep what a test prints in: `--machine` isn't taken there, so this is never called. */
+    return;
+#endif
     fflush(stdout);
     sl_machine_out = fdopen(dup(1), "w");
     sl_machine_capture = tmpfile();
@@ -316,8 +333,12 @@ counts:
 
 static void sl_cover_start(void) {
   static unsigned char unshared[SL_COVER_SLOTS];
+#ifdef __wasi__
+  sl_cover = unshared; /* no child to share it with */
+#else
   sl_cover = mmap(NULL, SL_COVER_SLOTS, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
   if (sl_cover == MAP_FAILED) sl_cover = unshared;
+#endif
   const char *rerun = getenv("SLOPPY_TEST_RERUN_ON");
   if (rerun) sl_cover_rerun = strdup(rerun);
   sl_test_reads = sl_cover_reads;
@@ -432,9 +453,9 @@ typedef struct SlFixture {
 /* One fixture for a test, as the compiler lays it out, `sl_fx_N`: its body, which gives a Result's box, its name, and what it is while it runs. */
 typedef struct SlFixtureRun SlFixtureRun;
 typedef struct {
-    void *(*setup)(void);
-    const char *name;
-    SlFixtureRun *run;
+    SL_WORD_POINTER(void *(*setup)(void), setup_word);
+    SL_WORD_POINTER(const char *name, name_word);
+    SL_WORD_POINTER(SlFixtureRun *run, run_word);
 } SlLabFixture;
 
 struct SlFixtureRun {
@@ -555,10 +576,15 @@ static bool sl_fixtures_ended(bool passed) {
     return passed;
 }
 
+#if defined(__wasm__) && defined(SL_CLOSURE_WORDS)
+static uint64_t sl_lab_fixture_task(uint64_t self_word) { /* as the scheduler calls a closure there: see SL_CLOSURE_RUN */
+    SlClosure *self = (SlClosure *)(uintptr_t)self_word;
+#else
 static SlUnit sl_lab_fixture_task(SlClosure *self) {
+#endif
     SlFixtureRun *run = (SlFixtureRun *)self;
     run->running = sl_current_task();
-    void *result = run->desc->setup();
+    void *result = SL_TEST_OBJECT(run->desc->setup);
     if (sl_fixture_returned(&run->f)) {
         run->f.value = result;
         sl_fixture_ready(&run->f, true);
@@ -634,8 +660,8 @@ void sl_test_error_write(SlString *text, bool newline) {
 /* One the program can host, as the compiler lays it out in `sl_test_hosts`: its key, its function, which gives a `Result<void, Error>`'s box, and where
  * in that box the `Error` is. */
 typedef struct {
-    const char *key;
-    void *(*host)(void);
+    SL_WORD_POINTER(const char *key, key_word);
+    SL_WORD_POINTER(void *(*host)(void), host_word);
     int64_t error_at;
 } SlTestHost;
 extern const SlTestHost sl_test_hosts[];
@@ -649,6 +675,27 @@ static bool sl_host_skipped;
 static bool sl_host_tasks_panicked;
 static bool sl_host_failed;
 
+#ifdef __wasi__
+/* Whatever runs this module is the broker: it answers sloppy.fixture, having started the host as another instance of the module, hears what a host provides
+ * through sloppy.tell, and says through sloppy.over when the run has ended. */
+__attribute__((import_module("sloppy"), import_name("fixture"))) int sl_js_fixture(const char *key, char *line, int room);
+__attribute__((import_module("sloppy"), import_name("tell"))) void sl_js_tell(const char *text, int length);
+__attribute__((import_module("sloppy"), import_name("over"))) int sl_js_over(void);
+
+/* It writes as much of the line as there's room for, and says how long the line is. */
+static char *sl_broker_answer(const char *key) {
+    int room = 4096;
+    char *line = malloc((size_t)room);
+    int length = sl_js_fixture(key, line, room - 1);
+    if (length >= room) {
+        room = length + 1;
+        line = realloc(line, (size_t)room);
+        length = sl_js_fixture(key, line, room - 1);
+    }
+    line[length] = 0;
+    return line;
+}
+#else
 static void sl_write_all(int fd, const char *text, size_t length) {
     while (length > 0) {
         ssize_t wrote = write(fd, text, length);
@@ -689,6 +736,7 @@ static char *sl_broker_answer(const char *key) {
     line[have] = 0;
     return line;
 }
+#endif
 
 /* The answer's text, undoing what the host did so that it would fit on one line. */
 static SlString *sl_answer_text(const char *from) {
@@ -756,13 +804,23 @@ static void sl_host_say(const char *word, const char *text, size_t length) {
         line[out++] = c;
     }
     line[out++] = '\n';
+#ifdef __wasi__
+    sl_js_tell(line, (int)out);
+#else
     sl_write_all(3, line, out);
+#endif
     free(line);
     sl_host_said = true;
 }
 
 /* Until the broker closes its end, while the fixture's other tasks go on. A panic among those tasks ends it early: what it gave can't be used now, so
  * the broker hears at once, and fails the run. */
+#ifdef __wasi__
+/* Nothing can wait on a descriptor, so it's asked every so often. */
+static void sl_host_waiting(void) {
+    while (!sl_js_over() && !sl_unwinding) sl_sleep_ms(5);
+}
+#else
 static void sl_host_waiting(void) {
     char drained[64];
     fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
@@ -777,12 +835,15 @@ static void sl_host_waiting(void) {
     }
     sl_fd_forget(0);
 }
+#endif
 
 static void sl_host_wait(void) {
     sl_host_waiting();
     if (!sl_task_interrupted()) return;
     sl_host_tasks_panicked = true;
-    sl_host_say("failed", "", 0);
+#ifndef __wasi__
+    sl_host_say("failed", "", 0); /* as WebAssembly there's no watcher to tell, and the process's end says it */
+#endif
 }
 
 /* The end of the `scope` a fixture provides from, as stock's C ends it with sl_scope_end_within: once the test is over, or the run for one for the whole
@@ -849,7 +910,7 @@ static int sl_host_finished(SlString *error) {
 static int sl_test_host(const char *key) {
     for (int64_t i = 0; i < sl_test_host_count; i++) {
         if (strcmp(sl_test_hosts[i].key, key) != 0) continue;
-        char *r = sl_test_hosts[i].host();
+        char *r = SL_TEST_OBJECT(sl_test_hosts[i].host);
         SlString *error = r && r[16] != 0 ? *(SlString **)(r + sl_test_hosts[i].error_at) : NULL;
         int failed = sl_host_finished(error);
         if (sl_test_cover_on) sl_cover_hosted(key, sl_test_host_names[i]);
@@ -917,6 +978,22 @@ static bool sl_test_seeded(void) { return sl_test_run(); }
 /* One whose snapshot differed where nothing looked has failed too. */
 static bool sl_test_plain(void) { return sl_snapshot_checked(sl_test_seeded()); }
 
+#ifdef __wasi__
+/* WebAssembly has no fork. Whatever runs this module runs the test in another instance of it, started with `--timed` and the test's row, and gives up on
+ * that instance when its time is up. It returns 0 if the test passed, 1 if it failed, and 2 if it was still running. */
+__attribute__((import_module("sloppy"), import_name("timed"))) int sl_js_timed(int test, int limit_ms, char *said, int room);
+
+static bool sl_timed_test(long long limit_ms, const char *limit) {
+    char said[4096]; /* what a skip says, which has to get back from the other instance */
+    said[0] = 0;
+    fflush(stdout);
+    fflush(stderr);
+    int went = sl_js_timed((int)(sl_test_now - sl_test_rows), limit_ms > INT_MAX ? INT_MAX : (int)limit_ms, said, (int)sizeof said - 1);
+    if (went == 2) fprintf(stderr, "this test took longer than its timeout of %s\n", limit);
+    if (said[0]) sl_skip_reason = strdup(said);
+    return went == 0;
+}
+#else
 /* What a skip says, which has to get back from a child a test runs in: memory the parent and its children share. */
 static char *sl_said_page(void) {
     static char *said;
@@ -983,6 +1060,7 @@ static bool sl_timed_test(long long limit_ms, const char *limit) {
     if (said[0]) sl_skip_reason = strdup(said);
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
+#endif
 
 static bool sl_test_skips;
 
@@ -996,6 +1074,10 @@ static bool sl_test_once(void) {
 
 static int sl_repeat_ran, sl_repeat_failures;
 
+#ifdef __wasi__
+/* No child to run each in: `--repeat` isn't taken there, so this is never called. */
+static bool sl_repeated(void) { return sl_test_once(); }
+#else
 static void sl_repeat_copy(FILE *from, int to) {
     char block[8192];
     off_t at = 0;
@@ -1075,6 +1157,7 @@ static bool sl_repeated(void) {
     fclose(shown[0]), fclose(shown[1]);
     return sl_repeat_failures == 0;
 }
+#endif
 
 static bool sl_repeat_flaky(bool passed) { return !passed && sl_repeat_failures > 0 && sl_repeat_failures < sl_repeat_ran; }
 
@@ -1098,18 +1181,38 @@ int main(int argc, char **argv) {
     if (cover) sl_cover_start();
     sl_tests_begin();
     if (sl_test_host_count > 0) {
+#ifndef __wasi__
         sl_fixture_self = realpath(argv[0], NULL);
+#endif
         if (argc == 3 && strcmp(argv[1], "--fixture") == 0) return sl_test_host(argv[2]);
     }
+#ifdef __wasi__
+    /* The other instance, for one test with a timeout: its exit says how the test went, and nothing in it is counted here. */
+    if (argc == 3 && strcmp(argv[1], "--timed") == 0) {
+        int64_t t = strtoll(argv[2], NULL, 10);
+        if (t < 0 || t >= sl_test_count) return 1;
+        sl_test_now = &sl_test_rows[t];
+        sl_test_source = sl_test_now->source;
+        bool passed = sl_test_plain();
+        if (sl_skip_reason) sl_js_tell(sl_skip_reason, (int)strlen(sl_skip_reason));
+        fflush(stdout);
+        fflush(stderr);
+        return passed ? 0 : 1;
+    }
+#endif
     const bool skips = (sl_test_flags & SL_TEST_SKIPS) != 0;
     const bool bench = (sl_test_flags & SL_TESTS_BENCH) != 0 && &sl_counters_test != NULL;
     const bool counting = !bench && (sl_test_flags & SL_TESTS_COUNTERS) != 0 && sl_counters_test_begin != NULL;
     int failed = 0, ran = 0, chosen = 0, shard = 0, shards = 1, skipped = 0, flaky = 0;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (strcmp(argv[i], "--shard") == 0 && (sscanf(argv[i + 1], "%d/%d", &shard, &shards) != 2 || shards < 1 || shard < 0)) shard = 0, shards = 1;
+#ifndef __wasi__
         if (strcmp(argv[i], "--repeat") == 0 && atoi(argv[i + 1]) > 0) sl_repeats = atoi(argv[i + 1]);
+#endif
     }
+#ifndef __wasi__
     for (int i = 1; i < argc; i++) if (strcmp(argv[i], "--machine") == 0) sl_machine = true;
+#endif
     sl_test_skips = skips || sl_machine;
     const bool repeating = sl_repeats > 1;
     if (sl_machine) sl_machine_start();

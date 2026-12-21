@@ -251,3 +251,28 @@ give_up_on_runner :: proc(r: ^Runner) {
 	r.state = .Failed
 }
 
+
+// The answers of `emit-ll`'s program of rules, which is IR for wasm32 and can't run here: the same roots built strictly with the kit beside
+// the compiler, or SLOPPY_LAB_IR_ONLY's, and run, as a strict build runs its own (lab_ir_ask). Without a kit, `ok` is false.
+rules_answered_by_kit :: proc(file: ^Source_File, roots: []Rule_Root, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
+	runtime_dir := os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
+	plugin := ""
+	if runtime_dir != "" {
+		plugin = fmt.tprintf("%s/native.so", filepath.dir(runtime_dir))
+	} else {
+		kit := find_kit()
+		if kit == "" do return nil, false
+		runtime_dir, plugin = fmt.tprintf("%s/runtime", kit), fmt.tprintf("%s/native.so", kit)
+	}
+	base := os.get_env("TMPDIR", context.temp_allocator)
+	if base == "" do base = "/tmp"
+	template := strings.clone_to_cstring(fmt.tprintf("%s/sloppy-eval-XXXXXX", base))
+	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil do return nil, false
+	defer os.remove_all(string(template))
+	binary := fmt.tprintf("%s/ask", string(template))
+	staged := lab_stage_on
+	defer lab_stage_on = staged
+	lab_stage_on = false
+	if problem := lab_ir_build(file, runtime_dir, plugin, binary, false, false, roots); problem != "" do return nil, false
+	return answer_rules_binary(file.path, binary, requests)
+}

@@ -137,8 +137,19 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 		}
 	}
 	if len(pending) == 0 && len(loops) == 0 do return
-	c_source: string
-	if strict != nil {
+	c_source, ll_source: string
+	if strict == nil && lab_ll_emitting {
+		// `emit-ll`'s: the program of rules as IR for wasm32 too, which the page runs, and which is what its answers are kept by.
+		made, why := lab_ll_build(file, lab_ll_sigs, roots[:])
+		if why != "" {
+			leave_for_run_time(pending)
+			return
+		}
+		ll_source = made
+		// Its entry dispatches by the root's place, as a strict build's does (lab_ir_main).
+		rule_root_names = make([dynamic]string)
+		for _, i in roots do append(&rule_root_names, fmt.aprintf("%d", i))
+	} else if strict != nil {
 		when CAN_START_PROGRAMS {
 			strict.problem = lab_ir_build(file, strict.runtime, strict.plugin, strict.binary, false, strict.release, roots[:])
 			if strict.problem != "" do return
@@ -183,6 +194,8 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 				}
 			}
 		}
+	} else if ll_source != "" {
+		answers, ok, asked = rules_answered_ll(file, ll_source, roots[:], requests)
 	} else do answers, ok, asked = rules_answered(file.path, c_source, requests)
 	if !ok {
 		// Whoever was left the questions checks again with the answers, so there's nothing to say yet, of a top-level value either.
@@ -388,6 +401,45 @@ rules_answered :: proc(path, c_source: string, requests: []string) -> (answers: 
 	try_write_atomic(fmt.tprintf("%s/%x.c", dir, key), c_source)
 	try_write_atomic(fmt.tprintf("%s/%x.asks", dir, key), asks)
 	return nil, false, !CAN_START_PROGRAMS
+}
+
+// Whether a program of rules written as IR was left for the page to run (rules_answered_ll), which `emit-ll` waits for.
+rules_left_for_page: bool
+
+// rules_answered for `emit-ll`, whose program of rules is `ll_source`, IR for wasm32, which the page runs as it runs a program (`KEY.ll`).
+// This compiler can't run that, so where it can start a program it answers with the kit's, built from the same roots as a strict build
+// builds it (lab_ir_build), and keeps the answers by the IR's key, for the page's compiler to find.
+rules_answered_ll :: proc(file: ^Source_File, ll_source: string, roots: []Rule_Root, requests: []string) -> (answers: []Rule_Answer, ok: bool, asked: bool) {
+	dir := os.get_env(RULES_DIR_VARIABLE, context.temp_allocator)
+	asks := strings.concatenate(requests, context.temp_allocator)
+	key := hash.fnv64a(transmute([]u8)strings.concatenate({ll_source, "\x00", asks}, context.temp_allocator))
+	when CAN_START_PROGRAMS {
+		answers, ok = rules_answered_by_kit(file, roots, requests)
+		if ok && dir != "" {
+			b := strings.builder_make(context.temp_allocator)
+			for answer in answers do fmt.sbprintf(&b, "%s%s\n", answer.answered ? "=" : "x", answer.answered ? answer.text : machine_text(answer.text))
+			try_write_atomic(fmt.tprintf("%s/%x.answers", dir, key), strings.to_string(b))
+		}
+		return answers, ok, false
+	} else {
+		if dir == "" do return nil, false, false
+		if data, err := os.read_entire_file(fmt.tprintf("%s/%x.answers", dir, key), context.allocator); err == nil {
+			lines := strings.split_lines(strings.trim_suffix(string(data), "\n"))
+			if len(lines) == len(requests) {
+				answers = make([]Rule_Answer, len(lines))
+				for line, i in lines {
+					if line == "" do return nil, false, false
+					text := line[0] == '=' ? line[1:] : runner_text(line[1:])
+					answers[i] = Rule_Answer{line[0] == '=', text, line[0] != '=' && strings.has_prefix(text, TOO_SLOW)}
+				}
+				return answers, true, false
+			}
+		}
+		try_write_atomic(fmt.tprintf("%s/%x.ll", dir, key), ll_source)
+		try_write_atomic(fmt.tprintf("%s/%x.asks", dir, key), asks)
+		rules_left_for_page = true
+		return nil, false, true
+	}
 }
 
 // What `$ruleSaid` and `machine_text` escaped to keep on one line, back as it was.

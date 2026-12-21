@@ -2636,7 +2636,7 @@ void sl_string_split(const SlString *s, bool lines, SlStringList *out) {
 
 void sl_b_init(SlBuilder *b) {
     b->cap = (int64_t)sizeof b->small;
-    b->showing = NULL;
+    sl_b_unshown(b);
     b->len = 0;
     b->bytes = b->small;
 }
@@ -2650,7 +2650,7 @@ void sl_b_adopt(SlBuilder *b, SlString *s) {
         b->bytes = (char *)s->bytes;
         b->len = s->len;
         b->cap = (int64_t)malloc_usable_size(b->bytes); /* the builder that made it had doubled to this, so appending stays linear */
-        b->showing = NULL;
+        sl_b_unshown(b);
         SL_INVARIANT(b->len >= 0 && b->len <= b->cap); /* or the string said it was longer than the block its bytes are in */
         s->h.drop = NULL;
         sl_release(s);

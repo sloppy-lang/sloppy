@@ -1013,6 +1013,11 @@ lab_result_body :: proc(out: ^strings.Builder, part: Lab_Result, callee: string,
 			strings.write_string(out, "return b; }\n")
 			return
 		}
+		if call.result == .Optional {
+			sbprintf(out, "%s m = ((%s *)sl_a0)->v.as.sl_m%d; ", lab_option_c_type(item), ct.held, part.member)
+			strings.write_string(out, "return (LabOptional){m.tag, m.tag == 0 ? (int64_t)m.as.v_f_Some.sl_p0 : 0}; }\n")
+			return
+		}
 		if lab_float_type(item) || lab_f32_type(item) {
 			sbprintf(out, "%s x = ((%s *)sl_a0)->v.as.sl_m%d; ", lab_option_c_type(item), ct.held, part.member)
 			if lab_f32_type(item) {

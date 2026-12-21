@@ -1,0 +1,27 @@
+// `out` and `inout` slots and a lent buffer that C declares as `restrict` pointers, as stat's `struct stat *restrict` and readlink's
+// `char *restrict` are: `restrict` says only what C may assume of them, so each is an address as any other is. And a double C returns
+// beside a slot, as frexp does.
+link "restricted.c"
+
+extern "restricted.h" checked {
+  type Point = struct "struct restricted_point" { x: int, y: int }
+  fn restricted_fill(n: int, into: out Point): cint
+  fn restricted_grow(n: inout cint): cint
+  fn restricted_copy(into: pointer MutBytes, size: int = lengthOf into): int
+  fn restricted_split(x: float, whole: out int): float
+}
+
+fn main() {
+  let (status, p) = restricted_fill(21)
+  print("${status} ${p.x} ${p.y}") // expect: 0 21 42
+  let (made, n) = restricted_grow(4)
+  print("${made} ${n}") // expect: 5 5
+  let room = MutBytes.zeroed(8)
+  let copied = restricted_copy(room)
+  room.truncate(copied)
+  print("${copied} ${room.length}") // expect: 4 4
+  let (part, whole) = restricted_split(7.25)
+  print("${part} ${whole}") // expect: 0.25 7
+  let (none, zero) = restricted_split(-0.0)
+  print("${none} ${zero}") // expect: -0.0 0
+}

@@ -614,6 +614,35 @@ test "reading is handed on by stopping the reader, on another core or this one, 
   assert descriptors() == before
 }
 
+test "a read that timed out says so, even when another core's read has the half before it asks why, thousands of times" (timeout: "300s") {
+  let before = descriptors()
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, over))
+    reader.setTimeout(Duration.nanos(1))
+    // Two readers on two cores, each in the half as soon as the other has left it, so often in it between the other's read and the other asking why it failed.
+    let reads = () => {
+      var wrong = 0
+      for _ in 0..100000 {
+        if reader.read() != Err(Error("timed out")) { wrong += 1 }
+      }
+      return wrong
+    }
+    let started = Atom.new(false)
+    let there = s.parallel(() => {
+      started.set(true)
+      return reads()
+    })
+    while !started.get() { yield() }
+    let here = reads()
+    assert here + there.wait() == 0
+    reader.setTimeout(None)
+    writer.closeBoth()
+    over.send(true)
+  }
+  assert descriptors() == before
+}
+
 test "a connection whose write stopped part-way refuses the next, goes on reading, and its writing half refuses too" {
   let before = descriptors()
   let cut = "an earlier write stopped part-way, so the other end can't tell where the next would start"

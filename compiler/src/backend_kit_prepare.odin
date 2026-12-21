@@ -1202,6 +1202,11 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	flags := make([dynamic]string)
 	append(&flags, ..k.flags[:])
 	append(&flags, fmt.tprintf("-iquote%s", package_dir), fmt.tprintf("-I%s", root))
+	// What's compiled beside the source, constants' and macros' entries, reads the headers as the program's own C does, which `link`'s
+	// defines aren't given to: with one that turns on a one-header library's definitions, they'd be defined twice in the archive.
+	read_flags := make([dynamic]string)
+	append(&read_flags, ..flags[:])
+	append(&read_flags, ..cflags)
 	for d in defines do append(&flags, fmt.tprintf("-D%s", d))
 	append(&flags, ..cflags)
 	includes := []string{fmt.tprintf("-I%s", k.headers)}
@@ -1356,14 +1361,17 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	}
 	candidates, candidates_ok := kit_constant_names(k, with_includes[:], unit, bare, tu, wanted)
 	if !candidates_ok do return fail(k)
-	const_rows, const_entries, const_source, const_ok := kit_constants(k, with_includes[:], strings.to_string(unit_text), work, key, candidates[:], typedefs)
+	read_includes := make([dynamic]string)
+	append(&read_includes, ..read_flags[:])
+	append(&read_includes, ..includes)
+	const_rows, const_entries, const_source, const_ok := kit_constants(k, read_includes[:], strings.to_string(unit_text), work, key, candidates[:], typedefs)
 	if !const_ok do return fail(k)
 	if const_source != "" {
 		for archive, n in ([]string{"object.a", "object-tasks.a"}) {
 			if !path_exists(fmt.tprintf("%s/%s", work, archive)) do continue
 			made := fmt.tprintf("%s/constants-%s.o", work, archive)
 			extra: []string = n == 1 ? {"-DSLOPPY_USES_TASKS"} : {}
-			if !kit_compile(k, flags[:], extra, includes, {"-Wno-everything", "-c", const_source, "-o", made}) do return fail(k)
+			if !kit_compile(k, read_flags[:], extra, includes, {"-Wno-everything", "-c", const_source, "-o", made}) do return fail(k)
 			if !kit_archive_add(k, fmt.tprintf("%s/%s", work, archive), made, "constants.o") do return fail(k)
 			more := make(map[string]bool)
 			needs := make(map[string]bool)
@@ -1380,7 +1388,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 			if !path_exists(fmt.tprintf("%s/%s", work, archive)) do continue
 			made := fmt.tprintf("%s/entries-%s.o", work, archive)
 			extra: []string = n == 1 ? {"-DSLOPPY_USES_TASKS"} : {}
-			if !kit_compile(k, flags[:], extra, includes, {"-c", entries_c, "-o", made}) do return fail(k)
+			if !kit_compile(k, read_flags[:], extra, includes, {"-c", entries_c, "-o", made}) do return fail(k)
 			if !kit_archive_add(k, fmt.tprintf("%s/%s", work, archive), made, "entries.o") do return fail(k)
 			more := make(map[string]bool)
 			needs := make(map[string]bool)
@@ -1727,10 +1735,8 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 			if p == nil do return made, lab_ir_import_error(m.pkg, d.pos, name, "its preparation went missing")
 			u := Unit{p = p, flags = make([dynamic]string, context.temp_allocator), text = strings.builder_make(context.temp_allocator),
 			          entries = make([dynamic]string, context.temp_allocator)}
-			if !p.system {
-				append(&u.flags, fmt.tprintf("-iquote%s", p.package_dir), fmt.tprintf("-I%s", p.root))
-				for define in p.defines do append(&u.flags, fmt.tprintf("-D%s", define))
-			}
+			// Not with `link`'s defines, which the program's own C isn't given either: see kit_prep_source_in.
+			if !p.system do append(&u.flags, fmt.tprintf("-iquote%s", p.package_dir), fmt.tprintf("-I%s", p.root))
 			strings.write_string(&u.text, KIT_PRELUDE)
 			if p.runtime do strings.write_string(&u.text, "#include \"sloppy.h\"\n")
 			// A system header's is the name the block gives, wherever the sysroot has it.

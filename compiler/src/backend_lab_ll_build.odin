@@ -1,0 +1,364 @@
+package sloppy
+
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+// `sloppy emit-ll`: a program lowered as a strict build lowers it, and printed for wasm32 as one module of LLVM IR in text, its
+// functions and its data, for a clang to compile and link with the runtime compiled for wasm32. It's what the playground's compiler,
+// built for WASI, gives the clang in the page in place of C (site/src/build.ts). It lowers on one thread, starts no other program and
+// writes no file, so it's the same in the compiler for WebAssembly as in this one.
+//
+// So far it takes what a short program in a page does, with tasks and as a file of tests: no SQL, no build-time evaluation and no C of
+// the program's own. What it can't print it says, as a strict build does (`unsupported: ...`), and the page can fall back to C.
+
+// What C's functions take and give on wasm32, read from clang's own `define` and `declare` lines for the runtime and the libraries
+// (site/c-sigs.sh writes them), and its struct types: a word goes to C as the `int`, `size_t` or address C has, and comes back, and a
+// struct passed by value goes as its address, made from the words the IR has it in (Lab_LL_C_Struct). One that can't is in `refused`,
+// by why.
+Lab_LL_C_Sigs :: struct {
+	sigs:    map[string]Lab_LL_C_Sig,
+	refused: map[string]string,
+	globals: map[string]int, // C's data narrower than a word, by its size: see Lab_LL.c_globals
+}
+
+lab_ll_c_sigs :: proc(text: string) -> (out: Lab_LL_C_Sigs) {
+	types := make(map[string]string, context.temp_allocator)
+	for line in strings.split_lines(text) {
+		at := strings.index(line, " = type ")
+		if at > 0 && line[0] == '%' do types[line[:at]] = line[at + len(" = type "):]
+		at = strings.index(line, " = global ")
+		if at > 0 && line[0] == '@' {
+			switch line[at + len(" = global "):] {
+			case "ptr", "i32": out.globals[line[1:at]] = 4
+			case "i16": out.globals[line[1:at]] = 2
+			case "i8": out.globals[line[1:at]] = 1
+			}
+		}
+	}
+	structs := make(map[string]^Lab_LL_C_Struct, context.temp_allocator)
+	for line in strings.split_lines(text) {
+		rest: string
+		if strings.has_prefix(line, "define ") do rest = line[len("define "):]
+		else if strings.has_prefix(line, "declare ") do rest = line[len("declare "):]
+		else do continue
+		at := strings.index(rest, " @")
+		if at < 0 do continue
+		before := strings.fields(rest[:at])
+		after := rest[at + 2:]
+		open := strings.index_byte(after, '(')
+		if open <= 0 do continue
+		name := strings.trim(after[:open], "\"")
+		// The parameters, to the bracket that closes theirs.
+		depth, close := 0, -1
+		for c, i in transmute([]u8)after[open:] {
+			if c == '(' || c == '{' || c == '[' do depth += 1
+			if c == ')' || c == '}' || c == ']' do depth -= 1
+			if depth == 0 {
+				close = open + i
+				break
+			}
+		}
+		if close < 0 || len(before) == 0 do continue
+		sig := Lab_LL_C_Sig{result = before[len(before) - 1]}
+		passed := make([dynamic]^Lab_LL_C_Struct)
+		if strings.has_suffix(sig.result, "}") || strings.has_suffix(sig.result, "]") {
+			out.refused[name] = "gives a struct"
+			continue
+		}
+		for word in before do if word == "zeroext" || word == "signext" do sig.result = fmt.aprintf("%s %s", sig.result, word)
+		params := make([dynamic]string)
+		variadic, refused := false, ""
+		inside := after[open + 1:close]
+		from := 0
+		depth = 0
+		for i := 0; i <= len(inside); i += 1 {
+			if i < len(inside) {
+				c := inside[i]
+				if c == '(' || c == '{' || c == '[' do depth += 1
+				if c == ')' || c == '}' || c == ']' do depth -= 1
+				if c != ',' || depth != 0 do continue
+			}
+			words := strings.fields(inside[from:i])
+			from = i + 1
+			if len(words) == 0 do continue
+			if words[0] == "..." {
+				variadic = true
+				continue
+			}
+			if words[0][0] == '{' || words[0][0] == '[' {
+				refused = "takes a struct"
+				continue
+			}
+			param := words[0]
+			st: ^Lab_LL_C_Struct
+			for word in words[1:] {
+				if word == "zeroext" || word == "signext" do param = fmt.aprintf("%s %s", param, word)
+				if strings.has_prefix(word, "byval(") || strings.has_prefix(word, "sret(") {
+					open := strings.index_byte(word, '(')
+					st = lab_ll_c_struct(strings.trim_right(word[open + 1:], ")"), types, &structs)
+					if st == nil || st.wide_size > 16 do refused = "passes a struct by value that the IR doesn't hold in two words"
+					if strings.has_prefix(word, "sret(") {
+						if len(params) > 0 do refused = "gives a struct back other than first"
+						sig.sret = true
+					}
+				}
+			}
+			append(&params, param)
+			append(&passed, st)
+		}
+		if refused != "" {
+			out.refused[name] = refused
+			continue
+		}
+		// A variadic function is called as the IR says: see ll_call.
+		if variadic do continue
+		sig.params, sig.structs = params[:], passed[:]
+		out.sigs[name] = sig
+	}
+	return
+}
+
+// A struct type of clang's, by name or written out, as its scalars where wasm32 has them and where they are with 8-byte addresses, the
+// layout of the IR's words; or nil for one it can't say, such as an opaque one. A `long` or a `size_t` in one is 4 bytes on wasm32 and 8
+// here, which clang's type doesn't say: the runtime's structs passed by value have neither (SlDefer, SlBytes, SlFileResult, SlDecimal).
+lab_ll_c_struct :: proc(name: string, types: map[string]string, made: ^map[string]^Lab_LL_C_Struct) -> ^Lab_LL_C_Struct {
+	if st, found := made^[name]; found do return st
+	text := name
+	if name[0] == '%' {
+		found: bool
+		if text, found = types[name]; !found do return nil
+	}
+	st := new(Lab_LL_C_Struct)
+	fields := make([dynamic]Lab_LL_C_Field)
+	size, align, wide_size, wide_align, ok := lab_ll_c_layout(strings.trim_space(text), 0, 0, &fields, types, made)
+	if !ok do return nil
+	_, _ = align, wide_align
+	st.fields, st.size, st.wide_size = fields[:], size, wide_size
+	made^[name] = st
+	return st
+}
+
+// Lays a type out from `at` (wasm32) and `wide_at` (8-byte addresses), adding its scalars to `fields`.
+@(private = "file")
+lab_ll_c_layout :: proc(t: string, at, wide_at: int, fields: ^[dynamic]Lab_LL_C_Field, types: map[string]string,
+                        made: ^map[string]^Lab_LL_C_Struct) -> (size, align, wide_size, wide_align: int, ok: bool) {
+	up :: proc(n, to: int) -> int {return (n + to - 1) / to * to}
+	switch t {
+	case "i1", "i8": size, align = 1, 1
+	case "i16": size, align = 2, 2
+	case "i32", "float": size, align = 4, 4
+	case "i64", "double": size, align = 8, 8
+	case "ptr":
+		append(fields, Lab_LL_C_Field{at, wide_at, t})
+		return 4, 4, 8, 8, true
+	}
+	if size > 0 {
+		append(fields, Lab_LL_C_Field{at, wide_at, t == "i1" ? "i8" : t})
+		return size, align, size, align, true
+	}
+	if t[0] == '%' {
+		body, found := types[t]
+		if !found || body == "opaque" do return
+		return lab_ll_c_layout(body, at, wide_at, fields, types, made)
+	}
+	if t[0] == '[' {
+		// [N x T]
+		x := strings.index(t, " x ")
+		if x < 0 do return
+		n := 0
+		for c in t[1:x] do n = n * 10 + int(c - '0')
+		inner := strings.trim_space(t[x + 3:len(t) - 1])
+		one, one_align, wide_one, wide_one_align := 0, 1, 0, 1
+		for i in 0 ..< n {
+			one, one_align, wide_one, wide_one_align = lab_ll_c_layout(inner, at + i * one, wide_at + i * wide_one, fields, types, made) or_return
+		}
+		return n * one, one_align, n * wide_one, wide_one_align, true
+	}
+	packed := strings.has_prefix(t, "<{")
+	if !packed && !strings.has_prefix(t, "{") do return
+	inside := strings.trim_space(packed ? t[2:len(t) - 2] : t[1:len(t) - 1])
+	align, wide_align = 1, 1
+	depth, from := 0, 0
+	for i := 0; i <= len(inside); i += 1 {
+		if i < len(inside) {
+			c := inside[i]
+			if c == '(' || c == '{' || c == '[' || c == '<' do depth += 1
+			if c == ')' || c == '}' || c == ']' || c == '>' do depth -= 1
+			if c != ',' || depth != 0 do continue
+		}
+		member := strings.trim_space(inside[from:i])
+		from = i + 1
+		if member == "" do continue
+		// Its alignment, from a first pass with nowhere to put its scalars.
+		scratch := make([dynamic]Lab_LL_C_Field, context.temp_allocator)
+		_, a, _, wa := lab_ll_c_layout(member, 0, 0, &scratch, types, made) or_return
+		if !packed {
+			size, wide_size = up(size, a), up(wide_size, wa)
+			align, wide_align = max(align, a), max(wide_align, wa)
+		}
+		s, _, ws, _ := lab_ll_c_layout(member, at + size, wide_at + wide_size, fields, types, made) or_return
+		size += s
+		wide_size += ws
+	}
+	return up(size, align), align, up(wide_size, wide_align), wide_align, true
+}
+
+// The table emit-ll was given, for a program of rules it writes as it goes (rule_asks.odin).
+lab_ll_sigs: ^Lab_LL_C_Sigs
+
+// What lab_ll_build says when the page has a program of rules to run before the program can be written: see rule_asks.odin.
+LAB_LL_WAITING :: "waiting for the page to answer what the build asks"
+
+// The program for wasm32, or what keeps it from being printed. `sigs` is lab_ll_c_sigs's. With `roots`, the program that answers what a
+// build asks of them, as lab_ir_ask has a strict build make one, which reads its questions from standard input (runtime/sl_rules_ir.c).
+lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Root = nil) -> (text, problem: string) {
+	unsupported :: proc(why: string, args: ..any) -> (string, string) {return "", fmt.aprintf(why, ..args)}
+	p: Lab_IR_Program
+	// As a strict build asks (lab_ir_build): what's left of the rules and the `inline for`s before it starts, and again each time making the
+	// program leaves more, as a template's instance can.
+	asked: map[^Expr]bool
+	for {
+		if len(roots) == 0 && (len(pending_rules) > 0 || len(comptime_uses) > 0) {
+			site := len(pending_rules) > 0 ? pending_rules[0].expr : comptime_uses[0].e
+			if site in asked do return unsupported("unsupported: repeated build-time evaluation")
+			asked[site] = true
+			rules_left_for_page = false
+			run_pending_rules(file)
+			if rules_left_for_page do return "", LAB_LL_WAITING
+			stop_on_errors(file)
+		}
+		p = {}
+		start: Lab_IR_Start
+		why := lab_ir_program(file, &p, roots, &start)
+		if len(pending_rules) == 0 && len(comptime_uses) == 0 {
+			if why != "" do return unsupported("unsupported: %s", why)
+			break
+		}
+		if len(roots) != 0 do return unsupported("unsupported: nested build-time evaluator")
+	}
+	stop_on_errors(file)
+	entries: [dynamic]Lab_Function
+	if why := lab_ir_resolve(&p, &entries); why != "" do return unsupported("unsupported: %s", why)
+	lab_ir_name_order(&entries, nil)
+	lab_ir_by_name(p.traces[:], proc(a: Lab_IR_Trace) -> string {return a.drop})
+	lab_ir_by_name(p.shares[:], proc(a: Lab_Share_Row) -> string {return a.drop})
+	p.module.data = p.gen.lab_data[:]
+	if why := lab_verify(p.module); why != "" do return unsupported("%s", why)
+	if why := lab_verify_literals(p.module.data, 0); why != "" do return unsupported("%s", why)
+	// What it links besides the runtime, which the page finds by these names: see site/src/build.ts.
+	links := make([dynamic]string)
+	for key in p.bundles {
+		if key == "math" || key == "prelude" do continue
+		// SQLite's driver, as site/objects.sh builds it for wasm32 (with the scheduler or without, with `notify`'s hub or without, and with
+		// SQLite's decimal extension or without), and SQLite itself.
+		if key == "sqlite" {
+			append(&links, aprintf("sqlite%s%s%s", p.gen.tasks || lab_testing ? "-tasks" : "", c.libraries_imported["notify"] ? "-notify" : "",
+			                       c.sqlite_decimal ? "-decimal" : ""), "sqlite3")
+			if c.sqlite_decimal do append(&links, "sqlite-extension")
+			continue
+		}
+		known := false
+		for lib in LIBRARIES do known ||= lib.name == key
+		if !known do return unsupported("unsupported in emit-ll: `%s`", key)
+		append(&links, key)
+	}
+	slice.sort(links[:])
+	// What reads the questions and writes the answers of a program of rules.
+	if len(roots) > 0 do append(&links, "rules")
+	if p.unicode do append(&links, "unicode")
+	if p.gen.cut_used do append(&links, "cut")
+	if p.gen.uses_decimal do append(&links, "decimal")
+	// The scheduler, built for the page on JavaScript Promise Integration (tasks.c's SL_WASM_JSPI), whose `main` calls the program's as
+	// `sl_program_main`, as C's is renamed for it.
+	// A file of tests links the runner, which has `main` (runtime/sl_tests.c), and always the scheduler, as a test that fails ends only itself.
+	if lab_testing do append(&links, "tests")
+	if p.gen.tasks || lab_testing do append(&links, "tasks")
+	// What the runtime calls through its address, with C's types: see ll_wordy.
+	natural: map[string]bool
+	for f in p.module.functions do if f.c_form do natural[f.name] = true
+	for f in entries do if f.c_form do natural[f.name] = true
+	// What the runner calls around the tests, as C declares them (runtime/sl_tests.c).
+	if lab_testing do for name in ([]string{"sl_tests_begin", "sl_tests_end"}) do natural[name] = true
+	addresses, gives_address: map[string]bool
+	for f in entries do if f.c_addresses do addresses[f.name] = true
+	for f in entries do if f.c_gives_address do gives_address[f.name] = true
+	program := lab_pack(p.module)
+	made, err := lab_pack_memory_all(entries[:])
+	if err != "" do return unsupported("%s", err)
+	all := make([]Lab_ABI_Fn, len(program.functions) + len(made))
+	copy(all, program.functions)
+	copy(all[len(program.functions):], made)
+	module := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), all, nil}
+	// One C calls with addresses takes them as addresses, where its kinds say words: C's are 4 bytes here.
+	for &f in all do if string(f.sig.name) in addresses {
+		for i in 0 ..< int(f.sig.count) do if f.sig.params[i] == .I64 {
+			f.sig.params[i] = .Obj
+			for &ins in f.code do if ins.op == .Arg && int(ins.a) == i do ins.kind = .Obj
+		}
+	}
+	// And one that gives C an address gives it as one. Its call through what C gave it is to C's `bool (*)(SlObj *)` (tasks.c's
+	// sl_share_quietly), which the IR calls with words: as C has it, here.
+	for &f in all do if string(f.sig.name) in gives_address {
+		if f.sig.result == .I64 do f.sig.result = .Obj
+		for &ins in f.code do if ins.op == .Call_Ptr && ins.callee != nil && ins.callee.count == 1 && ins.callee.result == .I64 {
+			c_form := new_clone(ins.callee^)
+			c_form.params[0], c_form.result = .Obj, .Bool
+			ins.callee = c_form
+		}
+	}
+	// A call of one of these, which the IR says with the kinds of what it passes, is as it's defined.
+	defined_as: map[string]^Lab_ABI_Sig
+	for &f in all do defined_as[string(f.sig.name)] = &f.sig
+	for &f in all do for &ins in f.code {
+		if ins.op != .Call || ins.callee == nil do continue
+		name := string(ins.callee.name)
+		if name not_in gives_address && name not_in addresses do continue
+		if def := defined_as[name]; def != nil && def.count == ins.callee.count do ins.callee = def
+	}
+	// Every C function it calls is one the runtime has, as clang says it takes it.
+	defined: map[string]bool
+	for f in all do defined[string(f.sig.name)] = true
+	words := false
+	for f in all do for &ins in f.code {
+		if ins.callee == nil || ins.op == .Call_Ptr do continue
+		name := string(ins.callee.name)
+		if name in defined do continue
+		if refused, found := sigs.refused[name]; found do return unsupported("unsupported in emit-ll: `%s` %s", name, refused)
+		// C that fills a list of strings writes an address in each 4 bytes, where the program reads 8: it's called through what moves them
+		// into 8 (runtime/sl_list_words.c). Sorting by strings reads them 8 bytes apart.
+		if name == "sl_string_split" || name == "sl_string_split_on" || name == "sl_list_dir" || name == "sl_sort_order" {
+			wide := new_clone(ins.callee^)
+			wide.name = strings.clone_to_cstring(aprintf("%s_words", name))
+			ins.callee = wide
+			name = string(wide.name)
+			words = true
+		}
+		if name not_in sigs.sigs && ins.value == 0 do return unsupported("unsupported in emit-ll: `%s`, which the runtime for wasm32 hasn't got", name)
+		// As many words as C takes, counting a struct's as the IR passes it: see ll_c_fits.
+		if c, known := &sigs.sigs[name]; known {
+			wanted := 0
+			for _, i in c.params do if !(c.sret && i == 0) do wanted += lab_ll_c_words(c, i)
+			if wanted != int(ins.callee.count) do return unsupported("unsupported in emit-ll: `%s` takes %d words as C has it, and the IR passes %d", name, wanted, ins.callee.count)
+		}
+	}
+	if words do append(&links, "words")
+	slots: [dynamic]Lab_Datum
+	for binding in p.starts do append(&slots, Lab_Datum{name = p.gen.lets[binding], bytes = make([]u8, 8)})
+	// What the runner reads of coverage and `--since`, none of which the page has: as lab_cover_finish writes them when they're off.
+	if lab_testing {
+		hosts := 8 * max(len(p.gen.lab_hosts), 1)
+		append(&p.const_data, Lab_Datum{name = "sl_test_cover_on", bytes = make([]u8, 8), fixed = true},
+		       Lab_Datum{name = "sl_since_names", bytes = make([]u8, 24), fixed = true},
+		       Lab_Datum{name = "sl_test_host_names", bytes = make([]u8, hosts), fixed = true},
+		       Lab_Datum{name = "sl_test_host_hashes", bytes = make([]u8, hosts), fixed = true})
+	}
+	for item in p.const_data do append(&slots, item)
+	lab_ir_trace_data(p.traces[:], &slots)
+	data := Lab_LL_Data{literals = p.module.data, units = p.gen.lab_units[:], shares = p.shares[:], slots = slots[:]}
+	data.main = p.gen.tasks ? "sl_program_main" : "__main_argc_argv"
+	out := strings.builder_make()
+	fmt.sbprintf(&out, "; sloppy-link:%s%s\n", len(links) > 0 ? " " : "", strings.join(links[:], " "))
+	strings.write_string(&out, lab_ll_program_text(&module, sigs.sigs, &data, natural, sigs.globals))
+	return strings.to_string(out), ""
+}

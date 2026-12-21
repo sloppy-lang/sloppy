@@ -11,6 +11,7 @@ import "core:time"
 
 USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
        sloppy emit-c [--time] [--tests] PATH
+       sloppy emit-ll --c-sigs FILE [--tests] PATH
        sloppy fmt [--check] [PATH | -]
        sloppy lint [--machine] PATH
        sloppy fix PATH
@@ -43,6 +44,7 @@ main :: proc() {
 	if command == "help" || command == "--help" || command == "-h" do show_help()
 	if command == "version" || command == "--version" do show_version()
 	if is_query_command(command) do os.exit(run_query(command, args[1:]))
+	if command == "emit-ll" do os.exit(run_emit_ll(args[1:]))
 	if command != "check" && command != "emit-c" do usage()
 	path := ""
 	show_time := false

@@ -1,0 +1,14 @@
+// A library in one header that defines a variable and a function once its implementation's define is on, linked with that define, beside a
+// constant and a macro the program reads from the same header, which it reads as its own C does, without the define: what the header defines
+// is in the archive once.
+link "seeded_header.h" defines ["SEEDED_IMPLEMENTATION"]
+
+extern "seeded_header.h" checked {
+  const SEEDED_BASE: cint
+  fn seeded_next(n: int): int
+  fn SEEDED_TWICE(n: int): int
+}
+
+fn main() {
+  print("${seeded_next(SEEDED_BASE)} ${SEEDED_TWICE(21)}") // expect: 162 42
+}

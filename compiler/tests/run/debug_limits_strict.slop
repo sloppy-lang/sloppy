@@ -1,0 +1,32 @@
+// `debug` with limits of what a strict build lays out as its own and C as something else: a type of one number, plain, named, mutable, over
+// a float and over an `f32`, a `Decimal`, and a `Result<void>` beside a `Result<never>`, whose layouts are the same.
+import std/decimal { Decimal }
+import std/resilience { withTimeout }
+import std/tasks { catchPanic }
+
+type Age(int) where self >= 0
+type Years(years: int)
+mutable type Tally(count: int)
+type Weight(float)
+type Small(f32)
+type Line = { sku: string, price: Decimal, age: Age, weight: Weight }
+
+fn cut<T>(value: T): string { return debug(value, depth: 9) }
+
+fn main() {
+  let price: Decimal = 12.50
+  print(debug(Age(3), total: 100)) // expect: 3
+  print(debug(Years(4), depth: 2)) // expect: 4
+  print(debug(Tally(5), items: 2)) // expect: 5
+  print(debug(Weight(1.5), chars: 9)) // expect: 1.5
+  print(debug(Small(2.5), depth: 1)) // expect: 2.5
+  print(debug(price, total: 100)) // expect: 12.50
+  print(debug(Line { sku: "a", price: price, age: Age(7), weight: Weight(0.25) }, depth: 3)) // expect: Line { sku: "a", price: 12.50, age: 7, weight: 0.25 }
+  let prices: List<Decimal> = [1.5, 2, 7.125]
+  print(debug(prices, items: 2)) // expect: [1.5, 2, …]
+  print(debug([Age(1), Age(2), Age(3)], items: 1)) // expect: [1, …]
+  print(cut(withTimeout(Duration.seconds(1), () => print("in time")))) // expect: in time
+  // expect: Ok()
+  print("${catchPanic(() => withTimeout(Duration.seconds(1), () => panic("in the limit"))) is Err(_)}") // expect: true
+  // expect-stderr: panic: in the limit
+}

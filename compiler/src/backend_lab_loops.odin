@@ -242,8 +242,7 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 		}
 		#partial switch v.op {
 		case .Add, .Sub, .Mul:
-			name := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul
-			value = lab_add(l, {op = name, kind = .I64, a = old, b = value, line = int(v.target.pos.line)})
+			value = lab_checked_sum(l, op, old, value, v.target.pos)
 		case:
 			value = lab_math_call(l, op, old, value, v.target.pos)
 		}

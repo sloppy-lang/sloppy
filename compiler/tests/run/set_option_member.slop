@@ -1,0 +1,41 @@
+// Matching a closed set by members that are options of a word, as `int?` in `int? | int`: `Some` and `None` of the option, and the set's
+// other members, by type.
+fn show(v: int? | int): string {
+  match v {
+    Some(i: int) if i > 100 => return "big some ${i}"
+    Some(i: int) => return "some ${i}"
+    None => return "none"
+    n: int => return "int ${n}"
+  }
+}
+
+fn flag(v: bool? | string): string {
+  return match v {
+    Some(true) => "yes"
+    Some(false) => "no"
+    None => "unsaid"
+    s: string => "said ${s}"
+  }
+}
+
+fn small(v: u8? | int): int {
+  match v {
+    Some(b) => return int(b) * 2
+    None => return -1
+    n: int => return n
+  }
+}
+
+fn main() {
+  let all: List<int? | int> = [Some(3), 4, None, Some(-1), Some(200), 0]
+  for v in all { print(show(v)) }
+  // expect: some 3
+  // expect: int 4
+  // expect: none
+  // expect: some -1
+  // expect: big some 200
+  // expect: int 0
+  print("${flag(Some(true))} ${flag(Some(false))} ${flag(None)} ${flag("maybe")}") // expect: yes no unsaid said maybe
+  let byte: u8 = 21
+  print("${small(Some(byte))} ${small(None)} ${small(7)}") // expect: 42 -1 7
+}

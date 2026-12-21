@@ -19,6 +19,7 @@ USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
        sloppy build [--release] [--static] [--no-packed-relocs] [-g] [--sanitize] [--time] [--target TRIPLE] [--backend NAME] [-o OUT] PATH
        sloppy debug PATH [ARGS...] | --pid PID | --remote HOST:PORT FILE
        sloppy emit-c [--tests] PATH
+       sloppy emit-ll --c-sigs FILE [--tests] PATH
        sloppy loops [--std] [--machine] PATH
        sloppy fmt [--check] [PATH | -]
        sloppy lint [--machine] [PATH]
@@ -103,6 +104,7 @@ main :: proc() {
 	batch := command != "lsp" && command != "__test-broker" && command != "clean" && !slice.contains(args, "--watch")
 	context.allocator = batch ? bump_allocator(&bump) : context.allocator
 	context.temp_allocator = batch ? context.allocator : context.temp_allocator
+	if command == "emit-ll" do os.exit(run_emit_ll(args[1:]))
 	ir_runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.allocator)
 	ir_only_build = ir_runtime != ""
 	// The broker a test run starts for its fixtures builds nothing, and neither does what empties the cache or prunes it.

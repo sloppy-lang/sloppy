@@ -31,12 +31,20 @@ int64_t sl_ir_rules_start(void) {
         fflush(stdout);
         return 0;
     }
+#ifdef __wasi__
+    /* In the page, which has no descriptors to copy: the questions are all of standard input, and an answer is told from what the program
+       prints by the mark it starts with, as the page reads it (site/src/compiler.ts). */
+    answers = stdout;
+    questions = stdin;
+    return 1;
+#else
     answers = fdopen(dup(1), "w");
     questions = fdopen(dup(0), "r");
     int nothing = open("/dev/null", O_RDONLY);
     if (!answers || !questions || nothing < 0 || dup2(2, 1) < 0 || dup2(nothing, 0) < 0) return 0;
     close(nothing);
     return 1;
+#endif
 }
 
 /* Reuse the argv conversion in the writer. Slot zero is the dispatch
@@ -71,7 +79,23 @@ int64_t sl_ir_rules_next(void) {
 }
 
 int64_t sl_ir_rules_count(void) { return count; }
+#if UINTPTR_MAX == 0xffffffffu
+/* On wasm32 each address in 8 bytes, as the IR reads an `argv` (see `__main_argc_argv` in backend_lab_ll.odin). */
+uint64_t *sl_ir_rules_parts(void) {
+    static uint64_t *wide;
+    static int64_t wide_room;
+    if (count > wide_room) {
+        uint64_t *more = realloc(wide, (size_t)count * sizeof *wide);
+        if (!more) abort();
+        wide = more;
+        wide_room = count;
+    }
+    for (int64_t i = 0; i < count; i++) wide[i] = (uintptr_t)parts[i];
+    return wide;
+}
+#else
 char **sl_ir_rules_parts(void) { return parts; }
+#endif
 
 void sl_ir_rules_answer(const SlString *said) {
     fflush(stdout);

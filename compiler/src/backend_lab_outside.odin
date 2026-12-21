@@ -236,6 +236,11 @@ lab_ir_c_int :: proc(canon: string) -> (Lab_IR_Int, bool) {
 
 // What a strict import keeps in a slot for C to write: an `int` or one
 // of the fixed-size integers.
+// A `float` C gives back beside slots. Only a double, which is the tuple's own 8 bytes, and not on the pool.
+lab_ir_slot_float :: proc(t: ^Type) -> bool {
+	return t != nil && lab_float_type(prune(t))
+}
+
 lab_ir_slot_number :: proc(t: ^Type) -> bool {
 	if t == nil do return false
 	t := prune(t)
@@ -897,8 +902,9 @@ plain :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		slot := (x.kind == .Out || x.kind == .Inout) && (x.length_of.text == "" || x.arg < 0 && of_lent && !f.decl.is_blocking)
 		// On the pool, how long a lent buffer is goes in a word of its own. See blocking_words.
 		pool_length := x.kind == .Length && x.arg < 0 && x.source >= 0 && lab_ir_lent_bytes(sig.params[x.source])
-		if g.ir_only == nil || f.decl.is_blocking && !(slot && (lab_ir_slot_number(x.resolved) || out_text || strict_struct)) && !pool_length do return false
-		if slot && (lab_ir_slot_number(x.resolved) || strict_struct || out_text || x.kind == .Out && !f.decl.is_blocking && lab_ir_slot_handle(x.resolved)) do continue
+		out_handle := x.kind == .Out && lab_ir_slot_handle(x.resolved)
+		if g.ir_only == nil || f.decl.is_blocking && !(slot && (lab_ir_slot_number(x.resolved) || out_text || strict_struct || out_handle)) && !pool_length do return false
+		if slot && (lab_ir_slot_number(x.resolved) || strict_struct || out_text || out_handle) do continue
 		if x.kind == .Length && x.arg < 0 && of_lent do continue
 		return false
 	}
@@ -1571,8 +1577,10 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			append(&inline_text, option)
 		} else if sig.ret != nil {
 			rt := canon(sig.ret_resolved)
-			if !lab_ir_slot_number(rt) do return nil
-			gives := how_of(rt) == 'b' ? "b" : gives_of(rt)
+			// A `float` too, as frexp's is: on the task's thread, where the header gives a double. See lab_ir_slot_float.
+			float := lab_ir_slot_float(rt)
+			if !lab_ir_slot_number(rt) && !float || float && (thunk != "" || c_float(sig.ret_c_type)) do return nil
+			gives := float ? "d" : how_of(rt) == 'b' ? "b" : gives_of(rt)
 			if ret_is_c do gives = aprintf("%s%d", ret_c.signed ? "i" : "u", ret_c.wide)
 			if gives == "" do return nil
 			r := go(&c, thunk, f, name, args[:], gives)
