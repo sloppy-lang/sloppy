@@ -219,8 +219,10 @@ jobs:
         env:
           NAME: ${{ matrix.name }}
 
+  # Only what's on master, or a version's tag: started by hand on another branch, this tries a release and leaves the nightly as it is.
   publish:
     needs: try
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
