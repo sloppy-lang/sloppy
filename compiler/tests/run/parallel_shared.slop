@@ -19,6 +19,10 @@ fn soon(began: time.Instant): bool {
   return began.until(time.Now.instant()).wholeSeconds() < 15
 }
 
+// Its function out of a list, where the compiler doesn't follow it: one that's known to give way in an `update` doesn't compile, and this is about what
+// happens when it isn't known.
+fn unfollowed<T>(f: fn(T): T): fn(T): T { return [f][0] }
+
 fn main(): Result<void, DbError> {
   // Nothing's lost, however many cores are at it.
   let count = Atom.new(0)
@@ -58,10 +62,10 @@ fn main(): Result<void, DbError> {
   let _ = [1].parallelMap(n => n + held.get() + besides.get())
   let waited = catchPanic(() => {
     scope s {
-      s.spawn(() => held.update(v => {
+      s.spawn(() => held.update(unfollowed(v => {
         defer { sleep(Duration.millis(5)) }
         v + 1
-      }))
+      })))
       s.spawn(() => {
         sleep(Duration.millis(1))
         besides.update(v => v + 10)

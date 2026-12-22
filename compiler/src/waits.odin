@@ -6,8 +6,8 @@ import "core:slice"
 import "core:strings"
 
 // Which of the functions handed to `Atom.update` and the like can give way, found out from what the program calls and with nothing written about it.
-// `walk_concrete` comes to every body of the program with its types known, and says here what each one calls, makes and invokes. It's only asked for
-// with `SLOPPY_WAITS=1`, and only reports: nothing is refused for it.
+// `walk_concrete` comes to every body of the program with its types known, and says here what each one calls, makes and invokes. One that's known to
+// is an error. One that can't be followed isn't, and panics as the program runs if it does. With `SLOPPY_WAITS=1` both are printed and nothing is refused.
 //
 // A closure is a body of its own. Making one costs whoever makes it nothing, and what it does is charged to whoever invokes it. A function that
 // invokes a parameter says so of the parameter, and each call of it is charged with what that call hands it.
@@ -32,6 +32,8 @@ Wait_Body :: struct {
 	gives:    ^Expr, // what it returns, if that's always one expression
 	gives_many: bool,
 	any:      bool, // stands for whichever of an interface's tables a call comes to, and what's called from it is one of those
+	tables:   int, // how many those are
+	agreed:   map[Wait_Said]int, // and how many of them say this
 }
 
 @(private = "file")
@@ -40,7 +42,14 @@ Wait_Fact :: struct {
 	param: int, // or -1
 	file:  ^Source_File,
 	pos:   Pos,
-	why:   string,
+	end:   int,
+	why:   string, // what's called there
+}
+
+@(private = "file")
+Wait_Said :: struct {
+	kind:  Wait_Kind,
+	param: int,
 }
 
 @(private = "file")
@@ -99,6 +108,7 @@ Wait_Report :: struct {
 }
 
 Wait_Graph :: struct {
+	reporting:  bool, // for `SLOPPY_WAITS=1`
 	body:       ^Wait_Body, // the one being walked
 	bodies:     map[string]^Wait_Body,
 	values:     map[Wait_Site]^Wait_Body, // what an expression that's a function is, as a value
@@ -109,15 +119,17 @@ Wait_Graph :: struct {
 	dispatches: [dynamic]Wait_Dispatch,
 	invokes:    [dynamic]Wait_Invoke,
 	known:      [dynamic]Wait_Known, // each fact, as it's found
+	partly:     [dynamic]Wait_Known, // what one of the tables a call can come to does, and maybe not all
 	reports:    [dynamic]Wait_Report,
 	reported:   map[Wait_Site]int,
 	calls, closures, holds: int,
 }
 
-// What `walk_concrete` tells, or nil when nobody asked.
-waits_asked :: proc() -> ^Wait_Graph {
-	if os.get_env("SLOPPY_WAITS", context.temp_allocator) != "1" do return nil
-	return new(Wait_Graph)
+// What `walk_concrete` tells.
+waits_graph :: proc() -> ^Wait_Graph {
+	g := new(Wait_Graph)
+	g.reporting = os.get_env("SLOPPY_WAITS", context.temp_allocator) == "1"
+	return g
 }
 
 @(private = "file")
@@ -136,14 +148,12 @@ waits_body :: proc(g: ^Wait_Graph, name: string, f: ^Fn_Info = nil, file: ^Sourc
 
 // Goes into the body called `name`, and gives the one to go back to with `waits_leave`.
 waits_enter :: proc(g: ^Wait_Graph, name: string, f: ^Fn_Info = nil, file: ^Source_File = nil) -> ^Wait_Body {
-	if g == nil do return nil
 	outer := g.body
 	g.body = waits_body(g, name, f, file)
 	return outer
 }
 
 waits_enter_closure :: proc(g: ^Wait_Graph, e: ^Expr) -> ^Wait_Body {
-	if g == nil do return nil
 	outer := g.body
 	b := new(Wait_Body)
 	b^ = {name = outer.name, f = outer.f, file = outer.file, outer = outer, of = outer.of}
@@ -156,26 +166,27 @@ waits_enter_closure :: proc(g: ^Wait_Graph, e: ^Expr) -> ^Wait_Body {
 // The same for a call through an interface that has a node of its own.
 waits_enter_any :: proc(g: ^Wait_Graph, name: string) -> ^Wait_Body {
 	outer := waits_enter(g, name)
-	if g != nil do g.body.any = true
+	g.body.any = true
 	return outer
 }
 
 waits_leave :: proc(g: ^Wait_Graph, outer: ^Wait_Body) {
-	if g != nil do g.body = outer
+	g.body = outer
 }
 
 // A call of the body called `name`, with `slots` by its parameters if it's one that's written.
 waits_call :: proc(g: ^Wait_Graph, at: ^Expr, name: string, f: ^Fn_Info = nil, slots: []^Expr = nil) {
-	if g == nil || g.body == nil do return
+	if g.body == nil do return
 	b := waits_body(g, name, f, f != nil && f.pkg != nil ? f.pkg.file : nil)
 	append(&b.uses, Wait_Use{by = g.body, at = at, slots = slots, how = g.body.any ? .Table : .Call})
+	if g.body.any do g.body.tables += 1
 	if at != nil do g.called[Wait_Site{g.body, at}] = b
 	g.calls += 1
 }
 
 // A call through an interface, which is to what any of its tables has.
 waits_dispatch :: proc(g: ^Wait_Graph, at: ^Expr, iface: ^Type, f: ^Fn_Info, slots: []^Expr) {
-	if g == nil || g.body == nil do return
+	if g.body == nil do return
 	method := fmt.tprintf("%s.%s", type_key(iface), f.name)
 	name := fmt.tprintf("any %s", method)
 	if name not_in g.bodies do append(&g.dispatches, Wait_Dispatch{waits_body(g, name, f), strings.clone(method)})
@@ -183,7 +194,6 @@ waits_dispatch :: proc(g: ^Wait_Graph, at: ^Expr, iface: ^Type, f: ^Fn_Info, slo
 }
 
 waits_table_method :: proc(g: ^Wait_Graph, iface: ^Type, method: string, inst: ^Instance) {
-	if g == nil do return
 	key := fmt.tprintf("%s.%s", type_key(iface), method)
 	if key not_in g.methods do g.methods[strings.clone(key)] = make([dynamic]^Wait_Body)
 	b := waits_body(g, inst.name, inst.f, inst.f.pkg != nil ? inst.f.pkg.file : nil)
@@ -192,12 +202,12 @@ waits_table_method :: proc(g: ^Wait_Graph, iface: ^Type, method: string, inst: ^
 }
 
 waits_left_out :: proc(g: ^Wait_Graph, inst: ^Instance, value: ^Expr, name: string) {
-	if g != nil do g.left_out[Wait_Site{waits_body(g, inst.name, inst.f), value}] = waits_body(g, name)
+	g.left_out[Wait_Site{waits_body(g, inst.name, inst.f), value}] = waits_body(g, name)
 }
 
 // A function by its name, as a value. One with no body is a body of its own here, for what it does.
 waits_value :: proc(g: ^Wait_Graph, e: ^Expr, f: ^Fn_Info, inst: ^Instance) {
-	if g == nil || g.body == nil do return
+	if g.body == nil do return
 	b: ^Wait_Body
 	if f.decl.is_extern || f.decl.body == nil {
 		b = new(Wait_Body)
@@ -209,27 +219,27 @@ waits_value :: proc(g: ^Wait_Graph, e: ^Expr, f: ^Fn_Info, inst: ^Instance) {
 }
 
 waits_named :: proc(g: ^Wait_Graph, v: Let_Stmt, b: ^Binding) {
-	if g == nil || g.body == nil || v.is_var || b == nil || b.type == nil || prune(b.type).kind != .Fn do return
+	if g.body == nil || v.is_var || b == nil || b.type == nil || prune(b.type).kind != .Fn do return
 	g.named[Wait_Name{g.body, b}] = v.value
 }
 
 waits_gives :: proc(g: ^Wait_Graph, value: ^Expr) {
-	if g == nil || g.body == nil || g.body.outer != nil do return
+	if g.body == nil || g.body.outer != nil do return
 	if g.body.gives != nil && g.body.gives != value do g.body.gives_many = true
 	g.body.gives = value
 }
 
 waits_scope :: proc(g: ^Wait_Graph, pos: Pos) {
-	if g != nil && g.body != nil do waits_note(g, g.body, {.Waits, -1, g.body.file, pos, "scope"})
+	if g.body != nil do waits_note(g, g.body, {.Waits, -1, g.body.file, pos, pos.offset + len("scope"), "scope"})
 }
 
 waits_invoke :: proc(g: ^Wait_Graph, at, value: ^Expr, held := false) {
-	if g != nil && g.body != nil do append(&g.invokes, Wait_Invoke{g.body, at, value, held})
+	if g.body != nil do append(&g.invokes, Wait_Invoke{g.body, at, value, held})
 }
 
 // A call of a function with no body, or of C.
 waits_builtin :: proc(g: ^Wait_Graph, e: ^Expr, f: ^Fn_Info, slots: []^Expr) {
-	if g != nil && g.body != nil do waits_leaf(g, g.body, e, f, slots)
+	if g.body != nil do waits_leaf(g, g.body, e, f, slots)
 }
 
 @(private = "file")
@@ -237,7 +247,7 @@ waits_leaf :: proc(g: ^Wait_Graph, b: ^Wait_Body, e: ^Expr, f: ^Fn_Info, slots: 
 	note :: proc(g: ^Wait_Graph, b: ^Wait_Body, e: ^Expr, f: ^Fn_Info, kind: Wait_Kind) {
 		pos := e != nil ? e.pos : f.decl.pos
 		file := e != nil || f.pkg == nil ? b.file : f.pkg.file
-		waits_note(g, b, {kind, -1, file, pos, f.name})
+		waits_note(g, b, {kind, -1, file, pos, e != nil && file != nil ? waits_end(file, e) : pos.offset + len(f.name), f.name})
 	}
 	takes_a_function := false
 	for p in f.params do if p.type != nil && prune(p.type).kind == .Fn do takes_a_function = true
@@ -250,7 +260,7 @@ waits_leaf :: proc(g: ^Wait_Graph, b: ^Wait_Body, e: ^Expr, f: ^Fn_Info, slots: 
 		note(g, b, e, f, .Unknown)
 		return
 	}
-	if gives_way(f) {
+	if gives_way(f.owner != nil ? f.owner.name : "", f.name) {
 		note(g, b, e, f, .Waits)
 		return
 	}
@@ -280,14 +290,15 @@ waits_leaf :: proc(g: ^Wait_Graph, b: ^Wait_Body, e: ^Expr, f: ^Fn_Info, slots: 
 	append(&g.invokes, Wait_Invoke{b, e, slots[which], held})
 }
 
-// The prelude's own that stop for `cancel_due` in tasks.c, which is what giving way is to `$holdStill`.
-@(private = "file")
-gives_way :: proc(f: ^Fn_Info) -> bool {
-	switch f.owner != nil ? f.owner.name : "" {
-	case "": return f.name == "sleep" || f.name == "yield" || f.name == "$parallelWait" || f.name == "$parallelFor"
-	case "program": return f.name == "$waitForStop"
-	case "Channel": return f.name == "$send" || f.name == "$sendIfOpen" || f.name == "recv" || f.name == "$recvWithin"
-	case "fs", "stdin": return true
+// The prelude's own that stop for `cancel_due` in tasks.c, which is what giving way is to `$holdStill`. What reads `stdin`
+// doesn't where a pipe has something already, and does otherwise. `what_the_prelude_waits_in_is_known` holds this to the C.
+gives_way :: proc(owner, name: string) -> bool {
+	switch owner {
+	case "": return name == "sleep" || name == "yield" || name == "$parallelWait" || name == "$parallelFor"
+	case "program": return name == "$waitForStop"
+	case "Channel": return name == "$send" || name == "$sendIfOpen" || name == "recv" || name == "$recvWithin"
+	case "fs": return true
+	case "stdin": return name != "readFromC" // which only says that C will
 	}
 	return false
 }
@@ -343,13 +354,26 @@ waits_note :: proc(g: ^Wait_Graph, b: ^Wait_Body, fact: Wait_Fact) {
 // Charges the body `use` is in with what's known of the one it calls.
 @(private = "file")
 waits_pass :: proc(g: ^Wait_Graph, callee: ^Wait_Body, use: Wait_Use, fact: Wait_Fact) {
+	fact := fact
+	if use.how == .Table && fact.kind != .Unknown {
+		// It's only known of the call once every table it can come to says so, and `waits_finish` says what never was.
+		said := Wait_Said{fact.kind, fact.param}
+		use.by.agreed[said] += 1
+		if use.by.agreed[said] < use.by.tables {
+			if use.by.agreed[said] == 1 do append(&g.partly, Wait_Known{use.by, fact})
+			return
+		}
+	}
 	switch fact.kind {
 	case .Waits, .Unknown:
+		// Where that is in the program's own code, once it comes to it.
+		if use.at != nil && !is_users(fact.file) && is_users(use.by.file) {
+			fact.file, fact.pos, fact.end, fact.why = use.by.file, use.at.pos, waits_end(use.by.file, use.at), callee.f != nil ? callee.f.name : ""
+		}
 		if use.held do waits_say(g, use.by, use.at, fact)
 		waits_note(g, use.by, fact)
 	case .Invokes, .Invokes_Held:
 		held := use.held || fact.kind == .Invokes_Held
-		fact := fact
 		switch use.how {
 		case .Table:
 			waits_note(g, use.by, fact)
@@ -377,7 +401,7 @@ waits_pass :: proc(g: ^Wait_Graph, callee: ^Wait_Body, use: Wait_Use, fact: Wait
 
 @(private = "file")
 waits_unknown :: proc(g: ^Wait_Graph, by: ^Wait_Body, at: ^Expr, held: bool) {
-	fact := Wait_Fact{.Unknown, -1, by.file, at != nil ? at.pos : Pos{}, "callback"}
+	fact := Wait_Fact{.Unknown, -1, by.file, at != nil ? at.pos : Pos{}, at != nil ? at.end : 0, "callback"}
 	if held do waits_say(g, by, at, fact)
 	waits_note(g, by, fact)
 }
@@ -406,7 +430,7 @@ waits_apply :: proc(g: ^Wait_Graph, v: Wait_Invoke, from: ^Wait_Body) {
 				for p, i in from.f.bindings {
 					if p != b do continue
 					if from.of != v.by.of do break
-					waits_note(g, v.by, {v.held ? .Invokes_Held : .Invokes, i, v.by.file, value.pos, b.name})
+					waits_note(g, v.by, {v.held ? .Invokes_Held : .Invokes, i, v.by.file, value.pos, value.end, b.name})
 					return
 				}
 			}
@@ -447,19 +471,47 @@ waits_say :: proc(g: ^Wait_Graph, by: ^Wait_Body, at: ^Expr, fact: Wait_Fact) {
 	append(&g.reports, Wait_Report{by, at, fact})
 }
 
-// Follows everything that was told, and says what each held function is known to do.
+// Passes on each fact from `at`, and those that come of it.
+@(private = "file")
+waits_follow :: proc(g: ^Wait_Graph, at: ^int) {
+	for ; at^ < len(g.known); at^ += 1 {
+		known := g.known[at^]
+		// Those added meanwhile are given what's known as they're added.
+		for u := 0; u < len(known.body.uses); u += 1 do waits_pass(g, known.body, known.body.uses[u], known.fact)
+	}
+}
+
+// The end of what's called there, and not of what it's handed, which can go on for many lines.
+@(private = "file")
+waits_end :: proc(file: ^Source_File, e: ^Expr) -> int {
+	end := e.end
+	if call, is_call := e.v.(Call); is_call do end = call.callee.end
+	if end < e.pos.offset || end > len(file.text) do return e.end // made from a query, whose text is its own
+	if line := strings.index_byte(file.text[e.pos.offset:end], '\n'); line >= 0 do end = e.pos.offset + line
+	return end
+}
+
+// Follows everything that was told, and refuses each held function that's known to give way.
 waits_finish :: proc(g: ^Wait_Graph) {
-	if g == nil do return
 	if g.holds > 0 {
 		for d in g.dispatches do if methods, any := g.methods[d.method]; any {
+			d.body.tables += len(methods)
 			for m in methods do append(&m.uses, Wait_Use{by = d.body, how = .Table})
 		}
 		for v in g.invokes do waits_apply(g, v, v.by)
-		for i := 0; i < len(g.known); i += 1 {
-			known := g.known[i]
-			// Those added meanwhile are given what's known as they're added.
-			for u := 0; u < len(known.body.uses); u += 1 do waits_pass(g, known.body, known.body.uses[u], known.fact)
+		at := 0
+		waits_follow(g, &at)
+		for p in g.partly {
+			if p.body.agreed[Wait_Said{p.fact.kind, p.fact.param}] == p.body.tables do continue
+			fact := p.fact
+			fact.kind, fact.param = .Unknown, -1
+			waits_note(g, p.body, fact)
 		}
+		waits_follow(g, &at)
+	}
+	if !g.reporting {
+		for r in g.reports do if r.fact.kind == .Waits do waits_refuse(r)
+		return
 	}
 	for r in g.reports {
 		pos := r.at != nil ? r.at.pos : Pos{}
@@ -467,4 +519,58 @@ waits_finish :: proc(g: ^Wait_Graph) {
 		              path_at(r.fact.file, r.fact.pos.offset), r.fact.pos.line, r.fact.pos.col, r.fact.why)
 	}
 	fmt.eprintfln("waits calls=%d closures=%d holds=%d facts=%d reports=%d", g.calls, g.closures, g.holds, len(g.known), len(g.reports))
+}
+
+// Said once for each place in the program, however many types it's made for: at the call that hands the function over, or for one that's a library's,
+// at the program's call that comes to it.
+@(private = "file")
+waits_refuse :: proc(r: Wait_Report) {
+	by, at := r.by, r.at
+	if at == nil || !is_users(by.file) {
+		seen := make(map[^Wait_Body]bool, context.temp_allocator)
+		queue := make([dynamic]^Wait_Body, context.temp_allocator)
+		append(&queue, r.by)
+		seen[r.by] = true
+		search: for i := 0; i < len(queue); i += 1 {
+			body := queue[i]
+			for use in body.uses {
+				if use.at != nil && is_users(use.by.file) {
+					by, at = use.by, use.at
+					break search
+				}
+				if use.by not_in seen {
+					seen[use.by] = true
+					append(&queue, use.by)
+				}
+			}
+			// Whoever makes a closure is as near as is known to what invokes it.
+			if body.outer != nil && body.outer not_in seen {
+				seen[body.outer] = true
+				append(&queue, body.outer)
+			}
+		}
+	}
+	file, pos, end := c.root.file, Pos{0, 1, 1}, 1
+	if at != nil && is_users(by.file) do file, pos, end = by.file, at.pos, waits_end(by.file, at)
+	name, ours := "", false
+	if at != nil do if call, is_call := at.res.(Res_Call); is_call && call.f != nil {
+		name = call.f.name
+		ours = call.f.library == "prelude"
+	}
+	message, help: string
+	switch {
+	case ours:
+		message = fmt.tprintf("what's given to `%s` can't give way, and this can", name)
+		help = fmt.tprintf("Do what waits before `%s`, and use what came of it inside. Another task could change the value during the wait, and that change would be lost.", name)
+	case name != "":
+		message = fmt.tprintf("what's given to `%s` can't give way, and this can: it runs inside an `update` or the like of an `Atom` or a `SharedMap`", name)
+		help = fmt.tprintf("Do what waits before `%s`, and use what came of it inside. Another task could change the value during the wait, and that change would be lost.", name)
+	case:
+		message = "this runs inside an `update` or the like of an `Atom` or a `SharedMap`, which can't give way, and it can"
+		help = "Do what waits before that, and use what came of it inside. Another task could change the value during the wait, and that change would be lost."
+	}
+	d := report(file, pos, end, message, help)
+	why := r.fact.why
+	label := why == "" || strings.has_prefix(why, "$") ? "it can give way here" : fmt.tprintf("`%s` can give way", why)
+	relate(d, r.fact.pos, r.fact.end, label, r.fact.file)
 }

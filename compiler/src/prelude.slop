@@ -2901,8 +2901,8 @@ type program.StopSignal = | Int | Term
 fn program.StopSignal.number(self): int { return if self is .Int { 2 } else { 15 } } // as the system numbers it, the same on Linux and macOS
 
 // One changing value that a handler or spawned task can capture, so it's how they share state: `let seen = Atom.new(Set.empty<string>())`, `seen.update(s => s.add(url))`.
-// Its value is immutable and only ever replaced whole, so it can't hold a `MutMap` or anything else mutable. `update`'s function can't give way, which makes it atomic: if it
-// sleeps, or uses a channel or anything else that waits, that panics, and so does changing this same `Atom` inside it. `trySend` doesn't wait, so it and `close` are fine, as are
+// Its value is immutable and only ever replaced whole, so it can't hold a `MutMap` or anything else mutable. `update`'s function can't give way, which makes it atomic: one
+// that sleeps, or uses a channel or anything else that waits, doesn't compile where that's known, and panics where it isn't. Changing this same `Atom` inside it panics. `trySend` doesn't wait, so it and `close` are fine, as are
 // database calls, which block everything instead. A panic in it leaves the old value. `workers` are threads, so they all see the same one.
 // An `Atom` on a cycle, as one holding a function that uses it, is never collected once it has gone to another core.
 opaque type Atom<T> = { cell: $Erased }

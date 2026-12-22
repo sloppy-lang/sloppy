@@ -1,5 +1,6 @@
 // What gives way in a function handed to `update`, `modify` or `change`, however it's reached, and what looks like it might and doesn't. Each held call
-// panics here if it gives way, and `what_gives_way_is_found_out` in check_test.odin has `sloppy check` say the same of each without running it.
+// panics here if it gives way, and `what_gives_way_is_an_error` in check_test.odin has `sloppy check` refuse the same ones. `// not known` is one that
+// gives way and isn't refused, as nothing says which function or which type's method it comes to until the program runs.
 
 import std/tasks { Atom, catchPanic }
 
@@ -15,6 +16,17 @@ fn Slow.told(self, f: fn(int): int, n: int): int { return f(n) }
 fn Fast.told(self, f: fn(int): int, n: int): int { return f(n) + self.x }
 fn Fast.step(self, n: int): int { return n + self.x }
 fn apply<T: Step>(x: T, n: int): int { return x.step(n) }
+
+interface Nap { fn nap(self, n: int): int }
+type Short: Nap = { x: int }
+type Long: Nap = { x: int }
+fn Short.nap(self, n: int): int { yield(); return n }
+fn Long.nap(self, n: int): int { yield(); return n + self.x }
+interface Runner { fn go(self, f: fn(int): int, n: int): int }
+type Does: Runner = { x: int }
+type Skips: Runner = { x: int }
+fn Does.go(self, f: fn(int): int, n: int): int { return f(n) + self.x }
+fn Skips.go(self, f: fn(int): int, n: int): int { return n + self.x }
 
 type Loud = { n: int }
 fn Loud.toString(self): string { yield(); return "loud" }
@@ -58,7 +70,12 @@ fn main() {
   held("a rule", n => { let _ = Late(n); n }) // expect: a rule: gave way
   held("put in order", n => if (Ranked { n }) < (Ranked { n: 2 }) { 1 } else { 2 }) // expect: put in order: gave way
   let either: List<Step> = [Fast { x: 1 }, Slow { x: 1 }]
-  held("through an interface", n => either[1].step(n)) // expect: through an interface: gave way
+  held("through an interface", n => either[1].step(n)) // expect: through an interface: gave way // not known
   held("handed through one", n => either[0].told(i => { yield(); i }, n)) // expect: handed through one: gave way
   held("handed through one, and fine", n => either[0].told(leaf, n)) // expect: handed through one, and fine: fine
+  let naps: List<Nap> = [Short { x: 1 }, Long { x: 1 }]
+  held("whichever it is", n => naps[1].nap(n)) // expect: whichever it is: gave way
+  let runners: List<Runner> = [Does { x: 1 }, Skips { x: 1 }]
+  held("handed to one that may run it", n => runners[0].go(i => { yield(); i }, n)) // expect: handed to one that may run it: gave way // not known
+  held("out of a list", [(n: int) => { yield(); n }][0]) // expect: out of a list: gave way // not known
 }

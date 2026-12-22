@@ -22,12 +22,16 @@ fn counted(tasks: int, each: int): int {
 
 fn gaveWay(what: string, f: fn(int): int): string {
   let value = Atom.new(1)
-  let caught = catchPanic(() => value.update(n => f(n)))
+  let caught = catchPanic(() => value.update(unfollowed(n => f(n))))
   return match caught {
     Ok(_) => "${what}: finished with ${value.get()}"
     Err(why) => "${what}: panicked${if why.message.contains("give way") { " for giving way" } else { "" }}, still ${value.get()}"
   }
 }
+
+// Its function out of a list, where the compiler doesn't follow it: one that's known to give way in an `update` doesn't compile, and this is about what
+// happens when it isn't known.
+fn unfollowed<T>(f: fn(T): T): fn(T): T { return [f][0] }
 
 fn main() {
   // What's captured by a plain `fn`, as `spawn` and handlers take, and the same one seen by all of them.
@@ -97,7 +101,7 @@ fn main() {
   print("another inside: ${other.get()}, ${same.get()}")
   // One inside another that gives way comes out of the outer one too.
   let outer = catchPanic(() => same.update(n => {
-    other.update(m => { yield(); m })
+    other.update(unfollowed(m => { yield(); m }))
     n
   }))
   print("giving way two deep: ${outer.isErr()}, ${other.get()}")
@@ -108,10 +112,10 @@ fn main() {
   let losing = catchPanic(() => {
     scope s {
       s.spawn(() => {
-        shielded.update(n => {
+        shielded.update(unfollowed(n => {
           defer sleep(Duration.millis(5))
           n + 1
-        })
+        }))
       })
       s.spawn(() => {
         sleep(Duration.millis(1))
@@ -130,7 +134,7 @@ fn main() {
   let inDefer = Atom.new(1)
   let cleaning = catchPanic(() => {
     defer {
-      inDefer.update(n => { sleep(Duration.millis(1)); n + 1 })
+      inDefer.update(unfollowed(n => { sleep(Duration.millis(1)); n + 1 }))
     }
   })
   print("in a defer: ${cleaning.isErr()}, still ${inDefer.get()}")
@@ -141,7 +145,7 @@ fn main() {
   let whole = catchPanic(() => {
     scope s {
       s.spawn(() => {
-        defer cancelled.update(n => { yield(); n + 1 })
+        defer cancelled.update(unfollowed(n => { yield(); n + 1 }))
         started.send(true)
         sleep(Duration.seconds(100))
       })

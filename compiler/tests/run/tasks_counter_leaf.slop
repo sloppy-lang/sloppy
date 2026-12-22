@@ -16,6 +16,10 @@ fn why<T>(result: Result<T, Error>): string {
   }
 }
 
+// Its function out of a list, where the compiler doesn't follow it: one that's known to give way in an `update` doesn't compile, and this is about what
+// happens when it isn't known.
+fn unfollowed<T>(f: fn(T): T): fn(T): T { return [f][0] }
+
 fn main() {
   // On one thread.
   let hits = Counter.new()
@@ -108,10 +112,10 @@ fn main() {
   print("${line.get()} ${other.get()} ${ordinary.get()} ${shards.has(0)}") // expect: 4000 0 0 false
 
   // Nor can it wait. Reading another and counting are fine.
-  print(why(catchPanic(() => line.update(l => {
+  print(why(catchPanic(() => line.update(unfollowed(l => {
     sleep(Duration.millis(1))
     l
-  })))) // expect: what's given to `update` can't give way: it slept, or used a channel or something else that waits, and another task would have changed this `Atom` and had that lost
+  }))))) // expect: what's given to `update` can't give way: it slept, or used a channel or something else that waits, and another task would have changed this `Atom` and had that lost
   line.update(l => {
     total.add(1)
     l + other.get() + ordinary.get() + 1
