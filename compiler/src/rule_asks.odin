@@ -11,16 +11,16 @@ import "core:strings"
 // is: the rules that are needed, and whatever they call, are generated as a program of their own from the checked program, and each value's parts are
 // sent to it as a line of text. Who runs that program is one of two:
 //
-//   - The compiler, where it can start one (`rule_runner.odin`). It's built once and kept under a hash of its C, so an edit that changes no rule's code
+//   - The compiler, where it can start one (`rule_runner.odin`). It's built once and kept under a hash of its IR, so an edit that changes no rule's code
 //     pays for starting one program, and a value that's changed is only another line to it.
 //   - Whatever runs the compiler, where it can't, which is the compiler as WebAssembly in a page. SLOPPY_RULES_DIR names a directory, and for a set of
-//     questions with no answers there yet the compiler leaves `KEY.c`, the program, and `KEY.asks`, its standard input. Whoever builds and runs that
+//     questions with no answers there yet the compiler leaves `KEY.ll`, the program, and `KEY.asks`, its standard input. Whoever builds and runs that
 //     writes what it prints to `KEY.answers` and checks again. A line there is `=` and an answer, or `x` and what the program said as it ended.
-//     The key is of the C and the questions, so an answer is only ever read for what was asked.
+//     The key is of the program and the questions, so an answer is only ever read for what was asked.
 //
 // The compiler that can start one writes `KEY.answers` too if the directory is named, which is how the two are held to say the same.
 //
-// What can't be asked is left for when the program runs: a rule that needs tasks, a part that can't be sent, and a machine with no C compiler.
+// What can't be asked is left for when the program runs: a rule that needs tasks, a part that can't be sent, and a compiler with no kit.
 // SLOPPY_RULES_IN_A_BUILD=0 leaves every such rule for then.
 RULES_VARIABLE :: "SLOPPY_RULES_IN_A_BUILD"
 RULES_DIR_VARIABLE :: "SLOPPY_RULES_DIR"
@@ -52,26 +52,19 @@ rules_run_in_a_build :: proc() -> bool {
 }
 
 // The rules of a program `check`, `lint`, `fix` and an editor look at. Where this compiler can start a program, through the kit if there is one
-// (`rules_by_kit_to_check`), and through C if not. The compiler as WebAssembly can't, and leaves them waiting with no program of rules made:
+// (`rules_by_kit_to_check`). Without one, they're left waiting with no program of rules made, as the compiler as WebAssembly leaves them:
 // the page asks its rules with `check --c-sigs`, as IR, once it has the table. `check --c-sigs` itself goes on through IR as `emit-ll` does.
 ask_rules_to_check :: proc(file: ^Source_File) {
-	if lab_ll_rules || lab_ll_emitting {
-		run_pending_rules(file)
-		return
-	}
 	when CAN_START_PROGRAMS {
-		if rules_by_kit_to_check(file) do return
-		// With SLOPPY_NO_C=1 there's no C to ask them through, and they wait for the program to run, as the compiler as WebAssembly leaves them.
-		run_pending_rules(file, wait = without_c())
-	} else {
-		run_pending_rules(file, wait = true)
+		if !lab_ll_rules && !lab_ll_emitting && rules_by_kit_to_check(file) do return
 	}
+	run_pending_rules(file)
 }
 
 // Asks the rule of each value `check_rule_use` couldn't judge. One that holds is known to, so it isn't asked again when the program runs, and one that
 // doesn't is an error where it's written.
-// With `wait`, no program of rules is made: they're left for when the program runs, as they would be anyway.
-run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil, wait := false) {
+// With neither `strict`, the runner of a program of rules, nor IR for a page to run, no program of rules is made: they're left for when the program runs, as they would be anyway.
+run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return
 	// Taken, so what a template's instances add once code is generated is asked in a round of its own. Making the program of rules can add more.
 	pending := slice.clone(pending_rules[:], context.temp_allocator)
@@ -155,8 +148,8 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil, wait
 		}
 	}
 	if len(pending) == 0 && len(loops) == 0 do return
-	c_source, ll_source: string
-	// `check --c-sigs`'s is lowered as `emit-ll`'s is, a strict build's way, and so are its answers where this compiler can start a program.
+	ll_source: string
+	// `check --c-sigs`'s is lowered as `emit-ll`'s is, and so are its answers where this compiler can start a program.
 	strict_kept := ir_only_build
 	defer ir_only_build = strict_kept
 	if strict == nil && lab_ll_rules do ir_only_build = true
@@ -168,7 +161,7 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil, wait
 			return
 		}
 		ll_source = made
-		// Its entry dispatches by the root's place, as a strict build's does (lab_ir_main).
+		// Its entry dispatches by the root's place, as a build's does (lab_ir_main).
 		rule_root_names = make([dynamic]string)
 		for _, i in roots do append(&rule_root_names, fmt.aprintf("%d", i))
 	} else if strict != nil {
@@ -178,15 +171,7 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil, wait
 			rule_root_names = make([dynamic]string)
 			for _, i in roots do append(&rule_root_names, fmt.aprintf("%d", i))
 		}
-	} else {
-		if wait do return
-		made: bool
-		c_source, made = generate_rules_c(file, roots[:])
-		if !made || len(rule_root_names) != len(roots) {
-			leave_for_run_time(pending)
-			return
-		}
-	}
+	} else do return
 	requests := make([]string, len(pending) + len(loops))
 	for p, i in pending {
 		b := strings.builder_make()
@@ -217,9 +202,7 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil, wait
 				}
 			}
 		}
-	} else if ll_source != "" {
-		answers, ok, asked = rules_answered_ll(file, ll_source, roots[:], requests)
-	} else do answers, ok, asked = rules_answered(file.path, c_source, requests)
+	} else do answers, ok, asked = rules_answered_ll(file, ll_source, roots[:], requests)
 	if !ok {
 		// Whoever was left the questions checks again with the answers, so there's nothing to say yet, of a top-level value either.
 		if !asked do leave_for_run_time(pending)
@@ -393,44 +376,11 @@ token_end :: proc(text: string, at: int) -> int {
 	return max(end, at + 1)
 }
 
-// The answers, from the program run here, or from whoever ran it. Without either, the questions are left where they can be found, and `asked` says so.
-@(private = "file")
-rules_answered :: proc(path, c_source: string, requests: []string) -> (answers: []Rule_Answer, ok: bool, asked: bool) {
-	dir := os.get_env(RULES_DIR_VARIABLE, context.temp_allocator)
-	asks := strings.concatenate(requests, context.temp_allocator)
-	key := hash.fnv64a(transmute([]u8)strings.concatenate({c_source, "\x00", asks}, context.temp_allocator))
-	answers, ok = answer_rules_by_running(path, c_source, requests)
-	if ok {
-		if dir != "" {
-			b := strings.builder_make(context.temp_allocator)
-			for answer in answers do fmt.sbprintf(&b, "%s%s\n", answer.answered ? "=" : "x", answer.answered ? answer.text : machine_text(answer.text))
-			try_write_atomic(fmt.tprintf("%s/%x.answers", dir, key), strings.to_string(b))
-		}
-		return
-	}
-	if dir == "" do return nil, false, false
-	if data, err := os.read_entire_file(fmt.tprintf("%s/%x.answers", dir, key), context.allocator); err == nil {
-		lines := strings.split_lines(strings.trim_suffix(string(data), "\n"))
-		if len(lines) == len(requests) {
-			answers = make([]Rule_Answer, len(lines))
-			for line, i in lines {
-				if line == "" do return nil, false, false
-				text := line[0] == '=' ? line[1:] : runner_text(line[1:])
-				answers[i] = Rule_Answer{line[0] == '=', text, line[0] != '=' && strings.has_prefix(text, TOO_SLOW)}
-			}
-			return answers, true, false
-		}
-	}
-	try_write_atomic(fmt.tprintf("%s/%x.c", dir, key), c_source)
-	try_write_atomic(fmt.tprintf("%s/%x.asks", dir, key), asks)
-	return nil, false, !CAN_START_PROGRAMS
-}
-
 // Whether a program of rules written as IR was left for the page to run (rules_answered_ll), which `emit-ll` waits for.
 rules_left_for_page: bool
 
-// rules_answered for `emit-ll`, whose program of rules is `ll_source`, IR for wasm32, which the page runs as it runs a program (`KEY.ll`).
-// This compiler can't run that, so where it can start a program it answers with the kit's, built from the same roots as a strict build
+// The answers for `emit-ll`, whose program of rules is `ll_source`, IR for wasm32, which the page runs as it runs a program (`KEY.ll`).
+// This compiler can't run that, so where it can start a program it answers with the kit's, built from the same roots as a build
 // builds it (lab_ir_build), and keeps the answers by the IR's key, for the page's compiler to find.
 rules_answered_ll :: proc(file: ^Source_File, ll_source: string, roots: []Rule_Root, requests: []string) -> (answers: []Rule_Answer, ok: bool, asked: bool) {
 	dir := os.get_env(RULES_DIR_VARIABLE, context.temp_allocator)

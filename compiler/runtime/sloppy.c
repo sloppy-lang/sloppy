@@ -2843,7 +2843,7 @@ static int sl_first_object(struct dl_phdr_info *info, size_t size, void *base) {
 
 /* `fn_123_f_total_lent` is `total`, and a closure's `lambda_fn_123_f_total_4` is one in `total`. A strict build's functions have the
    source's names in its debug information, `Order.total` and `closure in total`, which addr2line gives with a place in a `.slop` file, or
-   in the prelude for one of its functions. Either is said as stock says it, without the type a method is of. */
+   in the prelude for one of its functions. Either is said without the type a method is of. */
 static void sl_print_frame(const char *symbol, const char *place) {
     const char *name = strstr(symbol, "_f_");
     if (!name) {
@@ -5130,7 +5130,7 @@ uint64_t sl_map_hash_int(uint64_t x) {
  * The kit's release runtime, which a strict release build's writer inlines from. It inlines functions of about 30 instructions, and
  * those marked always_inline, and sl_alloc_more is more than twice that, so every allocation would be a call. These sl_alloc and
  * sl_alloc_more are the usual path, a block off its size's free list, which the writer inlines: with a constant size the clearing is a
- * few stores, as where stock's C inlines them, ThinLTO giving clang the runtime. For sl_alloc_more, another block, a refill or the chunk's,
+ * few stores. For sl_alloc_more, another block, a refill or the chunk's,
  * is a call that gives the block, so the clearing and the header stay here, where LLVM sees what they write (a list's length, say) on
  * either path; sl_alloc doing the same made records19 2% slower, so it calls the plain one for that. The
  * kit compiles this file with -Dsl_alloc=sl_alloc_plain and -Dsl_alloc_more=sl_alloc_more_plain, so the runtime's own calls keep the
@@ -5181,8 +5181,8 @@ __attribute__((always_inline)) void *sl_alloc(size_t size, void (*drop)(SlObj *)
     return sl_start_counted(o, size, drop);
 }
 
-/* sl_retain's other path, whose test for a literal or a singleton the writer inlines, as clang inlines it into stock's C, with what another core has
- * left to a call. The kit compiles this file with -Dsl_retain_slow=sl_retain_plain_slow, for the runtime's own. sl_release_slow stays out of line, as in stock's C. */
+/* sl_retain's other path, whose test for a literal or a singleton the writer inlines, with what another core has
+ * left to a call. The kit compiles this file with -Dsl_retain_slow=sl_retain_plain_slow, for the runtime's own. sl_release_slow stays out of line. */
 __attribute__((noinline)) void sl_retain_counted_slow(SlObj *o) {
     if (o->flags & SL_SHARED) {
         __atomic_add_fetch(&o->rc, 1, __ATOMIC_RELAXED);
@@ -5198,7 +5198,7 @@ __attribute__((always_inline)) void sl_retain_slow(SlObj *o) {
     sl_retain_counted_slow(o);
 }
 
-/* Text added to a builder, which clang inlines into stock's C, as interpolation and JSON writing do several times a value: what fits is copied
+/* Text added to a builder, which is inlined, as interpolation and JSON writing do several times a value: what fits is copied
  * here, the writer inlining it, and only growing the buffer is a call. The kit compiles this file with -Dsl_b_bytes=sl_b_bytes_plain and
  * -Dsl_b_string=sl_b_string_plain, for the runtime's own. */
 #undef sl_b_bytes

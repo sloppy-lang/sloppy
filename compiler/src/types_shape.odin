@@ -1,7 +1,6 @@
 package sloppy
 
-// What a type is, asked by the checker, the strict lowering and the C generator alike: moved out of codegen.odin, which goes with the C
-// generator, ahead of it.
+// What a type is, asked by the checker and the lowering alike.
 
 is_by_value_union :: proc(info: ^Named_Info) -> bool {return info == option_info || info == result_info}
 

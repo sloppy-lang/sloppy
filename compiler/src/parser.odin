@@ -3,7 +3,6 @@ package sloppy
 import "base:runtime"
 import "core:fmt"
 import "core:hash"
-import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"

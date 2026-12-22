@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/cache/test.sh checks. A check that's gone still reads what it read, or it wouldn't compile, and every program would fail for that alone:
-#   tests/mutate.sh --timeout 900 tests/cache/mutants.tsv -- bash -c 'mkdir -p build && odin build src -out:build/sloppy -debug && SLOPPY_CACHE_FLAVOURS=--release tests/cache/test.sh --rounds 3'
+#   tests/mutate.sh --timeout 900 tests/cache/mutants.tsv -- bash -c 'mkdir -p build && odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_CACHE_FLAVOURS=--release tests/cache/test.sh --rounds 3'
 every_caller_loads	compiler/lib/cache.slop	      theirs = was	      theirs = None
 no_second_look_before_loading	compiler/lib/cache.slop	  if let .Value(value) = self.find(key, counted: counted) {	  if let .Value(value) = self.find(key, counted: counted), value != value {
 waiters_never_told	compiler/lib/cache.slop	    mine.done.close()	    let _ = mine.done

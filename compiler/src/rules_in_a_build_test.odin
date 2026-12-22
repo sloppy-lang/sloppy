@@ -143,11 +143,11 @@ a_pattern_thats_written_out_is_judged_when_the_program_is_built :: proc(t: ^test
 	_ = os.remove_all(dir)
 }
 
-// The same with no C written: the strict evaluator asks the library's rule of each, and works out what `format`'s `inline for` goes over for the
-// right ones, as a check with no C generator would. A wrong one is the same error, and its loop stays a loop. Only where there's a writer and a
+// The evaluator asks the library's rule of each, and works out what `format`'s `inline for` goes over for the
+// right ones. A wrong one is the same error, and its loop stays a loop. Only where there's a writer and a
 // runtime to make a program of the rules with (`strict_kit`).
 @(test)
-a_pattern_thats_written_out_is_judged_with_no_c :: proc(t: ^testing.T) {
+a_pattern_thats_written_out_is_judged_by_a_check :: proc(t: ^testing.T) {
 	if _, _, kit := strict_kit(); !kit {
 		fmt.println("SKIPPED: no SLOPPY_LAB_PLUGIN and SLOPPY_LAB_IR_ONLY to ask the rules with")
 		return
@@ -248,36 +248,6 @@ fn main() {
 	state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", "--machine", fmt.tprintf("%s/a.slop", dir)}, env = off[:]})
 	lines := strings.split_lines(strings.trim_right(string(stdout), "\n"))
 	testing.expectf(t, state.exit_code == 1 && len(lines) == 1 && strings.contains(lines[0], "a top-level `Email` has to be known"), "off:\n%s", string(stdout))
-	_ = os.remove_all(dir)
-}
-
-// A program of rules that's big is split into several C files, as any debug build is, where everything after the first includes is hidden from other
-// programs. What its `main` includes from the system has to be before that, or it doesn't link. And what `main` calls has to be declared in its file,
-// which it wasn't while an apostrophe in a `//` comment above it read as the start of a character. Either way its rules quietly waited for the
-// program to run, as a settings file in YAML found, whose rules are that big. `SLOPPY_SPLIT_BYTES` splits a small one.
-// goes with the C path: an evaluator cut into C files. A strict build's isn't cut.
-@(test)
-a_program_of_rules_in_several_files_still_answers :: proc(t: ^testing.T) {
-	dir := "build/rule_split"
-	write_program(t, dir, {{"a.slop", `fn has(text: string): bool { return text.contains("@") }
-
-type Email(string) where has(self)
-
-fn main() {
-  let nobody = Email("nobody")
-  print(nobody.value)
-}
-`}})
-	cwd, _ := os.get_working_directory(context.allocator)
-	env := make([dynamic]string)
-	// The C path's, which `check` takes for its rules only when asked for by name, as it builds them with the kit where there is one.
-	append(&env, fmt.aprintf("XDG_CACHE_HOME=%s/%s/cache", cwd, dir), "SLOPPY_SPLIT_BYTES=2000", "SLOPPY_BACKEND=c")
-	environ, _ := os.environ(context.allocator)
-	for each in environ {
-		if !strings.has_prefix(each, RULES_VARIABLE + "=") && !strings.has_prefix(each, "XDG_CACHE_HOME=") && !strings.has_prefix(each, "SLOPPY_SPLIT_BYTES=") && !strings.has_prefix(each, "SLOPPY_BACKEND=") do append(&env, each)
-	}
-	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", "--machine", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
-	testing.expectf(t, state.exit_code == 1 && strings.contains(string(stdout), "this isn't a valid `Email`"), "exit %d:\n%s%s", state.exit_code, string(stdout), string(stderr))
 	_ = os.remove_all(dir)
 }
 
@@ -1342,7 +1312,7 @@ fn main() {
 	_ = os.remove_all(dir)
 }
 
-// The object writer and runtime a strict build is given, SLOPPY_LAB_PLUGIN and SLOPPY_LAB_IR_ONLY, as the gate runs the lab tests with them. A
+// The object writer and runtime a build is given, SLOPPY_LAB_PLUGIN and SLOPPY_LAB_IR_ONLY, as the gate runs the lab tests with them. A
 // test that needs a program of the rules with no C written is held to less without them.
 strict_kit :: proc() -> (runtime, plugin: string, ok: bool) {
 	plugin = os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
@@ -1350,7 +1320,7 @@ strict_kit :: proc() -> (runtime, plugin: string, ok: bool) {
 	return runtime, plugin, plugin != "" && strings.has_prefix(runtime, "/")
 }
 
-// Asks what's waiting to be asked of the rules with the strict evaluator, as a check with no C would: what it can't work out is left for when the
+// Asks what's waiting to be asked of the rules with the evaluator a build makes, as a check does: what it can't work out is left for when the
 // program runs, and the rest is said. Gives what kept it from being asked.
 check_rules_strictly :: proc(file: ^Source_File) -> string {
 	runtime, plugin, _ := strict_kit()

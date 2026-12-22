@@ -12,7 +12,7 @@ lab_reply_set :: proc(t: ^Type) -> bool {
 		simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_held_option(m) || lab_option_type(m) || lab_result_type(m) ||
 		          lab_number_type(m) || lab_decimal_type(m) || lab_string_wrapper(m) || lab_float_word(m) || lab_char_type(m) || lab_f32_type(m)
 		if simple do continue
-		if !lab_reference(lab_kind(m)) || !ir_only_build && c_struct_of(m) != nil do return false
+		if !lab_reference(lab_kind(m)) do return false
 	}
 	// Distinct variants can collapse to a single pointer in canon_in.
 	return len(lab_result_members(t)) > 1
@@ -24,7 +24,6 @@ lab_set_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type) -> (int, 
 	from := lab_body_type(l, e)
 	kind := l.fn.code[id].kind
 	if types_equal(from, to) do return id, kind == .Obj
-	if l.early do return 0, false
 	from_set := from.kind == .Set && to.kind == .Set && lab_reply_set(from) && lab_reply_set(to)
 	if !from_set && lab_result_member(to, from) < 0 do return 0, false
 	convert := lab_set_conversion(from, to)
@@ -54,7 +53,6 @@ lab_set_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type) -> (int, 
 // Member scalars (including floats and nominal ints) use their own checked
 // evaluator before the ordinary C converter boxes them.
 lab_set_expr :: proc(l: ^Lab_Lowering, e: ^Expr, to: ^Type) -> (result: int, success: bool) {
-	if l.early do return 0, false
 	from := lab_body_type(l, e)
 	if types_equal(from, to) {
 		id, ok := lab_set_value(l, e)
@@ -86,27 +84,37 @@ lab_set_expr :: proc(l: ^Lab_Lowering, e: ^Expr, to: ^Type) -> (result: int, suc
 }
 
 lab_set_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
+	if made := lab_made(l, e); made != nil do return lab_set_value(l, made)
 	if lab_handle_fallback(l, e) do return 0, false
 	if v, ok := e.v.(If_Expr); ok do return lab_if_value(l, e, v, .Obj, result_type = lab_body_type(l, e))
 	if v, ok := e.v.(Field_Expr); ok do return lab_option_field(l, e, v)
 	if v, ok := e.v.(Match_Expr); ok do return lab_match_value(l, v, .Obj, result_type = lab_body_type(l, e))
 	if v, ok := e.v.(Try_Expr); ok do return lab_result_try(l, v.value)
+	if v, ok := e.v.(Index_Expr); ok && !v.optional do return lab_list_read(l, e, v.base, v.index)
 	// `failure ?? Invalid { ... }`: the option's member as it is, or the default made one of the set, as an `if` arm is.
 	if v, ok := e.v.(Binary); ok && v.op == .Coalesce do return lab_result_default(l, v, .Obj)
 	#partial switch res in e.res {
+	case Res_Const:
+		id, _, ok := lab_held_const(l, e)
+		return id, ok
 	case Res_Local:
-		b := res.binding
+		if id, boxed := lab_box_read(l, e); boxed do return id, true
+		b, t := res.binding, lab_body_type(l, e)
+		if slot, found := l.list_slots[b]; found && types_equal(lab_binding_type(l, b), t) {
+			return lab_list_index(l, slot.key, .Obj, t, slot.holder, slot.index, e.pos), true
+		}
 		id, found := l.locals[b]
 		// A `var` of one is in a slot of its own (lab_local_ref).
-		if found && b.is_var && !b.boxed && l.fn.code[id].op == .Slot && types_equal(lab_binding_type(l, b), lab_body_type(l, e)) {
+		if found && b.is_var && !b.boxed && l.fn.code[id].op == .Slot && types_equal(lab_binding_type(l, b), t) {
 			return lab_local_read(l, id, .Obj), true
 		}
-		return id, found && !b.boxed && !b.is_var && types_equal(lab_binding_type(l, b), lab_body_type(l, e)) && l.fn.code[id].kind == .Obj
+		return id, found && !b.boxed && !b.is_var && types_equal(lab_binding_type(l, b), t) && l.fn.code[id].kind == .Obj
 	case Res_Value_Call:
 		if v, call := e.v.(Call); call do return lab_indirect(l, e, v, res)
 	case Res_Call:
+		if lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
 		if res.receiver != nil && chain_is_optional(res.receiver) do return 0, false
-		if l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface {
+		if res.f.owner != nil && res.f.owner.kind == .Interface {
 			lab_ir_dispatch(l, e, res)
 			if site, found := gf.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
 		}
@@ -160,12 +168,11 @@ lab_pattern_member :: proc(l: ^Lab_Lowering, t: ^Type, p: ^Pattern) -> int {
 
 // A common field of every member is read only from the selected variant.
 lab_set_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^Type) -> (result: int, success: bool) {
-	if l.early do return 0, false
 	out := lab_body_type(l, e)
 	t, set := out, base
 	kind := lab_result_value_kind(out)
 	if lab_set_option(base) {
-		if l.gen.ir_only == nil || !lab_ref_option(out) do return 0, false
+		if !lab_ref_option(out) do return 0, false
 		t, set, kind = out.args[0], base.args[0], .Obj
 	}
 	if kind == .Void || kind == .Optional do return 0, false
@@ -186,7 +193,7 @@ lab_set_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^Type
 	owner := lab_expr(l, field.base) or_return
 	key := lab_record_key(base)
 	name := aprintf("fn_set_field_%s_%s", key, lab_member(field.name))
-	l.results[name] = {op = .Set_Field, type = base, field = field.name, field_type = t}
+	l.results[name] = {op = .Set_Field, type = base, field = field.name}
 	call := Lab_Call{instance = name, symbol = name, result = kind,
 	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{owner})}

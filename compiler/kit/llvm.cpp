@@ -362,7 +362,7 @@ struct DebugLines {
             arg_of[k] = arg;
         }
         // Declared last first: LLVM writes a scope's variables in the reverse of the order they're made, and a debugger lists them as
-        // they're written, so `info locals` has them in the source's order, as stock's C does.
+        // they're written, so `info locals` has them in the source's order.
         for (size_t k = f.name_count; k-- > 0;) {
             const LabName &n = f.names[k];
             if (n.value >= f.count || !n.name)
@@ -515,14 +515,14 @@ struct Writer {
     // With lines, the debug information (see `DebugLines`).
     std::unique_ptr<DebugLines> lines;
     // Nothing a lab function calls unwinds: C code, or other lab functions.
-    // Saying so leaves out unwind tables, as stock release builds do.
+    // Saying so leaves out unwind tables.
     bool nounwind = false;
     bool unwind = false; // but every function has one anyway: see Mode::unwind
-    // An optimized build's OFFSET by a constant scale is a GEP over items of that size, as clang writes `items[i]`, not over bytes
+    // An optimized build's OFFSET by a constant scale is a GEP over items of that size, as clang writes C's `items[i]`, not over bytes
     // by `i << 3`: LLVM's cost of a loop then counts the scaling as the address mode it becomes, and unrolls a sum of floats as far
-    // as it does stock's C (8, not 4).
+    // as it does C's (8, not 4).
     bool scaled = false;
-    // A release build makes what's narrow (ABI 12) in that many bits, as clang does stock's C. Elsewhere it makes the word's operation, as
+    // A release build makes what's narrow (ABI 12) in that many bits, as clang does C's. Elsewhere it makes the word's operation, as
     // the native writer does: a debug or sanitized part is then the one it was before ABI 12. Only a checked ADD, SUB or MUL of 32 bits
     // differs, and only release builds send it.
     bool narrowed = false;
@@ -973,7 +973,7 @@ struct Writer {
                     Intrinsic::smul_with_overflow
                 };
                 if (ins.few[0] == 4) {
-                    // Of 32 bits, as stock's __builtin_add_overflow and the others are for one.
+                    // Of 32 bits, as __builtin_add_overflow and the others are in C.
                     static constexpr Intrinsic::ID unsigned_checked[] = {
                         Intrinsic::uadd_with_overflow, Intrinsic::usub_with_overflow,
                         Intrinsic::umul_with_overflow
@@ -1035,7 +1035,7 @@ struct Writer {
                             : v->getType()->isIntegerTy(64) ? v : here.CreateZExt(v, here.getInt64Ty());
                 here.CreateStore(word, stores[i]);
             }
-            // And emptied once something has moved it out, as stock's C does with the variable.
+            // And emptied once something has moved it out.
             if (!clears.empty() && !clears[i].empty()) {
                 IRBuilder<NoFolder> here(context);
                 if (Instruction *end = ir.GetInsertBlock()->getTerminator()) here.SetInsertPoint(end);
@@ -1065,7 +1065,7 @@ static std::string lab_file(const char *setting, StringRef object, StringRef suf
 }
 
 // In an optimized build, lab_retain and lab_release of nothing, or of a literal (each lab_str_ global points to an immortal SlString),
-// change nothing. sloppy.h's sl_retain and sl_release are inlined into stock's C, where clang folds a null test away and a literal's
+// change nothing. sloppy.h's sl_retain and sl_release are inlined into C, where clang folds a null test away and a literal's
 // flags test is one compare, but these are calls to another part, which LLVM can't see into: an `x = None` or a moved-from slot that's
 // released after, or a literal given where a string is owned, is a call that only returns. Each phi or select is followed a few deep.
 struct DropIdleCounts : PassInfoMixin<DropIdleCounts> {
@@ -1150,7 +1150,7 @@ static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pw
             // A function with narrow operations (ABI 12) is one of the compiler's for arithmetic on a number narrower than a word,
             // whose words it takes and gives. Seen alone, InstCombine widens its operations back to 64 bits, on what it truncates;
             // inlined first, where it's used, the numbers stay as narrow as C's are, phis too, and loops on them use 32-bit
-            // registers and small constants, as they do for stock's C.
+            // registers and small constants, as they do for C.
             bool inlined = false;
             for (Function &f : module)
                 if (!f.isDeclaration() && f.hasFnAttribute("lab-narrow") && !f.hasFnAttribute(Attribute::NoInline)) {
@@ -1430,7 +1430,7 @@ void keep(const std::string &file, ArrayRef<char> object) {
         std::remove(temporary.c_str());
 }
 
-// Keeps the cache under a gigabyte, as stock's ThinLTO cache is, by removing
+// Keeps the cache under a gigabyte, by removing
 // what was used longest ago. A hit counts as a use. Leftovers of a writer
 // that was stopped go after an hour.
 void prune(const char *cache) {
@@ -2284,8 +2284,8 @@ std::string import_runtime(Module &module, const Runtime &runtime, const StringS
             continue;
         if (Error e = f->materialize())
             return toString(std::move(e));
-        // A slow path, as the runtime names one, stays out of line, as it
-        // does in stock builds, unless the runtime marks it always_inline.
+        // A slow path, as the runtime names one, stays out of line,
+        // unless the runtime marks it always_inline.
         if (f->isDeclaration() || f->hasFnAttribute(Attribute::NoInline) || f->hasFnAttribute(Attribute::Cold) ||
             (f->getName().ends_with("_slow") && !f->hasFnAttribute(Attribute::AlwaysInline)))
             continue;

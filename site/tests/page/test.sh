@@ -68,7 +68,7 @@ for name in "${names[@]}"; do
     *) native=(run) ll=(emit-ll --c-sigs "$work/objects/c-sigs.ll") ;;
     esac
     natively() {
-        (cd "$dir/src" && env -i HOME="$dir/home" TMPDIR="$dir/home" PATH=/usr/bin:/bin ${SLOPPY_NO_C:+SLOPPY_NO_C="$SLOPPY_NO_C"} "$sloppy" "${native[@]}" "$name.slop" >"$dir/native.out" 2>&1 </dev/null
+        (cd "$dir/src" && env -i HOME="$dir/home" TMPDIR="$dir/home" PATH=/usr/bin:/bin "$sloppy" "${native[@]}" "$name.slop" >"$dir/native.out" 2>&1 </dev/null
             echo $? >"$dir/native.exit")
     }
     if ! (cd "$dir/src" && "$sloppy" "${ll[@]}" "$name.slop" >"$dir/ll.ll" 2>"$dir/ll.err"); then

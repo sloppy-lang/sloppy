@@ -1,0 +1,33 @@
+// Assertions over `??`, `?.` and blocks that give what's kept in a box: worked out once, and let go of whether they hold or not.
+type Maybe(int?)
+type Rec = { a: u8?, m: Maybe, n: string }
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+
+fn res(i: int): Result<int, string> { return if i > 0 { Ok(i) } else { Err("low") } }
+fn opt(i: int): Result<int, string>? { return if i > 0 { Some(res(i - 1)) } else { None } }
+fn named(i: int): Named? { return if i > 0 { Some(Dog { name: "d" }) } else { None } }
+fn may(i: int): Maybe? { return if i > 0 { Some(Maybe(Some(i))) } else { None } }
+fn rec(i: int): Rec? { return if i > 0 { Some(Rec { a: Some(7), m: Maybe(Some(i)), n: "n${i}" }) } else { None } }
+
+fn each(i: int) {
+  let r = rec(i)
+  assert (opt(i) ?? res(3)) != Ok(9)
+  assert (may(i) ?? Maybe(Some(1))) != Maybe(None)
+  assert (named(i) ?? Dog { name: "z" }).called() != "y"
+  assert named(i)?.called() != Some("y")
+  assert rec(i)?.m != Some(Maybe(Some(99)))
+  assert (r?.m ?? may(1)) != None && r?.n != Some("q")
+  assert r?.n == Some("q") || (r?.m ?? may(1)) != None
+  assert ({ let x = res(3)
+    x }) != Ok(1)
+  assert (rec(1)?.a ?? rec(2)?.a) != None
+}
+
+fn main() {
+  for i in 0..4 { each(i) }
+  print("held")
+}
+
+// expect: held

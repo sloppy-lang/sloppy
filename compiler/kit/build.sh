@@ -48,7 +48,7 @@ fail() { echo "kit/build.sh: $*" >&2; exit 1; }
 machine=$(uname -s)-$(uname -m)
 case "$machine" in
 Linux-x86_64 | Linux-aarch64) ;;
-*) fail "the kit is for Linux on x86-64 and ARM64 for now, and this is $machine; \`--backend c\` is the way to build here" ;;
+*) fail "the kit is for Linux on x86-64 and ARM64 for now, and this is $machine: programs can't be built here yet" ;;
 esac
 command -v python3 >/dev/null || fail "preparing the runtime needs python3"
 command -v clang >/dev/null || fail "preparing the runtime needs clang"
@@ -172,7 +172,7 @@ mapfile -t inputs < <(find runtime lib -type f; ls src/prelude*.slop kit/prepare
 extra=("$(clang --version | head -1)" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
 	${portable:+portable}
-	"$({ pkg-config --modversion libpq sdl3 sdl3-ttf wayland-client 2>&1 || true; } | tr '\n' ' ')")
+	"$({ pkg-config --modversion libpq openssl sqlite3 sdl3 sdl3-ttf wayland-client 2>&1 || true; } | tr '\n' ' ')")
 runtime=$(digest "${inputs[@]}")
 if fresh runtime "$runtime"; then
 	say "runtime is up to date"

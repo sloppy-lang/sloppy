@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Builds the compiler from this checkout and puts it on your PATH. What's installed is only replaced once the new one has been built and runs.
+# Builds the compiler from this checkout, and the kit it builds programs with, and installs both. What's installed is only replaced once the new
+# ones have been built and the compiler runs.
 #
-#   ./install.sh                         into ~/.local/bin
-#   SLOPPY_BIN=/some/dir ./install.sh    into there
+#   ./install.sh                         the compiler into ~/.local/bin, and its kit into ~/.local/lib/sloppy/kit
+#   SLOPPY_BIN=/some/dir ./install.sh    the compiler into there, and its kit into ../lib/sloppy/kit from there
 #   KIT_LLVM=/some/llvm ./install.sh     with a kit that carries its own LLVM and linker, from an LLVM 22 with its static libraries
 #                                        (compiler/kit/build.sh says more)
 #
-# It needs Odin to build and, once installed, clang, or SLOPPY_CC=gcc: for the kit, which needs python3, a C++ compiler and llvm-config too,
-# and for a build without one.
+# It needs Odin and clang, and for the kit python3, a C++ compiler, llvm-config of clang's version, which is 20 or newer, and pkg-config with the
+# development files of SQLite, libpq and OpenSSL. The kit is for Linux, on x86-64 and ARM64. On a Mac there's none yet, so what's installed there checks programs and can't build them.
 set -euo pipefail
 
 bin=${SLOPPY_BIN:-$HOME/.local/bin}
@@ -24,13 +25,8 @@ if [ -n "$odin_is" ] && [[ "$odin_is" < "$ODIN_AT_LEAST" ]]; then
   echo "install.sh: this Odin is dev-$odin_is, and the compiler needs dev-$ODIN_AT_LEAST or newer: https://odin-lang.org" >&2
   exit 1
 fi
-cc=${SLOPPY_CC:-clang}
-if ! command -v "${cc%% *}" >/dev/null; then
-  if [ -n "${SLOPPY_CC:-}" ]; then
-    echo "install.sh: SLOPPY_CC says \`$SLOPPY_CC\`, and there's no such program. The compiler builds programs with it." >&2
-  else
-    echo "install.sh: there's no clang, which the compiler builds programs with. Install clang, or set SLOPPY_CC=gcc to use gcc." >&2
-  fi
+if ! command -v clang >/dev/null; then
+  echo "install.sh: there's no clang, which Odin links the compiler with, and which compiles the kit's runtime. Install clang." >&2
   exit 1
 fi
 # It compares what it built with what's pinned, and only builds again what's changed.
@@ -48,28 +44,37 @@ mkdir -p build "$bin"
 odin build src -out:build/sloppy-install -o:speed -source-code-locations:filename -extra-linker-flags:-Wl,-S ${defines[@]+"${defines[@]}"}
 build/sloppy-install version >/dev/null
 
+builds=true
+case "$(uname -s)-$(uname -m)" in
+Linux-x86_64 | Linux-aarch64)
+  if ! kit/build.sh; then
+    echo "install.sh: the kit didn't build, as above, and a build needs it, so nothing was installed" >&2
+    exit 1
+  fi
+  ;;
+*) builds=false ;;
+esac
+
+# The kit goes where the compiler looks for it: ../lib/sloppy/kit from where the compiler is. One from an install before would be refused as out of date.
+kit=$(dirname "$bin")/lib/sloppy/kit
+rm -rf "$kit.new.$$" "$kit.old.$$"
+if $builds; then
+  mkdir -p "$kit.new.$$"
+  cp -R build/kit/. "$kit.new.$$"
+fi
 # A rename, so a program that's using the old one goes on using it, and nothing ever sees half a file.
 cp build/sloppy-install "$bin/.sloppy.$$"
 mv -f "$bin/.sloppy.$$" "$bin/sloppy"
+[ ! -e "$kit" ] || mv "$kit" "$kit.old.$$"
+! $builds || mv "$kit.new.$$" "$kit"
+rm -rf "$kit.old.$$"
 
-# The kit builds take by default here, `--backend native` and `--backend llvm`, where the compiler looks for it: ../lib/sloppy/kit from where it
-# is. Without one, builds go through C and say so, so a machine that can't build it still gets the compiler. A kit left from an install
-# before would be refused as out of date by every build, so it goes.
-kit=$(dirname "$bin")/lib/sloppy/kit
-if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
-  if kit/build.sh; then
-    mkdir -p "$kit.new.$$"
-    cp -R build/kit/. "$kit.new.$$"
-    rm -rf "$kit.old.$$"
-    [ ! -e "$kit" ] || mv "$kit" "$kit.old.$$"
-    mv "$kit.new.$$" "$kit"
-    rm -rf "$kit.old.$$"
-  else
-    rm -rf "$kit"
-    echo "install.sh: the kit didn't build, as above, so builds go through C, which is slower and says so; \`--backend native\` and \`--backend llvm\` won't work"
-  fi
-fi
 "$bin/sloppy" version
+if ! $builds; then
+  echo "Building and running programs isn't supported on this machine: Sloppy builds on Linux only, on x86-64 and ARM64. Here \`sloppy check\`, \`lint\`, \`fmt\` and an editor work."
+elif [ ! -e "$kit/llvm.so" ]; then
+  echo "There's no llvm-config here, so the kit has no LLVM writer, and \`--release\`, \`-g\` and \`--sanitize\` are refused. Install LLVM's development files of clang's version, and run this again."
+fi
 case ":$PATH:" in
   *":$bin:"*) ;;
   *) echo "$bin isn't on your PATH yet" ;;

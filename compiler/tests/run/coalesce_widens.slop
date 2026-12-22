@@ -1,0 +1,47 @@
+// `??` whose right side is one of the types the left can hold: a conforming type for an interface, one of several types, or a literal of a narrow
+// number, with an option or a `Result` on the left.
+type Color = | Red | Blue
+type Point = { x: int }
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Rec = { n: Named, s: int | string, c: Color | Point, r: Result<int, string> }
+
+fn named(i: int): Named? { return if i > 0 { Some(Dog { name: "d" }) } else { None } }
+fn either(i: int): (int | string)? { return if i > 0 { Some("s") } else { None } }
+fn shape(i: int): (Color | Point)? { return if i > 0 { Some(Point { x: i }) } else { None } }
+fn readNamed(i: int): Result<Named, string> { return if i > 0 { Ok(Dog { name: "r" }) } else { Err("e") } }
+fn readEither(i: int): Result<int | string, string> { return if i > 0 { Ok(3) } else { Err("e") } }
+fn half(i: int): float? { return if i > 0 { Some(1.5) } else { None } }
+fn small(i: int): u8? { return if i > 0 { Some(9) } else { None } }
+fn rec(i: int): Rec? {
+  return if i > 0 { Some(Rec { n: Dog { name: "f" }, s: "t", c: Color.Red, r: Ok(i) }) } else { None }
+}
+fn takes(n: Named): string { return n.called() }
+
+fn main() {
+  for i in 0..2 {
+    print("${(named(i) ?? Dog { name: "z" }).called()} ${takes(named(i) ?? Dog { name: "y" })} ${(readNamed(i) ?? Dog { name: "x" }).called()}")
+    print("${debug(either(i) ?? 4)} ${debug(either(i) ?? "w")} ${debug(readEither(i) ?? 7)} ${debug(readEither(i) ?? "k")}")
+    print("${debug(shape(i) ?? Color.Blue)} ${debug(shape(i) ?? Point { x: 8 })} ${half(i) ?? 2} ${small(i) ?? 3}")
+    let r = rec(i)
+    print("${(r?.n ?? Dog { name: "z" }).called()} ${debug(r?.s ?? 4)} ${debug(r?.c ?? Point { x: 0 })} ${debug(r?.r ?? Err("q"))} ${debug(r?.r ?? Ok(4))}")
+    let n: Named = named(i) ?? { print("made")
+      Dog { name: "z" } }
+    var v: int | string = either(i) ?? 1
+    v = either(1 - i) ?? 2
+    print("${n.called()} ${debug(v)}")
+  }
+}
+
+// expect: z y x
+// expect: 4 "w" 7 "k"
+// expect: Blue Point { x: 8 } 2.0 3
+// expect: z 4 Point { x: 0 } Err("q") Ok(4)
+// expect: made
+// expect: z "s"
+// expect: d d r
+// expect: "s" "s" 3 3
+// expect: Point { x: 1 } Point { x: 1 } 1.5 9
+// expect: f "t" Red Ok(1) Ok(1)
+// expect: d 2

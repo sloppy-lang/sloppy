@@ -1,6 +1,6 @@
 package sloppy
 
-// Each type's one interned copy, and the key that says which it is. Apart from codegen.odin so they outlive the C generator.
+// Each type's one interned copy, and the key that says which it is.
 
 import "core:slice"
 import "core:strings"
@@ -66,7 +66,7 @@ canon_other :: #force_no_inline proc(t: ^Type, from, to: []^Type) -> ^Type {
 			all = all && is_interned(args[i])
 		}
 		// Defaults in particular reach the same Option<T> many times in
-		// both discovery and generation. Compare only after substitution.
+		// both the walk and lowering. Compare only after substitution.
 		if all && t.kind == .Named && len(args) == 1 {
 			tc := type_caches()
 			slot := ((uintptr(t.info) >> 4) ~ uintptr(args[0].canon_id)) % len(tc.named_single)
@@ -207,7 +207,6 @@ intern :: proc(shape: Type) -> ^Type {
 	if !keep do return out
 	append(&g.interned, out)
 	append(&g.interned_keys, "")
-	append(&g.ctype_of, nil)
 	append(&g.lab_ir_ids, Lab_IR_Id{})
 	out.canon_id = u32(len(g.interned))
 	g.intern_slots[h] = out.canon_id
@@ -308,7 +307,7 @@ type_key_of :: proc(t: ^Type) -> string {
 	return "?"
 }
 
-// A union whose variants hold nothing, as `type Color = | Red | Blue`. Each of its values is one immortal object, made once (see `gen_unit`), so
+// A union whose variants hold nothing, as `type Color = | Red | Blue`. Each of its values is one immortal object, made once, so
 // it's never counted: keeping one, or letting it go, does nothing.
 is_enum :: proc(info: ^Named_Info) -> bool {
 	if info.kind != .Union || is_by_value_union(info) do return false

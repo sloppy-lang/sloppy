@@ -98,21 +98,11 @@ lab_con_settle :: proc(c: ^Lab_Con, v: Lab_Con_Value) -> Lab_Con_Value {
 	return out
 }
 
-// ret_N and rel_N.
-lab_con_counting :: proc(g: ^Gen, name: string, ct: ^C_Type, keep: bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
-	c: Lab_Con
-	if !lab_con_begin(&c, g, name, {ct}, nil) do return nil
-	lab_con_count(&c, c.params[0], keep)
-	lab_mem_op(&c.b, .Return)
-	return lab_con_end(&c)
-}
-
 // A checked injection may wrap an integer in its named type. Matching
 // slot sizes alone cannot establish that two payloads are interchangeable.
-lab_con_same_value :: proc(g: ^Gen, a, b: ^C_Type) -> bool {
+lab_con_same_value :: proc(a, b: ^C_Type) -> bool {
 	if a == b do return true
-	if g.ir_only == nil || a == nil || b == nil || a.name == "" || a.name != b.name do return false
+	if a == nil || b == nil || a.name == "" || a.name != b.name do return false
 	return lab_nominal_int(a.type) && lab_nominal_int_base(a.type) == b.type ||
 	       lab_nominal_int(b.type) && lab_nominal_int_base(b.type) == a.type
 }
@@ -124,7 +114,6 @@ Lab_Con_Arm :: struct {
 
 // Between by-value unions of the same kind, or into a set from one of its members.
 lab_con_convert :: proc(g: ^Gen, name: string, from, to: ^C_Type, arms: []Lab_Con_Arm, member: bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	into, known := g.lab_mem_unions[to]
 	source, union_known := g.lab_mem_unions[from]
 	if !known || !member && !union_known do return nil
@@ -140,7 +129,7 @@ lab_con_convert :: proc(g: ^Gen, name: string, from, to: ^C_Type, arms: []Lab_Co
 			made, ok := lab_con_call(c, convert, {v}, ct)
 			c.ok &&= ok
 			v = made
-		} else if !lab_con_same_value(c.g, v.ct, ct) do c.ok = false
+		} else if !lab_con_same_value(v.ct, ct) do c.ok = false
 		if c.ok do lab_con_store(c, room, at, v)
 	}
 	if member {
@@ -173,7 +162,7 @@ lab_con_convert :: proc(g: ^Gen, name: string, from, to: ^C_Type, arms: []Lab_Co
 // What's converted is never there, so neither is what it's made into.
 lab_con_empty :: proc(g: ^Gen, name: string, from, to: ^C_Type) -> ^Lab_Function {
 	c: Lab_Con
-	if !lab_con_wanted(g) || !lab_con_begin(&c, g, name, {from}, to) do return nil
+	if !lab_con_begin(&c, g, name, {from}, to) do return nil
 	out := lab_con_zeros(&c, to)
 	if !c.ok do return nil
 	lab_con_return(&c, lab_con_settle(&c, out))
@@ -182,7 +171,6 @@ lab_con_empty :: proc(g: ^Gen, name: string, from, to: ^C_Type) -> ^Lab_Function
 
 // A value as an interface's: the object, or a box it's put in, and the table of its methods.
 lab_con_as_interface :: proc(g: ^Gen, name: string, from, to: ^C_Type, table: string) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, name, {from}, to) do return nil
 	v := c.params[0]
@@ -220,7 +208,7 @@ lab_con_equal :: proc(c: ^Lab_Con, x, y: Lab_Con_Value, boolean: ^C_Type, no: ^[
 		lab_con_same(c, a, b, no)
 		return
 	}
-	text := x.ct.type != nil && (is_string_ct(x.ct) || c.g.ir_only != nil && (lab_bytes(x.ct.type) || lab_string_wrapper(x.ct.type)))
+	text := x.ct.type != nil && (is_string_ct(x.ct) || (lab_bytes(x.ct.type) || lab_string_wrapper(x.ct.type)))
 	r, ok := lab_con_call(c, text ? "sl_string_eq" : aprintf("eq_%d", x.ct.id), {x, y}, boolean)
 	c.ok &&= ok
 	append(no, lab_mem_op(&c.b, .When, .Void, lab_con_is(c, lab_mem_op(&c.b, .And, .I64, r.words[0], lab_mem_const(&c.b, 0xff)), 0)))
@@ -228,23 +216,22 @@ lab_con_equal :: proc(c: ^Lab_Con, x, y: Lab_Con_Value, boolean: ^C_Type, no: ^[
 
 // eq_N. Every type it compares has its own already.
 lab_con_equality :: proc(g: ^Gen, ct, boolean: ^C_Type, shape: Lab_Mem_Shape, identity: bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, aprintf("eq_%d", ct.id), {ct, ct}, boolean) do return nil
 	no := make([dynamic]int, context.temp_allocator)
 	x, y := c.params[0], c.params[1]
 	yes := make([dynamic]int, context.temp_allocator)
-	text := ct.type != nil && (is_string_ct(ct) || g.ir_only != nil && (lab_bytes(ct.type) || lab_string_wrapper(ct.type)))
+	text := ct.type != nil && (is_string_ct(ct) || (lab_bytes(ct.type) || lab_string_wrapper(ct.type)))
 	u, by_value := g.lab_mem_unions[ct]
 	switch {
 	case identity || text: // one word, or the first of an interface's
 		if text do lab_con_equal(&c, x, y, boolean, &no)
 		else do lab_con_same(&c, x.words[0], y.words[0], &no)
-	case g.ir_only != nil && lab_nominal_int(ct.type): lab_con_equal(&c, x, y, boolean, &no)
-	case g.ir_only != nil && ct.name == "SlDecimal":
+	case lab_nominal_int(ct.type): lab_con_equal(&c, x, y, boolean, &no)
+	case ct.name == "SlDecimal":
 		cmp := lab_con_words(&c, "sl_ir_dec_cmp", {lab_con_room(&c, x), lab_con_room(&c, y)}, .I64)
 		lab_con_same(&c, cmp, lab_mem_const(&c.b, 0), &no)
-	case ct.type != nil && (ct.type.kind == .Prim || g.ir_only != nil && (lab_float_word(ct.type) && ct.name == "double" || lab_f32_type(ct.type) && ct.name == "float")):
+	case ct.type != nil && (ct.type.kind == .Prim || (lab_float_word(ct.type) && ct.name == "double" || lab_f32_type(ct.type) && ct.name == "float")):
 		if ct.name == "SlDecimal" do return nil // whose functions are only in a header, for C to write in
 		if ct.name == "double" || ct.name == "float" {
 			append(&no, lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Float, .Bool, x.words[0], y.words[0], LAB_FLOAT_EQ, ct.name == "float" ? 4 : 8)))
@@ -347,7 +334,6 @@ lab_con_equal_arms :: proc(c: ^Lab_Con, a, b, tag_at, payload, tag_size: int, ar
 Lab_Default :: struct {ct: ^C_Type, value: Lab_Const}
 
 lab_con_thunk :: proc(g: ^Gen, name, method: string, self: ^C_Type, params: []^C_Type, gives, ret: ^C_Type, convert: string, rest: []Lab_Default = nil) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	all := make([]^C_Type, len(params)+1, context.temp_allocator)
 	all[0] = &lab_con_pointer
 	copy(all[1:], params)
@@ -388,34 +374,9 @@ lab_con_thunk :: proc(g: ^Gen, name, method: string, self: ^C_Type, params: []^C
 	return lab_con_end(&c)
 }
 
-Lab_Con_Case :: struct {table, thunk: string}
-
-// Calls the thunk of whichever table a value has.
-lab_con_dispatch :: proc(g: ^Gen, name: string, cases: []Lab_Con_Case, params: []^C_Type, ret: ^C_Type) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
-	all := make([]^C_Type, len(params)+2, context.temp_allocator)
-	all[0], all[1] = &lab_con_pointer, &lab_con_pointer
-	copy(all[2:], params)
-	c: Lab_Con
-	if !lab_con_begin(&c, g, name, all, ret) do return nil
-	args := make([]Lab_Con_Value, len(params)+1, context.temp_allocator)
-	args[0] = c.params[0]
-	copy(args[1:], c.params[2:])
-	for it in cases {
-		other := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, c.params[1].words[0], lab_entry_symbol(&c.b, it.table)))
-		out, ok := lab_con_call(&c, it.thunk, args, ret)
-		if !ok do return nil
-		lab_con_return(&c, out)
-		lab_mem_land(&c.b, other)
-	}
-	lab_entry_call(&c.b, "abort", {}, .Void)
-	lab_con_return(&c, lab_con_settle(&c, lab_con_zeros(&c, ret)))
-	return lab_con_end(&c)
-}
-
-// What a lowered body calls for a method of an interface's value. See lab_dispatch_bridge.
+// What a lowered body calls for a method of an interface's value.
 lab_con_method :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Dispatch) -> ^Lab_Function {
-	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared || call.deferred || site.ask.target != nil do return nil
+	if call.deferred || site.ask.target != nil do return nil
 	c := Lab_Con{g = g, into = -1}
 	c.ok = true
 	c.fn.name = call.symbol
@@ -459,12 +420,4 @@ lab_con_method :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Dispatch) -> ^Lab_Fun
 	if !ok do return nil
 	lab_con_give_ir(&c, v, back)
 	return lab_con_end(&c)
-}
-
-lab_con_nothing :: proc(g: ^Gen, name: string) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
-	b := Lab_Mem_Builder{ok = true}
-	b.fn.name = name
-	lab_mem_op(&b, .Return)
-	return new_clone(b.fn)
 }

@@ -14,7 +14,7 @@ lab_generated_body :: proc(f: ^Fn_Info) -> bool {
 		       (f.name == rule_fn_name(d.name) && types_equal(f.ret, t_bool) ||
 		        f.name == rule_why_name(d.name))
 	}
-	// What parse_fixture writes for a fixture for the whole run is ordinary code, which a strict test program lowers as any other.
+	// What parse_fixture writes for a fixture for the whole run is ordinary code, which a test program lowers as any other.
 	if lab_testing && f.owner == nil && (strings.has_prefix(f.name, "$fixture_encode_") || strings.has_prefix(f.name, "$fixture_use_")) do return true
 	if f.owner == nil {
 		// tuple_marshal_source emits ordinary indexed fields and constructors.
@@ -91,7 +91,7 @@ lab_simple_instance :: proc(inst: ^Instance, body := false, caller: ^Instance = 
 	return true
 }
 
-// Only use the instance the ordinary walk picked. A method's owner
+// A method's owner
 // parameters precede its own, and self isn't in the written argument list.
 @(private = "file")
 lab_instance_fits :: proc(inst: ^Instance, body := false, caller: ^Instance = nil) -> bool {
@@ -136,7 +136,7 @@ lab_instance_fits :: proc(inst: ^Instance, body := false, caller: ^Instance = ni
 		}
 		if cell_abi && types_equal(t, atom.args[0]) do continue
 		if lab_json_param(inst, i + offset) && lab_json_opaque(t) do continue
-		if !lab_instance_value(t) && !lab_float_word(t) && !lab_closure_type(t) && !lab_unit_param(t) &&
+		if !lab_instance_value(t) && !lab_interface_option(t) && !lab_float_word(t) && !lab_closure_type(t) && !lab_unit_param(t) &&
 		   !lab_aggregate_arg(t) && !lab_number_type(t) && !lab_interface_param(inst, i + offset) && !lab_variant_param(inst, i + offset) {
 			return false
 		}
@@ -145,7 +145,7 @@ lab_instance_fits :: proc(inst: ^Instance, body := false, caller: ^Instance = ni
 	if result_tag && !body do return false
 	shard := f.library == "prelude" && f.has_self && f.name == "$shard" && lab_shared_map(inst.params[0]) && lab_erased(inst.ret)
 	// One that never returns gives the unit word one that gives nothing does (lab_lower), as `sentOf` made for a `Sent` of `never` does.
-	if !result_tag && !shard && inst.ret.kind != .Void && !(lab_strict_build() && inst.ret.kind == .Never) && !lab_instance_value(inst.ret) && !lab_union(inst.ret) && !lab_enum(inst.ret) &&
+	if !result_tag && !shard && inst.ret.kind != .Void && !(inst.ret.kind == .Never) && !lab_instance_value(inst.ret) && !lab_interface_option(inst.ret) && !lab_union(inst.ret) && !lab_enum(inst.ret) &&
 	   !lab_float_word(inst.ret) && !lab_aggregate_arg(inst.ret) && !(body && lab_task_entry(inst)) &&
 	   !lab_number_type(inst.ret) && (body || !lab_tag_box(inst.ret)) &&
 	   !lab_field_reader(inst) && !lab_json_decoder(inst) && !lab_enum_default(inst) && !(lab_closure_type(inst.ret) && lab_result_closed(inst.ret)) &&
@@ -169,7 +169,7 @@ lab_instance_fits :: proc(inst: ^Instance, body := false, caller: ^Instance = ni
 	if lab_json_param(inst, 0) && lab_json_opaque(self) do return true
 	return result_tag || lab_instance_value(self) || lab_nominal_int(self) || lab_float_word(self) ||
 	       lab_held_wrapper(self) || lab_result_receiver(inst) || body && lab_option_tag_self(inst) ||
-	       lab_option_held_self(inst)
+	       lab_option_held_self(inst) || lab_interface_param(inst, 0)
 }
 
 // Only ordinary parameters: SlUnit widens to a word, but is neither
@@ -308,7 +308,7 @@ lab_body_type :: proc(l: ^Lab_Lowering, e: ^Expr) -> ^Type {
 	// needs neither substitution nor the second walk to settle children.
 	if t := e.type; t != nil && (t.kind == .Prim || t.kind == .Named && len(t.args) == 0) do return t
 	// The checker can leave a generic call's result with an unresolved
-	// placeholder (e.g. fieldsOf<T>()'s field type). finish_call already
+	// placeholder (e.g. fieldsOf<T>()'s field type). The call already
 	// selected the concrete instance and its result type.
 	// Only share substitution of the checked type. A synthetic expression
 	// may reuse a stack address, and two calls with the same open type can
@@ -320,7 +320,7 @@ lab_body_type :: proc(l: ^Lab_Lowering, e: ^Expr) -> ^Type {
 		slot.source, slot.result = e.type, t
 	}
 	if t != nil && !lab_result_closed(t) {
-		if !l.early && gf.fc != nil {
+		if gf.fc != nil {
 			if call, ok := gf.fc.lab_calls[e]; ok && call != nil && call.ret != nil && lab_result_closed(call.ret) do return call.ret
 		}
 		if local, ok := e.res.(Res_Local); ok && local.binding != nil {
@@ -340,7 +340,7 @@ lab_binding_type :: proc(l: ^Lab_Lowering, b: ^Binding) -> ^Type {
 // the concrete arguments to the builtin as well as its operand and result.
 lab_same_cast :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
 	f := res.f
-	if l.early || f.library != "prelude" || f.owner != nil || f.name != "$asSame" ||
+	if f.library != "prelude" || f.owner != nil || f.name != "$asSame" ||
 	   len(res.to) != 2 || len(res.slots) != 1 || res.slots[0] == nil {
 		return false
 	}
@@ -446,7 +446,7 @@ lab_empty_wrapper_default :: proc(e: ^Expr) -> bool {
 	return empty && len(list.items) == 0 && lab_result_closed(arg.type) && lab_heap_wrapper(e.type)
 }
 
-// finish_call evaluates a default under the callee's substitutions.
+// A call evaluates a default under the callee's substitutions.
 // A closed primitive literal or enum constant needs none. Nested calls
 // require a fixed target: one default tree can have several instantiations.
 // A list of a closed union's cases that carry nothing, as jwt's `algorithms`: the same value whoever calls, made as a written one is.
@@ -492,7 +492,7 @@ lab_closed_text_default :: proc(e: ^Expr) -> bool {
 }
 
 // `never` given to a type parameter has void's key (type_key_of), so an instance made for it is the one a call giving `void` gets too, if it's
-// asked for first, as webSocket's R is for a block that loops for ever beside one that returns nothing. A strict build makes it for `void`, whose
+// asked for first, as webSocket's R is for a block that loops for ever beside one that returns nothing. A build makes it for `void`, whose
 // body is right for both, as a value of the parameter's type can't be had where it's `never`. Not where the parameter is a member of a set
 // the function takes or gives, as grpc's `E | Failed`: there `never` is no member, and the set is another type than with `void`.
 lab_never_as_void :: proc(f: ^Fn_Info, from, concrete: []^Type) {
@@ -520,14 +520,14 @@ lab_never_as_void :: proc(f: ^Fn_Info, from, concrete: []^Type) {
 
 lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	arg := lab_known_default(l, inst, i)
-	if arg != nil || l.early || inst == nil || !lab_default_anywhere(inst.f) do return arg
+	if arg != nil || inst == nil || !lab_default_anywhere(inst.f) do return arg
 	at := i - (inst.f.has_self ? 1 : 0)
 	return at < 0 || at >= len(inst.f.decl.args) ? nil : inst.f.decl.args[at].default
 }
 
-// Whether what a default of this function says is the same whoever calls: one with no type parameters can't name any, so in a strict build a
+// Whether what a default of this function says is the same whoever calls: one with no type parameters can't name any, so in a build a
 // call that leaves the argument out lowers the default where it is, as if it were written there, whatever it's made of.
-lab_default_anywhere :: proc(f: ^Fn_Info) -> bool {return g.ir_only != nil && len(f.tparams) == 0 && len(f.owner_params) == 0}
+lab_default_anywhere :: proc(f: ^Fn_Info) -> bool {return len(f.tparams) == 0 && len(f.owner_params) == 0}
 
 lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	if inst == nil do return nil
@@ -536,7 +536,7 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	if at < 0 || at >= len(f.decl.args) do return nil
 	arg := f.decl.args[at].default
 	if arg == nil do return nil
-	if l.gen.ir_only != nil && (lab_empty_collection_default(arg) || lab_empty_atom_default(arg)) && types_equal(arg.type, inst.params[i]) do return arg
+	if (lab_empty_collection_default(arg) || lab_empty_atom_default(arg)) && types_equal(arg.type, inst.params[i]) do return arg
 	// The scale and its one integer literal are independent of all
 	// substitutions. Use the ordinary discovered call and checked multiply.
 	if lab_duration(inst.params[i]) && types_equal(arg.type, inst.params[i]) {
@@ -547,7 +547,7 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	}
 	// fs.walk, copy and move default to a closed callback. Reuse the
 	// concrete lambda discovered in this caller, as for an explicit one.
-	if (l.gen.ir_only != nil || f.library == "prelude" && f.owner != nil && f.owner.name == "fs") && types_equal(arg.type, inst.params[i]) {
+	if types_equal(arg.type, inst.params[i]) {
 		if fn, ok := arg.res.(Res_Lambda); ok && len(fn.captures) == 0 do return arg
 		if _, literal := arg.v.(Bool_Lit); literal do return arg // writeText's atomic flag
 	}
@@ -555,17 +555,17 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	   (types_equal(arg.type, inst.params[i]) || types_equal(subst(arg.type, inst.from, inst.to), inst.params[i])) {
 		return arg
 	}
-	if l.gen.ir_only != nil && !l.early && lab_written_list_default(arg) && types_equal(arg.type, inst.params[i]) do return arg
-	if l.gen.ir_only != nil && !l.early && lab_closed_text_default(arg) && types_equal(arg.type, inst.params[i]) do return arg
+	if lab_written_list_default(arg) && types_equal(arg.type, inst.params[i]) do return arg
+	if lab_closed_text_default(arg) && types_equal(arg.type, inst.params[i]) do return arg
 	// A top-level constant of any other type, as otel's `DEFAULT_BOUNDS` for a histogram's `bounds`: the same value whoever calls, read as the
 	// constant is anywhere else.
-	if ref, ok := arg.res.(Res_Const); ok && l.gen.ir_only != nil && !l.early && ref.binding.at_start == nil && types_equal(arg.type, inst.params[i]) &&
+	if ref, ok := arg.res.(Res_Const); ok && ref.binding.at_start == nil && types_equal(arg.type, inst.params[i]) &&
 	   types_equal(ref.binding.type, inst.params[i]) {return arg}
 	if lab_char_type(inst.params[i]) && types_equal(arg.type, inst.params[i]) {
 		if _, literal := arg.v.(Char_Lit); literal do return arg
 	}
 	// A string written out, with nothing shown in it, as `bench`'s label.
-	if text, ok := arg.v.(String_Lit); ok && l.gen.ir_only != nil && len(text.parts) == 0 && types_equal(arg.type, inst.params[i]) do return arg
+	if text, ok := arg.v.(String_Lit); ok && len(text.parts) == 0 && types_equal(arg.type, inst.params[i]) do return arg
 	if unit, ok := arg.res.(Res_Unit); ok && (lab_enum(inst.params[i]) || lab_union(inst.params[i])) &&
 	   unit.info == inst.params[i].info {
 		if v := inst.params[i].info.variants[unit.index]; len(v.fields) == 0 && len(v.payload) == 0 do return arg
@@ -578,10 +578,10 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 		if lab_float_digits(arg) != "" do return arg
 		if ref, ok := arg.res.(Res_Const); ok && ref.binding.at_start == nil && ref.binding.const_value != nil && lab_float_digits(ref.binding.const_value) != "" do return arg
 	}
-	if ref, ok := arg.res.(Res_Const); ok && !l.early && (ref.binding.at_start == nil || l.gen.ir_only != nil) && len(inst.params[i].args) == 0 &&
+	if ref, ok := arg.res.(Res_Const); ok && len(inst.params[i].args) == 0 &&
 	   (lab_heap_record(inst.params[i]) || lab_union(inst.params[i])) && types_equal(ref.binding.type, inst.params[i]) {return arg}
 	// And a variant holding numbers that are written out, as `.Sans(13)`.
-	if made, ok := arg.res.(Res_Variant_Call); ok && !l.early && len(inst.params[i].args) == 0 && lab_union(inst.params[i]) &&
+	if made, ok := arg.res.(Res_Variant_Call); ok && len(inst.params[i].args) == 0 && lab_union(inst.params[i]) &&
 	   made.info == inst.params[i].info {
 		plain := true
 		for slot in made.slots {
@@ -591,7 +591,7 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 		if plain do return arg
 	}
 	// So is a constant of a type over an int, as a colour. One worked out at
-	// startup is read from its static, which the ordinary walk has to reach.
+	// startup is read from its static, which the walk has to reach.
 	if ref, ok := arg.res.(Res_Const); ok && ref.binding.at_start == nil && lab_nominal_int(inst.params[i]) &&
 	   types_equal(ref.binding.type, inst.params[i]) {return arg}
 	// A closed record of defaults (e.g. Hooks {}) has no caller
@@ -623,20 +623,18 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	}
 	// The ordinary walk discovers default closures ahead of time. Strict
 	// IR discovers them in lab_call under this callee's substitutions.
-	if !l.early && lab_result_closed(inst.params[i]) {
+	if lab_result_closed(inst.params[i]) {
 		expected := inst.params[i]
 		actual := subst(arg.type, inst.from, inst.to)
 		if types_equal(actual, expected) {
-			if l.gen.ir_only != nil && (lab_default_factory(arg) || lab_empty_wrapper_default(arg)) do return arg
+			if lab_default_factory(arg) || lab_empty_wrapper_default(arg) do return arg
 			if _, call := arg.res.(Res_Call); call && lab_result_closed(arg.type) && arg in gf.fc.lab_calls do return arg
 			if _, conv := arg.res.(Res_Conversion); conv && arg in gf.fc.lab_rules do return arg
 			if res, lambda := arg.res.(Res_Lambda); lambda && len(res.captures) == 0 &&
-			   lab_closure_type(expected) && len(prune(expected).params) == len(res.params) &&
-			   (l.gen.ir_only != nil || arg in gf.fc.lab_lambdas) {
+			   lab_closure_type(expected) && len(prune(expected).params) == len(res.params) {
 				return arg
 			}
-			if _, named := arg.res.(Res_Fn); named && lab_closure_type(expected) &&
-			   (l.gen.ir_only != nil || arg in gf.fc.lab_thunks) {return arg}
+			if _, named := arg.res.(Res_Fn); named && lab_closure_type(expected) {return arg}
 		}
 	}
 	if lab_char_type(inst.params[i]) && types_equal(subst(arg.type, inst.from, inst.to), inst.params[i]) {
@@ -660,8 +658,8 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 			}
 		}
 	}
-	if none, ok := arg.res.(Res_Unit); ok && none.info == option_info && none.index == 1 && !l.early && lab_held_option(inst.params[i]) do return arg
-	if !lab_prelude_default(inst) && !lab_simple_instance(inst) && !(l.gen.ir_only != nil && lab_scope_checked(f)) do return nil
+	if none, ok := arg.res.(Res_Unit); ok && none.info == option_info && none.index == 1 && lab_held_option(inst.params[i]) do return arg
+	if !lab_prelude_default(inst) && !lab_simple_instance(inst) && !lab_scope_checked(f) do return nil
 	if unit, ok := arg.res.(Res_Unit); ok && unit.info == option_info && unit.index == 1 {
 		if lab_kind(inst.params[i]) == .Optional || lab_nullable(inst.params[i]) || lab_boxed_number(inst.params[i]) do return arg
 		return nil
@@ -714,6 +712,8 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	   types_equal(inst.params[i], t_string) {
 		return arg
 	}
+	// `.Red` or `4` of a parameter that takes one of several types is made into the set where it's passed (lab_set_expr).
+	if unit, ok := arg.res.(Res_Unit); ok && lab_reply_set(inst.params[i]) && lab_result_closed(arg.type) do return arg
 	// A default body of "" still passes through the ordinary set converter.
 	concrete := prune(subst(f.params[at].type, inst.from, inst.to))
 	if !lab_simple_type(concrete) && !lab_float_word(concrete) && !lab_char_type(concrete) && !lab_number_type(concrete) && !lab_reply_set(inst.params[i]) {
@@ -729,7 +729,7 @@ lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 			lit := new(Expr)
 			lit.pos, lit.end = arg.pos, arg.end
 			lit.v = Int_Lit{text = aprintf("%d", n)}
-			lit.type = concrete
+			lit.type = lab_reply_set(concrete) ? t_int : concrete
 			return lit
 		}
 	}

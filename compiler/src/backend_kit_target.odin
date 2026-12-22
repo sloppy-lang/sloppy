@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-// A strict build for another target than this machine, `--target TRIPLE`, which a kit can hold besides this machine's: kit/TRIPLE/, made by
+// A build for another target than this machine, `--target TRIPLE`, which a kit can hold besides this machine's: kit/TRIPLE/, made by
 // `compiler/kit/build.sh --target TRIPLE` with a zig that's there (kit/prepare.py). It has
 //
 //   runtime/    the runtime and the libraries' C compiled for the target, as runtime/ is for this machine, with the target's C library, its
@@ -16,8 +16,8 @@ import "core:strings"
 // is LLVM's, unoptimized, as `--backend llvm` writes one (see choose_backend). What a build runs while it builds, a rule's or a `comptime`
 // evaluator, is built for this machine, with this machine's kit.
 //
-// A musl target is linked statically, as stock's `zig cc` links it, and a glibc one dynamically against the stubs zig made of its glibc.
-// `--static` isn't a target: it's this machine's kit linked as runtime/link-static.txt says, as stock's `-static-pie`.
+// A musl target is linked statically, and a glibc one dynamically against the stubs zig made of its glibc.
+// `--static` isn't a target: it's this machine's kit linked as runtime/link-static.txt says.
 // The targets a kit can hold, and their architecture. Must equal TARGETS in kit/prepare.py.
 @(rodata)
 KIT_TARGETS := [?]struct {
@@ -94,10 +94,10 @@ lab_writer_target :: proc(entry: rawptr) -> string {
 	return ""
 }
 
-// The libraries' kit stamp a target's kit leaves out, because they need one of this machine's libraries, as stock's `--target` can't link
-// them either: what a build that imports one says.
+// The libraries' kit stamp a target's kit leaves out, because they need one of this machine's libraries: what a build that
+// imports one says.
 lab_target_lacks :: proc(name: string) -> string {
-	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it, as `--backend c --target %s` can't link it either", name, lab_target.triple, lab_target.triple)
+	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it: a build for another target links only what its kit holds", name, lab_target.triple)
 }
 
 // What a package's own C is compiled for the target with, after the flags it's always prepared with: the kit's runtime/cflags.txt, which

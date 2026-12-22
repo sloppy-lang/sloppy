@@ -22,14 +22,15 @@ lab_ref_option :: proc(t: ^Type) -> bool {
 	if item.kind != .Named || kind != .Obj do return false
 	return lab_bytes(item) || lab_mut_bytes(item) || lab_union(item) || lab_enum(item) || lab_list_item(item) != .Void || is_list(item.info) || lab_table(item) || lab_mutlist(item) || lab_json_out(item) ||
 	       lab_task_handle(item) || lab_channel(item) || lab_atom(item) || lab_weak(item) || lab_extern_handle(item) || lab_db_handle(item) ||
-	       lab_decoding_record(item) || lab_heap_record(item) && (ir_only_build || c_struct_of(item) == nil) || lab_heap_wrapper(item)
+	       lab_decoding_record(item) || lab_heap_record(item) || lab_heap_wrapper(item)
 }
 
 // A distinct, non-opaque one-value type around a nullable option, as
-// `binary.Buffer(MutBytes?)`. It travels in the option's nullable form.
+// `binary.Buffer(MutBytes?)`. It travels in the option's nullable form. Only one of a `mutable type`, which is written through and so read often: another,
+// as `Nick(string?)`, is in a box as one over an `int?` is (lab_held_wrapper), which has every place a value goes.
 lab_wrapped_option :: proc(t: ^Type) -> ^Type {
 	t := prune(t)
-	if t == nil || t.kind != .Named || t.info.kind != .Distinct || t.info.is_opaque || t.info.is_prelude ||
+	if t == nil || t.kind != .Named || t.info.kind != .Distinct || !t.info.is_mutable || t.info.is_opaque || t.info.is_prelude ||
 	   len(t.args) != 0 || len(t.info.params) != 0 || t.info.type_decl == nil || t.info.type_decl.rule != nil ||
 	   t.info.literal_checker != nil || t.info.base == nil {
 		return nil
@@ -45,11 +46,12 @@ lab_wrapped_option :: proc(t: ^Type) -> ^Type {
 }
 
 lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
-	defer if success && l.assert_values != nil do l.assert_values[e] = {-1, result}
+	if made := lab_made(l, e); made != nil do return lab_ref_value(l, made)
+	defer if success && l.assert_values != nil do lab_assert_note(l, e, {-1, result})
 	t := lab_body_type(l, e)
-	if l.early || !lab_nullable(t) do return 0, false
+	if !lab_nullable(t) do return 0, false
 	if lab_handle_fallback(l, e) do return 0, false
-	if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface {
+	if res, ok := e.res.(Res_Call); ok && res.f.owner != nil && res.f.owner.kind == .Interface {
 		lab_ir_dispatch(l, e, res)
 	}
 	if site, ok := gf.fc.lab_dispatches[e]; ok do return lab_dispatch_call(l, e, site)
@@ -61,10 +63,15 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		case:
 			_, field := e.v.(Field_Expr)
 			index, indexed := e.v.(Index_Expr)
-			// A strict list keeps it inline and its reader gives the box.
-			if !field && !(indexed && !index.optional && l.gen.ir_only != nil) do return 0, false
+			// An arm of another type isn't taken: see `lab_result_coerce`.
+			#partial switch v in e.v {
+			case If_Expr: return lab_if_value(l, e, v, .Obj, result_type = t)
+			case Match_Expr: return lab_match_value(l, v, .Obj, result_type = t)
+			case Try_Expr: return lab_result_try(l, v.value)
+			}
+			// A list keeps it inline and its reader gives the box.
+			if !field && !(indexed && !index.optional) do return 0, false
 		}
-		lab_need_interface(l, t)
 	}
 	if v, ok := e.v.(Index_Expr); ok && !v.optional do return lab_list_read(l, e, v.base, v.index)
 	if attempt, ok := e.v.(Try_Expr); ok do return lab_result_try(l, attempt.value)
@@ -96,22 +103,19 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		if res.binding.at_start == nil && res.binding.const_value != nil && res.binding.const_value != e && lab_nullable(t) {
 			return lab_ref_value(l, res.binding.const_value)
 		}
-		// A strict startup stores a nullable global as its pointer, or NULL for None.
-		if res.binding.at_start != nil && l.gen.ir_only != nil && lab_nullable(t) && types_equal(res.binding.type, t) {
+		// The start stores a nullable global as its pointer, or NULL for None.
+		if res.binding.at_start != nil && lab_nullable(t) && types_equal(res.binding.type, t) {
 			return lab_global_literal(l, e, res.binding, .Obj)
 		}
 		return 0, false
 	case Res_Local:
-		if res.binding != nil && res.binding.boxed && res.binding != l.held_out {
+		if res.binding != nil && res.binding.boxed {
 			if _, lowered := l.box_locals[res.binding]; lowered do return lab_box_get(l, e, res.binding)
 		}
 		if res.binding == l.sql_watch && lab_pool_option(t) {
 			return lab_text_call(l, e, {instance = "fn_pool_watch_get", result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
 			                            records = slice.clone([]string{key, lab_watch_key()}), takes = make([]bool, 1),
 			                            args = slice.clone([]int{l.locals[res.binding]})}), true
-		}
-		if res.binding in gf.fc.dropped {
-			return lab_ref_none(l, e, key), true
 		}
 		if cell, held := l.defer_refs[res.binding]; held {
 			return lab_text_call(l, e, {instance = lab_defer_ref_instance("fn_defer_ref_get", key), result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
@@ -120,7 +124,7 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		}
 		id, found := l.locals[res.binding]
 		if found && l.fn.code[id].kind == .Obj_Slot && types_equal(lab_binding_type(l, res.binding), t) {
-			if l.gen.ir_only != nil && e in gf.fc.lab_moves && l.fn.code[id].op == .Slot {
+			if e in gf.fc.lab_moves && l.fn.code[id].op == .Slot {
 				return lab_move_slot_local(l, e, id, .Obj), true
 			}
 			return lab_local_read(l, id, .Obj), true
@@ -153,7 +157,7 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		box := lab_ref_some(l, e, t, id)
 		// Some took the payload temporary. Only a still-live place may
 		// also be displayed on an assertion's failing edge.
-		if l.gen.ir_only != nil && l.assert_values != nil && !lab_assert_live(l, id) do delete_key(l.assert_values, res.slots[0])
+		if l.assert_values != nil && !lab_assert_live(l, id) do delete_key(l.assert_values, res.slots[0])
 		return box, true
 	case Res_Value_Call:
 		if v, call := e.v.(Call); call {
@@ -185,7 +189,7 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		   res.f.owner.name == "string" && res.f.name == "slice" {
 			return lab_lifted_slice(l, e, res)
 		}
-		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
+		lab_ir_callee(l, e, res)
 		inst := gf.fc.lab_calls[e]
 		if inst == nil || !lab_nullable(inst.ret) || lab_record_key(inst.ret) != key do return 0, false
 		if res.receiver != nil && chain_is_optional(res.receiver) do return 0, false
@@ -255,7 +259,7 @@ lab_ref_bind :: proc(l: ^Lab_Lowering, e: ^Expr, opt: int, b: ^Binding) -> bool 
 	t := lab_binding_type(l, b)
 	if !types_equal(t, lab_body_type(l, e).args[0]) do return false
 	// An argument's option lives through every exit: its payload is lent for as long, as the ordinary C reads it in place.
-	if !l.early && l.fn.code[opt].op == .Arg && lab_kind(t) == .Obj && !lab_interface_option(lab_body_type(l, e)) && !lab_http_reader(l, t) && !lab_movable_owner(prune(t)) {
+	if l.fn.code[opt].op == .Arg && lab_kind(t) == .Obj && !lab_interface_option(lab_body_type(l, e)) && !lab_http_reader(t) && !lab_movable_owner(prune(t)) {
 		key := lab_record_key(lab_body_type(l, e))
 		name := aprintf("fn_ref_lend_%s", key)
 		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj, lent = true, records = slice.clone([]string{lab_record_key(t), key}),
@@ -270,7 +274,7 @@ lab_ref_bind :: proc(l: ^Lab_Lowering, e: ^Expr, opt: int, b: ^Binding) -> bool 
 	lab_end_expr(l)
 	// A Part can be lent for the last time on either arm of the loop.
 	// Keep its cleanup in a slot so only the selected arm clears it.
-	if lab_http_reader(l, t) && t.info.name == "Part" {
+	if lab_http_reader(t) && t.info.name == "Part" {
 		slot := lab_join_slot(l, .Obj)
 		lab_join_store(l, slot, value, .Obj)
 		value = slot
@@ -280,7 +284,7 @@ lab_ref_bind :: proc(l: ^Lab_Lowering, e: ^Expr, opt: int, b: ^Binding) -> bool 
 	return true
 }
 
-// Like lend_in_place, release the last owner immediately after the unary
+// Release the last owner immediately after the unary
 // method, before testing its Result. The guard owns the temporary on panic.
 lab_lend_part :: proc(l: ^Lab_Lowering, e, self: ^Expr) -> (result: int, success: bool) {
 	local, ok := self.res.(Res_Local)
@@ -412,16 +416,4 @@ lab_ref_helper :: proc(call: ^Lab_Call) -> string {
 lab_ref_intrinsic :: proc(call: ^Lab_Call) -> string {
 	if !strings.has_prefix(call.symbol, "lab_intrinsic_") || call.symbol[len("lab_intrinsic_"):] != call.instance do return ""
 	return lab_ref_helper(call)
-}
-
-lab_ref_bridge :: proc(out: ^strings.Builder, name: string) -> bool {
-	switch {
-	case strings.has_prefix(name, "fn_ref_present_"): strings.write_string(out, "return sl_a0 != NULL; }\n")
-	case strings.has_prefix(name, "fn_ref_none_"): strings.write_string(out, "return NULL; }\n")
-	case strings.has_prefix(name, "fn_ref_some_"), strings.has_prefix(name, "fn_ref_lend_"): strings.write_string(out, "return sl_a0; }\n")
-	case strings.has_prefix(name, "fn_ref_get_"), strings.has_prefix(name, "fn_ref_cast_"):
-		strings.write_string(out, "sl_retain(sl_a0); return sl_a0; }\n")
-	case: return false
-	}
-	return true
 }

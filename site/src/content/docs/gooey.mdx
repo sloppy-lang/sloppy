@@ -56,10 +56,9 @@ fn main() {
 
 ## Limits
 
-- On a Mac, a `Surface` stops with a message, and only `Window` works. `run()` makes a `Surface`, so a Mac program uses `runSurfaces` with a `Window`.
-- When a character isn't in Gooey's fonts, it asks `fc-match` for one that has it. Without fontconfig or such a font, the character shows as a box. A Mac has no `fc-match`, so non-Latin text and emoji show blank there.
+- When a character isn't in Gooey's fonts, it asks `fc-match` for one that has it. Without fontconfig or such a font, the character shows as a box.
 - Emoji joined with zero-width joiners show as separate pictures, and skin tones are dropped.
-- On Linux, `openFile`, `saveFile` and `openFolder` need a desktop portal or zenity. Without one, `failure()` says why.
+- `openFile`, `saveFile` and `openFolder` need a desktop portal or zenity. Without one, `failure()` says why.
 - On a compositor without `xdg-decoration`, such as GNOME, a `Window` has no title bar.
 - A surface can hold up to 32,768 boxes and pieces of text in a frame. Past that it draws blank and says why once.
 - Gooey and tasks share one thread. A task that never waits holds up drawing, so slow file work, such as listing a large folder, goes in a task that sends the frame what it found.

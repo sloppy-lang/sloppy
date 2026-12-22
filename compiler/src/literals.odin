@@ -1,13 +1,8 @@
 package sloppy
 
-// Literals as the program's data: text, numbers, decimals and bytes. Apart from codegen.odin so they outlive the C generator.
+// Literals as the program's data: text, numbers, decimals and bytes.
 
-import "core:slice"
-import "core:strconv"
 import "core:strings"
-
-// How an object that's never counted or freed starts.
-IMMORTAL_HEADER :: "{{{1, SL_IMMORTAL}}, NULL}"
 
 c_string :: proc(text: string) -> string {
 	b := strings.builder_make(0, len(text) + 2, context.temp_allocator)
@@ -27,7 +22,7 @@ c_string :: proc(text: string) -> string {
 		case ch == '\\': strings.write_string(&b, "\\\\")
 		case ch == '\n': strings.write_string(&b, "\\n")
 		case ch == '?': strings.write_string(&b, "\\?") // no trigraphs
-		case ch == '!' && i > 0 && text[i - 1] == '%': strings.write_string(&b, "\\041") // so that only a slip in a format string can write `%!(`, which `generate_pass` looks for
+		case ch == '!' && i > 0 && text[i - 1] == '%': strings.write_string(&b, "\\041") // so that only a slip in a format string can write `%!(`
 		case ch < 0x20 || ch >= 0x7f: sbprintf(&b, "\\%03o", ch)
 		case: strings.write_byte(&b, ch)
 		}
@@ -45,116 +40,9 @@ C_PLAIN := [256]bool {
 	0x5d ..= 0x7e = true,
 }
 
-// A string literal is one immortal object, so using it never allocates or counts.
-string_literal :: proc(text: string) -> string {
-	if g.no_text do return "(&lit)"
-	if name, ok := g.literals[text]; ok do return name
-	name := aprintf("(&lit_%d)", stable_id(tprintf("lit %s", text)))
-	id := name[6:len(name) - 1]
-	sbprintf(&g.protos, "static SlString lit_%s = SL_LITERAL(%s);\n", id, c_string(text))
-	g.literals[strings.clone(text)] = name
-	return name
-}
-
-// In a check only an assertion needs the temporaries it makes, to decide which values to show (`part_still_there`).
-discard_temps :: #force_inline proc() -> bool {
-	return g.no_text && gf.fc != nil && gf.fc.parts == nil
-}
-
 strip_underscores :: proc(text: string) -> string {
 	out, _ := strings.remove_all(text, "_")
 	return out
-}
-
-// A number written out as a `Decimal`, as its two words, which the checker made sure it fits.
-decimal_literal_c :: proc(text: string, negative: bool) -> string {
-	coef, scale, _, big := decimal_literal(text)
-	ctype(t_decimal)
-	if big do return decimal_heap_literal(decimal_literal_digits(text), scale, negative)
-	hi := u64(coef >> 64) | u64(scale) << 49 | (negative && coef != 0 ? 1 << 63 : 0)
-	return aprintf("SL_DEC_LIT(0x%xULL, 0x%xULL)", u64(coef), hi)
-}
-
-// One past 34 digits, or at 16383 places, is an immortal `SlDecHeap` laid out in the C, as a string literal is, and the value points to it.
-@(private = "file")
-decimal_heap_literal :: proc(digits: string, scale: i64, negative: bool) -> string {
-	key := tprintf("\x00decimal %s %d", digits, scale)
-	name, made := g.literals[key]
-	if !made {
-		name = aprintf("declit_%d", stable_id(tprintf("decimal %s %d", digits, scale)))
-		// Base 10^9 limbs, the least significant first.
-		limbs := strings.builder_make(context.temp_allocator)
-		count := 0
-		for end := len(digits); end > 0; end -= 9 {
-			from := max(end - 9, 0)
-			limb := 0
-			for ch in digits[from:end] do limb = limb * 10 + int(ch - '0')
-			sbprintf(&limbs, "%s%d", count > 0 ? ", " : "", limb)
-			count += 1
-		}
-		// A type of its own for each length, named, as a split build declares the object in every file.
-		room := max(count, 1)
-		type_key := tprintf("\x00decimal type %d", room)
-		if type_key not_in g.literals {
-			sbprintf(&g.types, "typedef struct {{ SlObj h; int32_t scale, len; uint32_t limb[%d]; }} SlDecLit%d;\n", room, room)
-			g.literals[strings.clone(type_key)] = ""
-		}
-		sbprintf(&g.protos, "static SlDecLit%d %s = {{%s, %d, %d, {{%s}}}};\n", room, name, IMMORTAL_HEADER, scale, count, strings.to_string(limbs))
-		g.literals[strings.clone(key)] = name
-	}
-	hi := u64(0x7FFE000000000000) | (negative && digits != "" ? 1 << 63 : 0)
-	return aprintf("SL_DEC_LIT((uint64_t)(uintptr_t)&%s, 0x%xULL)", name, hi)
-}
-
-int_literal :: proc(text: string, t: ^Type, negative: bool) -> string {
-	if n := held_number(t); n.kind == .Prim && n.prim == .Decimal do return decimal_literal_c(text, negative)
-	ct := ctype(t)
-	if discard_temps() do return "number"
-	digits := strip_underscores(text)
-	n := held_number(t)
-	suffix := "LL"
-	if n.kind == .Prim && n.prim == .U64 do suffix = "ULL"
-	if n.kind == .Prim && is_float_prim(n.prim) do suffix = ""
-	return aprintf("((%s)%s%s%s)", ct.name, negative ? "-" : "", digits, suffix)
-}
-
-// What a type of one value holds underneath, for its arithmetic: a `Quantity` is an `int`.
-held_number :: proc(t: ^Type) -> ^Type {
-	t := t
-	for t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil do t = canon_in(t.info.base, t.info.params, t.args)
-	return t
-}
-
-// finish_call folds this case before discovering a List<int> instance.
-// Copy on every invocation, even for zero bytes: Weak can see the lifetime.
-lab_bytes_literal :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (int, bool) {
-	if l.gen.ir_only != nil do return 0, false
-	data, ok := literal_bytes(arg)
-	if !ok do return 0, false
-	name := aprintf("fn_bytes_copy_%s_%d", gf.fc.name, len(l.fn.calls))
-	l.globals[name] = aprintf("(sl_where = %s, sl_string_copy(%s, %d))", source_location(gf.file, e.pos), c_string(data), len(data))
-	call := Lab_Call{instance = name, result = .Obj, records = slice.clone([]string{lab_record_key(lab_body_type(l, e))})}
-	return lab_text_call(l, e, call), true
-}
-
-// A literal byte sequence needs no temporary List<int>. Keep the ordinary
-// call for any expression or bad byte, including its evaluation and panic.
-literal_bytes :: proc(arg: ^Expr) -> (string, bool) {
-	if arg == nil do return "", false
-	list, ok := arg.v.(List_Lit)
-	if !ok do return "", false
-	data := make([]byte, len(list.items), context.temp_allocator)
-	for item, i in list.items {
-		lit, whole := item.v.(Int_Lit)
-		if !whole do return "", false
-		digits := strip_underscores(lit.text)
-		// Leave any spelling C might read as octal to int_literal.
-		if len(digits) > 1 && digits[0] == '0' && digits[1] != 'x' do return "", false
-		n, parsed := strconv.parse_u64(digits)
-		if !parsed || n > 255 do return "", false
-		data[i] = byte(n)
-	}
-	return string(data), true
 }
 
 // Whether literal data has been checked where it's written, as a generic type's method is checked for each type instead, and only literals,

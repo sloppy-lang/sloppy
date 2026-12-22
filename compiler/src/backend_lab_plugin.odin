@@ -5,7 +5,6 @@ import base_runtime "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
-import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
@@ -143,8 +142,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 	return ""
 }
 
-// The native object being written, with the C compiler already running beside
-// it when there's a thread for it. What's to link is known from the start.
+// The native object being written. What's to link is known from the start.
 Lab_Writing :: struct {
 	module: Lab_Module,
 	plugin: string,
@@ -164,7 +162,7 @@ Lab_Writing :: struct {
 
 // Writes the module as `object`, and what's worth writing on more threads as
 // objects beside it too. With `beside`, returns at once. The caller mustn't
-// look at the module's instructions, and calls lab_written before it links.
+// look at the module's instructions until it links.
 lab_write :: proc(w: ^Lab_Writing, object: string, one_object, beside: bool) {
 	if w.consume_code && context.allocator.procedure == bump_allocator(nil).procedure {
 		if cores := os.get_processor_core_count(); cores >= 3 do w.cuts = len(lab_cuts(w.module.functions, w.buf[:min(cores, LAB_PARTS)-1]))
@@ -192,18 +190,6 @@ lab_write_stop :: proc(w: ^Lab_Writing) {
 	w.worker = nil
 }
 
-lab_written :: proc(w: ^Lab_Writing) {
-	if w.worker != nil {
-		thread.join(w.worker)
-		thread.destroy(w.worker)
-		w.worker = nil
-	}
-	if w.err != "" {
-		fmt.eprintfln("backend lab: %s", w.err)
-		os.exit(1)
-	}
-}
-
 @(private = "file")
 lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 	when LAB_HOST {
@@ -222,8 +208,6 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 		loaded := time.tick_now()
 		packed := loaded
 		if w.wait do sync.one_shot_event_wait(&w.ready)
-		// Packing writes over the instructions, whichever way it's done, and the bodies being kept are read from them.
-		lab_saving_wait()
 		if len(objects) > 1 {
 			if message := lab_emit_parts(module, cuts, emit, objects); message != "" do return fmt.aprintf("%s failed: %s", plugin, message)
 		} else {
@@ -236,8 +220,8 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 		}
 		done := time.tick_now()
 		if w.show_time {
-			fmt.eprintfln("backend lab: skipped=%d verify_ns=%d pack_ns=%d load_ns=%d emit_ns=%d",
-				lab_skipped(), i64(time.tick_diff(start, verified)), i64(time.tick_diff(loaded, packed)),
+			fmt.eprintfln("backend lab: skipped=0 verify_ns=%d pack_ns=%d load_ns=%d emit_ns=%d",
+				i64(time.tick_diff(start, verified)), i64(time.tick_diff(loaded, packed)),
 				i64(time.tick_diff(verified, loaded)), i64(time.tick_diff(packed, done)))
 		}
 		return
@@ -254,23 +238,6 @@ lab_writer_entry :: proc(handle: posix.Symbol_Table, release: bool) -> Lab_Emit 
 		return Lab_Emit(posix.dlsym(handle, "lab_emit"))
 	} else {
 		return nil
-	}
-}
-
-// The writer in a plugin, which stays loaded.
-lab_load_writer :: proc(plugin: string) -> Lab_Emit {
-	when LAB_HOST {
-		if plugin == "" do return nil
-		if handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW}); handle != nil do return Lab_Emit(posix.dlsym(handle, "lab_emit"))
-	}
-	return nil
-}
-
-// The functions made from layouts, in an object of their own.
-lab_write_memory :: proc(functions: []Lab_Function, plugin, object: string) {
-	if message := lab_emit_memory(functions, plugin, object, false); message != "" {
-		fmt.eprintfln("backend lab: %s", message)
-		os.exit(1)
 	}
 }
 
@@ -304,7 +271,7 @@ lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, relea
 	return ""
 }
 
-// How many objects an optimized strict build writes. Which object a function
+// How many objects an optimized build writes. Which object a function
 // goes in depends only on its name and this, never on the machine. An edit
 // writes again the part its function is in, on one thread, so the smaller the
 // parts, the sooner it's done: 96 halves that against 48, and the parts still
@@ -383,8 +350,6 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 		emit := Lab_Emit_Parts(posix.dlsym(handle, entry))
 		if emit == nil do return fmt.aprintf("this writer does not implement %s", entry)
 		emit_with := Lab_Emit_Parts_With(posix.dlsym(handle, strings.clone_to_cstring(fmt.tprintf("%s_with", entry))))
-		// Packing writes over the instructions, and the bodies being kept are read from them.
-		lab_saving_wait()
 		view := lab_pack(module, true, ..cuts)
 		all := make([]Lab_ABI_Fn, len(view.functions) + len(made))
 		copy(all, view.functions)
@@ -418,7 +383,7 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 	}
 }
 
-// The writer a strict `-g` build uses: LLVM unoptimized, which writes what a debugger reads. That's the plugin itself if it has debug
+// The writer a `-g` build uses: LLVM unoptimized, which writes what a debugger reads. That's the plugin itself if it has debug
 // parts, or else the kit's llvm.so beside it, as the native writer has lines and unwind tables but not yet locals.
 lab_ir_symbols_writer :: proc(plugin: string) -> (writer, why: string) {
 	if plugin != "" && lab_release_parts_entry(plugin, "lab_emit_debug_parts") do return plugin, ""

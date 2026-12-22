@@ -10,7 +10,7 @@
 #   tests/yaml/test.sh --speed    also times reading 5 MB of manifests, and says how fast that was. It checks nothing, as the answer depends on what else is running.
 #
 # For tests/mutate.sh, with what this checks. Building the compiler each time is most of what each one takes:
-#   tests/mutate.sh --timeout 400 tests/yaml/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_YAML_FLAVOURS=--sanitize tests/yaml/test.sh'
+#   tests/mutate.sh --timeout 400 tests/yaml/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_YAML_FLAVOURS=--sanitize tests/yaml/test.sh'
 set -u
 guard_seconds=900
 . "$(dirname "$0")/../guard.sh"

@@ -3,7 +3,6 @@ package sloppy
 import "core:hash/xxhash"
 import "core:os"
 import "core:slice"
-import "core:strings"
 
 // Bytes may hold invalid UTF-8. Keep it an opaque object in the IR, even
 // though its C storage is a SlString.
@@ -33,7 +32,7 @@ lab_bytes_checked :: proc(f: ^Fn_Info) -> bool {
 // Compare bytes, including embedded zeroes, without decoding either side.
 lab_bytes_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, success: bool) {
 	t := lab_body_type(l, v.left)
-	if l.early || !lab_bytes(lab_body_type(l, v.right)) do return 0, false
+	if !lab_bytes(lab_body_type(l, v.right)) do return 0, false
 	a := lab_expr(l, v.left) or_return
 	b := lab_expr(l, v.right) or_return
 	key := lab_record_key(t)
@@ -47,7 +46,6 @@ lab_bytes_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, 
 // Transfer one reference through the adapter. Only the prelude may read
 // the backing string, which needn't be UTF-8.
 lab_bytes_cast :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (result: int, success: bool) {
-	if l.early do return 0, false
 	from, to := lab_body_type(l, arg), lab_body_type(l, e)
 	call := Lab_Call{takes = slice.clone([]bool{true}), records = make([]string, 2)}
 	if lab_bytes(to) && types_equal(from, t_string) {
@@ -64,7 +62,7 @@ lab_bytes_cast :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (result: int, success
 // its bytes as immortal data, read now and checked against the hash the
 // checker took, so the program holds what was checked. See embedded.odin.
 lab_embed :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call) -> (result: int, success: bool) {
-	if l.early || l.gen.ir_only == nil || len(v.args) != 2 do return 0, false
+	if len(v.args) != 2 do return 0, false
 	path, path_ok := v.args[0].value.v.(String_Lit)
 	want, hash_ok := v.args[1].value.v.(String_Lit)
 	if !path_ok || !hash_ok || len(path.segments) != 1 || len(want.segments) != 1 || len(path.parts) != 0 || len(want.parts) != 0 do return 0, false
@@ -127,9 +125,8 @@ lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int,
 		a := lab_expr(l, base) or_return
 		return lab_bytes_load(l, e, key, a), true
 	}
-	if l.early do append(&l.discovery, Lab_Discovery{e, -1})
 	unchecked := false
-	if !l.early && l.byte_run[0] != nil {
+	if l.byte_run[0] != nil {
 		data, data_ok := base.res.(Res_Local)
 		at, at_ok := index.res.(Res_Local)
 		_, data_name := base.v.(Ident)
@@ -137,7 +134,7 @@ lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int,
 		unchecked = data_ok && at_ok && data_name && at_name && data.binding == l.byte_run[0] && at.binding == l.byte_run[1]
 	}
 	a, b: int
-	if !l.early && base in gf.fc.lab_lent {
+	if base in gf.fc.lab_lent {
 		b = lab_expr(l, index) or_return
 		a = lab_expr(l, base) or_return
 	} else {
@@ -163,9 +160,9 @@ lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index :=
 	if index >= 0 {
 		call.params[1], call.args[1] = .I64, index
 		// Bytes and MutBytes have different layouts, as below.
-		if unchecked do call.instance = l.gen.ir_only != nil ? aprintf("fn_bytes_byte_%s", key) : "fn_bytes_byte"
+		if unchecked do call.instance = aprintf("fn_bytes_byte_%s", key)
 		else do call.instance = aprintf("fn_bytes_at_%s_%d", gf.fc.name, len(l.fn.calls))
-	} else if l.gen.ir_only != nil {
+	} else {
 		// Bytes and MutBytes have different checked argument layouts.
 		call.instance = aprintf("fn_bytes_length_%s", key)
 	}
@@ -176,7 +173,6 @@ lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index :=
 // line. Keeping the receiver borrowed lets an alias or a temporary stay live
 // through the guard on the same terms as the ordinary C walk.
 lab_bytes_set :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
-	if l.early do return 0, false
 	if res.f.library != "prelude" || !res.f.has_self || res.f.decl.body != nil ||
 	   res.f.owner == nil || !res.f.owner.is_prelude || res.f.owner.name != "MutBytes" ||
 	   res.f.name != "set" || res.receiver == nil || !lab_mut_bytes(res.receiver.type) ||
@@ -193,54 +189,4 @@ lab_bytes_set :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	                 records = slice.clone([]string{"", lab_record_key(res.receiver.type), "", ""}),
 	                 args = slice.clone([]int{a, at, value})}
 	return lab_text_call(l, e, call), true
-}
-
-lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int, tasks: bool) -> bool {
-	// As the ordinary C has it: without tasks a failed check never returns, so a loop of reads keeps no call that goes round again.
-	never_back := tasks ? "" : " __builtin_unreachable();"
-	name := fn.calls[site].instance
-	if name == "fn_bytes_equal" {
-		strings.write_string(out, "return sl_string_eq(sl_a0, sl_a1); }\n")
-		return true
-	}
-	if name == "fn_bytes_wrap" || name == "fn_bytes_raw" {
-		strings.write_string(out, "return sl_a0; }\n")
-		return true
-	}
-	if strings.has_prefix(name, "fn_sl_bytes_") {
-		sbprintf(out, "return %s(sl_a0", strings.trim_prefix(name, "fn_"))
-		for i in 1..<len(fn.calls[site].params) do sbprintf(out, ", sl_a%d", i)
-		strings.write_string(out, "); }\n")
-		return true
-	}
-	if name == "fn_bytes_byte" {
-		strings.write_string(out, "return (unsigned char)((SlString *)sl_a0)->bytes[sl_a1]; }\n")
-		return true
-	}
-	if name == "fn_bytes_length" {
-		strings.write_string(out, "return ((SlString *)sl_a0)->len; }\n")
-		return true
-	}
-	if strings.has_prefix(name, "fn_bytes_set_") {
-		for op in fn.code {
-			if op.op != .Call || op.a != site do continue
-			strings.write_string(out, "SlString *s = sl_a0; if ((uint64_t)sl_a1 >= (uint64_t)s->len) { ")
-			sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len);%s return 0; } ", lab_location(fn.file, op.line), never_back)
-			strings.write_string(out, "if ((uint64_t)sl_a2 > 255) { ")
-			sbprintf(out, "sl_byte_unfit(%s, sl_a2);%s return 0; } ", lab_location(fn.file, op.line), never_back)
-			strings.write_string(out, "((char *)s->bytes)[sl_a1] = (char)sl_a2; return 0; }\n")
-			return true
-		}
-		panic("missing MutBytes.set call site")
-	}
-	if !strings.has_prefix(name, "fn_bytes_at_") do return false
-	// Each check has its own import. A pending task panic returns through
-	// lab_invoke's guard, which releases the receiver if it was a temporary.
-	for op in fn.code {
-		if op.op != .Call || op.a != site do continue
-		strings.write_string(out, "SlString *s = sl_a0; if ((uint64_t)sl_a1 < (uint64_t)s->len) return (unsigned char)s->bytes[sl_a1]; ")
-		sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len);%s return 0; }}\n", lab_location(fn.file, op.line), never_back)
-		return true
-	}
-	panic("missing Bytes.at call site")
 }

@@ -3,7 +3,7 @@ package sloppy
 import "core:os"
 import "core:strings"
 
-// What the compiler writes beside gooey.c in a stock build: Clay, NanoSVG,
+// What gooey.c is compiled with: Clay, NanoSVG,
 // the layer-shell protocol and the embedded fonts. prepare29.py hashes the
 // same files in the same order into gooey.id.
 lab_gooey_sources_digest :: proc() -> string {

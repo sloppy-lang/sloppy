@@ -1,6 +1,6 @@
 // Loops whose fate is known, for tests/loops/test.sh. The line before each says what `sloppy loops --machine` should say of it: how it went, then the
-// codes of the reasons and patterns it has to give, which come from the names of LLVM's remarks and not their wording. `@N` after one is what clang N
-// and newer give, and an older one doesn't, as Ubuntu 24.04's clang 18 and zig's clang 20 were seen not to: with those it isn't checked.
+// codes of the reasons and patterns it has to give, which come from the names of LLVM's remarks and not their wording. `@N` after one is what LLVM N
+// and newer give, and an older one doesn't, as LLVM 18 and 20 were seen not to: with those it isn't checked.
 import std/collections { Map }
 
 type Item = { id: int, price: int, name: string, tags: List<string> }
@@ -46,8 +46,8 @@ fn shout(n: int): int {
   return n
 }
 
-// `shout` is copied in, and what it calls to write a number and print it stays a call. When clang compiled the runtime along with the program, it copied in
-// the loop that writes the digits too, so this wasn't an innermost loop, and it said nothing of it.
+// `shout` is copied in, and what it calls to write a number and print it stays a call. If the runtime were optimized along with the program, that would copy in
+// the loop that writes the digits too, so this wouldn't be an innermost loop, and nothing would be said of it.
 fn withCall(xs: List<int>): int {
   var total = 0
   // expect: not-vectorized calls
@@ -67,7 +67,7 @@ fn mapTotal(m: Map<string, int>): int {
 }
 
 // With nothing called, neither list can change, so their lengths and items are read once, and `a[i]` needs no check. `b[i]`'s stays, and as a
-// failed check never returns, clang can still do several at once.
+// failed check never returns, LLVM can still do several at once.
 fn twoLists(a: MutList<int>, b: MutList<int>) {
   // expect: vectorized
   for i in 0..a.length {

@@ -6,7 +6,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 
-// Why a C name can't be imported strictly. Names starting `sl_`, `fn_` and `lab_` are the runtime's and the generated code's, which a strict
+// Why a C name can't be imported. Names starting `sl_`, `fn_` and `lab_` are the runtime's and the program's own, which a
 // build links in the same program, so one of the user's could take a runtime symbol's place: that's refused by design, not a gap.
 lab_ir_reserved_why :: proc(name: string) -> string {
 	if strings.has_prefix(name, "sl_") || strings.has_prefix(name, "fn_") || strings.has_prefix(name, "lab_") {
@@ -15,11 +15,23 @@ lab_ir_reserved_why :: proc(name: string) -> string {
 	return "use a non-reserved lower-case C name such as native_bump"
 }
 
+// What's wrong with declaring a C function of this name in an `extern` block, where the name is one a program can't have, or nothing. C keeps
+// names that start with `_` for itself, and POSIX those that end in `_t`, which a header's macros and types may have.
+lab_ir_kept_name :: proc(name: string) -> string {
+	if strings.has_prefix(name, "sl_") || strings.has_prefix(name, "fn_") || strings.has_prefix(name, "lab_") {
+		return tprintf("`%s` can't be declared here: C names that start with `sl_`, `fn_` or `lab_` are the runtime's and the compiler's own", name)
+	}
+	if strings.has_prefix(name, "_") || strings.has_suffix(name, "_t") {
+		return tprintf("`%s` can't be declared here: C keeps names that start with `_` or end in `_t` for itself", name)
+	}
+	return ""
+}
+
 lab_ir_import_error :: proc(pkg: ^Package, pos: Pos, what, why: string) -> string {
 	return aprintf("%s:%d:%d: `%s`: %s", path_at(pkg.file, pos.offset), pos.line, pos.col, what, why)
 }
 
-// The same for a declaration stock's build refuses too, as its C compiler refuses the call: see LAB_IR_WRONG.
+// The same for a declaration that's the program's mistake, which C would refuse a call of: see LAB_IR_WRONG.
 lab_ir_wrong :: proc(pkg: ^Package, pos: Pos, what, why: string) -> string {
 	return strings.concatenate({LAB_IR_WRONG, lab_ir_import_error(pkg, pos, what, why)})
 }
@@ -267,7 +279,7 @@ Lab_IR_Prepared :: struct {
 	entries: map[string]string, // what calls a `static` function, which has no symbol of its own, compiled from its prototype
 	undefined: []string,
 	runtime: bool, // includes the runtime's headers, so there's an archive for a program with tasks too
-	linked: bool, // a C file a package links, which goes into the program whole, as stock links its object; not a header prepared on its own
+	linked: bool, // a C file a package links, which goes into the program whole; not a header prepared on its own
 	// What it was prepared with: its package's directory, the program's root and the defines, or none of them for a system header.
 	package_dir, root: string,
 	defines: []string,
@@ -305,15 +317,15 @@ lab_ir_prepared_key :: proc(source, package_dir, root: string, defines: []string
 	return sha256_hex(transmute([]u8)strings.to_string(b))[:24]
 }
 
-// What a package's own C is prepared with after those and a target's in a build for a debugger, which steps into it, as stock compiles it for one.
+// What a package's own C is prepared with after those and a target's in a build for a debugger, which steps into it.
 // The lab's tool doesn't prepare for one.
 lab_ir_prepared_symbols :: proc() -> []string {
 	@(static, rodata) SYMBOLS := []string{"-O0", "-g"}
 	return ir_only_symbols && kit_beside ? SYMBOLS : nil
 }
 
-// What pkg-config says the headers of the libraries the program links by `pkg:` need, `-I` and `-D`: as stock compiles every linked C file with
-// all of them (add_links in main.odin), a package's C and headers are prepared with them, after its defines, in stock's order: the root's lines,
+// What pkg-config says the headers of the libraries the program links by `pkg:` need, `-I` and `-D`:
+// a package's C and headers are prepared with all of them, after its defines, in this order: the root's lines,
 // then the other packages'. So a package's C finds `libpq-fe.h` in a program that uses PostgreSQL, wherever the header is, though the package
 // doesn't link it itself. Must equal what prepare31.py is given as --cflag.
 lab_ir_package_cflags :: proc(pkg: ^Package) -> []string {
@@ -336,8 +348,8 @@ lab_ir_package_cflags :: proc(pkg: ^Package) -> []string {
 	return flags[:]
 }
 
-// The C compiler SLOPPY_CC names, word by word, where it's a clang (`clang`, `clang-19`, or a path to one), which a strict build then prepares
-// a package's C and compiles macro entries with, as stock compiles the program's C with it: the first word, and the rest its flags. Otherwise
+// The C compiler SLOPPY_CC names, word by word, where it's a clang (`clang`, `clang-19`, or a path to one), which a build then prepares
+// a package's C and compiles macro entries with: the first word, and the rest its flags. Otherwise
 // nil, and they're clang's on the PATH: preparing reads what only clang says, `-H`'s tree of includes and its AST, and gives facts any C
 // compiler for the machine agrees with. Must equal sloppy_cc in prepare31.py.
 lab_ir_sloppy_cc :: proc() -> []string {
@@ -501,7 +513,7 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	return p, ""
 }
 
-// A preparation's facts.txt, read into `p`, or why it can't be: "header facts from another version" or "invalid header facts". A strict
+// A preparation's facts.txt, read into `p`, or why it can't be: "header facts from another version" or "invalid header facts". A
 // build reads them from what was prepared (lab_ir_prepared), and `emit-ll` a system header's from its table (lab_ll_system_prepared).
 lab_ir_read_facts :: proc(p: ^Lab_IR_Prepared, facts_text: string) -> string {
 	facts := strings.split_lines(strings.trim_right(facts_text, "\n"), context.temp_allocator)
@@ -604,7 +616,7 @@ lab_ll_system_prepared :: proc(sigs: ^Lab_LL_C_Sigs, header: string) -> (p: Lab_
 
 Lab_IR_Want :: enum { Unsupported, Void, String, Int, Narrow, Fixed, Bool, F64, F32, Opaque }
 
-// What C calls an opaque type, as codegen's opaque_spelling has it.
+// What C calls an opaque type.
 lab_ir_opaque_spelling :: proc(info: ^Named_Info) -> string {
 	if info.type_decl != nil && info.type_decl.c_spelling != "" do return info.type_decl.c_spelling
 	return tprintf("%s *", info.name)
@@ -711,17 +723,17 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 	case .Unsupported:
 		return "", tprintf("is %s, and `%s` isn't supported there yet", shown, type_name(t))
 	case .Void:
-		// Outside a `checked` block what C gives back in a register is dropped, as the C path's call drops it.
+		// Outside a `checked` block what C gives back in a register is dropped.
 		if _, number := lab_ir_c_int(fact.canon); !checked && (number || fact.canon == "bool" || fact.canon == "float" || fact.canon == "double" || strings.has_suffix(fact.canon, "*")) do return "", ""
 		if fact.canon != "void" do return "", tprintf("returns %s; declared with no result", shown)
 	case .String:
 		if fact.canon == "const char *" do return "", ""
 		if result && !checked && fact.canon == "char *" do return "", ""
-		// A block lends one to a `char *` as C would, which is what the C path's call does, checked or not: its check takes `char *` too.
+		// A block lends one to a `char *` as C would, checked or not: its check takes `char *` too.
 		if !result && fact.canon == "char *" do return "", ""
 		// A `void *` takes any pointer, as a function that frees what C made does, and a string goes to a pointer to bytes of any sign.
 		if !result && lab_ir_byte_pointer(fact.canon) do return "", ""
-		// Outside a `checked` block a pointer is one, whatever it's said to point at, as the C path's call has it.
+		// Outside a `checked` block a pointer is one, whatever it's said to point at.
 		if !checked && strings.has_suffix(fact.canon, "*") do return "", ""
 		return "", tprintf("is %s; a string is lent or copied as const char *", shown)
 	case .Int:
@@ -729,7 +741,7 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 		if known && n.wide == 8 && n.signed && (fact.canon == "long" || !checked) do return "", ""
 		// An unchecked block converts as C would. The callee reads only the
 		// low 32 bits of an int, which is C's conversion; an unsigned 64-bit
-		// result is the same bits stock's `int64_t r = call` keeps.
+		// result keeps its bits.
 		if known && !checked && !result && n.wide >= 4 do return "", ""
 		if known && !checked && result && n.wide == 8 do return "", ""
 		if known && !checked && result && n.wide < 8 {
@@ -754,7 +766,7 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 		want, _ := lab_ir_fixed(t)
 		n, known := lab_ir_c_int(fact.canon)
 		if known && want == n do return "", ""
-		// Another C integer is converted as C does, which the C path's call does too: a result is read at the declared width, and what's
+		// Another C integer is converted as C does: a result is read at the declared width, and what's
 		// passed is a word C reads as wide as it takes. But C takes it that a `char` or a `short` it's passed is one, so a value that may not
 		// be goes through an entry.
 		if known && result && n.wide >= want.wide do return "", ""
@@ -770,7 +782,7 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 		return "", tprintf("is %s; expected bool", shown)
 	case .F64:
 		if fact.canon == "double" do return "", ""
-		// An unchecked block converts between C's floating types as C would, which the C path's call does too.
+		// An unchecked block converts between C's floating types as C would.
 		if !checked && fact.canon == "float" do return "float", ""
 		return "", tprintf("is %s; expected double", shown)
 	case .F32:
@@ -794,7 +806,7 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 	return "", ""
 }
 
-// How a macro's entry spells what the declaration gives it or has it give back, as stock's C call passes it, or not ok for what a strict
+// How a macro's entry spells what the declaration gives it or has it give back, or not ok for what a
 // build doesn't pass to one: see kit_macro_entries.
 lab_ir_macro_spelling :: proc(t: ^Type, c_type: string, typedefs: map[string]string, result: bool) -> (spelled: string, ok: bool) {
 	if t != nil && c_struct_of(t) != nil do return "", false
@@ -836,12 +848,12 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 	if f.has_self || len(d.params) != 0 do return lab_ir_import_error(pkg, d.pos, name, "unsupported extern declaration")
 	if sig != nil && sig.is_const {
 		// A macro, an enum constant or a variable, read through the entry preparation compiled for it, which gives it back as C's
-		// `(NAME)+0` would be: a variable each time it's read, as the C path reads it.
+		// `(NAME)+0` would be: a variable each time it's read.
 		fact, found := p.facts[name]
 		symbol, entered := p.entries[name]
 		if (!found || fact.linkage != "const" || !entered) && (p.system || p.macros[name]) {
 			// A system header's, which its preparation reads no values of, as there are hundreds: read through an entry the build compiles,
-			// `(NAME)` as the declaration has it, as stock's C reads it. So is one of a package's headers that preparation couldn't give back.
+			// `(NAME)` as the declaration has it. So is one of a package's headers that preparation couldn't give back.
 			if _, ok := lab_ir_macro_spelling(sig.ret_resolved, sig.ret_c_type, p.typedefs, true); !ok || sig.ret_resolved == nil || prune(sig.ret_resolved).kind == .Void {
 				return lab_ir_import_error(pkg, d.pos, name, tprintf("what's supported from the headers prepared with %s is a number, a bool, a float, a string or a handle, so far", header))
 			}
@@ -857,7 +869,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		}
 		if !p.exports[symbol] do return lab_ir_import_error(pkg, d.pos, name, tprintf("the archive prepared from %s lacks its entry; prepare it again", header))
 		result := fact.result
-		// A string constant is C's `char *`, a literal's, and is copied as the C path's `const char *` is.
+		// A string constant is C's `char *`, a literal's, and is copied.
 		if result.canon == "char *" && lab_ir_sloppy_kind(sig.ret_resolved, sig.ret_c_type) == .String do result.canon, result.spelled = "const char *", "const char *"
 		_, why := lab_ir_agrees(sig.ret_resolved, sig.ret_c_type, result, checked, true, p.typedefs)
 		ours, known := lab_ir_c_of(sig.ret_resolved, sig.ret_c_type, p.typedefs, true)
@@ -878,8 +890,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		return ""
 	}
 	if p.macros[name] {
-		// A macro that takes arguments is called through an entry the build compiles for it, with the types the declaration gives, which is
-		// how stock's C calls it: see kit_macro_entries. Before a function of its name, which it hides from C's calls.
+		// A macro that takes arguments is called through an entry the build compiles for it, with the types the declaration gives: see kit_macro_entries. Before a function of its name, which it hides from C's calls.
 		if lab_ir_through_entry(pkg, d, f, p) do return ""
 		for i in 0 ..< (sig != nil ? len(sig.params) : len(f.params)) {
 			x := sig != nil ? sig.params[i] : Extern_Param{kind = .Plain, arg = i, resolved = f.params[i].type}
@@ -911,10 +922,10 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 	}
 	// Each mistake in the declaration is said, then the build stops: see lab_ir_mistake.
 	said := false
-	// Whether it's held to its header here. One whose types C converts in a `checked` block is held to it by the C compiler, as stock's is.
+	// Whether it's held to its header here. One whose types C converts in a `checked` block is held to it by the C compiler.
 	agreed := true
 	// Why a call from here can't be made as C's calling convention has it, if it can't. Then it's made to an entry, C the build compiles,
-	// which calls the function as stock's C does: see lab_ir_through_entry.
+	// which calls the function by its name: see lab_ir_through_entry.
 	entry := fact.variadic && d.is_blocking ? tprintf("%s takes variable arguments, and passing them to a `blocking` import isn't supported yet; call it on the task's thread", fact.at) : ""
 	switch {
 	case fact.linkage == "static" && name in p.entries:
@@ -1071,7 +1082,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 			given.canon = lab_ir_unrestricted(given.canon)
 			// C takes the address of a slot of what's declared.
 			if lab_ir_slot_text(t) && sig.params[i].kind == .Out {
-				// One it made for the caller, which `frees` frees, through a `char **`, or one of its own through a `const char **`, as extern_call has it.
+				// One it made for the caller, which `frees` frees, through a `char **`, or one of its own through a `const char **`.
 				want := sig.params[i].frees.text != "" ? "char **" : "const char **"
 				if given.canon != want {
 					said = true
@@ -1094,7 +1105,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		problem: string
 		mistake, help: string
 		if sig != nil && lab_ir_lent_bytes(sig.params[i]) {
-			// The address of a buffer's bytes, which C may write through only if it's a `MutBytes`, as extern_lent_check has it.
+			// The address of a buffer's bytes, which C may write through only if it's a `MutBytes`.
 			// Outside a `checked` block it goes to a pointer to anything, as samples or pixels do.
 			if checked || !strings.has_suffix(given.canon, "*") do problem = lab_ir_lent_agrees(t, given.canon, checked)
 			mistake, help = lab_ir_lent_mistake(problem, takes_what, x_written)
@@ -1206,7 +1217,7 @@ lab_ir_entry_param :: proc(x: Extern_Param, typedefs: map[string]string, checked
 	slot := x.kind == .Out || x.kind == .Inout
 	if in_c := c_struct_of(x.resolved); in_c != nil do return tprintf("%s *", in_c.c_name), !slot && !x.pointer, slot || x.kind == .Plain
 	if x.kind == .Plain && x.arg >= 0 && lab_ir_lent_bytes(x) {
-		// A `checked` block's is held to what it is, and any other goes where a pointer does, as stock's.
+		// A `checked` block's is held to what it is, and any other goes where a pointer does.
 		return !checked ? "void *" : prune(x.resolved).info == bytes_info ? "const uint8_t *" : "uint8_t *", false, true
 	}
 	if slot && lab_ir_slot_text(x.resolved) do return x.frees.text != "" ? "char **" : "const char **", false, x.kind == .Out
@@ -1289,7 +1300,7 @@ lab_ir_check_struct :: proc(pkg: ^Package, d: ^Type_Decl, covered: map[string]in
 		// value, which C's calling convention classifies member by member: see lab_ir_struct_classes.
 	}
 	// What's kept whole with `..` is a member of a record, which is aligned to 16 bytes and no more: one C aligns to more would reach C at an
-	// address it can't be at, which is wrong for any build. A strict build keeps it in words after the record's fields, and copies it to
+	// address it can't be at, which is wrong for any build. A build keeps it in words after the record's fields, and copies it to
 	// and from room C's call has, which is aligned as C aligns it: see struct_room.
 	if in_c.rest && facts.align > 16 {
 		return lab_ir_mistake(pkg, at, end, tprintf("%s aligns `%s`, which `%s` keeps whole with `..`, to %d bytes, more than a record here is aligned to, so C would get one at an address it can't be at", facts.at, in_c.c_name, d.name, facts.align),
@@ -1319,7 +1330,7 @@ lab_ir_check_struct :: proc(pkg: ^Package, d: ^Type_Decl, covered: map[string]in
 		case fact.kind != "field": problem = "is a bit-field, and copying one isn't supported yet"
 		case cf.pointer:
 			// A buffer lent in the field: the address of its bytes, which C may write through only if it's a `MutBytes`, and where the block
-			// is `checked`, only reads through if it's `Bytes`, as extern_lent_check has it.
+			// is `checked`, only reads through if it's `Bytes`.
 			if !bounded || fact.bound != "0" do problem = tprintf("is an array of %s, so a buffer can't be lent in it", fact.type.canon)
 			else do problem = lab_ir_lent_agrees(t, fact.type.canon, in_c.checked)
 			mistake, help = lab_ir_lent_mistake(problem, tprintf("%s is %s in %s", of, lab_ir_c_said(fact.type), facts.at), tprintf("pointer %s", lab_ir_type_written(pkg, field_type, type_name(t))))
@@ -1394,7 +1405,7 @@ lab_ir_check_struct :: proc(pkg: ^Package, d: ^Type_Decl, covered: map[string]in
 Lab_IR_Lent :: enum {Value, Pointer, Slot}
 
 // Whether C's pointer can be lent a buffer: to bytes or to `void`, `const` where it only reads, which it has to be for `Bytes` in a
-// `checked` block, and never for `MutBytes`, as stock's C compiler has it.
+// `checked` block, and never for `MutBytes`.
 lab_ir_lent_agrees :: proc(t: ^Type, canon: string, checked: bool) -> string {
 	canon := lab_ir_unrestricted(canon) // as readlink's `char *restrict` is
 	reads := prune(t).info == bytes_info
@@ -1568,7 +1579,12 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		fact, declared := ready[j].facts[name]
 		if declared && strings.has_prefix(fact.linkage, "asm:") do name, declared = fact.linkage[len("asm:"):], false
 		// lab_ir_check_prepared found the header's prototype of one it declares.
-		if !lab_ir_import_identifier(name, upper = declared && fact.prototype) || strings.has_prefix(name, "lab_") || strings.has_prefix(name, "sl_") || strings.has_prefix(name, "fn_") {
+		if why := lab_ir_kept_name(name); why != "" {
+			lab_ir_mistake(pkg, d.pos, d.pos.offset + len(d.name), why, "Call it from a `static inline` function with another name, in a header of your own, and declare that one.")
+			said = true
+			continue
+		}
+		if !lab_ir_import_identifier(name, upper = declared && fact.prototype) {
 			return covered, lab_ir_import_error(pkg, d.pos, name, lab_ir_reserved_why(name))
 		}
 		names[d] = ready[j].entries[name] or_else name
@@ -1759,7 +1775,7 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 	if why_not == LAB_IR_REPORTED && lab_ll_sigs == nil && len(facts.macros) > 0 do kit_macro_entries(facts.macros[:], ready[:], &names)
 	if why_not != "" do return nil, nil, nil, why_not
 	prepared = ready[:]
-	// The root's go first, as stock's do.
+	// The root's go first.
 	others := len(linked)
 	if why := lab_ir_prebuilt(c.root, dir, &linked); why != "" do return nil, nil, nil, why
 	if others > 0 {
@@ -1841,7 +1857,7 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 	return
 }
 
-// What a package links that's built already, for the linker as it is, as stock's add_links gives it to the C compiler: an object or an archive
+// What a package links that's built already, for the linker as it is: an object or an archive
 // by its path from the package, a library by name as `-lNAME`, and what pkg-config says a library takes to link. Each once, in the order of the
 // lines. A C file is prepared instead, and `m` is in the link recipe anyway. What pkg-config says the library's headers need is for a C file
 // that includes them, which is prepared with the package's flags alone.
@@ -1876,7 +1892,7 @@ lab_ir_prebuilt :: proc(pkg: ^Package, dir: string, linked: ^[dynamic]string) ->
 }
 
 // Whether a package links what's built already, which may define what its headers declare and no prepared archive does: the linker says
-// if nothing does, as it does for stock's build.
+// if nothing does.
 lab_ir_links_prebuilt :: proc(pkg: ^Package) -> bool {
 	for l in pkg.ast.links {
 		if (strings.has_suffix(l.path, ".c") || strings.has_suffix(l.path, ".h")) && !strings.has_prefix(l.path, "pkg:") || l.path == "m" do continue
@@ -1915,7 +1931,7 @@ lab_ir_prepared_archives :: proc(prepared: []Lab_IR_Prepared, tasks: bool) -> (a
 	for p in prepared {
 		if p.archive == "" do continue
 		archive := tasks && p.archive_tasks != "" ? p.archive_tasks : p.archive
-		// A linked C file is in the program whole, what nothing calls too, as a constructor, and once, as stock links its object once
+		// A linked C file is in the program whole, what nothing calls too, as a constructor, and once,
 		// however many packages link it.
 		if p.linked {
 			if slice.contains(sources[:], p.source) do continue

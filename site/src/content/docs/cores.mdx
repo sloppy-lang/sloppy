@@ -85,7 +85,6 @@ A [`SharedMap`](/library/collections#SharedMap)'s `change` is an `update` that c
 
 - `workers: n` is capped at the number of CPUs the process may use. `http.cores()` follows `taskset` and a cgroup's CPU quota.
 - With several workers, a value a handler captures must be able to go to other threads. When the compiler can't see that it can't, the server panics before it starts.
-- Several workers have only been tested on Linux. On macOS, all workers take turns at one socket.
 - Starting a server or opening a window from another core is a panic.
 - Log lines from another core go to the console if what `log.setup` was given can't take them there.
 

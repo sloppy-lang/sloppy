@@ -64,7 +64,7 @@ fn on<T>(): Switch<T> { return Switch.On {} }
 
 fn shout(s: string): string { return s.upper() }
 
-// Each calls something in its loop, which could change anything clang can't see, so it's the C that has to read the length once.
+// Each calls something in its loop, which could change anything LLVM can't see, so it's the code it's given that has to read the length once.
 fn shouted(words: List<string>): int {
   var n = 0
   for w in words { n += shout(w).length }

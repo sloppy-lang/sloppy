@@ -1,22 +1,10 @@
 package sloppy
 
-// Instances: each function made for the types it's called with, how one is found, named and specialized, and what a call reaches. Apart
-// from codegen.odin so they outlive the C generator.
+// Instances: each function made for the types it's called with, how one is found, named and specialized, and what a call reaches.
 
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-
-// A default that `is_default_literal` allows, as C.
-default_c :: proc(e: ^Expr, t: ^Type) -> string {
-	#partial switch v in e.v {
-	case Int_Lit:
-		return int_literal(v.text, canon(t), false)
-	case Bool_Lit:
-		return v.value ? "true" : "false"
-	}
-	panic("a default through an interface that isn't written out")
-}
 
 instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	inst := instance_called(f, from, to)
@@ -30,12 +18,10 @@ instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 
 // An instance for a call written out, which says itself which parameters it gives. A method a type takes from its interface's default is the
 // default's body, made for the type (`taken_instance`).
-instance_called :: proc(f: ^Fn_Info, from, to: []^Type, may_mix := true) -> ^Instance {
+instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	f, from, to := f, from, to
-	taken := f.taken != nil
-	if taken do f, from, to = taken_instance(f, from, to)
+	if f.taken != nil do f, from, to = taken_instance(f, from, to)
 	ready_body(f)
-	if may_mix || taken do note_called_ways(f, to)
 	inst := find_instance(f, from, to)
 	if c.started_lets > 0 do needs(inst.name, f)
 	return inst
@@ -54,6 +40,7 @@ grows_without_end :: proc(t: ^Type) -> bool {
 	if !too_big(t) do return false
 	if g.grew_said do return true
 	g.grew_said = true
+	if c.grew_said do return true
 	info := t.kind == .Named || t.kind == .Variant ? t.info : nil
 	// A function given a type more than half as deep as any is made, which makes one too deep, as `fn Box.grow(self) { Box { v: [self.v] }.grow() }`
 	// does, is what grows, and the type only holds what it's given.
@@ -114,7 +101,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		made := specialized(f, concrete_all(to), gf.at)
 		return find_instance(made, made_from(made), to)
 	}
-	// While a strict pass lowers a function, what it makes is in its log until the function is published: see `Lab_Fn_Log`.
+	// While a pass lowers a function, what it makes is in its log until the function is published: see `Lab_Fn_Log`.
 	log := lab_logging()
 	if len(to) == 0 {
 		if existing, ok := g.plain_instances[f]; ok do return existing
@@ -133,7 +120,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		if existing, ok := g.instance_of[quick]; ok do return existing
 		if log != nil do if existing := lab_log_find_instance(log, f, quick = quick); existing != nil do return existing
 	}
-	// In C a variant is its union, so one instance does for both, unless the function can tell them apart: see `variant_part`.
+	// A variant is laid out as its union, so one instance does for both, unless the function can tell them apart: see `variant_part`.
 	parts := make([]string, len(concrete), context.temp_allocator)
 	of := f.specialization != nil ? f.specialization.template : f
 	for t, i in concrete do if t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) do parts[i] = variant_part(of, t)
@@ -144,8 +131,8 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		b := strings.builder_make(context.temp_allocator)
 		sbprintf(&b, "%d", uint(uintptr(f)))
 		for t, i in concrete do sbprintf(&b, ",%s%s", type_key(t), parts[i])
-		// Every function type is `fn` in a type's key, as each is a closure in C, but an instance can say which, as `nameOf` writes it out. Its
-		// C name says it only for the second of two that were one, which `content_id` tells apart, so a program that has none has the C it had.
+		// Every function type is `fn` in a type's key, as each is a closure, but an instance can say which, as `nameOf` writes it out. Its
+		// name says it too: see `instance_id`.
 		for t in concrete do if has_a_fn_type(t) do sbprintf(&b, ";%s", described_name(t))
 		key = strings.to_string(b)
 		if existing, ok := g.instances[key]; ok {
@@ -166,30 +153,17 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	logged: Lab_Logged_Instance
 	inst := new(Instance)
 	if len(to) <= len(buf) do concrete = slice.clone(concrete)
-	if g.ir_only != nil do lab_never_as_void(f, from, concrete)
+	lab_never_as_void(f, from, concrete)
 	inst.f, inst.from, inst.to = f, from, concrete
 	inst.asked_in, inst.asked_by = gf.file, gf.emitting
-	if g.ir_only != nil && gf.emitting != nil && gf.emitting.name == "" do inst.asked_by = gf.emitting.asked_by
+	if gf.emitting != nil && gf.emitting.name == "" do inst.asked_by = gf.emitting.asked_by
 	if gf.at != nil do inst.asked_at, inst.asked_end = gf.at.pos, gf.at.end
-	if g.ir_only != nil {
-		// A strict build's objects are kept by what's in them, so the name stays the same when what's made before it changes.
-		if log != nil {
-			id: [2]u64
-			inst.name = instance_id(f, concrete, key, log, &id)
-			logged = {inst = inst, key = key != "" ? strings.clone(key) : "", quick = quick, plain = len(to) == 0, remembered = remembered, id = id, push = grew == nil}
-		} else do inst.name = instance_id(f, concrete, key)
-	} else if g.no_text {
-		// The dependency graph for top-level lets still needs a distinct node, but no name has to survive this pass.
-		inst.name = aprintf("fn_%d", content_id("fn", ""))
-	} else {
-		// Named for where it's declared and what it's generated for, like `key` but without the pointer, which changes from run to run.
-		identity := strings.builder_make(context.temp_allocator)
-		sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
-		for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
-		if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&identity, apart) // apart from `as_it_was`'s, which has the name it had
-		strings.write_string(&identity, given_apart(f, concrete))
-		inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
-	}
+	// Objects are kept by what's in them, so the name stays the same when what's made before it changes.
+	if log != nil {
+		id: [2]u64
+		inst.name = instance_id(f, concrete, key, log, &id)
+		logged = {inst = inst, key = key != "" ? strings.clone(key) : "", quick = quick, plain = len(to) == 0, remembered = remembered, id = id, push = grew == nil}
+	} else do inst.name = instance_id(f, concrete, key)
 	offset := f.has_self ? 1 : 0
 	inst.params = make([]^Type, len(f.params) + offset)
 	if f.has_self {
@@ -212,41 +186,14 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		append(&log.instances, logged)
 	} else {
 		if key != "" do g.instances[strings.clone(key)] = inst
-		if g.lab_saving != nil do g.lab_saving.instances[inst.name] = inst
 		if len(to) == 0 do g.plain_instances[f] = inst
 		else if remembered do g.instance_of[quick] = inst
 		if grew == nil do append(&g.work, inst)
 	}
-	if g.ir_only != nil {
-		// What it lends is worked out once it's made, as a build through C works it out (`lent_name`, below): a strict pass's lowering of
-		// a call reads it, and writes nothing of the checker's tree. One made while a function is lowered has it worked out when it's
-		// published (`lab_log_publish_instances`). See `lab_ir_analyze_ahead`.
-		if len(inst.params) > 0 && logged.inst == nil do param_borrowed(f, 0)
-		return inst
-	}
-	if g.no_text {
-		// Start borrow inference in the same order as a build, including through recursive calls.
-		if len(inst.params) > 0 do param_borrowed(f, 0)
-		// Visit all the types a prototype would declare, even an unused parameter's.
-		_ = ctype(inst.ret)
-		for t in inst.params do _ = ctype(t)
-		return inst
-	}
-	for _, i in inst.params {
-		if param_borrowed(f, i) {
-			inst.lent_name = strings.concatenate({inst.name, "_lent"})
-			break
-		}
-	}
-	// A call written out says where it is and calls this one. What calls through a pointer or a table, or what the language calls by itself,
-	// calls the other, which says the function's own declaration: see `emit_owned_entry`.
-	if about_caller(f) && inst.lent_name == "" do inst.lent_name = strings.concatenate({inst.name, "_lent"})
-
-	declare_instance(inst)
-	if g.lab_split_size > 0 && lab_defer_entry(inst) {
-		inst.lab_entry = new(Lab_Entry)
-		inst.lab_entry.signature_bytes = len(instance_prototype(inst))
-	}
+	// What it lends is worked out once it's made (`lent_name`, below): lowering
+	// a call reads it, and writes nothing of the checker's tree. One made while a function is lowered has it worked out when it's
+	// published (`lab_log_publish_instances`). See `lab_ir_analyze_ahead`.
+	if len(inst.params) > 0 && logged.inst == nil do param_borrowed(f, 0)
 	return inst
 }
 
@@ -266,7 +213,6 @@ lab_log_publish_instances :: proc(log: ^Lab_Fn_Log) {
 		}
 		g.instance_ids[x.id[0]] = x.id[1]
 		if x.key != "" do g.instances[x.key] = inst
-		if g.lab_saving != nil do g.lab_saving.instances[inst.name] = inst
 		if x.plain do g.plain_instances[inst.f] = inst
 		else if x.remembered do g.instance_of[x.quick] = inst
 		if x.push do append(&g.work, inst)
@@ -287,8 +233,8 @@ lab_log_publish_instances :: proc(log: ^Lab_Fn_Log) {
 	clear(&log.needs)
 }
 
-// What names an instance the same way whichever build it's in, as `find_instance` names it when it writes C: where its function is declared, and
-// what it's made for. Two can have the same, as two generated in one place do. A strict build's instances are numbered instead, and this is
+// What names an instance the same way whichever build it's in: where its function is declared, and
+// what it's made for. Two can have the same, as two generated in one place do. A build's instances are numbered instead, and this is
 // what it records what a test entered by: see backend_lab_cover.odin.
 instance_identity :: proc(inst: ^Instance) -> string {
 	f := inst.f
@@ -300,14 +246,14 @@ instance_identity :: proc(inst: ^Instance) -> string {
 		sbprintf(&identity, ",%s%s", type_key(t), part)
 	}
 	if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&identity, apart)
-	strings.write_string(&identity, given_apart(f, inst.to))
+	strings.write_string(&identity, given_apart(f))
 	return strings.to_string(identity)
 }
 
 // `type_key`, and which variant each type argument is when a method of `t`'s that a table or helper calls, those `iface` has or `method`, can tell
 // a variant from its union (see `variant_part`). `Box<Shape.Circle>`'s table calls other instances than `Box<Shape>`'s then, and otherwise it's
 // the same table. Which function types are in `t` are in it too, as in `find_instance`'s key, so `Box<fn(): int>`'s table isn't
-// `Box<fn(int): string>`'s, whose methods are other instances; a type that has none has the key, and the C, it had.
+// `Box<fn(int): string>`'s, whose methods are other instances; a type that has none has the key it had.
 key_apart :: proc(t: ^Type, iface: ^Type, method: ^Fn_Info = nil) -> string {
 	key := type_key(t)
 	if has_a_fn_type(t) do key = tprintf("%s;%s", key, described_name(t))
@@ -366,7 +312,6 @@ sees :: proc(f: ^Fn_Info) -> Seen {
 	ALL :: Seen{.Meant, .Handed, .Tells}
 	f := f.taken != nil ? f.taken : f // a default a type took sees what the default does
 	if f.decl.body == nil do return asks_what_type(f) ? {.Meant, .Handed} : {}
-	if key, made := g.made_without[f]; made do f = key.f // what's checked is the function as written
 	if known, ok := g.sees_of[f]; ok {
 		if known.busy do gf.sees_cycle = true
 		return known.seen
@@ -440,7 +385,7 @@ holds_variant :: proc(t: ^Type) -> bool {
 
 // What a value of a generic type holding a type parameter, at any depth, as `Box<T>` or `List<Box<T>>`, sees of it with no call written:
 // what the methods of the type that holds it see (see `held_part`). Marshalling, equality and hashing can't tell a variant from its union, so
-// the `__` methods are left out: a `T: Marshal` is always the union, and the other two go by the C type.
+// the `__` methods are left out: a `T: Marshal` is always the union, and the other two go by the layout.
 @(private = "file")
 sees_through :: proc(t: ^Type) -> Seen {
 	t := prune(t)
@@ -496,7 +441,7 @@ specialized_for :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at:
 specialized :: proc(f: ^Fn_Info, types: []^Type, at: ^Expr) -> ^Fn_Info {
 	made := specialized_for(f, types, gf.file, at, gf.emitting)
 	if made in g.specializations_said do return made.f
-	// While a strict pass lowers a function, it's said when the function is published, in its order: see `Lab_Fn_Log`.
+	// While a pass lowers a function, it's said when the function is published, in its order: see `Lab_Fn_Log`.
 	if log := lab_logging(); log != nil do append(&log.said, made)
 	else do specialization_say(made)
 	return made.f
@@ -509,40 +454,6 @@ specialization_say :: proc(made: ^Specialization) {
 	for s in made.said {
 		if d := report(s.file, s.d.pos, s.d.end, s.d.message, s.d.help); d != nil do d.fix, d.related = s.d.fix, s.d.related
 	}
-}
-
-@(private = "file")
-declare_instance :: proc(inst: ^Instance) {
-	// Request the layouts first: their helpers can write prototypes too.
-	ret := ctype(inst.ret).name
-	local: [16]string
-	n := len(inst.params)
-	params := n <= len(local) ? local[:n] : make([]string, n, context.temp_allocator)
-	for t, i in inst.params do params[i] = declared_ctype(t)
-	write :: proc(ret, name: string, params: []string) {
-		sbprintf(&g.protos, "static %s %s(", ret, name)
-		for t, i in params {
-			if i > 0 do strings.write_string(&g.protos, ", ")
-			sbprintf(&g.protos, "%s sl_a%d", t, i)
-		}
-		if len(params) == 0 do strings.write_string(&g.protos, "void")
-		strings.write_string(&g.protos, ");\n")
-	}
-	inst.prototype[0] = strings.builder_len(g.protos)
-	write(ret, inst.name, params)
-	inst.prototype[1] = strings.builder_len(g.protos) - len(";\n")
-	if inst.lent_name != "" do write(ret, inst.lent_name, params)
-}
-
-// Fetch just before copying into the definition: discovery can grow g.protos.
-instance_prototype :: proc(inst: ^Instance, owned := false) -> string {
-	from, end := inst.prototype[0], inst.prototype[1]
-	if !owned && inst.lent_name != "" {
-		size := end - from + len(inst.lent_name) - len(inst.name)
-		from = end + len(";\n")
-		end = from + size
-	}
-	return strings.to_string(g.protos)[from:end]
 }
 
 concrete_all :: proc(types: []^Type) -> []^Type {

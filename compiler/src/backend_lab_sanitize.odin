@@ -5,20 +5,20 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-// `--sanitize` and `--tsan` in a strict build.
+// `--sanitize` and `--tsan` in a build.
 //
 // The program's code goes through the LLVM writer, at -O1 with AddressSanitizer or ThreadSanitizer last in its pipeline, in the
 // parts a debug build in LLVM would have (`lab_emit_asan_parts`, `lab_emit_tsan_parts`). The LLVM writer is llvm.so beside
 // SLOPPY_LAB_PLUGIN, whichever writer that names. What it links is a runtime of its own: prepare29.py `--sanitizers asan,tsan`
-// prepares the kit's runtime again as asan/ and tsan/, every object compiled with the sanitizer as a stock build compiles it,
+// prepares the kit's runtime again as asan/ and tsan/, every object compiled with the sanitizer,
 // with compiler-rt's archives and a link recipe of `clang -fsanitize=...`, so nothing here runs clang. A package's own C is
 // prepared for it in that runtime's packages/ (prepare31.py `--sanitize`). Each variant has its own manifest and stamps, so
 // what's kept is kept by its contents as a plain build's is, and never shared with a plain build or the other sanitizer's.
 //
-// A build-time evaluator a sanitized build asks for is built plain, as stock builds a rule program.
+// A build-time evaluator a sanitized build asks for is built plain.
 lab_sanitizer: string // "address", "thread", or "" for none: set from `--sanitize` and `--tsan`
 
-// A test program with a `sim test` in it, whose runtime and libraries are compiled with the simulation (-DSL_SIM) as stock compiles them for one:
+// A test program with a `sim test` in it, whose runtime and libraries are compiled with the simulation (-DSL_SIM):
 // the kit's sim/, or asan-sim/ or tsan-sim/ with a sanitizer, which also have runtime/any.c as any.o. Set for a test build, and never for an
 // evaluator it asks for, which is built plain.
 lab_sim: bool
@@ -75,14 +75,14 @@ lab_link_argument :: proc(line, runtime: string) -> (arg: string, ok: bool) {
 }
 
 // The flags a package's own C was prepared with for a sanitized runtime, after LAB_IR_PREPARED_FLAGS. Must equal SANITIZED in
-// prepare31.py: stock's sanitizer flags, the UBSan checks a program's own C leaves out (see compile_linked in main.odin), and line tables.
+// prepare31.py: the sanitizer's flags, the UBSan checks a program's own C leaves out, and line tables.
 @(rodata)
 LAB_IR_PREPARED_ASAN := []string{"-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined",
                                  "-fno-sanitize=alignment,null,pointer-overflow", "-g1"}
 @(rodata)
 LAB_IR_PREPARED_TSAN := []string{"-fsanitize=thread", "-fno-omit-frame-pointer", "-g1"}
 
-// And with a `sim test`, -DSL_SIM after those, as stock compiles everything in such a program: prepare31.py `--sim`.
+// And with a `sim test`, -DSL_SIM after those: prepare31.py `--sim`.
 lab_ir_prepared_sanitized :: proc() -> []string {
 	flags: []string
 	switch lab_sanitizer {

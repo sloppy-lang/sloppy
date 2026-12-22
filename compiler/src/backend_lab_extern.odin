@@ -7,9 +7,6 @@ Lab_Extern :: struct {
 	f: ^Fn_Info,
 	name, location: string,
 	sql: Lab_Sql_Op,
-	pos: Pos,
-	abi: string,
-	deferred: bool,
 }
 
 lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
@@ -21,7 +18,7 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	// Keep the checked cint conversion and the scheduler's blocking wrapper.
 	if f.library == "log" do return f.name == "sl_colors_for" || f.name == "sl_log_wait"
 	// These libraries lend runtime strings and counted buffers, or use
-	// checked handles. Let extern_call select the declared ABI and keep
+	// checked handles. Keep
 	// blocking calls on the ordinary task path.
 	if f.library == "time" || f.library == "crypto" || f.library == "net" || f.library == "archive" ||
 	   f.library == "brotli" || f.library == "gzip" || f.library == "zstd" || f.library == "watch" {
@@ -29,7 +26,7 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	}
 	if f.library == "dynamicsql" || f.library == "notify" {
 		// The dynamic query and notify libraries keep their own SlString and
-		// handle ABI; reuse the checked/unchecked C adapter verbatim.
+		// handle ABI; both are called as they're declared.
 		return true
 	}
 	if is_sql_pkg(f.pkg) {
@@ -90,10 +87,10 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	return false
 }
 
-// A handle of the program's own C, in a strict build. It's an object like any other there: a `var` of one or a field that can be set is read
+// A handle of the program's own C, in a build. It's an object like any other there: a `var` of one or a field that can be set is read
 // by holding what it has, so a call has it until it's back, whatever is put in its place.
-lab_program_handle :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
-	return l.gen.ir_only != nil && lab_extern_handle(t) && prune(t).info.drops.library == ""
+lab_program_handle :: proc(t: ^Type) -> bool {
+	return lab_extern_handle(t) && prune(t).info.drops.library == ""
 }
 
 // fs.info returns Ok($fsInfo(job, 0)). The literal index cannot fail
@@ -108,9 +105,9 @@ lab_last_fs_job :: proc(res: Res_Call) -> bool {
 	return literal
 }
 
-// Only a move that the ordinary walk actually zeroes needs the special
+// Only a move that empties its place needs the special
 // handle staging. Borrowed reads, fields and tail transfers stay in IR;
-// a moved aggregate or value without a transfer path falls back to C.
+// a moved aggregate or value without a transfer path isn't taken.
 lab_handle_fallback :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	if local, ok := e.res.(Res_Local); ok {
 		if !lab_moves(l, e) do return false
@@ -118,21 +115,21 @@ lab_handle_fallback :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 		if !lab_handle_owner(t) do return false
 		if lab_movable_owner(t) && lab_db_local(l, e) do return false
 		id, found := l.locals[local.binding]
-		if !l.early && e not_in gf.fc.lab_moves do return false
-		if !l.early && found && e in gf.fc.lab_moves && lab_move_slot_type(t) do return false
+		if e not_in gf.fc.lab_moves do return false
+		if found && e in gf.fc.lab_moves && lab_move_slot_type(t) do return false
 		return lab_aggregate_arg(t) || found && slice.contains(l.owned[:], id)
 	}
 	return false
 }
 
-// gen_extern_call borrows a handle in place even on its last use. C reads
+// A call borrows a handle in place even on its last use. C reads
 // the pointer after all arguments, so don't snapshot a replaceable field.
 lab_extern_borrow :: proc(l: ^Lab_Lowering, arg: ^Expr) -> (int, bool) {
 	if local, ok := arg.res.(Res_Local); ok {
 		// One a closure or a cleanup shares is read out of its box or cell.
-		if _, cell := l.defer_refs[local.binding]; (cell || local.binding.boxed) && lab_program_handle(l, lab_body_type(l, arg)) do return lab_expr(l, arg)
+		if _, cell := l.defer_refs[local.binding]; (cell || local.binding.boxed) && lab_program_handle(lab_body_type(l, arg)) do return lab_expr(l, arg)
 		id, found := l.locals[local.binding]
-		if !found || local.binding.boxed || local.binding.is_var && !lab_program_handle(l, lab_body_type(l, arg)) ||
+		if !found || local.binding.boxed || local.binding.is_var && !lab_program_handle(lab_body_type(l, arg)) ||
 		   !types_equal(lab_binding_type(l, local.binding), lab_body_type(l, arg)) {
 			return 0, false
 		}
@@ -142,7 +139,7 @@ lab_extern_borrow :: proc(l: ^Lab_Lowering, arg: ^Expr) -> (int, bool) {
 		}
 		return id, l.fn.code[id].kind == .Obj
 	}
-	if _, field := arg.v.(Field_Expr); field && !stays_put(arg) && !lab_program_handle(l, lab_body_type(l, arg)) do return 0, false
+	if _, field := arg.v.(Field_Expr); field && !stays_put(arg) && !lab_program_handle(lab_body_type(l, arg)) do return 0, false
 	return lab_expr(l, arg)
 }
 
@@ -150,7 +147,7 @@ lab_extern_borrow :: proc(l: ^Lab_Lowering, arg: ^Expr) -> (int, bool) {
 // raw pointer at cleanup, since an alias could close it in the meantime.
 lab_defer_extern :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: Lab_Op, success: bool) {
 	f := res.f
-	if l.early || !lab_adapted_extern(f) || f.ret.kind != .Void || f.owner != nil || f.decl.is_blocking ||
+	if !lab_adapted_extern(f) || f.ret.kind != .Void || f.owner != nil || f.decl.is_blocking ||
 	   len(f.params) != 1 || len(res.slots) != 1 || res.slots[0] == nil {
 		return
 	}
@@ -162,7 +159,7 @@ lab_defer_extern :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: 
 	if _, local := arg.res.(Res_Local); !local do return
 	id := lab_extern_borrow(l, arg) or_return
 	key := aprintf("fn_extern_%s_%d", gf.fc.name, len(l.fn.calls))
-	l.externs[key] = {f = f, name = name, pos = e.pos, deferred = true}
+	l.externs[key] = {f = f, name = name}
 	call := Lab_Call{instance = key, symbol = key, deferred = true, params = slice.clone([]Lab_Kind{lab_kind(t)}),
 	                 takes = make([]bool, 1), args = slice.clone([]int{id})}
 	call.records = slice.clone([]string{"", lab_record_key(t)})
@@ -181,9 +178,6 @@ lab_extern_struct :: proc(t: ^Type) -> bool {
 lab_f32_type :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if lab_f32_prim(t) do return true
-	// Only in a strict build. Stock C keeps one in a box, unlike one over `float`, which is its `double`, so a build that mixes lowered functions
-	// with stock C's would have to unbox it at every crossing; there, it isn't lowered.
-	if !ir_only_build do return false
 	if t == nil || t.kind != .Named || !is_one_value(t) || t.info.is_prelude || t.info.type_decl == nil || t.info.literal_checker != nil do return false
 	base := lab_wrapper_base(t)
 	return base != nil && lab_f32_prim(base)
@@ -204,7 +198,7 @@ lab_float_array :: proc(t: ^Type) -> bool {
 // Keep floating lists local to extern fields. In particular a projection
 // borrows the list from its record until a constructor takes a reference.
 lab_extern_array :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
-	if l.early || !lab_float_array(lab_body_type(l, e)) do return 0, false
+	if !lab_float_array(lab_body_type(l, e)) do return 0, false
 	#partial switch v in e.v {
 	case List_Lit: return lab_list_literal(l, e, v)
 	case Ident:
@@ -216,7 +210,7 @@ lab_extern_array :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: b
 }
 
 lab_extern_float_field :: proc(l: ^Lab_Lowering, e: ^Expr, v: Field_Expr) -> (result: int, success: bool) {
-	if l.early || field_optional(v) do return 0, false
+	if field_optional(v) do return 0, false
 	base, t := lab_body_type(l, v.base), lab_body_type(l, e)
 	if !lab_extern_struct(base) || !lab_float_type(t) && !lab_f32_prim(t) do return 0, false
 	for field, i in base.info.fields {
@@ -236,7 +230,6 @@ lab_float_field :: proc(l: ^Lab_Lowering, e: ^Expr, v: Field_Expr, base: ^Type, 
 	return lab_shape_call(l, {.FloatField, base, i, 0, "", nil}, call, int(e.pos.line)), true
 }
 
-// Only after extern_call has discovered the library and header checks.
 // The C compiler still makes the actual call, with the header in scope.
 lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_Op = .None) -> (result: int, success: bool) {
 	f := res.f
@@ -246,12 +239,12 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	d := f.decl
 	sig := d.c_sig
 	n := len(res.slots)
-	if l.early || !d.is_extern || f.has_self || res.receiver != nil ||
+	if !d.is_extern || f.has_self || res.receiver != nil ||
 	   n > LAB_MAX_PARAMS || n != len(f.params) || !types_equal(f.ret, lab_body_type(l, e)) {
 		return 0, false
 	}
 	name, reached := gf.fc.lab_extern_names[e]
-	if !reached && l.gen.ir_only != nil {
+	if !reached {
 		if lab_ir_bundle_signature(l.gen, f) {
 			// Only the query's counted owner crosses IR, never a raw DbRows.
 			rows := (sql == .Count || sql == .Run) && lab_sql_rows_option(f.ret)
@@ -273,16 +266,15 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	// What the program's own import gives back is laid out before its adapter is made, which reads a handle's drop from the layout, and a
 	// C struct's record from its shape: a result used once, as `thing_new().isSome()` or `area(config_make(3, 5))`, has no local of its
 	// type that would have asked for it.
-	if l.gen.ir_only != nil && lab_ir_own_import(l.gen, f) {
+	if lab_ir_own_import(l.gen, f) {
 		held := canon(f.ret)
 		if held.kind == .Named && held.info == option_info && len(held.args) == 1 do held = canon(held.args[0])
 		if (lab_extern_handle(held) || lab_extern_struct(held)) && !lab_ir_require(l.gen, held) do return 0, false
 	}
 	// User declarations can have no c_sig or extra slots for lengths and
 	// out parameters. Only the actual Sloppy arguments cross the IR boundary.
-	adapted := lab_adapted_extern(f) || l.gen.ir_only != nil && !is_sql_pkg(f.pkg) && f.pkg.lib != nil && f.pkg.lib.lends_strings && lab_ir_bundled(f)
-	// Only lab_extern_abi reuses extern_call's blocking pool and unwind cleanup.
-	if !adapted && (d.is_blocking || sig == nil || !sig.checked || sig.is_const || sig.ret_c_type != "" ||
+	adapted := lab_adapted_extern(f) || !is_sql_pkg(f.pkg) && f.pkg.lib != nil && f.pkg.lib.lends_strings && lab_ir_bundled(f)
+		if !adapted && (d.is_blocking || sig == nil || !sig.checked || sig.is_const || sig.ret_c_type != "" ||
 	             sig.frees.text != "" || n != len(sig.params)) {
 		return 0, false
 	}
@@ -409,7 +401,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.records[1] = lab_record_key(t)
 			call.params[i] = .Obj
-			// gen_extern_call uses borrow(), even on a last read. The
+			// A handle is borrowed, even on a last read. The
 			// owner stays in its frame through this call and its guard.
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if adapted && lab_ref_option(t) || mode == .Param && i == 2 {
@@ -437,95 +429,12 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	}
 	call.instance = aprintf("fn_extern_%s_%d", gf.fc.name, len(l.fn.calls))
 	at := gf.written_at != nil ? gf.written_at^ : e.pos
-	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, at) : source_location(gf.file, at)
-	l.externs[call.instance] = {f = f, name = name, location = location, sql = mode, pos = at}
+	location := lab_sum_at(at)
+	l.externs[call.instance] = {f = f, name = name, location = location, sql = mode}
 	if mode == .Count {
 		call.symbol = call.instance
 		append(&l.fn.calls, call)
 		return lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(at.line)}), true
 	}
 	return lab_text_call(l, e, call), true
-}
-
-lab_extern_reaches :: proc(g: ^Gen, t: ^Type) {
-	in_c := c_struct_of(t)
-	if in_c == nil do return
-	for field, i in prune(t).info.fields {
-		if in_c.fields[i].count > 0 || c_struct_of(field.type) != nil {
-			if id := lab_canon(field.type).canon_id; id != 0 do append(&g.reached, id)
-			lab_extern_reaches(g, field.type)
-		}
-	}
-}
-
-lab_extern_bridge :: proc(out: ^strings.Builder, site: Lab_Extern) {
-	if site.abi != "" {
-		strings.write_string(out, site.abi)
-		strings.write_string(out, "}\n")
-		return
-	}
-	f := site.f
-	sig := f.decl.c_sig
-	if site.sql == .Close {
-		sbprintf(out, "SlHandle *h = sl_a0; if (h->handle) {{ %s(h->handle); h->handle = NULL; }} return 0; }}\n", site.name)
-		return
-	}
-	if site.sql == .Length || site.sql == .Cell {
-		strings.write_string(out, "SlHandle *sl_h0 = sl_a0; ")
-		if site.sql == .Length {
-			sbprintf(out, "return %s(sl_h0->handle); }}\n", site.name)
-		} else {
-			sbprintf(out, "const char *sl_r0 = %s(sl_h0->handle, sl_a1, sl_a2); ", site.name)
-			strings.write_string(out, "return sl_r0 ? sl_string_copy_valid(sl_r0, (int64_t)strlen(sl_r0)) : NULL; }\n")
-		}
-		return
-	}
-	zero := site.sql == .Count ? "(LabOptional){1, 0}" : "0"
-	for x, i in sig.params {
-		if lab_db_handle(x.resolved) {
-			// As in extern_lend, read the pointer only after the last
-			// argument. On a caught panic the driver's call must not run.
-			strings.write_string(out, "SlHandle *sl_h0 = sl_a0; ")
-			sbprintf(out, "if (!sl_h0->handle) {{ sl_panic(%s, \"this `Db` was used after `close` closed it\"); return %s; }} ", site.location, zero)
-		} else if site.sql == .Param && i == 2 {
-			strings.write_string(out, "SlString *sl_t2 = sl_a2; ")
-			sbprintf(out, "if (sl_t2 && sl_has_nul(sl_t2)) {{ sl_panic(%s, \"a string with a NUL byte in it was lent to `%s`, and C would only see the part before it\"); return 0; }} ", site.location, f.name)
-		} else if lab_float_type(x.resolved) {
-			sbprintf(out, "double sl_t%d; memcpy(&sl_t%d, &sl_a%d, sizeof(double)); ", i, i, i)
-		} else if (f.library == "" || is_sql_pkg(f.pkg)) && types_equal(x.resolved, t_string) {
-			// As in extern_lend, check only after all arguments have run.
-			// A soft panic must skip C and return to the IR guard.
-			sbprintf(out, "if (sl_has_nul(sl_a%d)) {{ sl_panic(%s, \"a string with a NUL byte in it was lent to `%s`, and C would only see the part before it\"); return %s; }} ", i, site.location, f.name, zero)
-		}
-	}
-	floating := lab_float_type(f.ret)
-	if site.sql == .Count || site.sql == .Run do sbprintf(out, "%s *sl_r0 = ", f.pkg.engine == "sqlite" ? "SlSqliteRows" : "SlPgRows")
-	else if site.sql == .ErrorText || site.sql == .Quote || site.sql == .MaybeText do strings.write_string(out, "const char *sl_r0 = ")
-	else if floating do strings.write_string(out, "double sl_r0 = ")
-	else if f.ret.kind != .Void do strings.write_string(out, "return ")
-	sbprintf(out, "%s(", site.name)
-	for x, i in sig.params {
-		if i > 0 do strings.write_string(out, ", ")
-		if lab_db_handle(x.resolved) do strings.write_string(out, "sl_h0->handle")
-		else if site.sql == .Param && i == 2 do strings.write_string(out, "sl_t2 ? sl_t2->bytes : NULL")
-		else if lab_float_type(x.resolved) do sbprintf(out, "sl_t%d", i)
-		else if !sig.runtime && types_equal(x.resolved, t_string) do sbprintf(out, "sl_a%d->bytes", i)
-		else do sbprintf(out, "sl_a%d", i)
-	}
-	strings.write_string(out, "); ")
-	if site.sql == .Run {
-		sbprintf(out, "if (!sl_r0) return NULL; SlHandle *sl_h1 = sl_alloc(sizeof(SlHandle), lab_%sdrop_rows); sl_h1->handle = sl_r0; return sl_h1; ", engine_c_prefix(f.pkg.engine))
-	}
-	if site.sql == .Count {
-		prefix := engine_c_prefix(f.pkg.engine)
-		sbprintf(out, "if (!sl_r0) return %s; int64_t sl_t0 = %saffected(sl_r0); %sclear(sl_r0); return (LabOptional){{0, sl_t0}}; ", zero, prefix, prefix)
-	}
-	if site.sql == .ErrorText || site.sql == .Quote {
-		sbprintf(out, "if (!sl_r0) {{ sl_panic(%s, \"%s returned NULL, but its `extern` declaration doesn't say it can be empty\"); return NULL; }} ", site.location, f.name)
-		strings.write_string(out, "return sl_string_copy_valid(sl_r0, (int64_t)strlen(sl_r0)); ")
-	}
-	if site.sql == .MaybeText do strings.write_string(out, "return sl_r0 ? sl_string_copy_valid(sl_r0, (int64_t)strlen(sl_r0)) : NULL; ")
-	if floating do strings.write_string(out, "int64_t sl_b0; memcpy(&sl_b0, &sl_r0, sizeof sl_b0); return sl_b0; ")
-	if f.ret.kind == .Void do strings.write_string(out, "return 0; ")
-	strings.write_string(out, "}\n")
 }

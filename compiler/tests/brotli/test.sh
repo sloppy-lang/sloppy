@@ -143,13 +143,8 @@ printf 'import std/fetch\n\nfn main() {\n  let _ = fetch.unbrotli()\n}\n' >"$wor
 check "fetch.unbrotli without import brotli says to import it" sh -c "build/sloppy check '$work/unimported.slop' 2>&1 | grep -q 'help: \`fetch.unbrotli\` comes with \`import std/brotli\`.'"
 # One that only decodes has brotli's decoder, and works, which takes its dictionary.
 printf 'import std/brotli\n\nfn main(args: List<string>) {\n  print("${brotli.decompress(Bytes(args.first() ?? ""), maxBytes: 100).isErr()}")\n}\n' >"$work/decodes.slop"
-XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes" "$work/decodes.slop" >"$work/err" 2>&1 || fail "decodes doesn't build: $(head -3 "$work/err")"
-# goes with the C path: that it compiled the dictionary, in a cache of its own. A strict build links the kit's.
-if [ "${SLOPPY_BACKEND:-}" = c ]; then
-    check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$' && [ -n \"\$(find '$work/cache' -name 'dictionary_gz.o')\" ]"
-else
-    check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$'"
-fi
+build/sloppy build -o "$work/decodes" "$work/decodes.slop" >"$work/err" 2>&1 || fail "decodes doesn't build: $(head -3 "$work/err")"
+check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$'"
 is "and works" "true" "$("$work/decodes" 2>&1)"
 
 # The decoder on its own, fuzzed, with the dictionary as the kit has it: lib/brotli/dictionary.gz, whole.

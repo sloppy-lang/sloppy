@@ -4,12 +4,12 @@
    its own to send, so a parameter's text is bound as the type the compiler worked out, and results are read into the
    same text forms PostgreSQL gives. Bad text in a column of a table that isn't STRICT is a decode error, later.
 
-   Why it's all in a header: the compiler carries it (`program.odin`) and writes it into the cache. Each program compiles it inside its own
-   generated C, after the `#define`s that `codegen.odin` writes before any header. There are three of those. `SLOPPY_USES_TASKS` is in a program
+   Why it's all in a header: the kit compiles it once for each set of `#define`s a program can ask for
+   (`prepare_sqlite` in kit/prepare.py). There are three of those. `SLOPPY_USES_TASKS` is for a program
    with tasks, and decides how a statement waits. `SL_SQLITE_DECIMAL` is where the schema has a decimal column. `SLOPPY_USES_NOTIFY` is in a program that
    imports `notify`, and nothing else has what's at the end of this file. Every function is `static`, so what a program never reaches drops out of it. `import std/dynamicsql` includes it a second time, in `lib/sl_dynamicsql_sqlite.c`, which is always compiled with
    `-DSLOPPY_USES_TASKS` and never with `SL_SQLITE_DECIMAL`, since the library is `on_tasks` in `libraries.odin` and opens no connections. That's safe
-   only because `main.odin` leaves an `on_tasks` library out of a program without tasks, so both copies always wait the same way. It's also why
+   only because a build leaves an `on_tasks` library out of a program without tasks, so both copies always wait the same way. It's also why
    `sl_sqlite_open_failure` is `weak`: the two copies share one, and the code that asks why a file didn't open may be in the other C file. */
 #ifndef SLOPPY_SQLITE_H
 #define SLOPPY_SQLITE_H
@@ -1217,7 +1217,7 @@ static void sl_sqlite_rows_done(SlSqliteDb *db) {
 #ifdef SLOPPY_USES_NOTIFY
 
 /* What `import std/notify` keeps on SQLite, which has no LISTEN: what a transaction has published waits beside its connection until the commit, and then goes
-   to every hub in the process. `codegen.odin` defines `SLOPPY_USES_NOTIFY` only in a program that imports it, so no other program has any of this, its globals
+   to every hub in the process. Only what's compiled with `SLOPPY_USES_NOTIFY`, for a program that imports it, has any of this, its globals
    included, which are `weak` as `sl_sqlite_open_failure` is. */
 #include <pthread.h>
 

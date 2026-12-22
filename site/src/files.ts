@@ -1,5 +1,5 @@
 // The WASI shim's files in memory, made to grow by doubling. As it comes, a file is copied whole each time something is written past its
-// end, and clang writes an object a few bytes at a time: a megabyte of C took 13 seconds of copying. Importing this changes every file
+// end, and clang writes an object a few bytes at a time: a megabyte of source took 13 seconds of copying. Importing this changes every file
 // the shim opens in the same worker.
 import { OpenFile, wasi } from "@bjorn3/browser_wasi_shim";
 

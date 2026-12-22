@@ -152,7 +152,7 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 				fn.names, fn.name_count = raw_data(names), uintptr(len(names))
 			}
 		} else if lab_frame_names && len(code) > 0 && f.frame != "" {
-			// A name and no lines: the entry's place is no `.slop` file, so SLOPPY_BACKTRACE leaves it out, as it does stock's.
+			// A name and no lines: the entry's place is no `.slop` file, so SLOPPY_BACKTRACE leaves it out.
 			file := f.file != "" ? lab_debug_file(f.file) : "sloppy-generated"
 			fn.file, fn.name = strings.clone_to_cstring(file), strings.clone_to_cstring(f.frame)
 		}
@@ -533,7 +533,7 @@ lab_debug_file :: proc(path: string) -> string {
 }
 
 // The instructions a name is seen in, when that's less than its function: the innermost loop it's made in, from the loop's head to the
-// last jump back to it. A debugger then has a loop's names only in the loop, as stock's C, which declares them in its block. A parameter,
+// last jump back to it. A debugger then has a loop's names only in the loop. A parameter,
 // a closure's environment and a name made outside every loop are the whole function's, (0, 0).
 lab_name_scope :: proc(code: []Lab_Op, n: Lab_Name) -> (head, last: int) {
 	if n.op < 0 || n.op >= len(code) || n.local do return 0, 0

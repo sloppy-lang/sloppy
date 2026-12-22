@@ -8,8 +8,8 @@ import "core:strings"
 What's only wrong once a generic function, or an interface's default, is made for its types. The checker takes a `T` to be what its bounds
 say, so a `T` that turns out to be something that can change, or that isn't an object, passes there, and is caught here, where it's known.
 
-Whatever walks the program's instances calls `check_instance` as it comes to each one, before lowering it: the C generator's walk, and the
-strict lowering's, which is also `lower_to_check`'s. So each says the same, in the same place, whichever backend it is. What's said points
+Whatever walks the program's instances calls `check_instance` as it comes to each one, before lowering it, in a build and
+in `lower_to_check`. So each says the same, in the same place. What's said points
 at the call that made the instance, as `users_place_of` and `default_taker_of` find it from the instance itself.
 
 An instance with no types of its own is what the checker checked already, so there's nothing to find.
@@ -358,7 +358,7 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 	main, ok := c.root.fns["main"]
 	has_main := program && ok && main.decl.body != nil && main.owner == nil
 	with_tests := tests && len(c.user_ast.tests) > 0
-	c.walked_marks = nil
+	c.walked_marks, c.grew_said = nil, false
 	if !has_main && !with_tests do return
 	// It's checking, for `--time`, as the templates it makes are.
 	phase := enter_phase(.Check)
@@ -376,7 +376,7 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 		w := Concrete_Walk{file = file, codecs = codecs}
 		walk_gen_fresh(file)
 		walk_pass(&w, has_main ? main : nil, with_tests)
-		c.walked = w.made_order
+		c.walked, c.grew_said = w.made_order, g.grew_said
 		from_main = w.from_main
 		grew := false
 		for mark in w.marks {
@@ -882,7 +882,7 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 	walk_instance(w, f, from, to)
 }
 
-// What `$marshal<T>` and the other codecs come to for a `T`: the body a strict build makes for it, as `lab_ir_codec_target` finds it, or each of
+// What `$marshal<T>` and the other codecs come to for a `T`: the body a build makes for it, as `lab_ir_codec_target` finds it, or each of
 // a union's. A `$mark` is often in one, as `$unmarshalMap`'s is, and a branch on `$marked` anywhere is taken by it, so a walk that left them out
 // would find fewer marks than lowering does, and lowering would have to start again. An interface's is through its table, as for any method.
 @(private = "file")

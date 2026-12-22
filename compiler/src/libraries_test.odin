@@ -80,14 +80,12 @@ features_asked_unguarded :: proc(c: string, allocator := context.allocator) -> [
 	return found[:]
 }
 
-// What every build compiles, and the C the generator writes around a test that's run again and again, asks a feature-test macro in an `#if` of its own, so an older
-// gcc reads it. gcc 13 has no `__has_feature`, and `#if !(defined(__has_feature) && __has_feature(address_sanitizer))` in sloppy.c failed every build with it.
+// The runtime's C, and the libraries', ask a feature-test macro in an `#if` of its own, so an older gcc reads it. gcc 13 has no `__has_feature`, and `#if !(defined(__has_feature) && __has_feature(address_sanitizer))` in sloppy.c failed every build with it.
 // This reads the text, as no compiler here can be made to lack the macro: `-U` doesn't remove a built-in one.
 @(test)
 the_runtime_and_libraries_ask_a_feature_in_an_if_of_its_own :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	written := written_to_the_cache()
-	append(&written, REPEAT_TESTS_START, REPEAT_TESTS_LEAKS, REPEAT_TESTS_WAIT, REPEAT_TESTS_END)
 	for text in written {
 		for line in features_asked_unguarded(text) do testing.expectf(t, false, "a feature asked where it may not be defined, which an older gcc can't read: %s", line)
 	}
@@ -208,7 +206,6 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	// `clean` takes what nothing holds, however new, but not a directory with no lock from the last hour, which a compiler from before there were locks could be using.
 	here, _ := os.get_working_directory(context.allocator)
 	sloppy := fmt.tprintf("%s/build/sloppy", here)
-	// A build as a user's is, strict where the kit is there: pruning and `clean` are the cache's, whichever path a build takes.
 	env := []string{fmt.tprintf("PATH=%s", os.get_env("PATH", context.temp_allocator)), fmt.tprintf("XDG_CACHE_HOME=%s/%s", here, root)}
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {sloppy, "clean"}, env = env})
 	testing.expectf(t, state.exit_code == 0 && strings.has_prefix(string(stdout), "removed ") && strings.contains(string(stdout), "and left 3 directories that builds running now are using"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
@@ -228,27 +225,6 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	testing.expect(t, !path_exists(base + "/cdef"), "a build a day after the last pruning didn't prune")
 	info, _ := os.stat(base + "/pruned", context.temp_allocator)
 	testing.expect(t, time.since(info.modification_time) < time.Hour, "and it didn't say when it had")
-
-	// goes with the C path: a program is the same program however its path is written, and so has one directory, and one set of objects. A strict build
-	// keeps nothing for one program, and needs nowhere to keep it unless it has C of its own: see what_a_programs_own_c_needs_is_named.
-	if has_c_path() {
-		c_path := []string{env[0], env[1], "SLOPPY_BACKEND=c"}
-		for written in ([]string{fmt.tprintf("%s/%s/hello.slop", here, root), root + "/./hello.slop", "build/../" + root + "/hello.slop"}) {
-			state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", written}, env = c_path})
-			testing.expectf(t, state.exit_code == 0, "%s: exit %d:\n%s%s", written, state.exit_code, stdout, stderr)
-		}
-		programs := 0
-		compilers, _ := os.read_all_directory_by_path(base, context.temp_allocator)
-		for each in compilers {
-			built, _ := os.read_all_directory_by_path(fmt.tprintf("%s/programs", each.fullpath), context.temp_allocator)
-			for program in built do if strings.has_prefix(program.name, "hello-") do programs += 1
-		}
-		testing.expectf(t, programs == 1, "%d directories for one program", programs)
-
-		// With nowhere to keep anything, it says so, and what to set.
-		state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", root + "/hello.slop"}, env = {c_path[0], c_path[2]}})
-		testing.expectf(t, state.exit_code == 1 && strings.contains(string(stderr), "neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
-	}
 	_ = os.remove_all(root)
 }
 

@@ -33,6 +33,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           wasm: ${{ env.PLAYGROUND }}
+          kit: "true"
 
       - name: The compiler, which checks the samples
         working-directory: compiler
@@ -40,6 +41,11 @@ jobs:
           mkdir -p build
           sql/deps.sh
           odin build src -out:build/sloppy -o:speed -use-separate-modules "-define:SLOPPY_COMMIT=g$(git rev-parse --short HEAD)"
+
+      # A sample whose top-level `let` names a package, as `csv.table("people.csv")`, has the compiler build and run what makes it.
+      - name: The kit, which it builds programs with
+        working-directory: compiler
+        run: kit/build.sh
 
       - name: The compiler as WebAssembly
         if: env.PLAYGROUND == 'true'

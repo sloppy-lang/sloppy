@@ -1,6 +1,6 @@
 package sloppy
 
-// The hash of a type and its order, as IR. `need_hash` and `cmp_fn` write the same in C.
+// The hash of a type and its order, as IR.
 
 import "core:slice"
 import "core:strings"
@@ -60,7 +60,7 @@ parts :: proc(c: ^Lab_Con, base, start, into: int, slots: []Lab_Mem_Slot, prefix
 }
 
 lab_con_hashing :: proc(g: ^Gen, ct: ^C_Type, shape: Lab_Mem_Shape, identity, keyed: bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) || ct.type == nil do return nil
+	if ct.type == nil do return nil
 	c: Lab_Con
 	prefix := keyed ? "khash" : "hash"
 	if !lab_con_begin(&c, g, aprintf("%s_%d", prefix, ct.id), {ct}, lab_box_ctype(t_int)) do return nil
@@ -75,7 +75,7 @@ lab_con_hashing :: proc(g: ^Gen, ct: ^C_Type, shape: Lab_Mem_Shape, identity, ke
 	switch {
 	case identity: // by where it is, or where an interface's is, and never keyed
 		out = call(&c, "sl_hash_int", x.words[0])
-	case is_string_ct(ct) || g.ir_only != nil && (lab_bytes(ct.type) || lab_string_wrapper(ct.type)):
+	case is_string_ct(ct) || (lab_bytes(ct.type) || lab_string_wrapper(ct.type)):
 		if keyed {
 			self := object(&c, x.words[0])
 			bytes := lab_mem_op(&c.b, .Read, .I64, self, value = 24, width = 8)
@@ -86,9 +86,8 @@ lab_con_hashing :: proc(g: ^Gen, ct: ^C_Type, shape: Lab_Mem_Shape, identity, ke
 		zero := lab_mem_const(&c.b, 0) // -0.0 too
 		out = call(&c, number, lab_con_pick(&c, lab_mem_op(&c.b, .Float, .Bool, d, zero, LAB_FLOAT_EQ, 8), zero, d))
 	case ct.name == "SlDecimal":
-		if g.ir_only == nil do return nil
 		out = lab_con_words(&c, keyed ? "sl_ir_dec_map_hash" : "sl_ir_dec_hash", {lab_con_room(&c, x)}, .I64)
-	case ct.type.kind == .Prim || g.ir_only != nil && lab_nominal_int(ct.type):
+	case ct.type.kind == .Prim || lab_nominal_int(ct.type):
 		out = call(&c, number, whole(&c, x))
 	case by_value && !ct.heap, ct.heap && shape.kind == .Union:
 		base, tag_at, payload, tag_size, arms := 0, 0, 0, 4, shape.arms
@@ -164,7 +163,6 @@ lab_con_hashing :: proc(g: ^Gen, ct: ^C_Type, shape: Lab_Mem_Shape, identity, ke
 
 // cmp_N, the order of two numbers or texts. C's int is the low half of what it gives.
 lab_con_ordering :: proc(g: ^Gen, ct: ^C_Type) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, aprintf("cmp_%d", ct.id), {ct, ct}, lab_box_ctype(t_int)) do return nil
 	x, y := c.params[0], c.params[1]
@@ -172,7 +170,6 @@ lab_con_ordering :: proc(g: ^Gen, ct: ^C_Type) -> ^Lab_Function {
 	less, more, same := lab_mem_const(&c.b, -1), lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)
 	switch {
 	case ct.name == "SlDecimal":
-		if g.ir_only == nil do return nil
 		out = lab_con_words(&c, "sl_ir_dec_cmp", {lab_con_room(&c, x), lab_con_room(&c, y)}, .I64)
 	case is_string_ct(ct):
 		r, ok := lab_con_call(&c, "sl_string_cmp", {x, y}, lab_box_ctype(t_int))
@@ -200,7 +197,7 @@ lab_con_ordering :: proc(g: ^Gen, ct: ^C_Type) -> ^Lab_Function {
 
 // cmp_vN, of a tuple by its parts in order, each with the function in `with`.
 lab_con_order_parts :: proc(g: ^Gen, name: string, ct: ^C_Type, slots: []Lab_Mem_Slot, with: []string) -> ^Lab_Function {
-	if !lab_con_wanted(g) || !ct.heap do return nil
+	if !ct.heap do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, name, {ct, ct}, lab_box_ctype(t_int)) do return nil
 	offsets := make([]int, len(slots), context.temp_allocator)
@@ -223,7 +220,6 @@ lab_con_order_parts :: proc(g: ^Gen, name: string, ct: ^C_Type, slots: []Lab_Mem
 
 // cmp_vN, of a type with a `compare` of its own, which takes both.
 lab_con_order_method :: proc(g: ^Gen, name: string, ct: ^C_Type, method: string, body: ^Fn_Info = nil) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, name, {ct, ct}, lab_box_ctype(t_int)) do return nil
 	less, more, same := lab_mem_const(&c.b, -1), lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)
@@ -234,7 +230,7 @@ lab_con_order_method :: proc(g: ^Gen, name: string, ct: ^C_Type, method: string,
 	}
 	r: Lab_Con_Value
 	ok := true
-	if g.ir_only != nil && !ct.heap {
+	if !ct.heap {
 		// A number goes to its method as a whole word, a float's bits too, not as C passes one, and a decimal in a box of its own.
 		kind, rep := Lab_Kind.I64, Lab_Con_Rep.Word
 		if ct.name == "SlDecimal" do kind, rep = .Obj, .Held

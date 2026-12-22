@@ -69,15 +69,8 @@ asks_rules() { grep -qxF "$1" "$work/rule-programs"; }
 {
     for f in tests/run/*.slop tests/ok/*.slop tests/sql/*.slop tests/wasm/*.slop; do
         asks_rules "$f" || one check "" check "$f"
-        # goes with the C path: `emit-c`, though not of the one that takes in a directory with links in it: WASI can't say where a link goes, so a
-        # link there is left out, and the files differ.
-        ! has_c_path || [ "$f" = tests/run/http_static_cache.slop ] || one emit-c "" emit-c "$f"
         one fmt "$f" fmt -
         asks_rules "$f" || one lint "" lint --machine "$f"
-    done
-    # goes with the C path: the C of a file's tests, for the files that have any.
-    ! has_c_path || for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop tests/sql/*.slop); do
-        one "emit-c --tests" "" emit-c --tests "$f"
     done
     # The LLVM IR the page compiles (`emit-ll`), and a file's tests as IR: the same to the byte, or refused alike.
     for f in tests/run/*.slop tests/ok/*.slop tests/sql/*.slop tests/wasm/*.slop; do
@@ -103,8 +96,6 @@ asks_rules() { grep -qxF "$1" "$work/rule-programs"; }
         [ "$d" = tests/projects/symlinked/ ] && continue
         one "check, of a directory" "" check "${d%/}"
         one "emit-ll, of a directory" "" emit-ll --c-sigs build/wasm/c-sigs.ll "${d%/}"
-        # goes with the C path.
-        ! has_c_path || one "emit-c, of a directory" "" emit-c "${d%/}"
     done
     one doc "" doc
     one doc "" doc --machine

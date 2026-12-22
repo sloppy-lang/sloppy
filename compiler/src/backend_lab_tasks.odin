@@ -1,7 +1,6 @@
 package sloppy
 
 import "core:slice"
-import "core:strings"
 
 // The outer record has its own concrete layout for each T.
 lab_atom :: proc(t: ^Type) -> bool {
@@ -12,8 +11,8 @@ lab_atom :: proc(t: ^Type) -> bool {
 	}
 	item := prune(t.args[0])
 	if lab_direct_item(item) != .Void do return true
-	return lab_result_closed(item) && (lab_closure_type(item) || lab_ref_option(item) || lab_option_type(item) ||
-	       lab_result_option(item) || lab_set_option(item) || lab_double_type(item) || ir_only_build && (lab_decimal_type(item) || lab_result_type(item)))
+	return lab_result_closed(item) && (lab_closure_type(item) || lab_nullable(item) || lab_option_type(item) || lab_double_type(item) ||
+	       lab_result_inner(item))
 }
 
 lab_shared_map :: proc(t: ^Type) -> bool {
@@ -29,7 +28,7 @@ lab_shard_cell :: proc(t: ^Type) -> bool {
 }
 
 // Mirror builtin_panics: change takes the same writer lock as update,
-// but only these three calls set sl_where in the ordinary walk.
+// but only these three calls set sl_where.
 lab_shared_checked :: proc(f: ^Fn_Info) -> bool {
 	return f.library == "prelude" && f.has_self && f.owner != nil && f.owner.is_prelude && f.owner.name == "SharedMap" &&
 	       (f.name == "put" || f.name == "remove" || f.name == "update")
@@ -308,9 +307,9 @@ lab_atom_write :: proc(inst: ^Instance) -> bool {
 	case "update": return lab_callback(inst.params[1]) && inst.ret.kind == .Void
 	case "modify":
 		return lab_callback(inst.params[1]) &&
-		       (lab_instance_type(inst.ret) || lab_double_type(inst.ret) || lab_f32_type(inst.ret) || ir_only_build && lab_decimal_type(inst.ret) ||
+		       (lab_instance_type(inst.ret) || lab_double_type(inst.ret) || lab_f32_type(inst.ret) || lab_decimal_type(inst.ret) ||
 		        lab_number_type(inst.ret) || lab_char_type(inst.ret) || lab_unit_param(inst.ret) ||
-		        lab_option_type(inst.ret) || lab_ref_option(inst.ret))
+		        lab_option_type(inst.ret) || lab_nullable(inst.ret) || lab_result_inner(inst.ret) || lab_closure_type(inst.ret))
 	}
 	return false
 }
@@ -337,13 +336,14 @@ lab_atom_store :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr, bas
 	} else if lab_float_type(t) {
 		call.params[1] = .I64
 		call.args[1], ok = lab_float_value(l, v.value)
-	} else if l.gen.ir_only != nil && lab_word_number(t) {
+	} else if lab_word_number(t) {
 		call.params[1] = .I64
 		call.args[1], ok = lab_update_value(l, v, t)
 	} else {
-		if !lab_ref_option(t) && !lab_result_option(t) && !lab_set_option(t) && !(l.gen.ir_only != nil && (lab_decimal_type(t) || lab_result_type(t))) {return false}
-		call.params[1], call.records[2], call.takes[1] = .Obj, lab_record_key(t), lab_ref_option(t)
-		call.args[1], ok = lab_expr(l, v.value)
+		if !lab_nullable(t) && !lab_result_inner(t) do return false
+		call.params[1], call.records[2], call.takes[1] = .Obj, lab_record_key(t), lab_nullable(t)
+		if lab_nullable(t) do call.args[1], ok = lab_expr(l, v.value)
+		else do call.args[1], ok = lab_held_value(l, v.value, t)
 	}
 	if !ok do return false
 	lab_shape_call(l, {.AtomStore, base, index, 0, "", nil}, call, int(v.target.pos.line))
@@ -391,114 +391,11 @@ lab_atom_unlock :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	return true
 }
 
-// Atom snapshots changes before $holdStill; SharedMap does so inside it.
-// Only modify has a `var out = None` and a final `return out.expect(...)`.
-// Pass the captures as loans: $holdStill calls its stack closure synchronously
-// and the callback still calls the concrete $changed or $undoInside.
-lab_atom_held :: proc(l: ^Lab_Lowering, deferred: ^Expr, rest: []^Stmt) -> bool {
-	if l.early || !l.gen.tasks || !lab_atom_unlock(l, deferred) do return false
-	method := gf.emitting.f.name
-	modify := method == "modify"
-	if lab_shared_map(l.private_owner) {
-		if len(rest) != 1 || method != "update" && method != "change" do return false
-	} else {
-		if !modify && method != "update" || len(rest) != (modify ? 4 : 2) do return false
-		seen, binding := rest[0].v.(Let_Stmt)
-		if !binding || seen.is_var || seen.otherwise != nil || c.bindings[rest[0]] == nil do return false
-		id, valid := lab_expr(l, seen.value)
-		if !valid || l.fn.code[id].kind != .I64 do return false
-		l.locals[c.bindings[rest[0]]] = id
-		lab_end_expr(l)
-	}
-	stmt, ok := rest[modify ? 2 : len(rest)-1].v.(Expr_Stmt)
-	if !ok do return false
-	res, called := stmt.expr.res.(Res_Call)
-	if !called || res.f.library != "prelude" || res.f.name != "$holdStill" || len(res.slots) != 1 do return false
-	arg := res.slots[0]
-	lambda, literal := arg.res.(Res_Lambda)
-	env, made := gf.fc.lab_lambdas[arg]
-	if !literal || !made || len(lambda.captures) > LAB_MAX_ENTRY do return false
-	n := len(lambda.captures)
-	name := aprintf("fn_atom_hold_%s", gf.fc.name)
-	out: ^Binding
-	if modify {
-		init, declared := rest[1].v.(Let_Stmt)
-		out = c.bindings[rest[1]]
-		if !declared || !init.is_var || init.otherwise != nil || out == nil || !out.boxed || n == 0 || lambda.captures[n-1] != out do return false
-		none, empty := init.value.res.(Res_Unit)
-		if !empty || none.info != option_info || none.index != 1 do return false
-		n -= 1
-	}
-	call := Lab_Call{instance = name, symbol = name, result = .I64, params = make([]Lab_Kind, n), takes = make([]bool, n),
-	                 args = make([]int, n), records = make([]string, n + 1)}
-	for b, i in lambda.captures[:n] {
-		value, found := l.locals[b]
-		if !found || b.is_var || b.boxed do return false
-		t := lab_binding_type(l, b)
-		kind := lab_kind(t, l.private_owner)
-		if kind == .Void || l.fn.code[value].kind != kind do return false
-		call.params[i], call.args[i] = kind, value
-		if kind == .Obj do call.records[i+1] = lab_record_key(t)
-	}
-	if modify {
-		t := lab_binding_type(l, out)
-		env.atom_option = t
-		if lab_ref_option(t) {
-			call.result, call.records[0] = .Obj, lab_record_key(t)
-		} else if lab_option_type(t) {
-			call.result = .Optional
-		} else if lab_float_option(t) {
-			call.result, call.records[0] = .Obj, lab_record_key(t)
-		} else do return false
-	}
-	l.closures[name] = env
-	append(&l.fn.calls, call)
-	result := lab_invoke(l, {op = .Call, kind = call.result == .Optional ? .I64 : call.result,
-	                         a = len(l.fn.calls)-1, line = int(stmt.expr.pos.line)})
-	if !modify do return lab_return(l, nil)
-	if call.result == .Optional {
-		l.options[out] = lab_option_pair(l, result)
-	} else {
-		slot := lab_join_slot(l, .Obj)
-		lab_take(l, result)
-		lab_join_store(l, slot, result, .Obj)
-		append(&l.owned, slot)
-		l.locals[out] = slot
-	}
-	l.held_out = out
-	ret, returns := rest[3].v.(Return_Stmt)
-	return returns && lab_return(l, ret.value)
-}
-
-lab_atom_hold_bridge :: proc(out: ^strings.Builder, env: Lab_Closure, call: Lab_Call) {
-	sbprintf(out, "%s e = {{.c.h = {{.rc = 1, .flags = SL_IMMORTAL}}, .c.fn = (void *)%s}}; ", env.env, env.entry)
-	for _, i in call.params do sbprintf(out, "e.sl_c%d = sl_a%d; ", i, i)
-	if call.result != .I64 {
-		// Only this non-escaping closure can see the box. Use its actual
-		// layout and move the optional payload to the IR guard on return.
-		n := len(call.params)
-		sbprintf(out, "__typeof__(*e.sl_c%d) out = {{.v.tag = 1}}; e.sl_c%d = &out; ", n, n)
-	}
-	strings.write_string(out, "sl_hold_still(&e.c); ")
-	switch call.result {
-	case .I64: strings.write_string(out, "return 0; }\n")
-	case .Optional: strings.write_string(out, "return (LabOptional){out.v.tag, out.v.tag ? 0 : out.v.as.v_f_Some.sl_p0}; }\n")
-	case .Obj:
-		if lab_float_option(env.atom_option) {
-			inner := lab_result_box(env.atom_option)
-			sbprintf(out, "%s *r = sl_alloc(sizeof(*r), %s); r->v = out.v; ", inner.held, inner.rc ? inner.held_drop : "NULL")
-			if inner.rc do sbprintf(out, "%s ", lab_box_retain(lab_box_ctype(env.atom_option), "r->v"))
-			strings.write_string(out, "return r; }\n")
-		} else do strings.write_string(out, "return out.v.tag ? NULL : out.v.as.v_f_Some.sl_p0; }\n")
-	case .Void, .Bool, .Str, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
-	}
-}
-
 // Cancel.run's captured output is fresh and never escapes $cancelRun.
 // Own its outer option before calling the runtime, which may suspend, skip
 // work entirely, or return with an outer cancellation/panic still pending.
 lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
-	if l.gen.ir_only != nil do l.gen.needs_tasks = true
+	l.gen.needs_tasks = true
 	stmts := inst.f.decl.body.stmts
 	if !l.gen.tasks || len(stmts) < 3 || len(inst.params) != 2 do return false
 	init, declared := stmts[0].v.(Let_Stmt)
@@ -519,15 +416,12 @@ lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 	state, closure := res.slots[0], res.slots[1]
 	if state == nil || closure == nil do return false
 	lambda, literal := closure.res.(Res_Lambda)
-	env, made := gf.fc.lab_lambdas[closure]
 	work := inst.f.bindings[0]
-	if l.gen.ir_only != nil {
-		fn := inst.params[1]
-		if !lab_ir_signature(l.gen, fn) || len(fn.params) != 0 || !types_equal(fn.ret, t.args[0]) ||
-		   !lab_ir_require(l.gen, t) {return false}
-		env.entry, made = aprintf("lab_cancel_work_%s", gf.fc.name), true
-	}
-	if !literal || !made || len(lambda.captures) != 2 || lambda.captures[0] != out || lambda.captures[1] != work ||
+	fn := inst.params[1]
+	if !lab_ir_signature(l.gen, fn) || len(fn.params) != 0 || !types_equal(fn.ret, t.args[0]) ||
+	   !lab_ir_require(l.gen, t) {return false}
+	env := Lab_Closure{entry = aprintf("lab_cancel_work_%s", gf.fc.name)}
+	if !literal || len(lambda.captures) != 2 || lambda.captures[0] != out || lambda.captures[1] != work ||
 	   !lab_erased(lab_body_type(l, state)) {
 		return false
 	}
@@ -552,21 +446,12 @@ lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 	return lab_block(l, &rest, false)
 }
 
-lab_cancel_bridge :: proc(out: ^strings.Builder, env: Lab_Closure) {
-	ct := lab_result_box(env.options[0])
-	sbprintf(out, "%s e = {{.c.h = {{.rc = 1, .flags = SL_IMMORTAL}}, .c.fn = (void *)%s, .sl_c1 = sl_a1}}; ", env.env, env.entry)
-	// The captured var's box can include a cycle root. Use that exact
-	// layout on the task stack and move its value back before the IR guard.
-	sbprintf(out, "%s *dst = sl_a2; __typeof__(*e.sl_c0) box = {{.v = dst->v}}; e.sl_c0 = &box; ", ct.held)
-	strings.write_string(out, "int64_t why = sl_cancel_run(sl_a0, &e.c); dst->v = box.v; return why; }\n")
-}
-
 lab_channel :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil || t.kind != .Named || !t.info.is_prelude || t.info.name != "Channel" || len(t.args) != 1 do return false
 	item := prune(t.args[0])
 	if item.kind == .Void || item.kind == .Var && item.literal == .Int do return true
-	return lab_instance_value(item) || lab_result_type(item) || lab_closure_type(item) ||
+	return lab_instance_value(item) || lab_interface_option(item) || lab_result_type(item) || lab_closure_type(item) ||
 	       lab_aggregate_arg(item) || lab_json_box(item) || lab_number_type(item) ||
 	       lab_float_word(item) || lab_char_type(item)
 }
@@ -581,7 +466,7 @@ lab_channel_send :: proc(inst: ^Instance) -> bool {
 
 lab_bounded :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
 	t := prune(lab_body_type(l, e))
-	if l.early || !l.gen.tasks || res.f.library != "prelude" || res.f.owner != t.info ||
+	if !l.gen.tasks || res.f.library != "prelude" || res.f.owner != t.info ||
 	   len(res.slots) != 1 || res.slots[0] == nil || lab_kind(res.slots[0].type) != .I64 {
 		return 0, false
 	}
@@ -597,8 +482,8 @@ lab_bounded :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, 
 // escapes. Normal fallthrough waits first; sl_scope_end is idempotent
 // for an already joined scope.
 lab_scope :: proc(l: ^Lab_Lowering, b: ^Binding, v: Scope_Stmt, loop: ^Lab_Loop) -> (falls, success: bool) {
-	if l.gen.ir_only != nil do l.gen.needs_tasks = true
-	if l.early || !l.gen.tasks || b == nil || b.boxed || v.body == nil do return false, false
+	l.gen.needs_tasks = true
+	if !l.gen.tasks || b == nil || b.boxed || v.body == nil do return false, false
 	owned, pending := len(l.owned), len(l.defers)
 	defer resize(&l.owned, owned)
 	defer resize(&l.defers, pending)
@@ -613,10 +498,9 @@ lab_scope :: proc(l: ^Lab_Lowering, b: ^Binding, v: Scope_Stmt, loop: ^Lab_Loop)
 	end := Lab_Call{instance = "fn_scope_cancel", symbol = "fn_scope_cancel", deferred = true,
 	                params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                args = slice.clone([]int{scope}), records = slice.clone([]string{"", key})}
-	fixture := lab_fixture_scope(l, v)
+	fixture := lab_fixture_scope(v)
 	if fixture {
-		// The one a fixture provides from, whose tasks have a while to end in once the test is over, as stock's C has it
-		// (sl_scope_end_within): see sl_lab_fixture_scope_end.
+		// The one a fixture provides from, whose tasks have a while to end in once the test is over: see sl_lab_fixture_scope_end.
 		name := lab_literal(l, gf.emitting.f.name)
 		end.instance, end.symbol = "fn_fixture_scope_cancel", "fn_fixture_scope_cancel"
 		end.params, end.takes = slice.clone([]Lab_Kind{.Obj, .Str}), make([]bool, 2)
@@ -637,9 +521,9 @@ lab_scope :: proc(l: ^Lab_Lowering, b: ^Binding, v: Scope_Stmt, loop: ^Lab_Loop)
 	return true, true
 }
 
-// Whether this `scope` is the one a fixture provides from, its last statement ending in `provide`, as stock's `Scope_Stmt` decides.
-lab_fixture_scope :: proc(l: ^Lab_Lowering, v: Scope_Stmt) -> bool {
-	if !gf.fc.in_fixture || gf.emitting == nil || l.gen.ir_only == nil || v.body == nil || len(v.body.stmts) == 0 do return false
+// Whether this `scope` is the one a fixture provides from, its last statement ending in `provide`.
+lab_fixture_scope :: proc(v: Scope_Stmt) -> bool {
+	if !gf.fc.in_fixture || gf.emitting == nil || v.body == nil || len(v.body.stmts) == 0 do return false
 	body := gf.emitting.f.decl.body
 	if body == nil || len(body.stmts) == 0 do return false
 	last, is_scope := body.stmts[len(body.stmts) - 1].v.(Scope_Stmt)
@@ -653,26 +537,4 @@ lab_fixture_scope :: proc(l: ^Lab_Lowering, v: Scope_Stmt) -> bool {
 lab_scope_checked :: proc(f: ^Fn_Info) -> bool {
 	return f.library == "prelude" && f.has_self && f.owner != nil && f.owner.is_prelude && f.owner.name == "Scope" &&
 	       (f.name == "spawn" || f.name == "onEnd" || f.name == "parallel")
-}
-
-lab_task_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, i: int) -> bool {
-	name := fn.calls[i].instance
-	switch {
-	case name == "fn_atom_panic_held":
-		strings.write_string(out, "sl_panic_held(sl_a0); return 0; }\n")
-	case name == "fn_atom_unlock":
-		strings.write_string(out, "SlDefer saved = sl_defer_begin(); if (sl_a0) sl_atom_write_end(sl_a1); sl_defer_end(saved); }\n")
-	case strings.has_prefix(name, "fn_channel_new_"):
-		lab_set_location(out, fn, i)
-		return false // The channel layout supplies the item drop function.
-	case name == "fn_scope_new":
-		strings.write_string(out, "return sl_scope_new(); }\n")
-	case name == "fn_scope_wait":
-		strings.write_string(out, "sl_scope_end(sl_a0, false); return 0; }\n")
-	case name == "fn_scope_cancel":
-		// A scope exit, unlike a user defer, sees the pending unwind.
-		strings.write_string(out, "sl_scope_end(sl_a0, true); }\n")
-	case: return false
-	}
-	return true
 }

@@ -2,8 +2,8 @@ package sloppy
 
 import "core:strings"
 
-// The built-in methods, as IR made from the layouts of what they work on. Each does what `builtin_body` writes in C for it. One that needs
-// something that isn't known here gives nothing, and stays in C.
+// The built-in methods, as IR made from the layouts of what they work on. One that needs
+// something that isn't known here gives nothing, and the build says so.
 
 // Where a list has its length. What it has room for is after it, and then where its items are.
 @(private = "file")
@@ -13,7 +13,6 @@ lab_con_length_at :: proc(g: ^Gen, ct: ^C_Type) -> (at: i64, ok: bool) {
 }
 
 lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, choice := Builtin_Choice{}, at := "") -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	params := make([]^C_Type, len(inst.params), context.temp_allocator)
 	for p, i in inst.params do params[i] = lab_box_ctype(p)
 	c: Lab_Con
@@ -49,7 +48,7 @@ lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, cho
 	}
 	switch key {
 	case "Decimal.$read":
-		if g.ir_only == nil || !lab_decimal_builtin(inst.f) do return nil
+		if !lab_decimal_builtin(inst.f) do return nil
 		_, payload := lab_con_arm(&c, ret, 0)
 		out := lab_con_zeros(&c, ret)
 		addr := lab_mem_op(&c.b, .Offset, .Obj, out.room, lab_mem_const(&c.b, payload), 1)
@@ -61,8 +60,8 @@ lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, cho
 		lab_mem_land(&c.b, fine)
 		lab_con_return(&c, out)
 	case "Decimal.fromFloat":
-		// As stock's: None for NaN and the infinities, otherwise the shortest decimal that converts back.
-		if g.ir_only == nil || !lab_decimal_builtin(inst.f) || len(c.params) != 1 do return nil
+		// None for NaN and the infinities, otherwise the shortest decimal that converts back.
+		if !lab_decimal_builtin(inst.f) || len(c.params) != 1 do return nil
 		_, payload := lab_con_arm(&c, ret, 0)
 		out := lab_con_zeros(&c, ret)
 		addr := lab_mem_op(&c.b, .Offset, .Obj, out.room, lab_mem_const(&c.b, payload), 1)
@@ -589,34 +588,6 @@ lab_con_copy_list :: proc(c: ^Lab_Con, from: int, ct: ^C_Type) -> int {
 	return out
 }
 
-// list_new_N, list_push_N and list_copy_N themselves, for what still calls them.
-lab_con_list_helper :: proc(g: ^Gen, ct, item: ^C_Type, kind: Lab_Helper_Kind) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
-	c: Lab_Con
-	switch kind {
-	case .ListNew:
-		if !lab_con_begin(&c, g, aprintf("list_new_%d", ct.id), {lab_box_ctype(t_int)}, ct) do return nil
-		made := lab_con_new_list(&c, ct, c.params[0].words[0])
-		if !c.ok do return nil
-		lab_mem_op(&c.b, .Return, a = made)
-	case .ListPush:
-		if !lab_con_begin(&c, g, aprintf("list_push_%d", ct.id), {ct, item}, nil) do return nil
-		list := c.params[0].words[0]
-		c.fn.params[list], c.fn.code[list].kind = .Obj, .Obj
-		lab_con_push(&c, list, ct, c.params[1])
-		if !c.ok do return nil
-		lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
-	case .ListCopy:
-		if !lab_con_begin(&c, g, aprintf("list_copy_%d", ct.id), {ct}, ct) do return nil
-		from := c.params[0].words[0]
-		c.fn.params[from], c.fn.code[from].kind = .Obj, .Obj
-		made := lab_con_copy_list(&c, from, ct)
-		if !c.ok do return nil
-		lab_mem_op(&c.b, .Return, a = made)
-	}
-	return lab_con_end(&c)
-}
-
 // What an arm of a by-value union with one part holds, and where.
 @(private = "file")
 lab_con_arm :: proc(c: ^Lab_Con, ct: ^C_Type, arm: int) -> (item: ^C_Type, at: int) {
@@ -678,22 +649,3 @@ lab_con_truth :: proc(c: ^Lab_Con, symbol: string, args: []int) -> int {
 
 @(private = "file")
 lab_con_answer :: proc(c: ^Lab_Con, word: int) {lab_mem_op(&c.b, .Return, a = word)}
-
-// A closure that does nothing: all there is to its C is finding what it holds.
-lab_con_idle :: proc(g: ^Gen, name, body: string, params: []^Type, ret: ^C_Type) -> ^Lab_Function {
-	if !lab_con_wanted(g) || ret.name != "SlUnit" do return nil
-	rest := body
-	if strings.has_prefix(rest, "Env_") {
-		end := strings.index(rest, " *)self;\n")
-		if end < 0 || strings.index_byte(rest[:end], '\n') >= 0 do return nil
-		rest = rest[end+len(" *)self;\n"):]
-	}
-	if rest != "{\n}\nreturn 0;\n" && rest != "return 0;\n" do return nil
-	cts := make([]^C_Type, len(params)+1, context.temp_allocator)
-	cts[0] = &lab_con_pointer
-	for p, i in params do cts[i+1] = lab_box_ctype(p)
-	c: Lab_Con
-	if !lab_con_begin(&c, g, name, cts, ret) do return nil
-	lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
-	return lab_con_end(&c)
-}

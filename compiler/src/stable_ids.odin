@@ -1,7 +1,6 @@
 package sloppy
 
-// Names that stay the same from one build to the next, as they come from what a thing is rather than when it was made. Apart from
-// codegen.odin so they outlive the C generator.
+// Names that stay the same from one build to the next, as they come from what a thing is rather than when it was made.
 
 import "core:hash"
 import "core:strings"
@@ -12,13 +11,7 @@ import "core:hash/xxhash"
 // first keeps the number. `identity` starts with the kind of thing it is, so a type and a literal can't collide. Two are the same only if their
 // text is, as closures, drops and the rest are merged by it: two with the same hash and different text would otherwise run each other's code.
 stable_id :: proc(identity: string) -> int {
-	s := g.lab_saving
-	if s == nil || !s.on || s.depth != 0 do return stable_id_in(identity, &g.ids_taken)
-	was := lab_ask_begin(&g)
-	id := stable_id_in(identity, &g.ids_taken)
-	lab_ask_end(&g, was)
-	lab_ask_id(&g, identity, id)
-	return id
+	return stable_id_in(identity, &g.ids_taken)
 }
 
 stable_id_in :: proc(identity: string, taken_ids: ^map[int]Taken_Id) -> int {
@@ -32,7 +25,6 @@ stable_id_in :: proc(identity: string, taken_ids: ^map[int]Taken_Id) -> int {
 			// a number nothing else has; it's built again.
 			if !lab_ir_may_write() do return 100_000_000 + id
 			taken_ids^[id] = {whole, strings.clone(identity)}
-			if id != int(whole % 100_000_000) do g.shifted_ids += (whole ~ u64(id)) * 0x9E3779B97F4A7C15
 			return id
 		}
 		if taken.hash == whole && taken.identity == identity do return id
@@ -43,23 +35,7 @@ stable_id_in :: proc(identity: string, taken_ids: ^map[int]Taken_Id) -> int {
 // For a test, which makes it fewer so that things whose text differs have the same hash.
 stable_id_hash_bits: uint = 64
 
-// The same for data, from its contents. Identical data seen again gets the next number, as they're separate objects.
-content_id :: proc(kind, text: string) -> int {
-	if g.no_text {
-		// Nothing outside the pass uses these names. Repeated data needn't probe for the next free name either.
-		g.next_id += 1
-		return g.next_id
-	}
-	for n := 0;; n += 1 {
-		identity := tprintf("%s %s #%d", kind, text, n)
-		whole := hash.fnv64a(transmute([]u8)identity)
-		if whole in g.contents do continue
-		g.contents[whole] = true
-		return stable_id(identity)
-	}
-}
-
-// A strict build's name for an instance: `fn_` and a 64-bit hash, in base 62, of what it's made of, as the C names one (see
+// A build's name for an instance: `fn_` and a 64-bit hash, in base 62, of what it's made of (see
 // `find_instance`), so that an edit elsewhere leaves it, and every call to it, as it was. The pieces are `instance_identity`'s, which
 // `--since` keys a function by, and which function types are in each type argument, as `find_instance`'s key has them, which the identity
 // leaves out. They're hashed together, with no string made of them, as a build names every instance and only `--since` asks for
@@ -84,7 +60,7 @@ instance_id :: proc(f: ^Fn_Info, concrete: []^Type, key: string, log: ^Lab_Fn_Lo
 	// `find_instance`'s key after the template's address: each type's key and part, then which function types are in them.
 	if len(concrete) > 0 do strings.write_string(&pieces, key[strings.index_any(key, ",;"):])
 	if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&pieces, apart)
-	strings.write_string(&pieces, given_apart(f, concrete))
+	strings.write_string(&pieces, given_apart(f))
 	text := strings.to_string(pieces)
 	if len(text) == len(buf) {
 		// It didn't fit: the same again, on the heap.
@@ -103,7 +79,7 @@ instance_id :: proc(f: ^Fn_Info, concrete: []^Type, key: string, log: ^Lab_Fn_Lo
 		strings.write_string(&whole, f.name)
 		if len(concrete) > 0 do strings.write_string(&whole, key[strings.index_any(key, ",;"):])
 		if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&whole, apart)
-		strings.write_string(&whole, given_apart(f, concrete))
+		strings.write_string(&whole, given_apart(f))
 		text = strings.to_string(whole)
 	}
 	both := xxhash.XXH3_128(transmute([]u8)text)

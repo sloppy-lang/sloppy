@@ -126,33 +126,3 @@ overriding :: proc(env, more: []string) -> []string {
 	append(&result, ..more)
 	return result[:]
 }
-
-// A C compiler is asked which way it takes bytes: `#embed` if it has it, as clang 19 and gcc 15 do, then the assembler's `.incbin`, as gcc 14
-// in Alpine 3.22 has, then escaped text. These stand in for compilers that lack one and then both. The answer is kept until the compiler changes.
-@(test)
-a_c_compiler_is_asked_how_it_takes_bytes_once :: proc(t: ^testing.T) {
-	dir :: "build/embed_ways"
-	_ = os.remove_all(dir)
-	testing.expect(t, os.make_directory_all(dir) == nil)
-	cwd, _ := os.get_working_directory(context.allocator)
-	refusing :: proc(t: ^testing.T, path, words: string) {
-		script := fmt.tprintf("#!/bin/sh\nfor a; do case $a in *.c) grep -qE '%s' \"$a\" && {{ echo 'error: refused' >&2; exit 1; }};; esac; done\nexec cc \"$@\"\n", words)
-		testing.expect(t, os.write_entire_file(path, script) == nil)
-		testing.expect(t, os.chmod(path, {.Read_User, .Write_User, .Execute_User}) == nil)
-	}
-	refusing(t, dir + "/no_embed", "#embed")
-	refusing(t, dir + "/neither", "#embed|incbin")
-	testing.expect(t, os.write_entire_file(dir + "/sloppy.h", RUNTIME_H) == nil)
-	no_embed := C_Compiler{cache = dir, words = {fmt.tprintf("%s/%s/no_embed", cwd, dir)}}
-	testing.expect(t, embed_way(no_embed) == .Incbin, "a compiler with no `#embed` should take bytes by `.incbin`")
-	testing.expect(t, embed_way(C_Compiler{cache = dir, words = {fmt.tprintf("%s/%s/neither", cwd, dir)}}) == .Literal, "one with neither should take escaped text")
-	kept, _ := os.read_all_directory_by_path(dir, context.allocator)
-	answers := 0
-	for entry in kept do if strings.has_prefix(entry.name, "embed-way-") do answers += 1
-	testing.expectf(t, answers == 2, "each compiler's answer should be kept, and %d are", answers)
-	// The same compiler, changed so it has neither, is asked again. What `cc` is varies, so this doesn't count on it having `#embed`.
-	refusing(t, dir + "/no_embed", "#embed|incbin|nothing else")
-	again := embed_way(no_embed)
-	testing.expectf(t, again == .Literal, "a compiler that changed should be asked again, and it says %v", again)
-	_ = os.remove_all(dir)
-}

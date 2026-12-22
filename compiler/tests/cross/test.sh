@@ -49,22 +49,8 @@ fi
 refuses "a sanitizer" "a sanitizer can't" --sanitize --target "$musl" -o "$work/x" "$here/tool.slop"
 refuses "with --static" "static already" --static --target "$musl" -o "$work/x" "$here/tool.slop"
 
-# goes with the C path: a Mac, which it builds for with zig. The kit has no runtime for one, and a build for it says so
-# (src/backend_kit_no_c_test.odin).
-if has_c_path && ! command -v zig >/dev/null; then
-    skip "a Mac: there's no zig to build with"
-elif has_c_path; then
-    "$sloppy" build --release --target aarch64-macos -o "$work/mac" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
-    check "Apple Silicon" says "$work/mac" "Mach-O 64-bit arm64"
-    if command -v llvm-objdump >/dev/null; then
-        check "signed, as Apple Silicon won't run it otherwise" bash -c "llvm-objdump --macho --private-headers '$work/mac' | grep -q LC_CODE_SIGNATURE"
-    else
-        skip "whether it's signed: there's no llvm-objdump"
-    fi
-    refuses "a window on a Mac" "only this machine's" --target aarch64-macos -o "$work/x" "$here/window.slop"
-    refuses "TLS on a Mac" "only this machine's" --target aarch64-macos -o "$work/x" "$here/secure.slop"
-    refuses "an Intel Mac, which has no context switch yet" "context switch" --target x86_64-macos -o "$work/x" "$here/tool.slop"
-fi
+# A Mac, which no kit has a runtime for.
+refuses "a Mac" "there's no kit for aarch64-macos" --target aarch64-macos -o "$work/x" "$here/tool.slop"
 
 # The same cache, afterwards, and what's built for here is still for here.
 "$sloppy" build --release -o "$work/native" "$here/tool.slop" 2>"$work/err" || cat "$work/err"

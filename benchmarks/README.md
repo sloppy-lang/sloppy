@@ -13,7 +13,7 @@ Each script says at its top what it needs, and runs from any directory. Most use
 | `io` | Where a request's and a file system call's time goes, for each way of asking the kernel | `BUILD=dir benchmarks/io/run.sh`, about 15 minutes; it needs liburing for the experiments it borrows from `http` |
 | `json` | Writing and reading JSON, for a record with a list, for unions, and as a `json.Value` | `sloppy run --release benchmarks/json/format.slop`, and `unions.slop` and `value.slop` |
 | `log` | A call of `import std/log` when it's off and when it's on, and a task switch | `sloppy build --release -o build/log benchmarks/log/log.slop`, then the commands in its header; `task_switch.slop` the same way |
-| `loops` | Loops as programs write them, each over a million items | `sloppy test --bench benchmarks/loops/loops.slop`; `sloppy loops benchmarks/loops/loops.slop` says which clang vectorized |
+| `loops` | Loops as programs write them, each over a million items | `sloppy test --bench benchmarks/loops/loops.slop`; `sloppy loops benchmarks/loops/loops.slop` says which were vectorized |
 | `otel` | `import std/otel` per call, per request under `ab -k`, and in size, against plain programs | `benchmarks/otel/run.sh`; it needs `ab` |
 | `s3` | The S3 client's throughput on loopback, against a sink and MinIO in Docker, beside curl and a C client | `benchmarks/s3/run.sh [ROUNDS]`; `SECTIONS` picks parts |
 | `sendfile` | Serving 1 MB and 100 MB files with `.static`, and a 100 MB `fetch.fromFile` upload, over plain TCP or TLS | `BUILD=dir benchmarks/sendfile/run.sh [ROUNDS]`; `TLS=1` for TLS |

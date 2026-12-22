@@ -1,0 +1,55 @@
+field	Flags		age		40	16	-	
+field	Flags		count		20	4	-	
+field	Flags		header		0	16	-	
+field	Flags		name		32	8	pointer	
+field	Flags		on		16	1	-	
+field	Flags		ratio		24	4	-	
+field	Flags		small		56	1	-	
+field	Flags?		tag		0	1	-	
+field	Flags?		value		8	8	pointer	Some
+field	(int, string)		0		16	8	-	
+field	(int, string)		1		24	8	pointer	
+field	(int, string)		header		0	16	-	
+field	int | string		tag		0	4	-	
+field	int | string		value		8	8	-	int
+field	int | string		value		8	8	pointer	string
+field	Map<string, int>		entries		40	8	pointer	
+field	Map<string, int>		fill		64	8	pointer	
+field	Map<string, int>		header		0	16	-	
+field	Map<string, int>		index		56	8	pointer	
+field	Map<string, int>		index room		48	8	-	
+field	Map<string, int>		keyed		72	1	-	
+field	Map<string, int>		length		16	8	-	
+field	Map<string, int>		room		32	8	-	
+field	Map<string, int>		used		24	8	-	
+field	Node		cycle root		16	8	-	
+field	Node		header		0	16	-	
+field	Node		next		24	16	holds	
+field	Node		value		40	8	-	
+field	Pair		header		0	16	-	
+field	Pair		left		16	8	pointer	
+field	Pair		right		24	8	pointer	
+field	Result<int>		tag		0	1	-	
+field	Result<int>		value		8	8	-	Ok
+field	Result<int>		value		8	8	pointer	Err
+field	Shape		h		32	8	-	Rect
+field	Shape		header		0	16	-	
+field	Shape		label		40	8	pointer	Rect
+field	Shape		tag		16	4	-	
+field	Shape		value		24	8	-	Circle
+field	Shape		w		24	8	-	Rect
+field	Shown		methods		8	8	pointer	
+field	Shown		object		0	8	pointer	
+layout	Char		value	4	4	0	0
+layout	Flags		object	64	8	1	14
+layout	Flags?		value	16	8	1	7
+layout	(int, string)		object	32	8	1	0
+layout	int | string		value	16	8	1	4
+layout	Map<string, int>		object	80	8	0	7
+layout	Node		object	48	8	1	0
+layout	Pair		object	32	8	2	0
+layout	Result<int>		value	16	8	1	7
+layout	Shape		object	48	8	1	4
+layout	Shown		value	16	8	1	0
+layout	Tag		value	8	8	0	0
+layout	u8		value	1	1	0	0

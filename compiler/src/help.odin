@@ -34,7 +34,7 @@ COMMANDS := []Command_Help {
 			{"--release", "optimized, as `build --release` is"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer, which catch mistakes in memory and in C"},
 			{"--tsan", "with ThreadSanitizer, which catches data races between threads"},
-			{"--backend NAME", "what writes the machine code: `native`, `llvm` or `c`, as for `build`"},
+			{"--backend NAME", "what writes the machine code: `native` or `llvm`, as for `build`"},
 			{"--time", "says how long each step took"},
 		},
 	},
@@ -75,8 +75,8 @@ COMMANDS := []Command_Help {
 			{"--no-packed-relocs", "a release build that doesn't need glibc 2.36, for an older one, which refuses it with \"version `GLIBC_ABI_DT_RELR' not found\"; it's a little bigger"},
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
-			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl or aarch64-linux-gnu with the kit's runtime for it where `kit/build.sh --target TRIPLE` prepared one, and otherwise with `zig cc`, as aarch64-macos is"},
-			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, C for a C compiler. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release or for AArch64, on Linux with the kit beside the compiler, and for --target and --static where the kit has them; `c` anywhere else"},
+			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl or aarch64-linux-gnu with the kit's runtime for it, which `kit/build.sh --target TRIPLE` prepares"},
+			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; or `llvm`, optimized with --release. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release or for AArch64"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
 		},
@@ -88,19 +88,13 @@ COMMANDS := []Command_Help {
 		{
 			{"--pid PID", "a program that's running here, built with -g"},
 			{"--remote HOST:PORT FILE", "a program running under gdbserver on another machine; FILE is the same build, here"},
-			{"--backend NAME", "what writes the machine code, as for `build`; with `native` or `llvm`, LLVM writes it, with the debug information"},
+			{"--backend NAME", "what writes the machine code, as for `build`; whichever it is, LLVM writes it, with the debug information"},
 		},
-	},
-	{
-		{"emit-c"},
-		"emit-c [--tests] PATH",
-		"Prints the C that `--backend c` compiles a program from.",
-		{{"--tests", "the C of its tests: the program `test` builds and runs"}},
 	},
 	{
 		{"loops"},
 		"loops [--std] [--machine] PATH",
-		"Builds a program as `build --release` does, and says which of its loops the optimizer made work on several items at once, why it didn't for the others, and how what each loop reads is laid out in memory. It needs the kit's LLVM writer, or clang with `--backend c`.",
+		"Builds a program as `build --release` does, and says which of its loops the optimizer made work on several items at once, why it didn't for the others, and how what each loop reads is laid out in memory. It needs the kit's LLVM writer.",
 		{
 			{"--std", "the standard library's loops too, and those its calls bring into a line of yours"},
 			{"--machine", "one line for each loop, reason, layout and field, with tabs between its parts"},
@@ -191,7 +185,7 @@ COMMANDS := []Command_Help {
 	{{"help"}, "help [COMMAND]", "Lists the commands, or says what one does, with a line for each of its flags.", {}},
 }
 
-// What `build --target` builds for. An Intel Mac has no context switch for tasks yet, so a program with them is refused there, and WebAssembly is a start.
+// What `build --target` knows. No kit can hold a runtime for macOS or WebAssembly yet, which `choose_backend` says of them.
 TARGETS :: []string{"aarch64-macos", "aarch64-linux-musl", "aarch64-linux-gnu", "x86_64-linux-musl", "x86_64-macos", "wasm32-wasi"}
 
 // A mistake on the command line: what's wrong, the nearest of `meant` if one is close, and where to read more. A short line, as the whole usage is twenty.
@@ -225,7 +219,7 @@ command_needs :: proc(command, what: string) -> ! {
 	os.exit(2)
 }
 
-// A `--target` that isn't one of TARGETS, which zig would only have failed on in C.
+// A `--target` that isn't one of TARGETS.
 no_such_target :: proc(target: string) -> ! {
 	command_line_mistake(fmt.tprintf("`--target` is one of `%s`, and not `%s`", strings.join(TARGETS, "`, `", context.temp_allocator), target), target, TARGETS, "`sloppy help build` says more.")
 }

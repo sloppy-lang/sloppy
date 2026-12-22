@@ -534,41 +534,33 @@ part_empty_cache() {
     fi
 }
 
-# goes with the C path: what holds the first. A strict build runs no C compiler for that program, so nothing waits, and what is left is that three at once
-# in one cache each succeed.
-# Builds of the program grpc.client runs, at once in a cache of their own. The first check is held as it starts compiling that program's C (see
-# tests/held_cc.sh), and a second makes the same package meanwhile. A build of that program after the second then has the list of headers the
-# second kept, which the first read before there was one, so the files it keeps aren't those the first is compiling. Nothing may take those from
-# under the first: the third removed them, and the first's C compiler found no file. Each succeeds, whether it waits for another or not.
+# The same package made by two checks at once in a cache of their own that starts empty, beside a build of the program that makes it, as soon as
+# there is one. Each succeeds, whether it waits for another or not.
 part_at_once() {
-    local dir=$work/at-once cc="bash $PWD/tests/held_cc.sh" first second made code first_code second_code
-    mkdir -p "$dir/cache"
-    XDG_CACHE_HOME=$dir/cache SLOPPY_CC=$cc SLOPPY_HELD_UNTIL=$dir/go timeout 120 build/sloppy check tests/grpc/small-client.slop >"$dir/first.out" 2>&1 &
+    local dir=$work/at-once first second made= code first_code second_code
+    mkdir -p "$dir"
+    XDG_CACHE_HOME=$dir/cache timeout 120 build/sloppy check tests/grpc/small-client.slop >"$dir/first.out" 2>&1 &
     first=$!
-    echo "$first" >>"$work/started"
-    for _ in $(seq 1 600); do
-        [ -e "$dir/go.waiting" ] || ! kill -0 "$first" 2>/dev/null && break
-        sleep 0.1
-    done
-    XDG_CACHE_HOME=$dir/cache SLOPPY_CC=$cc timeout 120 build/sloppy check tests/grpc/small-client.slop >"$dir/second.out" 2>&1 &
+    XDG_CACHE_HOME=$dir/cache timeout 120 build/sloppy check tests/grpc/small-client.slop >"$dir/second.out" 2>&1 &
     second=$!
-    echo "$second" >>"$work/started"
-    # A second that waits for the first goes on once the first is let go, which the C compiler does by itself after ten seconds.
-    while kill -0 "$second" 2>/dev/null && kill -0 "$first" 2>/dev/null; do sleep 0.1; done
-    made=$(ls "$dir"/cache/sloppy/mapper/*/make.slop 2>/dev/null | head -1)
-    XDG_CACHE_HOME=$dir/cache SLOPPY_CC=$cc timeout 120 build/sloppy build -o "$dir/made" "${made:-$dir/nothing-made.slop}" >"$dir/third.out" 2>&1
+    printf '%s\n' "$first" "$second" >>"$work/started"
+    while [ -z "$made" ] && { kill -0 "$first" 2>/dev/null || kill -0 "$second" 2>/dev/null; }; do
+        made=$(ls "$dir"/cache/sloppy/mapper/*/make.slop 2>/dev/null | head -1)
+        sleep 0.02
+    done
+    [ -n "$made" ] || made=$(ls "$dir"/cache/sloppy/mapper/*/make.slop 2>/dev/null | head -1)
+    XDG_CACHE_HOME=$dir/cache timeout 120 build/sloppy build -o "$dir/made" "${made:-$dir/nothing-made.slop}" >"$dir/third.out" 2>&1
     code=$?
-    : >"$dir/go"
     said() { [ "$1" -eq 0 ] || cut -c1-400 "$2" | sed 's/^/  | /' | head -10; }
     wait "$first"
     first_code=$?
     wait "$second"
     second_code=$?
-    is "a check held while it builds what makes a package, as others build it, still makes it" 0 "$first_code"
+    is "a check that makes a package, as another makes it, succeeds" 0 "$first_code"
     said "$first_code" "$dir/first.out"
-    is "and so does one that makes the same package meanwhile" 0 "$second_code"
+    is "and so does the other" 0 "$second_code"
     said "$second_code" "$dir/second.out"
-    is "and so does a build of what makes it, after that one" 0 "$code"
+    is "and so does a build of what makes it, meanwhile" 0 "$code"
     said "$code" "$dir/third.out"
 }
 

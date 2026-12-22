@@ -2,7 +2,7 @@
 # a write that stopped part-way leaves behind, and when TLS's goodbye is said. Most were defects an independent review found, put back. One build is enough to catch
 # them, and the sanitizers add nothing here. A late wake from closing is stopped twice, by its epoch in runtime/tasks.c and by connect looking again after a wake,
 # so taking out either alone changes nothing a test can see: halves.slop's test of it fails only with both gone, which was checked by hand.
-#   tests/mutate.sh --timeout 1500 tests/net/mutants.tsv -- bash -c 'mkdir -p build && nice -n 19 flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && SLOPPY_NET_FLAVOURS=--release tests/net/test.sh'
+#   tests/mutate.sh --timeout 1500 tests/net/mutants.tsv -- bash -c 'mkdir -p build && nice -n 19 flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_NET_FLAVOURS=--release tests/net/test.sh'
 a_close_wakes_nobody	compiler/lib/sl_net.c	        if (threads[side]) sl_fd_wake(threads[side], sp->fd, side == 1, epochs[side]);	        if (threads[side] && sp->fd < 0) sl_fd_wake(threads[side], sp->fd, side == 1, epochs[side]);
 closing_both_leaves_a_write_its_second	compiler/lib/sl_net.c	    if (both) atomic_store(&sp->stopped, true);	    if (both && sp->fd < 0) atomic_store(&sp->stopped, true);
 closing_the_writing_half_cuts_a_write_in_flight	compiler/lib/sl_net.c	    return h->writes ? atomic_load(&h->split->stopped) : side_closed(h->split, false);	    return side_closed(h->split, h->writes);

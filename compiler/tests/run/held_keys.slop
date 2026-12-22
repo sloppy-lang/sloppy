@@ -1,0 +1,60 @@
+// What's kept in a box as a map's key and value and a set's item, and a wrapper around an option or a `Result` in every kind of collection.
+import std/collections.*
+
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Maybe(int?)
+type Outcome(Result<int, string>)
+
+fn pet(i: int): Named? { return if i % 2 == 0 { None } else { Some(Dog { name: "d${i}" }) } }
+fn parsed(i: int): Result<int, string> { return if i % 2 == 0 { Ok(i) } else { Err("odd ${i}") } }
+
+fn main() {
+  var ran: Map<Result<int, string>, u8?> = Map.empty()
+  for i in 0..4 { ran = ran.put(parsed(i % 3), if i == 0 { None } else { Some(9) }) }
+  print("${ran.length} ${debug(ran.get(Ok(0)))} ${ran.has(Err("odd 1"))} ${ran.has(Ok(1))}")
+  let mixed: MutMap<int | string, int | string> = MutMap.empty()
+  mixed.put(1, "one")
+  mixed.put("one", 1)
+  mixed.put(1, "uno")
+  print("${mixed.length} ${debug(mixed.get(1))} ${debug(mixed.remove("one"))} ${mixed.length}")
+
+  var pets: Set<Named?> = Set.empty()
+  for i in 0..4 { pets = pets.add(pet(i)) }
+  print("${pets.length} ${pets.has(None)}")
+  for p in pets { print(p?.called() ?? "none") }
+  let bytes: MutSet<u8?> = MutSet.empty()
+  bytes.add(Some(1))
+  bytes.add(None)
+  bytes.add(None)
+  print("${bytes.length} ${bytes.has(None)} ${bytes.has(Some(2))}")
+
+  var maybe: List<Maybe> = [Maybe(None)]
+  maybe = maybe.add(Maybe(Some(2)))
+  print("${debug(maybe)} ${debug(maybe[1])} ${maybe.contains(Maybe(None))} ${debug(maybe.indexOf(Maybe(Some(2))))}")
+  let outcomes: Map<string, Outcome> = Map.empty().put("a", Outcome(Ok(1))).put("b", Outcome(Err("no")))
+  print("${debug(outcomes.get("b"))} ${debug(outcomes.get("c") ?? Outcome(Ok(0)))}")
+
+  // Through an index, which gives back what was there.
+  let slots: MutList<int?> = [Some(1), None].toMut()
+  slots[1] = Some(5)
+  slots[0] = None
+  print(debug(slots.freeze()))
+  let names: MutList<Named?> = [None, pet(1)].toMut()
+  names[0] = pet(3)
+  names[1] = None
+  print(names.freeze().map(n => n?.called() ?? "none").join(" "))
+}
+
+// expect: 3 Some(Some(9)) true false
+// expect: 2 Some("uno") Some(1) 1
+// expect: 3 true
+// expect: none
+// expect: d1
+// expect: d3
+// expect: 2 true false
+// expect: [None, Some(2)] Some(2) true Some(1)
+// expect: Some(Err("no")) Ok(0)
+// expect: [None, Some(5)]
+// expect: d3 none

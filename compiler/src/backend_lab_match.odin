@@ -147,13 +147,13 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 	// The ordinary walk already resolved conformance for this instance.
 	// A folded match still evaluates and owns its subject through the arm.
 	v := v
-	for !l.early && len(v.arms) > 0 && gf.fc.lab_misses[v.arms[0].pattern] {
+	for false {
 		v.arms = v.arms[1:]
 	}
-	if !l.early && len(v.arms) > 0 {
+	if len(v.arms) > 0 {
 		if _, typed := v.arms[0].pattern.v.(Pat_Typed); typed do return lab_pattern_match(l, v, join)
 	}
-	if !l.early && len(v.arms) == 1 && v.arms[0].guard == nil {
+	if len(v.arms) == 1 && v.arms[0].guard == nil {
 		p := v.arms[0].pattern
 		wild, any := p.v.(Pat_Wild)
 		if any && !wild.failed {
@@ -171,8 +171,8 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 	}
 	if lab_union(subject_type) || lab_pattern_record(subject_type) || lab_number_type(subject_type) || lab_string_wrapper(subject_type) ||
 	   is_one_value(subject_type) ||
-	   !l.early && (lab_enum(subject_type) || lab_list_item(subject_type) != .Void || lab_float_type(subject_type) || is_decimal(subject_type) || lab_reply_set(subject_type)) ||
-	   lab_option_type(subject_type) || lab_ref_option(subject_type) || lab_result_abi(subject_type) {
+	   (lab_enum(subject_type) || lab_list_item(subject_type) != .Void || lab_float_type(subject_type) || is_decimal(subject_type) || lab_reply_set(subject_type)) ||
+	   lab_interface(subject_type) || lab_kind(subject_type) == .Obj || lab_option_type(subject_type) || lab_nullable(subject_type) || lab_result_abi(subject_type) {
 		return lab_pattern_match(l, v, join)
 	}
 	info: ^Named_Info
@@ -209,8 +209,6 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 			} else do l.locals[b] = subject
 			final = arm.guard == nil
 			if final && i != len(v.arms)-1 do return false
-		} else if !l.early && gf.fc.lab_misses[arm.pattern] {
-			continue
 		} else {
 			final = (info != nil || l.fn.code[subject].kind == .Bool) && i == len(v.arms) - 1 && arm.guard == nil
 			if !lab_match_test(l, subject, arm.pattern, false, info, final) do return false

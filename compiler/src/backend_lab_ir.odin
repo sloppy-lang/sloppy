@@ -2,7 +2,6 @@
 package sloppy
 
 import "core:fmt"
-import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -36,7 +35,7 @@ lab_ir_ask :: proc(file: ^Source_File, runtime, plugin: string, release: bool, c
 	defer os.remove_all(string(template))
 	names, staged := rule_root_names, lab_stage_on
 	defer rule_root_names, lab_stage_on = names, staged
-	// A check goes on with the program as it was, as it does after the C rule runner's: see `ask_instance_rules`.
+	// A check goes on with the program as it was: see `ask_instance_rules`.
 	kept: Kept_Gen
 	if checking do kept = keep_gen()
 	defer if kept.g != nil do restore_gen(kept)
@@ -121,8 +120,8 @@ lab_ir_ahead :: proc(file: ^Source_File, p: ^Lab_IR_Program, copy: ^Lab_IR_Copy)
 	posix.kill(pid, .SIGKILL)
 	for posix.waitpid(pid, nil, {}) < 0 && posix.errno() == .EINTR {}
 	posix.close(ends[0])
-	// Diagnostics from the dropped pass come again from scratch, as in
-	// generate_c. A question it raised stays and is asked as usual.
+	// Diagnostics from the dropped pass come again from scratch.
+	// A question it raised stays and is asked as usual.
 	for source in files_with_errors(file) do resize(&source.diagnostics, 0)
 	lab_stage("dropped")
 	return "", false
@@ -527,7 +526,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		lab_stage("hash")
 	}
 	// What the program links that's built already: objects and archives by path, libraries by name. Where to look for the libraries goes
-	// before the recipe's own places, as clang's driver puts it. A release build keeps a library only if something calls it, as stock's
+	// before the recipe's own places, as clang's driver puts it. A release build keeps a library only if something calls it, as
 	// `--as-needed` does.
 	searched := make([dynamic]string)
 	libraries := false
@@ -535,8 +534,15 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if strings.has_prefix(arg, "-L") do append(&searched, arg)
 		else if strings.has_prefix(arg, "-l") do libraries = true
 	}
+	// GNU ld looks through an archive once, for what's wanted by then, so two that each need the other fail whichever comes first. In a group it goes
+	// round them until nothing more is wanted. lld does anyway.
 	if release && libraries do append(&objects, "--as-needed")
+	first_library := len(objects)
 	for arg in archives do if !strings.has_prefix(arg, "-L") do append(&objects, arg)
+	if len(objects) - first_library > 1 {
+		inject_at(&objects, first_library, "--start-group")
+		append(&objects, "--end-group")
+	}
 	if release && libraries do append(&objects, "--no-as-needed")
 	if lab_static do lab_ir_static_libraries(&objects)
 	if parts {
@@ -557,7 +563,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if base := cache_dir(context.temp_allocator); base != "" do kept = aprintf("%s/strict-objects", base)
 		// `sloppy loops` reads what LLVM says as it optimizes each part, so none is kept from before, and what the lines do, before packing
 		// writes over it.
-		if loop_remarks != "" {
+		if loops_dir != "" {
 			kept = ""
 			loops_ir_text = loops_text_of_ir(p.module.functions, entries[:])
 		}
@@ -580,7 +586,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		case:
 			arg, ok := lab_link_argument(line, runtime)
 			if line == "" || !ok || strings.has_prefix(arg, "@") do return "invalid linker argument"
-			// libm only where something is used from it, as with stock's `--as-needed`.
+			// libm only where something is used from it, as with `--as-needed`.
 			if release && arg == "-lm" {
 				append(&command, "--as-needed", arg, "--no-as-needed")
 				continue
@@ -594,15 +600,15 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	if !input || !out do return "missing @OBJECTS@ or @OUTPUT@ in link.txt"
 	append(&command, ..searched[:])
-	// A release build without `-g` or a sanitizer, which stock strips, is linked as stock's is: what nothing uses goes, as does every
+	// A release build without `-g` or a sanitizer is stripped: what nothing uses goes, as does every
 	// library nothing is used from, and the symbols with it.
 	stripped := release && !lab_line_tables
 	if release do append(&command, "--gc-sections")
 	if stripped do append(&command, "--strip-all")
-	// As an ordinary release build does (see packs_relocations): pack relative relocations when lld links against a glibc that has
+	// Pack relative relocations when lld links against a glibc that has
 	// GLIBC_ABI_DT_RELR, which lld then makes the program need, so an older glibc refuses to start it rather than run it wrong.
-	// One with `-g` or a sanitizer isn't packed, as stock's isn't, nor with `--no-packed-relocs`.
-	// Not for another target: as stock's `--target`, which zig's linker links without.
+	// One with `-g` or a sanitizer isn't packed, nor with `--no-packed-relocs`.
+	// Not for another target.
 	if stripped && !lab_unpacked && lab_target.triple == "" && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
 	if !lab_ir_confirm(&copy) do return lab_ir_start_over(dir)
 	// A build-time evaluator is linked again on every build, though it
@@ -639,7 +645,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 		}
 		for key, signatures in p.bundles {
 			abi := key
-			// A target's kit leaves out what needs one of this machine's libraries, which stock's `--target` can't link either.
+			// A target's kit leaves out what needs one of this machine's libraries.
 			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(strings.has_prefix(key, "sqlite") ? "A program with an SQLite database" : strings.has_prefix(key, "pg") && key != "pgparse" ? "A program with a PostgreSQL database" : aprintf("`import std/%s`", key)))
 			if key == "sqlite" {
 				stamp := key
@@ -802,7 +808,7 @@ lab_ir_data_objects :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]
 	lab_ir_unasked_settle(p)
 	if len(p.module.data) != 0 || len(p.gen.lab_units) != 0 || len(p.shares) != 0 {
 		data := aprintf("%s/literals.o", dir)
-		if os.write_entire_file(data, lab_adapter_object(nil, p.module.data, nil, units = p.gen.lab_units[:], shares = p.shares[:])) != nil do return "can't write literal data"
+		if os.write_entire_file(data, lab_adapter_object(p.module.data, p.gen.lab_units[:], p.shares[:])) != nil do return "can't write literal data"
 		append(objects, data)
 	}
 	if len(p.starts) != 0 || len(p.traces) != 0 || len(p.const_data) != 0 {
@@ -854,7 +860,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	artifacts := kit.manifest
 	first_runtime := len(objects^)
 	append(objects, aprintf("%s/%s", runtime, release ? "runtime-release.o" : "runtime.o"))
-	// With `-g` or a sanitizer, a panic names the functions it went through, as in stock's release build, whose runtime has SL_TRACE then.
+	// With `-g` or a sanitizer, a panic names the functions it went through, which the runtime has SL_TRACE for.
 	if release && lab_line_tables {
 		if "trace.o" not_in artifacts do return "missing trace.o; run prepare29.py"
 		append(objects, aprintf("%s/trace.o", runtime))
@@ -879,7 +885,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 			append(objects, aprintf("%s/%s.o", runtime, lib.name))
 			continue
 		}
-		// zstd's is an archive, so a program that only decodes links none of its encoder, as stock's compiles none of it. And its
+		// zstd's is an archive, so a program that only decodes links none of its encoder. And its
 		// level-dependent parts are another, for every level or without the match finders above 4: see lab_ir_zstd_all_levels. Each needs
 		// the other, which `ld` only looks for within a group, and `ld.lld` anyway.
 		levels := (lab_ir_walk_cheap && !evaluator ? lab_ir_walked_zstd : lab_ir_zstd_all_levels()) ? "all" : "low"
@@ -915,19 +921,18 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 		else if strings.has_prefix(symbol, CRYPTO_OPENSSL_PREFIX) do openssl = true
 	}
 	if openssl do append(objects, aprintf("%s/sl_crypto_openssl.o", runtime))
-	// Only a kit made with OpenSSL 3.2 or later has it, as stock builds it only there.
+	// Only a kit made with OpenSSL 3.2 or later has it.
 	if argon2 {
 		if "sl_crypto_argon2.o" not_in artifacts do return "a password hash takes Argon2id, which OpenSSL has from 3.2, and this kit was made with an older one"
 		append(objects, aprintf("%s/sl_crypto_argon2.o", runtime))
 	}
 	openssl ||= argon2
 	tls := server_tls || client_tls || net_tls
-	// A target's kit has no OpenSSL, which is this machine's, as stock's `--target` can't link it either.
+	// A target's kit has no OpenSSL, which is this machine's.
 	if lab_target.triple != "" && (tls || openssl) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(tls ? "TLS, with OpenSSL," : "What `import std/crypto` does with OpenSSL"))
 	if tls do append(objects, "-lssl")
 	if tls || openssl do append(objects, "-lcrypto")
-	// C the program links that asks `sl_cancelled` is answered as stock's
-	// is: by tasks.c built with SL_BLOCKING_C, or a false one without tasks.
+	// C the program links that asks `sl_cancelled` is answered by tasks.c built with SL_BLOCKING_C, or a false one without tasks.
 	asks := lab_ir_prepared_asks_cancelled(prepared)
 	if p.gen.tasks do append(objects, aprintf("%s/%s", runtime, asks ? "tasks-blocking.o" : "tasks.o"))
 	else if asks do append(objects, aprintf("%s/cancelled.o", runtime))
@@ -944,8 +949,8 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	return ""
 }
 
-// What the system's libraries among `objects` take besides when they're archives, for `--static`, as pkg-config says it, which the C path asks
-// too: a shared libpq names OpenSSL itself, and libpq.a leaves it to who links it.
+// What the system's libraries among `objects` take besides when they're archives, for `--static`, as pkg-config says it:
+// a shared libpq names OpenSSL itself, and libpq.a leaves it to who links it.
 @(private = "file")
 lab_ir_static_libraries :: proc(objects: ^[dynamic]string) {
 	names := make([dynamic]string, context.temp_allocator)
@@ -973,8 +978,8 @@ lab_libc_packs :: proc(lines: []string) -> bool {
 }
 
 // Links, as `exec` runs a command, and says why a link failed where that's the program's, in the compiler's words: C of the program's that
-// calls `sl_cancelled` from a library linked as it was built, an archive, which no C this build reads names, so nothing answers it. A strict
-// build links what answers it where the C it compiles has its name, as the C path does (see `asks_cancelled`). And what a header defines, that
+// calls `sl_cancelled` from a library linked as it was built, an archive, which no C this build reads names, so nothing answers it. A
+// build links what answers it where the C it compiles has its name. And what a header defines, that
 // a linked file defines again: see explain_strict_link. What the linker says is shown as it said it, after that.
 @(private = "file")
 lab_ir_link :: proc(command: []string) -> (said: string, linked: bool) {
@@ -986,15 +991,7 @@ lab_ir_link :: proc(command: []string) -> (said: string, linked: bool) {
 	}
 	if run.code == 0 do return "", true
 	told := string(run.stderr)
-	undefined := 0
-	cancelled := false
-	for line in strings.split_lines(told, context.temp_allocator) {
-		if at := strings.index(line, "undefined symbol: "); at >= 0 {
-			undefined += 1
-			cancelled ||= strings.trim_space(line[at + len("undefined symbol: "):]) == "sl_cancelled"
-		}
-	}
-	if cancelled && undefined == 1 {
+	if undefined := undefined_symbols(told); len(undefined) == 1 && undefined[0] == "sl_cancelled" {
 		return strings.concatenate({LAB_IR_WRONG, "C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n",
 		                            "  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names."}), false
 	}

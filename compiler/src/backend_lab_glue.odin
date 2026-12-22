@@ -1,10 +1,8 @@
 package sloppy
 
-import "core:math"
 import "core:strings"
 
-// What a body calls to take an assertion apart, to wait for a task, or to look through a weak reference, as IR. Each does what the C
-// that's written for it does: see lab_assert_bridge, lab_assert_format_bridge and lab_shape_body.
+// What a body calls to take an assertion apart, to wait for a task, or to look through a weak reference, as IR.
 
 // A LabAssert: a header, a builder, and what's being passed on.
 @(private = "file")
@@ -51,7 +49,7 @@ lab_con_assert :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int) ->
 		text := lab_con_words(&c, "sl_b_finish", {part_at(&c, 0, TEXT_AT)}, .I64)
 		lab_con_words(&c, strings.has_prefix(name, "fn_assert_end_held_") ? "sl_test_error_write" : "sl_stderr_write", {text, lab_mem_const(&c.b, 0)})
 		if g.tasks {
-			at := g.ir_only != nil ? lab_ir_site(fn, site) : lab_con_site(fn, site)
+			at := lab_ir_site(fn, site)
 			lab_con_set_where(&c, at)
 			resume(&c, 0)
 			lab_con_panic(&c, at, "an assertion failed", quiet = g.testing)
@@ -87,9 +85,9 @@ lab_con_assert_show :: proc(g: ^Gen, call: ^Lab_Call, t: ^Type) -> ^Lab_Function
 	n := len(call.params) - 2
 	if t == nil || n < 1 || !lab_con_adapter(&c, g, call) || c.fn.params[n] != .Obj || c.fn.params[n+1] != .Obj do return nil
 	ct := lab_box_ctype(t)
-	rep := lab_con_rep(g, t, ct, n == 1 && call.params[0] == .Obj && !ct.heap && !lab_ref_option(t))
-	if rep == .Boxed || !lab_con_agrees({rep}, call.params[:n]) do return nil
-	if rep != .Held do for i in 0 ..< n do c.fn.params[i], c.fn.code[i].kind = .I64, .I64
+	rep := lab_con_rep(g, t, ct, n == 1 && call.params[0] == .Obj && !ct.heap && !lab_nullable(t))
+	if rep == .Boxed && !lab_interface_option(t) || !lab_con_agrees({rep}, call.params[:n]) do return nil
+	if rep != .Held && rep != .Boxed do for i in 0 ..< n do c.fn.params[i], c.fn.code[i].kind = .I64, .I64
 	resume(&c, n)
 	text := part_at(&c, n, TEXT_AT)
 	lab_con_words(&c, "sl_b_string", {text, n + 1})
@@ -217,22 +215,12 @@ lab_con_union_field :: proc(g: ^Gen, call: ^Lab_Call, t: ^Type, name: string, of
 	return last < 0 ? nil : lab_con_end(&c)
 }
 
-// A float that C reads as a double, and then makes a `float`.
-lab_con_f32_literal :: proc(g: ^Gen, call: ^Lab_Call, expr: string) -> ^Lab_Function {
-	wide, _ := strings.replace_all(expr, "(float)", "(double)", context.temp_allocator)
-	value, ok := lab_float_worth(wide)
-	c: Lab_Con
-	// A whole number is rounded once in C, and twice here.
-	if !ok || len(call.params) != 0 || call.result == .Bool || math.abs(value) >= 1 << 53 && !strings.contains_any(expr, ".eE") || !lab_con_adapter(&c, g, call) do return nil
-	return done(&c, lab_mem_const(&c.b, transmute(u32)f32(value)))
-}
-
 // A task's `TaskLocal` frames without those that `crosses` says no to. See frames_for_core.
 lab_con_frames :: proc(g: ^Gen, t: ^Type, name: string) -> ^Lab_Function {
 	ct := lab_box_ctype(t)
 	shape, known := lab_con_shape_of(g, ct)
 	c: Lab_Con
-	if !lab_con_wanted(g) || !known || !lab_con_begin(&c, g, name, {&lab_con_pointer, &lab_con_pointer}, &lab_con_pointer) do return nil
+	if !known || !lab_con_begin(&c, g, name, {&lab_con_pointer, &lab_con_pointer}, &lab_con_pointer) do return nil
 	ats: [3]int
 	cts: [3]^C_Type
 	for i in 0 ..< 3 {
@@ -286,42 +274,4 @@ lab_con_byte_set :: proc(g: ^Gen, call: ^Lab_Call, at: string) -> ^Lab_Function 
 	return lab_con_end(&c)
 }
 
-// What a helper of a type's is made from, kept for when the layouts it needs are known.
-Lab_Con_Again :: struct {
-	what: enum {List, Table, Show, Cut, Cut_At},
-	cut: int, // where in `g.cuts` its C is
-	ct, key, value: ^C_Type, // a list's item is the key
-	type: ^Type,
-	name, prim: string,
-	id: int,
-	helper: Lab_Helper_Kind,
-	fn: Lab_Table_Fn,
-	counted: bool,
-	odd: bool, // a key that can be equal to nothing, or what's shown is at the top
-}
-
-lab_con_made_again :: proc(g: ^Gen, it: Lab_Con_Again) -> bool {
-	made: ^Lab_Function
-	switch it.what {
-	case .List:   made = lab_con_list_helper(g, it.ct, it.key, it.helper)
-	case .Table:  made = lab_con_table_fn(g, it.ct, it.key, it.value, it.counted, it.odd, it.fn)
-	case .Show:   made = lab_con_show_fn(g, it.ct, it.type, it.id, it.prim)
-	case .Cut:    made = lab_con_cut_fn(g, it.type, it.name, it.prim)
-	case .Cut_At: made = lab_con_cut_at(g, it.type, it.name, it.odd)
-	}
-	if made == nil do return false
-	cut := &g.cuts[it.cut]
-	cut.name, cut.only_function, cut.memory = made.name, made.name, made
-	return true
-}
-
 lab_con_word := C_Type{name = "int64_t"}
-
-// A cut of its own for what a body's bridges have written since `start`, so that the rest of them stay C.
-lab_bridge_cut :: proc(g: ^Gen, body: string, start, before: int, reached: ^int, memory: ^Lab_Function) {
-	end := strings.builder_len(g.funcs)
-	if memory == nil || end <= start do return
-	if len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < start do append(&g.cuts, Cut{name = body, end = start, reached = {reached^, before}})
-	append(&g.cuts, Cut{name = memory.name, end = end, reached = {before, len(g.reached)}, only_function = memory.name, memory = memory, kept = true})
-	reached^ = len(g.reached)
-}

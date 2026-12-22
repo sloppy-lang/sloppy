@@ -52,7 +52,7 @@ lab_tag_test :: proc(l: ^Lab_Lowering, e: ^Expr, first: bool) -> (result: int, s
 		present := lab_ref_present(l, e, id)
 		// As below: a fresh receiver goes before the next operand, which a
 		// handle's `drops` can show.
-		if n := len(l.temps); l.gen.ir_only != nil && n > base && l.temps[n-1] == id && l.assert_values == nil {
+		if n := len(l.temps); n > base && l.temps[n-1] == id && l.assert_values == nil {
 			pop(&l.temps)
 			lab_add(l, {op = .Release, a = id})
 		}
@@ -63,13 +63,13 @@ lab_tag_test :: proc(l: ^Lab_Lowering, e: ^Expr, first: bool) -> (result: int, s
 	_, local := e.res.(Res_Local)
 	if lab_result_type(t) {
 		box = lab_result_expr(l, e) or_return
-	} else if lab_field_box(l, t) || local && lab_tag_box(t) {
+	} else if lab_field_box(t) || local && lab_tag_box(t) {
 		box = lab_field_value(l, e) or_return
 	} else if lab_tag_box(t) {
 		box = lab_tag_call(l, e) or_return
 	} else do return 0, false
 	test := lab_result_part(l, e, first ? .Is_Ok : .Is_Err, box)
-	// Like release_pending, drop a fresh receiver before the next
+	// Drop a fresh receiver before the next
 	// operand. Both guards have already recorded its cleanup.
 	if n := len(l.temps); n > base && l.temps[n-1] == box && l.assert_values == nil {
 		pop(&l.temps)
@@ -117,7 +117,6 @@ lab_is_test :: proc(l: ^Lab_Lowering, t: ^Type, id: int, p: ^Pattern) -> (result
 }
 
 lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
-	if l.early do return 0, false
 	e := v.value
 	t := prune(lab_body_type(l, e))
 	if t.kind == .Set {
@@ -135,8 +134,8 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 		return lab_add(l, {op = .Eq, kind = .Bool, a = tag, b = want}), true
 	}
 	if t.kind != .Named || t.info != option_info && t.info != result_info {
-		// A record asked whether it's itself, as `e is Missing` where `e` is a `Missing`, with nothing in the pattern to test: what the C path
-		// says from the types alone (ctor_access). Only a subject that's a name, so there's nothing to evaluate.
+		// A record asked whether it's itself, as `e is Missing` where `e` is a `Missing`, with nothing in the pattern to test: said
+		// from the types alone. Only a subject that's a name, so there's nothing to evaluate.
 		if ctor, is_ctor := v.pattern.v.(Pat_Ctor); is_ctor && !ctor.has_args && len(ctor.parts) > 0 && t.kind == .Named && t.info.kind == .Record {
 			_, named := e.res.(Res_Local)
 			bare := true
@@ -146,6 +145,8 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 				return lab_add(l, {op = .Const, kind = .Bool, value = same ? 1 : 0}), true
 			}
 		}
+		// `shape is .Circle { r: 3 }`, which reads what's in it.
+		if ctor, is_ctor := v.pattern.v.(Pat_Ctor); is_ctor && (ctor.has_fields || ctor.has_args) && !lab_is_tag_only(ctor) do return lab_is_match(l, v)
 		id: int
 		if lab_enum(t) || lab_union(t) {
 			id = lab_tag(l, e) or_return
@@ -158,7 +159,7 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 	}
 	ctor, ok := v.pattern.v.(Pat_Ctor)
 	if !ok do return 0, false
-	if lab_is_by_match(l, t, e, ctor) do return lab_is_match(l, v)
+	if lab_is_by_match(t, e, ctor) do return lab_is_match(l, v)
 	index := lab_union_index(t, ctor) or_return
 	if lab_is_tag_only(ctor) do return lab_tag_test(l, e, index == 0)
 	test, box, value: int
@@ -205,12 +206,20 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 // Strictly, what the tests below don't read, as `r is Err(Duplicate { email: _ })` or `xs[1] is Ok(_)`, is what
 // `match r { Err(Duplicate { email: _ }) => true, _ => false }` says, and lowered as that match is.
 @(private = "file")
-lab_is_by_match :: proc(l: ^Lab_Lowering, t: ^Type, e: ^Expr, ctor: Pat_Ctor) -> bool {
+lab_is_by_match :: proc(t: ^Type, e: ^Expr, ctor: Pat_Ctor) -> bool {
 	// So is an option of a union asked for one of its cases with fields, as s3's `.err() is Some(.SignatureDoesNotMatch { .. })`.
-	if l.gen.ir_only != nil && t.info == option_info && len(t.args) == 1 && lab_union(prune(t.args[0])) && !lab_is_tag_only(ctor) && len(ctor.args) == 1 {
+	if t.info == option_info && len(t.args) == 1 && lab_union(prune(t.args[0])) && !lab_is_tag_only(ctor) && len(ctor.args) == 1 {
 		if payload, ctor_payload := ctor.args[0].v.(Pat_Ctor); ctor_payload && (payload.has_fields || payload.has_args) do return true
 	}
-	if l.gen.ir_only == nil || t.info != result_info || !lab_result_abi(t) do return false
+	// And an option of what `lab_is_test` can't read a payload of: a `Result`, as a channel's `ran.recv() is Some(Ok(_))`, another option, a
+	// record or a narrow number.
+	if t.info == option_info && len(t.args) == 1 && !lab_is_tag_only(ctor) && len(ctor.args) == 1 {
+		payload := prune(t.args[0])
+		direct := lab_enum(payload) || lab_union(payload) || types_equal(payload, t_string) || lab_char_type(payload)
+		if !direct && !lab_narrow_int(payload) do direct = lab_kind(payload) == .Bool || lab_kind(payload) == .I64
+		if !direct do return true
+	}
+	if t.info != result_info || !lab_result_abi(t) do return false
 	if _, index := e.v.(Index_Expr); index do return true
 	if lab_is_tag_only(ctor) || len(ctor.args) != 1 do return false
 	payload_pattern := ctor.args[0]

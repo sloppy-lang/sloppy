@@ -1,0 +1,55 @@
+// A type around an option, one of several types or an interface's value: made, read, shown, compared, in lists, and beside the bare option in the
+// same program.
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Maybe(int?)
+type Flag(bool?)
+type Letter(Char?)
+type Nick(string?)
+type Many(List<int>?)
+type Either(int | string)
+type Twice(Maybe)
+type Guest(Named)
+type Host(Guest)
+type Rec = { a: u8?, m: Maybe, n: Nick }
+
+fn sum(ms: List<Maybe>): int { return ms.fold(0, (a, m) => a + (m.value ?? 0)) }
+fn Maybe.or(self, n: int): int { return self.value ?? n }
+fn Nick.shown(self): string { return self.value ?? "nobody" }
+fn nick(i: int): Nick { return if i > 0 { Nick(Some("ada")) } else { Nick(None) } }
+fn text(i: int): string? { return if i > 0 { Some("ada") } else { None } }
+fn rec(i: int): Rec? { return if i > 0 { Some(Rec { a: Some(7), m: Maybe(Some(i)), n: nick(0) }) } else { None } }
+
+fn main() {
+  let m = Maybe(Some(4))
+  print("${m.value ?? 0} ${sum([m, Maybe(None), m])} ${m.or(1)} ${Maybe(None).or(9)} ${debug(m.value)}")
+  if let v = Flag(Some(false)).value { print("flag ${v}") }
+  print("${Letter(Some('x')).value ?? '-'} ${debug(Letter(None).value)} ${Many(Some([1, 2])).value?.length ?? 0}")
+  print("${nick(1).shown()} ${nick(0).shown()} ${debug([nick(0), nick(1)])} ${[nick(0), nick(1)].join(", ")}")
+  print(match Either("four").value { n: int => "int ${n}", s: string => "text ${s}" })
+  print("${Twice(m).value.value ?? 0} ${debug(Twice(m))} ${[Either(1), Either("b")].join(", ")}")
+
+  // The wrapper's equality and the option's are each their own.
+  let nicks = [nick(0), nick(1)]
+  let texts = [text(0), text(1)]
+  print("${nicks.contains(nick(1))} ${texts.contains(text(1))} ${nicks.indexOf(nick(0)) ?? -1} ${texts.indexOf(text(0)) ?? -1}")
+
+  for i in 0..2 {
+    let r = rec(i)
+    print("${debug(r?.m)} ${debug(r?.m?.value)} ${debug(r?.m ?? Maybe(None))} ${r?.a ?? 2} ${(r?.n ?? nick(1)).shown()}")
+  }
+  let g = Guest(Dog { name: "rex" })
+  print("${g} ${debug(g)} ${Host(g)} ${[g].join(",")} ${debug([g])} ${g.value.called()}")
+}
+
+// expect: 4 8 4 9 Some(4)
+// expect: flag false
+// expect: x None 2
+// expect: ada nobody [None, Some("ada")] None, Some("ada")
+// expect: text four
+// expect: 4 Some(4) 1, "b"
+// expect: true true 0 0
+// expect: None None None 2 ada
+// expect: Some(Some(1)) Some(1) Some(1) 7 nobody
+// expect: <Named> Dog { name: "rex" } <Named> <Named> [Dog { name: "rex" }] rex

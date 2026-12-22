@@ -13,7 +13,7 @@ lab_decimal_type :: proc(t: ^Type) -> bool {
 	if is_decimal(t) do return true
 	return t != nil && is_one_value(t) && !t.info.is_opaque && !t.info.is_mutable &&
 	       t.info.type_decl != nil && t.info.literal_checker == nil &&
-	       len(t.args) == 0 && is_decimal(t.info.base) && (ir_only_build || says_arithmetic(t.info) || lab_marshal_only(t.info))
+	       len(t.args) == 0 && is_decimal(t.info.base)
 }
 
 lab_decimal_builtin :: proc(f: ^Fn_Info) -> bool {
@@ -27,7 +27,7 @@ lab_decimal_builtin :: proc(f: ^Fn_Info) -> bool {
 Lab_Decimal :: struct {
 	name: string,
 	kind: Lab_Kind,
-	expr, digits: string,
+	digits: string,
 	action: enum {Binary, Int, Uint, Neg, Scale, Sign, Abs, Normalized, MovePoint, Round},
 	negative, divide: bool,
 	op: Binary_Op,
@@ -67,7 +67,7 @@ lab_ir_decimal_literal :: proc(text: string, negative: bool) -> (Lab_Const, bool
 // the result gets a new owner; the caller keeps both operands alive.
 lab_ir_decimal :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Decimal, at: string) -> ^Lab_Function {
 	c: Lab_Con
-	if site.expr != "" || !lab_con_adapter(&c, g, call) do return nil
+	if !lab_con_adapter(&c, g, call) do return nil
 	args: [2]int
 	for i in 0..<site.operands {
 		args[i] = lab_mem_op(&c.b, .Offset, .Obj, i, lab_mem_const(&c.b, 16), 1)
@@ -135,15 +135,12 @@ lab_ir_decimal :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Decimal, at: string) 
 // A ruled Decimal wrapper checks the result of every operation that makes
 // one. Codegen recorded the rule site on the checked expression tree.
 lab_decimal_rule :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, value: int, skip := false) -> (int, bool) {
-	if l.early do return value, true
 	t := prune(t)
 	// A generated decoder asks the rule itself, and says a field is wrong rather than panicking, as lab_wrapper's do.
 	if skip || e == nil || t.kind != .Named || t.info == nil || rule_of(t.info) == nil || e.rule_proved || gf.in_decoder {
 		return value, true
 	}
-	if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
-	if gf.fc.lab_rules[e].instance == nil do return value, true
-	return lab_check_rule(l, e, t, value)
+	return lab_ir_check_value(l, e, t, value)
 }
 
 lab_decimal_operand :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
@@ -187,27 +184,20 @@ lab_decimal_binary :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary, kind: Lab_Kind
 }
 
 lab_decimal_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
+	if made := lab_made(l, e); made != nil do return lab_decimal_value(l, made)
 	t := lab_body_type(l, e)
 	if res, ok := e.res.(Res_Const); ok {
 		b := res.binding
 		if !types_equal(b.type, t) do return 0, false
-		if l.gen.ir_only != nil && b.at_start != nil do return lab_global_literal(l, e, b, .Obj)
-		// The ordinary walk has already recorded the dependency. Both
-		// constant data and completed startup lets are immortal.
-		name := l.gen.constants[b]
-		if b.at_start != nil {
-			if b.at_start.extern_const != nil do return 0, false
-			name = l.gen.lets[b]
-		}
-		if name != "" do return lab_decimal_call(l, e, {expr = name}, nil), true
-		if b.at_start != nil || b.const_value == nil || !is_decimal(b.const_value.type) do return 0, false
+		if b.at_start != nil do return lab_global_literal(l, e, b, .Obj)
+		if b.const_value == nil || !is_decimal(b.const_value.type) do return 0, false
 		#partial switch _ in b.const_value.v {
 		case Int_Lit, Float_Lit, Unary: return lab_decimal_value(l, b.const_value)
 		}
 		return 0, false
 	}
 	// A Decimal from `$asSame` of another type is never made: the call panics. It's a box, as a Decimal is.
-	if res, ok := e.res.(Res_Call); ok && lab_same_panic_call(l, e, res) && !lab_same_cast(l, e, res) do return lab_same_panic(l, e, res, .Obj, t)
+	if res, ok := e.res.(Res_Call); ok && lab_same_panic_call(e, res) && !lab_same_cast(l, e, res) do return lab_same_panic(l, e, res, .Obj, t)
 	#partial switch v in e.v {
 	case Int_Lit:
 		value := lab_decimal_call(l, e, {digits = v.text}, nil)
@@ -255,7 +245,7 @@ lab_decimal_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 			return lab_decimal_rule(l, e, t, id, v.unchecked)
 		}
 		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
-		if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil && lab_decimal_builtin(res.f) && res.receiver != nil && res.f.name != "divide" {
+		if res, ok := e.res.(Res_Call); ok && lab_decimal_builtin(res.f) && res.receiver != nil && res.f.name != "divide" {
 			a := lab_expr(l, res.receiver) or_return
 			switch res.f.name {
 			case "abs": return lab_decimal_call(l, e, {action = .Abs}, {a}), true
@@ -289,7 +279,7 @@ lab_decimal_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 	return 0, false
 }
 
-// Like pattern_test, compare the exact numbers, not their scales or the
+// Compare the exact numbers, not their scales or the
 // addresses of their digit buffers. Release only the bound here: a nested
 // pattern can still need its parent and earlier bindings on the hit edge.
 lab_decimal_test :: proc(l: ^Lab_Lowering, subject: int, p: ^Pattern, base: int) -> bool {
@@ -323,7 +313,7 @@ lab_decimal_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int, t: ^Type
 	case .Rem: op = .Rem
 	case: return false
 	}
-	// Evaluate the RHS first, as in emit_assign. Keep the old owner in
+	// Evaluate the RHS first. Keep the old owner in
 	// the slot across the guard, then drop it after installing the result.
 	rhs, ok := lab_decimal_rhs(l, op, v.value)
 	if !ok do return false

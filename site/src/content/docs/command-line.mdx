@@ -55,7 +55,7 @@ A part that starts with `/` replaces what was passed to `join` before it, as `cd
 
 `fs.writeText(path, text, atomic: true)` writes a file beside `path`, syncs it and renames it over `path`. After a crash the file holds the old text or the new, never part of either. It takes two syncs, so it isn't the default. This page's files can't be synced, so the card above leaves it out.
 
-`import std/zip` and `import std/tar` read and write archives. Unpacking never writes over what's there. They have no encrypted zips, no zip methods but stored and deflate, no zips in several parts, no sparse files, and no owners, extended attributes or ACLs. There's no 7z. On a Mac, two names that differ only in how their accents are composed are one file, so the second is refused as already there.
+`import std/zip` and `import std/tar` read and write archives. Unpacking never writes over what's there. They have no encrypted zips, no zip methods but stored and deflate, no zips in several parts, no sparse files, and no owners, extended attributes or ACLs. There's no 7z.
 
 ## The machine
 

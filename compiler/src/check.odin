@@ -205,7 +205,7 @@ Checker :: struct {
 	prelude:      ^Package,
 	root:         ^Package, // what the compiler was asked to build
 	packages:     [dynamic]^Package, // those that are done, each after what it imports
-	// While C is generated, which isn't about any one package's files: a message names a type's package by what it's called across the program. See `package_called`.
+	// While the program is lowered, which isn't about any one package's files: a message names a type's package by what it's called across the program. See `package_called`.
 	generating:   bool,
 	loading:      [dynamic]^Package, // those in the middle of loading what they import, to spot a circle
 	by_dir:       map[string]^Package,
@@ -310,6 +310,7 @@ Checker :: struct {
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
 	walked:       [dynamic]^Instance, // each instance `walk_concrete` made, in the order it made them
 	walked_marks: []string, // each `$mark` `walk_concrete` came to, which lowering starts from: see `Lab_IR_Start`
+	grew_said:    bool, // the walk said what's made at a bigger type each time, so lowering, which comes to it again, doesn't
 	not_built:    [dynamic]Not_Built, // what `lower_to_check` came to and couldn't lower, which `check` warns of: see `say_not_built`
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own
@@ -414,7 +415,7 @@ check_program :: proc(file: ^Source_File) {
 	for use in c.key_uses do check_key(use)
 	clear(&c.bound_uses)
 	clear(&c.key_uses)
-	// A program's names in the C are numbered from here, however much the prelude holds, so adding to the prelude doesn't rename everything
+	// A program's names are numbered from here, however much the prelude holds, so adding to the prelude doesn't rename everything
 	// in every program. Names only have to differ within a function, and no C function has both the prelude's and a program's.
 	c.next_binding = 75
 	c.prelude_ast = prelude
@@ -442,7 +443,7 @@ check_package :: proc(pkg: ^Package) {
 	}
 	ast := pkg.ast
 	if (pkg.lib != nil && len(pkg.lib.with) > 0) || (is_sql_pkg(pkg) && (c.libraries_imported["otel"] || c.libraries_imported["notify"])) do keep_last_of_each(pkg.file, ast)
-	// As with the prelude: a library's names in the C needn't differ from anything outside it, so adding to a library doesn't rename everything in the program using it.
+	// As with the prelude: a library's names needn't differ from anything outside it, so adding to a library doesn't rename everything in the program using it.
 	numbered_from := c.next_binding
 	defer if pkg.lib != nil do c.next_binding = numbered_from
 	// It stopped reading partway, so what comes next would only be errors about what it hasn't seen.
@@ -461,7 +462,7 @@ check_package :: proc(pkg: ^Package) {
 	lower_derived(pkg.file, ast)
 	lower_sql(pkg.file, ast)
 	lower_marshal(pkg.file, ast)
-	if pkg.lib != nil do append(&c.libraries, Loaded_Library{pkg.lib, ast})
+	if pkg.lib != nil do append(&c.libraries, Loaded_Library{pkg.lib})
 	// `decimal`'s `Decimal` is the checker's own type, as `int` is, and only this package names it, so a program that never imports it has no
 	// such name, and a type of its own called `Decimal` clashes only where `import std/decimal { Decimal }` is written. Its methods are declared here.
 	if is_decimal_pkg(pkg) {
@@ -501,7 +502,7 @@ check_package :: proc(pkg: ^Package) {
 	refuse_taken_c_names(ast)
 	check_public_signatures(ast)
 	// In written order, since a map's order changes from run to run, and this can be what first works out a function's return type,
-	// which numbers the names in the C.
+	// which numbers the program's names.
 	for d in ast.types {
 		if info := pkg.types[d.name]; info != nil && info.type_decl == d {
 			delegate_methods(info)
@@ -577,7 +578,7 @@ settle_uses :: proc() {
 //
 // `type Png drops free`, where nothing here is called `free`: C's own function of that name, as the header has it. It isn't declared, so
 // nothing can call it, and as many types as it takes can name it, which one declared to take a `Png` couldn't be. Each type gets a function
-// of its own to drop with, which is only C's name and what it's passed. A `checked` block asks C whether it takes one: see `extern_drop_check`.
+// of its own to drop with, which is only C's name and what it's passed. A `checked` block is held to its taking one.
 @(private = "file")
 check_drops :: proc(ast: ^File_AST) {
 	for d in ast.fns {
@@ -629,7 +630,7 @@ undeclared_drop :: proc(d: ^Type_Decl, info: ^Named_Info) -> ^Fn_Info {
 }
 
 // What the program's start calls: `main` gets nothing or the command line, and gives back nothing or a `Result<void, E>`, whose `Err` it prints before
-// exiting with 1. Anything else would be thrown away, or be C that doesn't compile.
+// exiting with 1. Anything else would be thrown away, or not be there to return.
 @(private = "file")
 check_main_signature :: proc(pkg: ^Package) {
 	f := pkg.fns["main"]
@@ -1719,7 +1720,7 @@ is_extern_type :: proc(t: ^Type, returning: bool) -> bool {
 check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 	help := "Put it in a small C helper that takes and returns simpler types: numbers, `bool`, `string`, `Bytes`, opaque `extern` types, and `T?` of the last three."
 	// A library that takes the runtime's strings gets `Bytes` as their underlying form, with the length, and can return a `Bytes?` as it does a `string?`,
-	// with NULL for `None`. Any other gets an `SlBytes`, the bytes and their length, and can be given or return a `Bytes?` too: see `extern_call`.
+	// with NULL for `None`. Any other gets an `SlBytes`, the bytes and their length, and can be given or return a `Bytes?` too.
 	lib := find_library(f.library)
 	keeps_length := lib != nil && (lib.on_tasks || lib.lends_strings)
 	is_bytes :: proc(t: ^Type, keeps_length: bool, returning := false) -> bool {
@@ -3095,8 +3096,8 @@ assignable :: proc(got, want: ^Type) -> bool {
 
 	if want.kind == .Named && want.info.kind == .Interface do return implements(got, want) == ""
 
-	// What gives a value where nothing is wanted, or never returns where a value is, is called through a closure that calls it as what it is
-	// (`fn_adapter` in conversions.odin), as its C function gives something else.
+	// What gives a value where nothing is wanted, or never returns where a value is, is called through a closure that calls it as what it is,
+	// as its function gives something else.
 	if got.kind == .Fn && want.kind == .Fn {
 		if len(got.params) != len(want.params) do return false
 		for p, i in got.params {
@@ -3777,7 +3778,7 @@ fn_keyword_before :: proc(file: ^Source_File, name_at: int) -> int {
 // held as `Sent` can be written as what it holds is. Only `Marshal` can be asked, and only as itself: what each type is sent as is its own to say.
 // A value held as one is written through its table, which gets the two methods a held value is written with, made here: `__marshal` for the tree,
 // which the plain writer goes through too, and `__writeJsonSpelled` for a format's. Their names are the compiler's, so no file can write or call
-// them, and `sloppy doc` and the rest don't show them. Each type's are found as its own writers are (`method_thunk`).
+// them, and `sloppy doc` and the rest don't show them. Each type's are found as its own writers are.
 @(private = "file")
 declare_wire_of :: proc(info: ^Named_Info, d: ^Interface_Decl) {
 	said := false
@@ -5153,7 +5154,7 @@ has_open_var :: proc(t: ^Type, depth := 0) -> bool {
 // `.get("/", user)`, where `user` returns a `Response` and a `fn(Request): Reply` is wanted. Its result has to be converted, as a closure's
 // last value is, so it becomes the closure `(a) => user(a)`. Only for a function by name, which is the same function each time it's read. One
 // that takes more, all with defaults past what's wanted, is the closure that calls it with those. One whose result is only dropped needn't be
-// made one, as codegen calls any function value that way (`fn_adapter`), but it's quicker: see `drops_its_result`.
+// made one, as any function value is called that way, but it's quicker: see `drops_its_result`.
 @(private = "file")
 wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 	if at == nil do return false
@@ -5208,7 +5209,7 @@ wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 }
 
 // Whether this is a function by name that gives a value, going where a `fn` that gives nothing is wanted. Making it a closure here is only
-// quicker: any function value is called that way through `fn_adapter` in conversions.odin, which is what every other value goes through. A
+// quicker: any other function value is called that way through an adapter. A
 // closure the checker writes calls the function directly, and the adapter calls the value's own closure, which calls it: through a loop
 // that calls a function by name, that measured 25 to 40% slower.
 @(private = "file")
@@ -6442,7 +6443,7 @@ expr_diverges :: proc(e: ^Expr) -> bool {
 check_stmt :: proc(s: ^Stmt) {
 	switch v in s.v {
 	case Let_Stmt:
-		// `emit_let` can skip a discarded local that stays put. With a type written, that can skip a conversion too.
+		// Lowering can skip a discarded local that stays put. With a type written, that can skip a conversion too.
 		if c.in_fn != nil && v.name == "_" && v.type != nil do c.in_fn.check_moves = true
 		check_let(s, v)
 	case Assign_Stmt:
@@ -9439,8 +9440,8 @@ note_generic_use :: proc(e: ^Expr, to: []^Type) {
 	c.generic_uses[f] = uses
 }
 
-// A value shown in a string or put in order, which calls its type's `toString` or `compare` without a call written: what `sees` in
-// codegen.odin asks about as it does a call, when the type is a generic one holding a type parameter, as `Box<T>`.
+// A value shown in a string or put in order, which calls its type's `toString` or `compare` without a call written: what `sees`
+// asks about as it does a call, when the type is a generic one holding a type parameter, as `Box<T>`.
 @(private = "file")
 note_implicit_use :: proc(e: ^Expr) {
 	f := c.in_fn
@@ -13208,7 +13209,7 @@ pattern_asks :: proc(t, subject: ^Type) -> bool {
 }
 
 // A value of an interface holds a value of a type that says it, which can say another too: a `format.SaysWhere` can be asked whether it's an
-// `http.HttpError`. Which types it can be is the whole program's to say (`held_as` in codegen.odin), so an arm that asks is never refused, and
+// `http.HttpError`. Which types it can be is the whole program's to say, so an arm that asks is never refused, and
 // one no type can take costs nothing.
 held_as_interface :: proc(t: ^Type) -> bool {
 	t := prune(t)

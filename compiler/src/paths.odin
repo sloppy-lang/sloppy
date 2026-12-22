@@ -11,7 +11,7 @@ import "core:strings"
 // starts from what's expected, as `.Draft` does. Nothing is made for a type ahead of time, so a program that writes no path pays nothing for
 // them. Checking makes it the `FieldPath` literal it means, `FieldPath { $steps: [$Step.Field("lines"), $Step.Index(2), ...] }`, and keeps
 // what was written in that literal's `path`, for the editor. A path is a constant, as a top-level `let` is, so the literal is marked `constant`:
-// one with no step worked out when the program runs is laid out once, and making it allocates nothing (see `gen_record`).
+// one with no step worked out when the program runs is laid out once, and making it allocates nothing.
 
 // What a path can do once it's got to a type.
 @(private = "file")

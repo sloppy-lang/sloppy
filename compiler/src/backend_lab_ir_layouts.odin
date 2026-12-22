@@ -1,7 +1,6 @@
 package sloppy
 
 import "core:hash"
-import "core:slice"
 
 // The same concrete slots drive construction, projection, comparison and
 // destruction. Publish the pointer before walking a recursive record's fields.
@@ -115,7 +114,7 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	     t.kind == .Named && (t.info == chars_info || t.info == graphemes_info || t.info.is_prelude && t.info.name == "$AtomCell"):
 		info := t.info
 		// A C struct is a record here. The import's adapter alone knows C's
-		// layout, which strict builds take from the prepared header facts.
+		// layout, which builds take from the prepared header facts.
 		if len(info.params) != len(t.args) do return false
 		// With `..`, C's struct is kept whole after the fields, in words, as the prepared header lays it out. See lab_whole_words.
 		whole := 0
@@ -161,10 +160,10 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	return true
 }
 
-// In a strict build, where a record that keeps C's struct whole with `..` has it in words after its fields: the first of them, and how many.
+// In a build, where a record that keeps C's struct whole with `..` has it in words after its fields: the first of them, and how many.
 lab_whole_words :: proc(g: ^Gen, t: ^Type) -> (first, count: int, ok: bool) {
 	t := canon(t)
-	if g.ir_only == nil || !is_c_whole(t) do return
+	if !is_c_whole(t) do return
 	shape := lab_con_shape_of(g, lab_box_ctype(t)) or_return
 	if shape.kind != .Fields || len(shape.slots) <= len(t.info.fields) do return
 	return len(t.info.fields), len(shape.slots) - len(t.info.fields), true
@@ -215,7 +214,7 @@ lab_ir_conversion :: proc(g: ^Gen, from, to: ^Type) -> string {
 	          (to.info == result_info || to.info == option_info) {
 		for m, i in from.args {
 			inner := lab_ir_conversion(g, m, to.args[i])
-			if inner == "" && !lab_con_same_value(g, lab_ir_layout(g, m), lab_ir_layout(g, to.args[i])) do return ""
+			if inner == "" && !lab_con_same_value(lab_ir_layout(g, m), lab_ir_layout(g, to.args[i])) do return ""
 			append(&arms, Lab_Con_Arm{i, i, inner})
 		}
 		if to.info == option_info do append(&arms, Lab_Con_Arm{1, 1, ""})
@@ -350,7 +349,7 @@ lab_ir_equality :: proc(g: ^Gen, ct: ^C_Type, entries: ^[dynamic]Lab_Function) -
 	// A TaskLocal is a key. Two keys with the same name can hash alike
 	// but must never compare equal. Channels also compare by address.
 	t := ct.type
-	// And one that keeps C's struct whole, as what it keeps of C's can't be compared from here, as stock has it.
+	// And one that keeps C's struct whole, as what it keeps of C's can't be compared from here.
 	identity := t.kind == .Fn || lab_interface(t) || lab_erased(t) || lab_weak(t) || lab_channel(t) || is_c_whole(t) ||
 	            t.kind == .Named && (t.info.is_mutable || t.info.is_prelude && t.info.name == "TaskLocal")
 	fn := lab_con_equality(g, ct, lab_ir_layout(g, t_bool), shape, identity)

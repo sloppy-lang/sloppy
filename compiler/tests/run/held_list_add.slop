@@ -1,0 +1,47 @@
+// Adding to a list whose items are kept in a box of their own: a `Result`, an option of one, a number narrower than an `int` that may be missing,
+// one of several types and an interface's value. The list a `var` holds is added to in place, and one that's shared is copied first.
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+
+fn parsed(i: int): Result<int, string> { return if i % 2 == 0 { Ok(i) } else { Err("odd ${i}") } }
+fn all<T>(count: int, make: fn(int): T): List<T> {
+  var out: List<T> = []
+  for i in 0..count { out = out.add(make(i)) }
+  return out
+}
+
+fn main() {
+  var results: List<Result<int, string>> = []
+  for i in 0..3 { results = results.add(parsed(i)) }
+  let kept = results
+  results = results.add(Err("last"))
+  print("${kept.length} ${debug(results)}")
+
+  var maybe: List<Result<int, string>?> = [None]
+  maybe = maybe.add(Some(parsed(2))).add(None).add(Some(Err("no")))
+  print(debug(maybe))
+
+  var bytes: List<u8?> = []
+  bytes = bytes.add(Some(200)).add(None)
+  print(debug(bytes))
+
+  var either: List<int | string> = [1]
+  either = either.add("two").add(3)
+  print(debug(either))
+
+  var pets: List<Named> = []
+  pets = pets.add(Dog { name: "rex" }).add(Dog { name: "ada" })
+  print(pets.map(p => p.called()).join(" "))
+
+  print(debug(all(3, parsed)))
+  print(debug(all(2, i => Some(parsed(i)))))
+}
+
+// expect: 3 [Ok(0), Err("odd 1"), Ok(2), Err("last")]
+// expect: [None, Some(Ok(2)), None, Some(Err("no"))]
+// expect: [Some(200), None]
+// expect: [1, "two", 3]
+// expect: rex ada
+// expect: [Ok(0), Err("odd 1"), Ok(2)]
+// expect: [Some(Ok(0)), Some(Err("odd 1"))]

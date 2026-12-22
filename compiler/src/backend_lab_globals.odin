@@ -14,30 +14,30 @@ lab_ir_static :: proc(l: ^Lab_Lowering, e, value: ^Expr, t: ^Type) -> (int, bool
 	return lab_text_call(l, e, call), true
 }
 
-// Read the same static the ordinary walk reached. That walk also records
+// Read the static the walk reached. The walk also records
 // the startup dependency graph: don't repeat a constructor, or turn a
 // reference to another package's let into a new initialization.
 lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Kind) -> (result: int, success: bool) {
 	// A C constant is the synthetic extern read of C's name at each use.
 	if b.at_start != nil && b.at_start.extern_const != nil {
-		if l.early || !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind do return 0, false
+		if !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind do return 0, false
 		return lab_expr(l, b.at_start.value)
 	}
-	if !l.early && (b.at_start != nil || kind == .Obj || lab_string_wrapper(b.type)) {
+	if b.at_start != nil || kind == .Obj || lab_string_wrapper(b.type) {
 		if !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind &&
-		   !(l.gen.ir_only != nil && kind == .Obj && (is_decimal(b.type) || lab_interface(b.type) || lab_nullable(b.type))) {return 0, false}
+		   !(kind == .Obj && (lab_result_inner(b.type) || lab_nullable(b.type))) {return 0, false}
 		if b.at_start != nil && b.at_start.extern_const != nil {
 			if b.at_start.value == nil do return 0, false
 			return lab_expr(l, b.at_start.value)
 		}
-		name := l.gen.constants[b]
-		if l.gen.ir_only != nil && b.at_start == nil {
+		name: string
+		if b.at_start == nil {
 			// The literal instruction reads the SlString, not the address
 			// of the pointer slot used for static-data relocations.
 			if kind == .Str && lab_string_wrapper(b.type) && b.const_value != nil && b.const_value != e {
 				return lab_expr(l, b.const_value)
 			}
-			// `Bytes("hello")` is the literal's own object, as the C constant is: read the literal and wrap it as the expression does.
+			// `Bytes("hello")` is the literal's own object: read the literal and wrap it as the expression does.
 			if lab_bytes(b.type) && b.const_value != nil && b.const_value != e {
 				_, conversion := b.const_value.res.(Res_Conversion)
 				if call, ok := b.const_value.v.(Call); ok && conversion && len(call.args) == 1 && call.args[0].value != nil {
@@ -54,14 +54,11 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Ki
 			}
 			name = object
 			l.gen.ir_only.const_objects[name] = true
-		} else if b.at_start != nil {
-			name = l.gen.lets[b]
-			if l.gen.ir_only != nil {
-				if b.pkg == nil || kind != .Str && kind != .I64 && kind != .Bool && kind != .Obj do return 0, false
-				name = lab_ir_global(b)
-			}
+		} else {
+			if b.pkg == nil || kind != .Str && kind != .I64 && kind != .Bool && kind != .Obj do return 0, false
+			name = lab_ir_global(b)
 		}
-		// A constant that names another constant shares its C static.
+		// A constant that names another constant shares its object.
 		if name == "" && b.at_start == nil && b.const_value != nil && b.const_value != e {
 			#partial switch _ in b.const_value.v {
 			case Ident, Field_Expr:
@@ -93,7 +90,6 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Ki
 		// original expression so checked arithmetic and its location match.
 		if kind == .I64 || kind == .Bool do return lab_expr(l, value)
 	case String_Lit:
-		// Use the ordinary deferred discovery / late lookup for the string.
 		if len(v.parts) == 0 do return lab_expr(l, value)
 	}
 	return 0, false
@@ -252,9 +248,26 @@ lab_ir_const_make :: proc(g: ^Gen, e: ^Expr, want: ^Type, depth: int) -> (name: 
 	if e == nil || want == nil || depth > 64 do return
 	t := canon(want)
 	if !lab_ir_require(g, t) do return
+	// `Names(["a"])` or `Maybe(None)`, whose layout is what it wraps.
+	if conv, wraps := e.res.(Res_Conversion); wraps && conv.info == t.info && (lab_heap_wrapper(t) || lab_held_wrapper(t)) {
+		call, made := e.v.(Call)
+		base := lab_wrapper_base(t)
+		if !made || call.asks || len(call.args) != 1 || call.args[0].value == nil || base == nil || base.kind != .Set && !types_equal(base, call.args[0].value.type) do return
+		return lab_ir_const_make(g, call.args[0].value, base, depth + 1)
+	}
 	ct := lab_ir_layout(g, t)
 	t = ct.type
 	if value, fits := lab_ir_const_scalar(e, t); fits do return "", value, true
+	// One of several types is kept as which it is and its value.
+	if t.kind == .Set && e.type != nil && canon(e.type).kind != .Set {
+		member := lab_result_member(t, canon(e.type))
+		if member < 0 do return
+		_, value, fits := lab_ir_const_make(g, e, lab_result_members(t)[member], depth + 1)
+		if !fits do return
+		parts := make([]Lab_Const_Part, 1)
+		parts[0] = {0, value}
+		return "", {kind = .Union, index = member, parts = parts}, true
+	}
 
 	#partial switch node in e.v {
 	case String_Lit:
@@ -373,4 +386,44 @@ lab_ir_const_make :: proc(g: ^Gen, e: ^Expr, want: ^Type, depth: int) -> (name: 
 		}
 	}
 	return "", {}, false
+}
+
+// A top-level `let` of what's kept in a box of its own, as a `Result` or a set: the box made at start, or its value made again here where
+// it's known without running anything. `found` says `e` names one.
+lab_held_const :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, found, ok: bool) {
+	res := e.res.(Res_Const) or_return
+	found = true
+	b := res.binding
+	if !types_equal(b.type, lab_body_type(l, e)) do return
+	if b.at_start != nil {
+		if b.at_start.extern_const != nil do return
+		result, ok = lab_global_literal(l, e, b, .Obj)
+	} else if b.const_value != nil && b.const_value != e do result, ok = lab_held_value(l, b.const_value, b.type)
+	return
+}
+
+// The word of a top-level `let` made at start, as a number, a float's bits or a `Char`.
+lab_started_word :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, ok: bool) {
+	if b.at_start == nil || b.at_start.extern_const != nil || !types_equal(b.type, lab_body_type(l, e)) do return
+	name := lab_ir_global(b)
+	if name == "" do return
+	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64}
+	l.globals[call.instance] = name
+	return lab_text_call(l, e, call), true
+}
+
+// A top-level `let` of an option that's a pair here, as an `int?`, is one word made at start: the box of `Some(value)`.
+lab_started_type :: proc(t: ^Type) -> ^Type {
+	return lab_option_type(t) ? canon(option_of(t)) : t
+}
+
+lab_started_option :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: Lab_Option, ok: bool) {
+	if b.at_start == nil || b.at_start.extern_const != nil || !types_equal(b.type, lab_body_type(l, e)) do return
+	name := lab_ir_global(b)
+	if name == "" do return
+	t := lab_started_type(b.type)
+	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .Obj, records = slice.clone([]string{lab_record_key(t)})}
+	l.globals[call.instance] = name
+	box := lab_text_call(l, e, call)
+	return lab_option_pair(l, lab_result_access(l, t, int(e.pos.line), .Value, box)), true
 }

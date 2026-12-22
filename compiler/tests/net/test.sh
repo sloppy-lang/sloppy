@@ -83,6 +83,8 @@ start_rev() {
 # to change its own too, one that doesn't, and two at once. The client is there once tls.slop is built and has got to that test, which on a busy machine can be
 # minutes, so this waits until it's there or tls.slop has finished without it.
 records_sent() { grep -a -c '^>>> TLS 1.2, RecordHeader' "$work/keys.out"; }
+keys_answered() { grep -a -c '^<<< .*KeyUpdate' "$work/keys.out"; }
+keys_both_answered() { [ "$(keys_answered)" -ge 2 ]; }
 type_lines() {
     until grep -q '^ready$' "$work/keys.out"; do
         [ -e "$work/keys_done" ] && return 1
@@ -92,6 +94,8 @@ type_lines() {
     # together with a `K`, which is then all the server makes of them: on a busy machine a fifth of a second between them wasn't enough, and `two` was lost.
     local line before waited
     for line in one K two k three K K four; do
+        # The client is done once it has read `four`, so what it was asked before that has to be answered first. Two is all it has to say: see below.
+        if [ "$line" = four ]; then within 30 keys_both_answered; fi
         before=$(records_sent)
         printf '%s\n' "$line" >&7
         waited=0
@@ -183,8 +187,10 @@ for flavour in ${SLOPPY_NET_FLAVOURS:---sanitize --release}; do
         check "$flavour: nothing of a write after one that stopped part-way reached the server" sh -c "grep -q '^a [0-9]* b 0 other 0\$' '$work/stall.out' && ! grep -q ' b [1-9]' '$work/stall.out'"
         sent=$(sed -n 's/^sent \([0-9]*\) lines$/\1/p' "$work/out")
         is "$flavour: the server got every line the writing half sent while the keys changed" "${sent:-none}" "$(grep -a -c '^c[0-9]*$' "$work/keys.out")"
-        # Three of the changes asked the client to change its own keys, which OpenSSL does with the writing half's next write, after the reading half took the change in.
-        is "$flavour: and the client changed its keys each time it was asked" 3 "$(grep -a -c '^<<< .*KeyUpdate' "$work/keys.out")"
+        # Three of the changes asked the client to change its own keys, which OpenSSL does with the writing half's next write, after the reading half took the change
+        # in. The last two are asked one after the other, so where the client is slow to write, one change answers both, as TLS allows.
+        answered=$(keys_answered)
+        check "$flavour: and the client changed its keys when it was asked: $answered times for 3" [ "$answered" -eq 2 -o "$answered" -eq 3 ]
         is "$flavour: of the server's four changes" 4 "$(grep -a -c '^>>> .*KeyUpdate' "$work/keys.out")"
     else
         fail "\`openssl s_server\` didn't start: $(head -3 "$work/keys.out")"

@@ -5,7 +5,7 @@ import "core:fmt"
 import "core:hash"
 import "core:strings"
 
-// What a strict test program's functions are, for choosing tests and for `--since`: see backend_lab_cover.odin.
+// What a test program's functions are, for choosing tests and for `--since`: see backend_lab_cover.odin.
 
 // What the call goes to: sl_cover_enter in runtime/sl_tests.c.
 lab_con_cover_enter :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
@@ -29,9 +29,9 @@ Cover_Graph :: struct {
 }
 
 // Once the program is lowered and resolved, and before its data is written: what each byte's function is (`test_cover_hashes`), and in a build for
-// `--since`, which function has each byte and what each one is (`since_slot_names`, `since_hashes`, `cover_places`, `since_headers`, `since_parts`),
+// `--since`, which function has each byte and what each one is (`since_slot_names`, `since_hashes`, `cover_places`, `since_headers`),
 // and in a program with a fixture for the whole run, the table its host says what it ran by (`sl_since_names`). The runner's switches are written
-// whether or not, as every strict test program links the same runner.
+// whether or not, as every test program links the same runner.
 lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 	g := p.gen
 	on := Lab_Datum{name = "sl_test_cover_on", bytes = make([]u8, 8), fixed = true}
@@ -42,7 +42,7 @@ lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 	// A watcher's broker keeps a fixture for the whole run from one run to the next while what its host is made of is the same: see
 	// `fixture_hashes`. Each host's is a number for all of it.
 	watched := watch_inputs_fd >= 0 && len(g.lab_hosts) > 0
-	if !lab_cover_on(g) && !watched do return
+	if !lab_cover_on() && !watched do return
 	cg := Cover_Graph{p = p}
 	cg.scratch = strings.builder_make()
 	for name, &entry in g.lab_cover do if entry.fn != "" do cg.keyed[entry.fn] = &entry
@@ -54,7 +54,7 @@ lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 	for &fn in entries do lab_cover_node(&cg, &fn, true)
 	for &d in p.const_data do lab_cover_datum(&cg, &d)
 	// A fixture for the whole run is set up in a process of its own, so the function that asks for it counts as everything its host is made of,
-	// and that includes the hosts of the fixtures it asks for in turn, as c_closure_hash has it for stock's `fixture_hashes`.
+	// and that includes the hosts of the fixtures it asks for in turn.
 	asks := make(map[^C_Node]^C_Node, context.temp_allocator)
 	for f, i in c.run_fixtures {
 		asked, ok := g.plain_instances[f]
@@ -72,7 +72,7 @@ lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 			append(&host_hashes.refs, Lab_Datum_Ref{8 * i, text, 0})
 		}
 	}
-	if !lab_cover_on(g) do return
+	if !lab_cover_on() do return
 	on.bytes[0] = 1
 	asking := 0
 	// For choosing tests, every function with a byte is apart from what calls it, and those that share a byte are added up.
@@ -91,7 +91,6 @@ lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 	for name, entry in cg.keyed {
 		if !entry.part do continue
 		cg.nodes[name].stop = false
-		since_parts[entry.key] = true
 	}
 	for name, entry in cg.keyed {
 		if entry.part do continue
@@ -288,4 +287,32 @@ lab_cover_whole :: proc(cg: ^Cover_Graph, root: ^C_Node, asks: map[^C_Node]^C_No
 		}
 	}
 	return sum
+}
+
+// A definition, as one of a graph of what each mentions, built once for all of them.
+C_Node :: struct {
+	hash:    u64, // of its text
+	refs:    []^C_Node,
+	stop:    bool, // left out of another's sum, with everything only it mentions
+	more:    u64, // what it adds besides its own text
+	visited: int, // the last sum that reached it
+}
+
+// A hash that changes if `root` changes, or anything it mentions that isn't a `stop`. `sum` numbers this call, counting from 1, so each node is visited
+// only once.
+c_graph_hash :: proc(root: ^C_Node, sum: int) -> u64 {
+	total: u64 = 0
+	todo := make([dynamic]^C_Node, context.temp_allocator)
+	root.visited = sum
+	append(&todo, root)
+	for len(todo) > 0 {
+		node := pop(&todo)
+		total += node.hash + node.more
+		for other in node.refs {
+			if other.visited == sum || other.stop do continue
+			other.visited = sum
+			append(&todo, other)
+		}
+	}
+	return total
 }

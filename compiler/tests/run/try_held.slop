@@ -1,0 +1,35 @@
+// `try` and `expect` that give a value kept in a box or a `Char`, one case of a union as an error where the function gives the union, an error that's
+// an option, and a parameter whose default is one of the types it takes.
+type Failed = | Read { why: string } | Late
+type Color = | Red | Blue
+type Ratio(float)
+
+fn letter(i: int): Result<Char, string> { return if i == 0 { Ok('x') } else { Err("no letter") } }
+fn both(i: int): Result<Char, Failed> {
+  let a = try letter(i).mapErr(why => Failed.Read { why })
+  return Ok(a)
+}
+fn may(i: int): Result<string, int?> { return if i == 0 { Ok("fine") } else { Err(if i == 1 { None } else { Some(i) }) } }
+fn passes(i: int): Result<string, int?> { return Ok("${try may(i)}!") }
+fn either(i: int): Result<int | string, string> { return if i == 0 { Ok(4) } else { Ok("four") } }
+fn shows(i: int, v: int | string = 4, c: Color | string = Color.Blue): string { return "${i} ${debug(v)} ${debug(c)}" }
+
+fn main() {
+  print("${debug(both(0))} ${debug(both(1))}")
+  for i in 0..3 { print(debug(passes(i))) }
+  print("${debug(either(0).expect("one"))} ${debug(either(1).expect("one"))}")
+  let half: Ratio? = Some(Ratio(0.5))
+  print("${half.expect("a ratio")} ${letter(0).expect("a letter")}")
+  print("${shows(1)} ${shows(2, v: "five")} ${shows(3, c: "red")}")
+  let kept = [Some(Ok(1)), None, Some(Err("no"))].filterMap(r => r)
+  print(debug(kept))
+}
+
+// expect: Ok('x') Err(Read { why: "no letter" })
+// expect: Ok("fine!")
+// expect: Err(None)
+// expect: Err(Some(2))
+// expect: 4 "four"
+// expect: 0.5 x
+// expect: 1 4 Blue 2 "five" Blue 3 4 "red"
+// expect: [Ok(1), Err("no")]

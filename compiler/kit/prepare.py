@@ -2,13 +2,13 @@
 
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
-kit/build.sh runs it, once for each change to the runtime's or the libraries' C. It compiles them with this machine's clang, as the C
-backend does on a program's first build, and records what a build checks before it uses them: a stamp of the sources each part was
+kit/build.sh runs it, once for each change to the runtime's or the libraries' C. It compiles them with this machine's clang,
+and records what a build checks before it uses them: a stamp of the sources each part was
 compiled from, the header facts of what each exports, the link command, and a manifest with every file's SHA-256. With --llvm, the
 release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
 machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
-The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM) and runtime/any.c, as
-stock compiles a cache of its own for one; and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
+The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM) and runtime/any.c;
+and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
 A program's own C (`link "x.c"`) isn't prepared here: the compiler prepares it on the first build that links it.
 
 With --target TRIPLE and --zig ZIG, the runtime for another target, one of TARGETS, into OUT (kit/build.sh --target puts it in
@@ -16,8 +16,8 @@ build/kit/TRIPLE/runtime): compiled with this machine's clang for that target ag
 copied beside OUT, in OUT/../include, for a package's own C, and linked against the C library, its startup files and compiler builtins that
 zig builds for it, which are copied into OUT. zig runs here and nowhere else: a build for the target starts neither zig nor clang, but to
 prepare a package's own C. Only what compiles with nothing but the C library is there: a library that needs one of this machine's (OpenSSL,
-SQLite, libpq, SDL) isn't, and a program that imports it isn't built strictly for the target, as stock's `--target` can't link it either.
-No sanitizer or simulation is prepared for a target, as stock builds neither for one.
+SQLite, libpq, SDL) isn't, and a program that imports it isn't built for the target.
+No sanitizer or simulation is prepared for a target.
 """
 import argparse
 import hashlib
@@ -118,7 +118,7 @@ def link_recipe(clang, work, sanitize=None, static=False):
     if sanitize:
         flags += SANITIZERS[sanitize]["link"]
     if static:
-        # `--static`, as stock links it: -static-pie, with this machine's libc.a.
+        # `--static`: -static-pie, with this machine's libc.a.
         flags += ["-static-pie"]
     trace = subprocess.run([clang, *flags, "-###", "-o", output, obj, "-lm"],
                            check=True, capture_output=True, text=True)
@@ -229,8 +229,8 @@ def portable_recipe(args):
     return out
 
 
-# What a sanitized runtime is compiled and linked with: as the compiler's stock build does with `--sanitize` and `--tsan`
-# (src/main.odin: sanitize_flags), with line tables, so a report says where in the runtime's C it was.
+# What a sanitized runtime is compiled and linked with, for `--sanitize` and `--tsan`,
+# with line tables, so a report says where in the runtime's C it was.
 SANITIZERS = {
     "asan": {"compile": ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined", "-g1"],
              "link": ["-fsanitize=address,undefined"]},
@@ -262,10 +262,10 @@ def sanitizer_runtime(clang, work, args):
 
 
 def prepare_sanitized(compiler, out, kinds, llvm=None):
-    """The runtime again for each of `kinds`, as OUT/KIND. With a sanitizer (asan, tsan), every object is compiled with it as stock
-    compiles it, tests.o too, with the link recipe of `clang -fsanitize=...` and compiler-rt copied in; a build with `--sanitize` or
+    """The runtime again for each of `kinds`, as OUT/KIND. With a sanitizer (asan, tsan), every object is compiled with it,
+    tests.o too, with the link recipe of `clang -fsanitize=...` and compiler-rt copied in; a build with `--sanitize` or
     `--tsan` reads OUT/asan or OUT/tsan. `sim`, `asan-sim` and `tsan-sim` are the same with the simulation, -DSL_SIM, for a test
-    program with a `sim test`, as stock compiles one's runtime and libraries, and with runtime/any.c as any.o. Each is a runtime of its
+    program with a `sim test`, and with runtime/any.c as any.o. Each is a runtime of its
     own, with its own manifest and stamps. The plain `sim` has the release runtime as bitcode too, for `--release`."""
     for kind in kinds:
         if variant_parts(kind) is None:
@@ -318,7 +318,7 @@ def header_abi(clang, flags, header, prefix, exported):
 
 def prepare_sqlite(compiler, work, clang, flags):
     # The engine and its shared helpers are header-only. Give file-scope
-    # functions external linkage once, as in lab_drivers_source. Keep
+    # functions external linkage once. Keep
     # local statics intact. No program, schema or query enters this unit.
     runtime = compiler / "runtime"
     headers = [runtime / name for name in ("sloppy_sqlite.h", "sloppy_db.h")]
@@ -423,8 +423,8 @@ ZSTD_FLAGS = ["-fvisibility=hidden", "-fstack-clash-protection", "-DZSTDLIB_VISI
               "-DZSTDERRORLIB_VISIBLE=", "-DZSTD_DISABLE_ASM", "-DDYNAMIC_BMI2=0",
               "-DHUF_FORCE_DECOMPRESS_X1", "-DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT",
               "-DZSTD_STRIP_ERROR_STRINGS", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE"]
-# What stock builds one way or the other by the levels a program asks for, and the defines for levels up to 4: zstd_lib.odin's ZSTD_BY_LEVELS
-# and ZSTD_LOW_LEVELS.
+# What's built one way or the other by the levels a program asks for, and the defines
+# for levels up to 4.
 ZSTD_BY_LEVELS = ["compress/zstd_compress", "compress/zstd_lazy", "compress/zstd_opt", "compress/zstd_ldm"]
 ZSTD_LOW_LEVELS = [f"-DZSTD_EXCLUDE_{name}_BLOCK_COMPRESSOR" for name in ("GREEDY", "LAZY", "LAZY2", "BTLAZY2", "BTOPT", "BTULTRA")]
 BROTLI_HEADERS = """
@@ -474,7 +474,7 @@ def prepare_codecs(compiler, work, clang, flags, digests, tasks):
         src = gen / "zstd" / f"{rel}.c"
         copy_c(lib / "zstd" / f"{rel}.c", src)
         if rel in ZSTD_BY_LEVELS:
-            # Built twice, as stock builds one or the other: for every level, and without the match finders above level 4.
+            # Built twice, and a program links one or the other: for every level, and without the match finders above level 4.
             for variant, extra in (("all", []), ("low", ZSTD_LOW_LEVELS)):
                 obj = parts / variant / f"zstd_{rel.replace('/', '_')}.o"
                 compile_obj(src, obj, [*ZSTD_FLAGS, *extra, "-I", gen])
@@ -483,8 +483,8 @@ def prepare_codecs(compiler, work, clang, flags, digests, tasks):
         obj = parts / f"zstd_{rel.replace('/', '_')}.o"
         compile_obj(src, obj, [*ZSTD_FLAGS, "-I", gen])
         zobjs.append(obj)
-    # An archive, not one object, so the linker takes only what the program reaches: a program that only decodes links none of the encoder,
-    # as stock's compiles none of it.
+    # An archive, not one object, so the linker takes only what the program reaches: a program that only decodes links none of the
+    # encoder.
     ar = shutil.which("llvm-ar") or shutil.which("ar")
     if not ar:
         raise SystemExit("preparing zstd needs ar or llvm-ar")
@@ -719,8 +719,8 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
     subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
     exported = functions(work / f"{name}.o")
     if name == "crypto" and not TARGET:
-        # Argon2id is OpenSSL's from 3.2 only. With an older one the kit has none, and a program that hashes a password is refused,
-        # as stock's says it needs 3.2.
+        # Argon2id is OpenSSL's from 3.2 only. With an older one the kit has none, and a program that hashes a password is
+        # refused.
         made = subprocess.run([clang, *flags, *ON_TASKS, "-I", sources, "-c", lib / "sl_crypto_argon2.c", "-o", "sl_crypto_argon2.o"],
                               cwd=work, capture_output=True)
         if made.returncode == 0:
@@ -821,7 +821,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
                        cwd=work, check=True)
         prepared.extend(("tests.id", "tests.o", "tests-alone.o"))
         if sim:
-            # What `any<T>()` draws from and how a failing seed's choices are shrunk, which stock writes into a test program that calls it.
+            # What `any<T>()` draws from and how a failing seed's choices are shrunk, linked into a test program that calls it.
             (work / "any.id").write_text(":".join(hashlib.sha256((sources / name).read_bytes()).hexdigest()
                                                   for name in ("sloppy.h", "tasks.h", "any.c")))
             subprocess.run([clang, *flags, "-DSLOPPY_USES_TASKS", "-include", sources / "sloppy.h", "-include", sources / "tasks.h",
@@ -861,18 +861,18 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
                     del prepared[had:]
                 continue
             prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, on_tasks, name, prepared)
-        for source, obj, extra in (("sloppy.c", "runtime.o", ["-DSL_TRACE"]),  # as stock compiles it: without lines, which a debugger then steps over
+        for source, obj, extra in (("sloppy.c", "runtime.o", ["-DSL_TRACE"]),  # without lines, so a debugger steps over it
                                     ("sloppy.c", "runtime-release.o", ["-DSL_LAB_RELEASE", "-Dsl_alloc=sl_alloc_plain", "-Dsl_retain_slow=sl_retain_plain_slow",
                                                                            "-Dsl_b_bytes=sl_b_bytes_plain", "-Dsl_b_string=sl_b_string_plain", "-Dsl_alloc_more=sl_alloc_more_plain"]),  # sl_alloc, sl_alloc_more, sl_retain_slow and the builder's appends to inline: see the end of sloppy.c
                                     ("tasks.c", "tasks.o", ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]),
-                                    # For C a program links that asks `sl_cancelled`, as stock's tasks_blocking.
+                                    # For C a program links that asks `sl_cancelled`.
                                     ("tasks.c", "tasks-blocking.o", ["-DSLOPPY_USES_TASKS", "-DSL_BLOCKING_C", "-fstack-clash-protection"]),
                                    ("sl_unicode.c", "unicode.o", [])):
             if obj == "runtime-release.o" and llvm:
                 promote_runtime(llvm, clang, [*flags, *extra], sources / source, work)
                 continue
             subprocess.run([clang, *flags, *extra, "-c", sources / source, "-o", obj], cwd=work, check=True)
-        # A release build with `-g` says the program's functions after a panic, as stock's has SL_TRACE then: its part of sloppy.c alone,
+        # A release build with `-g` says the program's functions after a panic: SL_TRACE's part of sloppy.c alone,
         # whose sl_print_trace takes the place of the release runtime's weak, empty one.
         text = (sources / "sloppy.c").read_text()
         start = text.index("/* With SLOPPY_BACKTRACE set")
@@ -882,7 +882,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
         subprocess.run([clang, *flags, "-c", "trace.c", "-o", "trace.o"], cwd=work, check=True)
         (work / "trace.c").unlink()
         prepared.append("trace.o")
-        # And without tasks, where it's always false, as stock's sl_cancelled_false.
+        # And without tasks, where it's always false.
         (work / "cancelled.c").write_text("#include <stdbool.h>\n__attribute__((weak)) bool sl_cancelled(void) { return false; }\n")
         subprocess.run([clang, *flags, "-c", "cancelled.c", "-o", "cancelled.o"], cwd=work, check=True)
         core = functions(work / "runtime.o") & functions(work / "runtime-release.o")
@@ -894,7 +894,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             for p in ("sl_fs_job_", "sl_json_", "sl_out_base", "sl_out_hex", "sl_out_unbase",
                       "sl_uuid_", "sl_task_core", "sl_cpus", "sl_colors_for")))
         (work / "link.txt").write_text(target_recipe() if TARGET else link_recipe(clang, work, sanitize))
-        # `--static`'s, where this machine's C library has libc.a: a plain build's only, as stock links neither a sanitizer nor a test so.
+        # `--static`'s, where this machine's C library has libc.a: a plain build's only, not a sanitizer's or a test's.
         static = not TARGET and not sanitize and not sim and Path(subprocess.check_output([clang, "-print-file-name=libc.a"], text=True).strip()).is_absolute()
         if static:
             (work / "link-static.txt").write_text(link_recipe(clang, work, static=True))

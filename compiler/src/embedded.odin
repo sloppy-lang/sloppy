@@ -11,12 +11,10 @@ import "core:strings"
 // `let page = build.files("web/dist")`: every file under a directory, in the program itself. The directory is read here, before the package
 // is checked, and the call is given what it's made of, as `Call.made`: a list of the files, each `$embed("/the/whole/path", "<hash>")`, as
 // `build.Files.of([build.File { name: "index.html", bytes: $embed(...), tag: "\"<hash>\"" }, ...])`, written where the call is. The checker
-// checks that, and the code generator makes it in place of the call, which stays as it's written for the editor to find its names in.
+// checks that, and lowering makes it in place of the call, which stays as it's written for the editor to find its names in.
 //
-// The code generator makes each `$embed` an immortal `Bytes` defined in a C file of its own, whose bytes are C23's `#embed` of the file (see
-// `embeds_c_text`). So a few MB cost clang about as much as reading them, where escaped literals would be a parse of four times as much text, and
-// the program's start nothing. The hash is of the file's bytes: what's defined is named by it, so the same file twice is in the program once, and
-// that C file's text, which its object is kept by, changes when a file does. `--watch` is told about every file under the directory.
+// Each `$embed` is an immortal `Bytes` in the program's own data, so it costs the program's start nothing. The hash is of the file's bytes: what's
+// defined is named by it, so the same file twice is in the program once. `--watch` is told about every file under the directory.
 EMBEDDED_LIMIT :: 1 << 30 // what a program can take in, so a directory given by mistake, such as `/`, doesn't fill the disk with a build
 
 // A file as it was when it was last hashed, so an editor checking on each keystroke reads each file once.

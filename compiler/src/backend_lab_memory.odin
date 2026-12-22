@@ -40,13 +40,6 @@ Lab_Mem_Shape :: struct {
 	arms:   [][]Lab_Mem_Slot,
 }
 
-// A function that can be made from a shape, and its C in case it can't.
-Lab_Mem_Pending :: struct {
-	name, struct_name: string,
-	shape: Lab_Mem_Shape,
-	span:  [2]int,
-}
-
 lab_mem_round :: proc(at, align: int) -> int {return (at + align-1) &~ (align-1)}
 
 // Only types whose C is written here, or is one of C's own of a fixed size.
@@ -514,94 +507,4 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 		if err := edge(live, known, words, pc, pc+1, kind != .Void); err != "" do return err
 	}
 	return ""
-}
-
-// C that fails to compile if one of the offsets or sizes used here isn't
-// what C has. It goes after the program's types: see SLOPPY_LAB_LAYOUTS.
-lab_mem_claims :: proc(g: ^Gen) -> string {
-	b := strings.builder_make()
-	strings.write_string(&b, "_Static_assert(SL_ENTRY_DEAD == (uint64_t)1 << 63, \"a hole\");\n" +
-		"#ifdef SL_DEC_SCALE_BITS\n_Static_assert(SL_DEC_SCALE_BITS == (uint64_t)0x3fff << 49 && __builtin_offsetof(SlDecimal, lo) == 0 && __builtin_offsetof(SlDecimal, hi) == 8, \"a Decimal\");\n#endif\n")
-	claim :: proc(b: ^strings.Builder, type, field: string, at: int) {
-		sbprintf(b, "_Static_assert(__builtin_offsetof(%s, %s) == %d, \"%s.%s\");\n", type, field, at, type, field)
-	}
-	fields :: proc(g: ^Gen, b: ^strings.Builder, type: string, slots: []Lab_Mem_Slot, start: int, base := 0) {
-		offsets := make([]int, len(slots), context.temp_allocator)
-		_, _, ok := lab_mem_fields(g, slots, start, offsets)
-		if ok do for slot, i in slots do claim(b, type, slot.name, base + offsets[i])
-	}
-	for ct, u in g.lab_mem_unions {
-		layout := lab_mem_layout(g, ct) or_continue
-		sbprintf(&b, "_Static_assert(sizeof(%s) == %d && _Alignof(%s) == %d && sizeof(((%s *)0)->tag) == %d, \"%s\");\n", ct.name, layout.size, ct.name, layout.align, ct.name, u.tag, ct.name)
-		claim(&b, ct.name, "tag", 0)
-		for arm in u.arms do fields(g, &b, ct.name, arm, 0, layout.payload)
-	}
-	all := [?][]Lab_Mem_Pending{g.lab_mem_traces[:], g.lab_mem_drops[:]}
-	for list in all do for t in list {
-		s := t.shape
-		switch s.kind {
-		case .Unknown:
-		case .Ring:
-			claim(&b, t.struct_name, "items", 16)
-			claim(&b, t.struct_name, "capacity", 24)
-			claim(&b, t.struct_name, "count", 32)
-			claim(&b, t.struct_name, "head", 40)
-		case .Fields: fields(g, &b, t.struct_name, s.slots, s.header)
-		case .Union:
-			claim(&b, t.struct_name, "tag", s.header)
-			align := 1
-			for arm in s.arms {
-				_, arm_align, ok := lab_mem_fields(g, arm, 0, nil)
-				if ok do align = max(align, arm_align)
-			}
-			for arm in s.arms do fields(g, &b, t.struct_name, arm, 0, lab_mem_round(s.header + 4, align))
-		case .Items, .Table:
-			offsets: [2]int
-			size, align, ok := lab_mem_fields(g, s.slots, 0, offsets[:len(s.slots)])
-			if !ok do continue
-			claim(&b, t.struct_name, "f_length", s.header)
-			if s.kind == .Items {
-				claim(&b, t.struct_name, "items", s.header + 16)
-				sbprintf(&b, "_Static_assert(sizeof(%s) == %d, \"%s\");\n", t.struct_name, s.header + 24, t.struct_name)
-				sbprintf(&b, "_Static_assert(sizeof(*((%s *)0)->items) == %d, \"%s item\");\n", t.struct_name, lab_mem_round(size, align), t.struct_name)
-				continue
-			}
-			claim(&b, t.struct_name, "used", s.header + 8)
-			claim(&b, t.struct_name, "index", s.header + 40)
-			claim(&b, t.struct_name, "fill", s.header + 48)
-			claim(&b, t.struct_name, "keyed", s.header + (s.counts ? 64 : 56))
-			claim(&b, t.struct_name, "entries", s.header + 24)
-			entry := tprintf("__typeof__(*((%s *)0)->entries)", t.struct_name)
-			claim(&b, entry, "k", offsets[0])
-			claim(&b, entry, "v", offsets[1])
-			claim(&b, entry, "hash", lab_mem_round(size, 8))
-			sbprintf(&b, "_Static_assert(sizeof(%s) == %d, \"%s entry\");\n", entry, lab_mem_round(size, 8) + 8, t.struct_name)
-		}
-	}
-	return strings.to_string(b)
-}
-
-// Drops whose C can go. What's left in C still has to be split, as for lab_commit_drops,
-// which has already taken those it has a stub for.
-lab_commit_memory :: proc(g: ^Gen) {
-	if len(g.lab_mem_drops) == 0 || g.lab_ref_runtime == .Inline || !lab_forward_native_supported() do return
-	taken := make(map[string]bool, context.temp_allocator)
-	for m in g.lab_makers do if m.kind == .ListDrop do taken[m.symbol] = true
-	for w in g.lab_walks do if w.release do taken[w.name] = true
-	left := strings.builder_len(g.funcs)
-	for span in g.lab_forwards.omit do left -= span[1] - span[0]
-	made := make([dynamic]Lab_Function, context.temp_allocator)
-	spans := make([dynamic][2]int, context.temp_allocator)
-	for d in g.lab_mem_drops {
-		if taken[d.name] do continue
-		fn := lab_mem_function(g, d.name, .Drop, d.shape) or_continue
-		append(&made, fn)
-		append(&spans, d.span)
-		left -= d.span[1] - d.span[0]
-	}
-	if len(made) == 0 || left / g.lab_split_size < 2 do return
-	g.lab_ref_runtime = .Shared
-	append(&g.lab_memory, ..made[:])
-	append(&g.lab_forwards.omit, ..spans[:])
-	slice.sort_by(g.lab_forwards.omit[:], proc(a, b: [2]int) -> bool {return a[0] < b[0]})
 }

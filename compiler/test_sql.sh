@@ -13,6 +13,7 @@ mkdir -p build
 if [ -z "${SLOPPY_UNDER_FIXTURE:-}" ]; then
   sql/deps.sh
   odin build src -out:build/sloppy -debug
+  kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
 fi
 
 if [ -z "${DATABASE_URL:-}" ]; then

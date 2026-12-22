@@ -1,14 +1,11 @@
 package sloppy
 
-import "core:strconv"
-import "core:strings"
-
 // More of what bodies call, as IR: closures they make, calls that run as they end, and questions of what an interface's value is.
 
 // clone_N: a record or a union that's changed before anyone else sees it.
 lab_con_clone :: proc(g: ^Gen, ct: ^C_Type) -> ^Lab_Function {
 	shape, known := lab_con_shape_of(g, ct)
-	if !known || !lab_con_wanted(g) do return nil
+	if !known do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, aprintf("clone_%d", ct.id), {ct}, ct) do return nil
 	self := c.params[0].words[0]
@@ -34,7 +31,7 @@ lab_con_clone :: proc(g: ^Gen, ct: ^C_Type) -> ^Lab_Function {
 	return lab_con_end(&c)
 }
 
-// A closure with what it captures. See lab_closure_bridge.
+// A closure with what it captures.
 lab_con_closure :: proc(g: ^Gen, call: ^Lab_Call, closure: Lab_Closure) -> ^Lab_Function {
 	n := closure.options != nil ? len(closure.options) : len(call.params)
 	if closure.signature != nil || closure.entry == "" || closure.drop == "" || n > len(closure.slots) do return nil
@@ -74,7 +71,7 @@ lab_con_closure :: proc(g: ^Gen, call: ^Lab_Call, closure: Lab_Closure) -> ^Lab_
 
 // What a body leaves to its end, which a panic that's being passed on doesn't stop.
 lab_con_deferred :: proc(g: ^Gen, call: ^Lab_Call, symbol: string) -> ^Lab_Function {
-	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared || len(call.params) > 6 || call.result != .Void do return nil
+	if len(call.params) > 6 || call.result != .Void do return nil
 	c := Lab_Con{g = g, into = -1}
 	c.ok = true
 	c.fn.name = call.symbol
@@ -102,7 +99,7 @@ lab_con_deferred :: proc(g: ^Gen, call: ^Lab_Call, symbol: string) -> ^Lab_Funct
 	return lab_con_end(&c)
 }
 
-// Whether an interface's value is one of another's too. See lab_dispatch_bridge.
+// Whether an interface's value is one of another's too.
 lab_con_ask :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Dispatch) -> ^Lab_Function {
 	from, to := lab_result_box(site.iface), lab_result_box(site.ask.target)
 	c: Lab_Con
@@ -169,72 +166,9 @@ lab_con_byte_at :: proc(g: ^Gen, call: ^Lab_Call, at: string) -> ^Lab_Function {
 	return lab_con_end(&c)
 }
 
-// After the call that says a check failed, where stock's C has `__builtin_unreachable()`: without tasks no soft panic hook is ever set, so the
+// After the call that says a check failed, that what follows can't be reached: without tasks no soft panic hook is ever set, so the
 // call never returns. In a release build saying so lets a loop that checks keep no call on any path that goes round again, so what the check
 // reads can be read once before the loop, and the loop can be vectorized. A debug build is left as it was.
 lab_con_never_back :: proc(b: ^Lab_Mem_Builder) {
 	if !b.g.tasks && ir_only_release do lab_mem_op(b, .Trap)
-}
-
-// A float worked out from others that were written out, as C has it: `((double)1.0) / ((double)3.0)`.
-lab_float_worth :: proc(text: string) -> (value: f64, ok: bool) {
-	Reader :: struct {text: string, at: int, bad: bool}
-	skip :: proc(r: ^Reader) {for r.at < len(r.text) && r.text[r.at] == ' ' do r.at += 1}
-	take :: proc(r: ^Reader, what: string) -> bool {
-		skip(r)
-		if !strings.has_prefix(r.text[r.at:], what) do return false
-		r.at += len(what)
-		return true
-	}
-	part :: proc(r: ^Reader) -> f64 {
-		if take(r, "(double)") do return part(r)
-		if take(r, "(") {
-			v := sum(r)
-			if !take(r, ")") do r.bad = true
-			return v
-		}
-		if take(r, "-") {
-			from := r.at
-			v := part(r)
-			// A whole zero has no sign in C.
-			whole := from < len(r.text) && r.text[from] >= '0' && r.text[from] <= '9' && strings.index_any(r.text[from:r.at], ".eE") < 0
-			return whole && v == 0 ? 0 : -v
-		}
-		skip(r)
-		from := r.at
-		for r.at < len(r.text) {
-			ch := r.text[r.at]
-			if ch >= '0' && ch <= '9' || ch == '.' || ch == 'e' || ch == 'E' || (ch == '-' || ch == '+') && r.at > from && (r.text[r.at-1] == 'e' || r.text[r.at-1] == 'E') do r.at += 1
-			else do break
-		}
-		digits := r.text[from:r.at]
-		v, fine := strconv.parse_f64(digits)
-		if !fine || digits == "" || len(digits) > 1 && digits[0] == '0' && digits[1] != '.' && digits[1] != 'e' do r.bad = true
-		return v
-	}
-	product :: proc(r: ^Reader) -> f64 {
-		v := part(r)
-		for !r.bad {
-			if take(r, "*") do v *= part(r)
-			else if take(r, "/") do v /= part(r)
-			else do break
-		}
-		return v
-	}
-	sum :: proc(r: ^Reader) -> f64 {
-		v := product(r)
-		for !r.bad {
-			if take(r, "+") do v += product(r)
-			else if take(r, "-") do v -= product(r)
-			else do break
-		}
-		return v
-	}
-	r := Reader{text = text}
-	value = sum(&r)
-	skip(&r)
-	fine := !r.bad && r.at == len(text)
-	if value == value do return value, fine
-	// What C folds one to is positive, which the machine's own isn't.
-	return transmute(f64)u64(0x7ff8000000000000), fine && strings.index_byte(text, '-') < 0
 }

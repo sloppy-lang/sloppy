@@ -1,6 +1,6 @@
 package sloppy
 
-// What a map or a set does with its entries and its index, as IR. Each does what the C next to it in define_table does, which says why.
+// What a map or a set does with its entries and its index, as IR.
 
 @(private = "file")
 Lab_Table_Code :: struct {
@@ -120,7 +120,7 @@ probe :: proc(f: ^Lab_Table_Code, k: Lab_Con_Value, hash, out: int) {
 }
 
 lab_con_table_fn :: proc(g: ^Gen, self, key, value: ^C_Type, counted, odd: bool, fn: Lab_Table_Fn) -> ^Lab_Function {
-	if !lab_con_wanted(g) || self.drop_fn == "" do return nil
+	if self.drop_fn == "" do return nil
 	integer, boolean := lab_box_ctype(t_int), lab_box_ctype(t_bool)
 	f := Lab_Table_Code{id = self.id, self = self, counted = counted}
 	f.t.key, f.t.value = key, value
@@ -128,7 +128,6 @@ lab_con_table_fn :: proc(g: ^Gen, self, key, value: ^C_Type, counted, odd: bool,
 	params: []^C_Type
 	switch fn {
 	case .Khash:
-		if odd && g.ir_only == nil do return nil
 		params, ret = {key}, integer
 	case .Index_New: params, ret = {self, integer}, &lab_con_pointer
 	case .Index_Free, .Turn, .Index, .Rekey: params = {self}

@@ -50,7 +50,7 @@ narrow_operations_are_verified :: proc(t: ^testing.T) {
 	for &f, i in bad do testing.expectf(t, lab_verify_memory(&f) != "", "case %d was accepted", i)
 }
 
-// Each narrow operation, written by the writer SLOPPY_LAB_PLUGIN names, gives what C gives for a number of that type, as stock's
+// Each narrow operation, written by the writer SLOPPY_LAB_PLUGIN names, gives what C gives for a number of that type, as
 // sloppy.h has it: `+%` as a cast of the words' sum, `+` as __builtin_add_overflow, shifts and division as SL_SHL, SL_SHR and SL_DIV
 // do once the operands are in range. The writer sees them as it does in a build: through the debug entry for native.so, the
 // optimized one for a writer that has it.
@@ -76,7 +76,7 @@ narrow_operations_agree_with_c :: proc(t: ^testing.T) {
 		}
 		cases := make([dynamic]Case)
 		types := [?]string{"", "int8_t", "int16_t", "", "int32_t", "", "", "", "int64_t"}
-		// And u64's division and remainder, the word's UDIV and UREM, by anything but 0: by u64.max too, which stock's SL_DIV gets wrong.
+		// And u64's division and remainder, the word's UDIV and UREM, by anything but 0: by u64.max too, which SL_DIV in sloppy.h gets wrong.
 		append(&cases, Case{"div", "(uint64_t)(x / y)", .Div, 0, 8, false, false, false, true})
 		append(&cases, Case{"rem", "(uint64_t)(x % y)", .Rem, 0, 8, false, false, false, true})
 		for width in ([]int{1, 2, 4}) do for sign in ([]bool{false, true}) {

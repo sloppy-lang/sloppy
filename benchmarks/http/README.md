@@ -59,7 +59,7 @@ SERVER=c ./profile.sh /plaintext 64   # the C server's
 ./profile.sh /work 64                 # the Sloppy server's, doing some work
 ./tls.sh                 # TLS against plain, handshakes and memory, in about 40 minutes, into results/tls.tsv
 
-# The experiments, on a copy of the compiler:
+# The experiments, on a copy of the compiler of 2 November 2026, which the patch is for:
 cp -r ../../compiler build/exp-compiler
 patch -d build/exp-compiler -p2 <experiments/sloppy.patch
 (cd build/exp-compiler && odin build src -out:build/sloppy-exp -o:speed)

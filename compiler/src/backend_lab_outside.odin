@@ -1,8 +1,6 @@
 package sloppy
 
 import "core:fmt"
-import "core:hash/xxhash"
-import "core:os"
 import "core:strings"
 
 // Calls into other C, as IR. What's called is only known by its `extern` declaration here, so each call says what it took that to mean, and the
@@ -103,7 +101,7 @@ enter :: proc(c: ^Lab_Con, name: string, args: []Passed, gives: string, through 
 @(private = "file")
 Site :: struct {
 	location: string, // a literal, or a place in the table of them
-	checked:  bool, // stops where the task has, as extern_call does
+	checked:  bool, // stops where the task has
 }
 
 // Where the call is, for what stops there.
@@ -215,7 +213,7 @@ c_number :: proc(name: string, facts: ^Lab_IR_Facts = nil) -> (n: C_Number, ok: 
 	case "long", "long long", "int64_t", "ssize_t", "ptrdiff_t": return {8, true}, true
 	case "unsigned long", "unsigned long long", "size_t", "uint64_t": return {8, false}, true
 	}
-	// One a prepared header names, in a strict build, which is what that header says.
+	// One a prepared header names, in a build, which is what that header says.
 	if facts != nil {
 		if canon, named := facts.c_numbers[name]; named && canon != name do return c_number(canon)
 	}
@@ -250,7 +248,7 @@ lab_ir_slot_float :: proc(t: ^Type) -> bool {
 	return t != nil && (lab_float_type(prune(t)) || lab_f32_prim(prune(t)))
 }
 
-// What a strict import keeps in a slot for C to write: an `int` or one
+// What an import keeps in a slot for C to write: an `int` or one
 // of the fixed-size integers.
 
 lab_ir_slot_number :: proc(t: ^Type) -> bool {
@@ -261,7 +259,7 @@ lab_ir_slot_number :: proc(t: ^Type) -> bool {
 	return fixed || types_equal(t, t_int) || t.kind == .Prim && t.prim == .Bool
 }
 
-// What one strict build read from the prepared headers: what each number
+// What one build read from the prepared headers: what each number
 // type a header names is, as `typedef long long out_offset`, one name one
 // integer, and each C struct the program declares. Per build, never shared.
 Lab_IR_Facts :: struct {
@@ -590,7 +588,7 @@ slot_back :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, x: Extern_Param, room: int)
 // name the header links it by. See lab_ir_package_prepared.
 @(private = "file")
 freeing :: proc(g: ^Gen, f: ^Fn_Info) -> string {
-	if g.ir_only != nil do if symbol := g.ir_only.imports[f.decl]; symbol != "" do return symbol
+	if symbol := g.ir_only.imports[f.decl]; symbol != "" do return symbol
 	return c_fn_name(f)
 }
 
@@ -697,7 +695,7 @@ list_items :: proc(c: ^Lab_Con, t: ^Type) -> (at: i64, stride: i64, width: int, 
 	return layout.room ? 24 : 16, i64(lab_mem_round(item.size, item.align)), item.size, layout, true
 }
 
-// One number of a record's going where C has it, as stock's struct_into: one C has a type of its own for has to fit it.
+// One number of a record's going where C has it: one C has a type of its own for has to fit it.
 @(private = "file")
 number_into :: proc(c: ^Lab_Con, s: Site, c_type: string, value, room, at, width: int, what: string) {
 	if c_type != "" {
@@ -718,7 +716,7 @@ number_into :: proc(c: ^Lab_Con, s: Site, c_type: string, value, room, at, width
 	lab_mem_op(&c.b, .Write, .Void, room, value, i64(at), width)
 }
 
-// And back, as stock's struct_back: one C has a type of its own for is extended from it, and an unsigned one of 64 bits has to fit an `int`.
+// And back: one C has a type of its own for is extended from it, and an unsigned one of 64 bits has to fit an `int`.
 @(private = "file")
 number_back :: proc(c: ^Lab_Con, s: Site, c_type: string, room, at, width: int, what: string, check: bool) -> int {
 	if c_type == "" do return lab_mem_op(&c.b, .Read, .I64, room, value = i64(at), width = width)
@@ -836,7 +834,7 @@ length_c_type :: proc(length: Extern_Length) -> string {
 @(private = "file")
 //
 // A buffer that was lent in a field isn't C's to give back, so the new record holds the one `lent`, the record passed, held: only an `inout`
-// brings back a struct that lends. C is held to having left the pointer and its length as they were, as stock's struct_back has it.
+// brings back a struct that lends. C is held to having left the pointer and its length as they were.
 struct_back :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, t: ^Type, room, base: int, check: bool, depth := 0, lent := -1) -> int {
 	t := canon(t)
 	use, known := lab_ir_struct_use(lab_ir_facts_of(c.g), t)
@@ -978,30 +976,30 @@ plain :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	d := f.decl
 	sig := d.c_sig
 	if sig == nil do return true
-	// A constant is read through its entry in a strict build. See lab_ir_check_prepared.
+	// A constant is read through its entry in a build. See lab_ir_check_prepared.
 	// A blocking one's string that `frees` frees is copied on the task's thread, and only there. See lab_con_extern.
-	freed_beside := sig.frees.text != "" && g.ir_only != nil && sig.ret_c_type == ""
-	if sig.is_const && g.ir_only == nil || sig.frees.text != "" && !freed_beside && f.decl.is_blocking && g.tasks do return false
+	freed_beside := sig.frees.text != "" && sig.ret_c_type == ""
+	if sig.frees.text != "" && !freed_beside && f.decl.is_blocking && g.tasks do return false
 	if _, known := c_number(sig.ret_c_type, lab_ir_facts_of(g)); sig.ret_c_type != "" && !known && !c_float(sig.ret_c_type) do return false
 	if sig.frees.text != "" && sig.frees_fn == nil do return false
 	passed := 0
 	for x, i in sig.params {
-		strict_struct := g.ir_only != nil && c_struct_of(x.resolved) != nil
+		strict_struct := c_struct_of(x.resolved) != nil
 		out_text := x.kind == .Out && lab_ir_slot_text(x.resolved) && x.length_of.text == "" && (x.frees.text == "" || x.frees_fn != nil)
 		// A C number is checked, and a slot's converted, on the task's thread, so it can be a blocking one's too: the pool passes the word on.
-		// A buffer lent in a strict build, as its bytes' address, and how long it is. See lab_ir_check_prepared.
-		lent := g.ir_only != nil && lab_ir_lent_bytes(x)
-		of_lent := x.source >= 0 && (types_equal(prune(sig.params[x.source].resolved), t_string) || g.ir_only != nil && lab_ir_lent_bytes(sig.params[x.source]))
+		// A buffer lent in a build, as its bytes' address, and how long it is. See lab_ir_check_prepared.
+		lent := lab_ir_lent_bytes(x)
+		of_lent := x.source >= 0 && (types_equal(prune(sig.params[x.source].resolved), t_string) || lab_ir_lent_bytes(sig.params[x.source]))
 		if x.c_type != "" && c_number(x.c_type, lab_ir_facts_of(g)).wide == 0 && !c_float(x.c_type) || x.pointer && !strict_struct && !lent || x.frees.text != "" && !out_text do return false
 		if x.arg >= 0 do passed += 1
-		if x.kind == .Plain && x.arg >= 0 && x.length_of.text == "" && (x.arg == i || g.ir_only != nil) do continue
-		// A strict import's `out` and `inout` numbers and strings, and the length of a string. See slot_of. A `blocking` one's slots are on its task's stack.
+		if x.kind == .Plain && x.arg >= 0 && x.length_of.text == "" do continue
+		// An import's `out` and `inout` numbers and strings, and the length of a string. See slot_of. A `blocking` one's slots are on its task's stack.
 		slot := (x.kind == .Out || x.kind == .Inout) && (x.length_of.text == "" || x.arg < 0 && of_lent)
 		// On the pool, how long a string or a lent buffer is goes in a word of its own. See blocking_words.
 		pool_length := x.kind == .Length && x.arg < 0 && of_lent
-		slot_word := lab_ir_slot_number(x.resolved) || g.ir_only != nil && x.c_type == "" && lab_ir_slot_float(x.resolved)
+		slot_word := lab_ir_slot_number(x.resolved) || x.c_type == "" && lab_ir_slot_float(x.resolved)
 		out_handle := x.kind == .Out && lab_ir_slot_handle(x.resolved)
-		if g.ir_only == nil || f.decl.is_blocking && !(slot && (slot_word || out_text || strict_struct || out_handle)) && !pool_length do return false
+		if f.decl.is_blocking && !(slot && (slot_word || out_text || strict_struct || out_handle)) && !pool_length do return false
 		if slot && (slot_word || strict_struct || out_text || out_handle) do continue
 		if x.kind == .Length && x.arg < 0 && of_lent do continue
 		return false
@@ -1051,7 +1049,7 @@ blocking_slots :: proc(f: ^Fn_Info) -> int {
 	return n
 }
 
-// The words a `blocking` one's room has past what the caller passes: one for each slot, and in a strict build, how long each string or
+// The words a `blocking` one's room has past what the caller passes: one for each slot, and in a build, how long each string or
 // buffer that's lent is, which the caller doesn't pass either. Each is a word of C's arguments in order, as blocking_place has them.
 @(private = "file")
 blocking_words :: proc(f: ^Fn_Info) -> int {
@@ -1092,7 +1090,7 @@ blocking_place :: proc(f: ^Fn_Info, count: int) -> []int {
 	return place
 }
 
-// Where a `blocking` one's arguments go in what it's handed on its task's stack, and then what it gives back, which is the last. See blocking_extern_call.
+// Where a `blocking` one's arguments go in what it's handed on its task's stack, and then what it gives back, which is the last.
 @(private = "file")
 blocking_fields :: proc(f: ^Fn_Info) -> (at, width: []int, size: int) {
 	slots := blocking_words(f)
@@ -1132,22 +1130,22 @@ blocking_fields :: proc(f: ^Fn_Info) -> (at, width: []int, size: int) {
 
 // The call itself, from what it's handed, on whichever thread that is. Only for what's passed on as it is.
 lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copied, runtime: bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) || !plain(g, f) do return nil
+	if !plain(g, f) do return nil
 	ret := blocking_ret(f)
 	inner := ret.kind == .Named && ret.info == option_info ? canon(ret.args[0]) : nil
 	outside := ret.kind == .Named && ret.info.kind == .Foreign || inner != nil && inner.kind == .Named && inner.info.kind == .Foreign
 	made_bytes := !runtime && is_c_bytes(ret)
-	// A C struct, in a strict build, is room on the task's stack the pool is handed the address of. See lab_con_extern.
+	// A C struct, in a build, is room on the task's stack the pool is handed the address of. See lab_con_extern.
 	facts := lab_ir_facts_of(g)
-	ret_struct := g.ir_only != nil && c_struct_of(ret) != nil
+	ret_struct := c_struct_of(ret) != nil
 	// A `string?` that `frees` names what frees comes back as C gave it, and is copied and freed on the task's thread.
-	freed := g.ir_only != nil && f.decl.c_sig != nil && f.decl.c_sig.frees_fn != nil && inner != nil && inner.kind == .Prim && inner.prim == .String
+	freed := f.decl.c_sig != nil && f.decl.c_sig.frees_fn != nil && inner != nil && inner.kind == .Prim && inner.prim == .String
 	if !ret_struct && (c_struct_of(ret) != nil || inner != nil && c_struct_of(inner) != nil || ret.kind != .Void && ret.kind != .Prim && !copied && !outside && !made_bytes && !freed) do return nil
 	for p, i in f.params {
-		if g.ir_only != nil && (c_struct_of(p.type) != nil || lab_ir_lent_bytes(blocking_param(f, i))) do continue
+		if c_struct_of(p.type) != nil || lab_ir_lent_bytes(blocking_param(f, i)) do continue
 		// `Bytes` or `Bytes?` given to the program's own C is handed over as itself, and read as C's `SlBytes` on the pool: they stay
 		// where they are until it's back, as sloppy.h promises.
-		if g.ir_only != nil && !runtime && is_c_bytes(p.type) do continue
+		if !runtime && is_c_bytes(p.type) do continue
 		t := canon(p.type)
 		// An optional text or handle is a pointer or NULL by the time it's handed over.
 		if t.kind == .Named && t.info == option_info && len(t.args) == 1 {
@@ -1214,7 +1212,7 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 			struct_args(&c, room, use, kinds, &args, true)
 			continue
 		}
-		if g.ir_only != nil && !runtime && is_c_bytes(p.type) {
+		if !runtime && is_c_bytes(p.type) {
 			bytes := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at[i]), width = 8)
 			if canon(p.type).info != option_info {
 				append(&args, Passed{bytes_of(&c, bytes), 'p'}, Passed{lab_mem_op(&c.b, .Read, .I64, bytes, value = 16, width = 8), 'i'})
@@ -1322,9 +1320,9 @@ hand_over :: proc(c: ^Lab_Con, thunk: string, f: ^Fn_Info, args: []Passed, gives
 
 lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Function {
 	f := site.f
-	if f == nil || !plain(g, f) || !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
+	if f == nil || !plain(g, f) do return nil
 	c: Lab_Con
-	adapted := site.abi != "" || g.ir_only != nil && (lab_ir_bundled(f) || lab_ir_own_import(g, f))
+	adapted := (lab_ir_bundled(f) || lab_ir_own_import(g, f))
 	s := Site{site.location, adapted}
 	if call.deferred {
 		rows := site.sql == .RowsDone && len(f.params) == 1 && is_handle(canon(f.params[0].type))
@@ -1365,7 +1363,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	if site.sql == .Close || adapted && closes_handle(f) {
 		if len(f.params) != 1 || c.fn.params[0] != .Obj do return nil
 		if ret.kind != .Void {
-			// A numeric close, called by hand, gives back what C does, and zero if the handle was already closed, as stock's extern_close.
+			// A numeric close, called by hand, gives back what C does, and zero if the handle was already closed.
 			sig := f.decl.c_sig
 			c_type := sig != nil ? sig.ret_c_type : ""
 			n, known := c_number(c_type, lab_ir_facts_of(g))
@@ -1520,7 +1518,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			if ints < 2 do return nil
 			append(&args, Passed{bytes_of(&c, i), 'p'}, Passed{lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8), 'i'})
 		case !runtime && inner != nil && inner.kind == .Named && inner.info == bytes_info && sig != nil:
-			// A `Bytes?` the same way, as stock's: `None` has no bytes, NULL and 0.
+			// A `Bytes?` the same way: `None` has no bytes, NULL and 0.
 			if !object || !lab_ref_option(t) do return nil
 			if thunk != "" {
 				append(&args, Passed{i, 'p'})
@@ -1614,7 +1612,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	prefix := f.pkg != nil && is_sql_pkg(f.pkg) ? engine_c_prefix(f.pkg.engine) : ""
 	#partial switch site.sql {
 	case .Run:
-		if site.abi != "" || f.pkg == nil do return nil
+		if f.pkg == nil do return nil
 		r := enter(&c, name, args[:], "p")
 		none := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, r, 0))
 		lab_con_zero(&c)
@@ -1622,7 +1620,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		lab_mem_op(&c.b, .Return, a = handle_of(&c, r, aprintf("sl_out_%sdrop_rows", prefix)))
 		return lab_con_end(&c)
 	case .Count:
-		if site.abi != "" || f.pkg == nil do return nil
+		if f.pkg == nil do return nil
 		r := enter(&c, name, args[:], "p")
 		some := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, r, 0))
 		lab_con_zero(&c)
@@ -1632,7 +1630,6 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		lab_mem_op(&c.b, .Pair, .Void, lab_mem_const(&c.b, 0), n)
 		return lab_con_end(&c)
 	case .Cell:
-		if site.abi != "" do return nil
 		r := enter(&c, name, args[:], "p")
 		some := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, r, 0))
 		lab_con_zero(&c)
@@ -1704,7 +1701,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			lab_mem_land(&c.b, given)
 			lab_mem_land(&c.b, stopping)
 		}
-		// What C made for the caller goes back if the task stops as soon as it's back, as extern_call does.
+		// What C made for the caller goes back if the task stops as soon as it's back.
 		if thunk != "" && g.tasks do for slot in slots {
 			x := sig.params[slot.param]
 			if x.frees_fn == nil || !lab_ir_slot_text(x.resolved) do continue
@@ -1799,9 +1796,9 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	}
 	// An object it made is held before the task can stop.
 	switch {
-	case !runtime && is_c_bytes(ret) && sig != nil && site.sql == .None && site.abi == "":
+	case !runtime && is_c_bytes(ret) && sig != nil && site.sql == .None:
 		// Room from `sl_bytes_alloc` that becomes the `Bytes` itself, C's `SlBytes` in two registers. It's adopted here, on the task's own thread,
-		// even after a call on the pool, as extern_call does: what a task that stops as soon as C is back was given goes back first.
+		// even after a call on the pool: what a task that stops as soon as C is back was given goes back first.
 		data, length: int
 		if thunk != "" {
 			data, length = hand_over(&c, thunk, f, args[:], "o")
@@ -1853,19 +1850,19 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			lab_mem_op(&c.b, .Pair, .Void, lab_con_pick(&c, lab_con_is(&c, r, 0), lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)), r)
 			break
 		}
-		// `Db?` is only ever what a driver's open gives. A strict checked
+		// `Db?` is only ever what a driver's open gives. A checked
 		// import may also return a copied `const char *` as `string?`.
-		strict_copy := g.ir_only != nil && site.abi == "" && (site.sql == .None || site.sql == .Stream && adapted) && !runtime &&
+		strict_copy := (site.sql == .None || site.sql == .Stream && adapted) && !runtime &&
 		               inner.kind == .Prim && inner.prim == .String
 		// The checked drop was registered with this handle's layout. A
 		// non-null result owns a fresh wrapper; NULL remains None.
 		// So does a handle the program's own prepared C gives, which its own `drops` closes.
-		strict_open := g.ir_only != nil && adapted && (site.sql == .Open && lab_db_handle(inner) ||
+		strict_open := adapted && (site.sql == .Open && lab_db_handle(inner) ||
 		               runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_bundled(inner.info.drops) ||
 		               !runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_own_import(g, f) &&
 		               inner.info.drops != nil && lab_ir_own_import(g, inner.info.drops))
 		if !strict_copy &&
-		   (site.abi == "" && !strict_open && site.sql != .MaybeText && (!runtime || is_handle(inner)) && !lab_pool_held(inner) ||
+		   (!strict_open && site.sql != .MaybeText && (!runtime || is_handle(inner)) && !lab_pool_held(inner) ||
 		    !lab_ref_option(ret) && site.sql != .Open || c_struct_of(inner) != nil || !runtime && is_c_bytes(ret)) {
 			return nil
 		}
@@ -1954,7 +1951,6 @@ lab_word :: proc(c: ^Lab_Con, object: int) -> int {
 
 // A handle's last release.
 lab_con_close :: proc(g: ^Gen, name, closes: string) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, strings.clone(name), {&lab_con_pointer}, nil) do return nil
 	c.fn.params[0], c.fn.code[0].kind = .Obj, .Obj
@@ -1974,119 +1970,3 @@ close :: proc(c: ^Lab_Con, name: string) {
 	lab_mem_op(&c.b, .Write, .Void, 0, lab_mem_const(&c.b, 0), 16, 8)
 	lab_mem_land(&c.b, closed)
 }
-
-// --- what the headers say ---
-
-when ODIN_OS == .Linux {
-
-// Whether a call is to a function by this name, that takes and gives what's said. It isn't if it's a macro, or a function that's in the
-// header itself, which has no name to call it by unless it's a driver's.
-@(private = "file")
-outside_plain :: proc(shared: ^CC_Shared, says: string) -> bool {
-	parts := strings.split(says, " ", context.temp_allocator)
-	if len(parts) != 3 do return false
-	name, gives, takes := parts[0], parts[1], parts[2]
-	if name in shared.macros do return false
-	c := new(CC)
-	source := CC_Source{find = proc(data: rawptr, name: string, nth: int) -> (text: string, decl: int, ok: bool) {return}}
-	source.state = proc(data: rawptr, name: string) -> u64 {return 0}
-	c.source = &source
-	cc_start(c, shared)
-	s := cc_find(c, name)
-	if c.bad != "" || s == nil || s.kind != .Func || s.type.kind != .Func || s.body != nil && !lab_driver_has(name) || s.odd || s.weak || s.saves || s.static_data || s.link != name do return false
-	f := s.type
-	if f.variadic || f.unspecified || len(f.params) != len(takes) || f.atomic do return false
-	for p, i in f.params {
-		if p.atomic do return false
-		ok: bool
-		switch takes[i] {
-		case 'd': ok = p.kind == .F64
-		case 's': ok = p.kind == .F32
-		case 'p': ok = p.kind == .Ptr
-		case 'b': ok = cc_is_int(p)
-		case 'i': ok = cc_is_int(p) && p.kind != .Bool
-		}
-		if !ok do return false
-	}
-	r := f.base
-	if r == nil || r.atomic do return false
-	switch gives {
-	case "v": return r.kind == .Void || cc_is_int(r) || cc_is_float(r) || r.kind == .Ptr
-	case "p": return r.kind == .Ptr
-	case "d": return r.kind == .F64
-	case "s": return r.kind == .F32
-	case "b": return r.kind == .Bool
-	}
-	return cc_is_int(r) && r.kind != .Bool && r.size == int(gives[1]-'0') && cc_is_unsigned(r) == (gives[0] == 'u')
-}
-
-// What was read to ask, for the C that's compiled after.
-cc_early: ^CC_Shared
-
-// Asks the headers about each call into other C, and leaves those they say something else about to their C. The checks that aren't plainly right
-// are given back. What the headers said is kept, as it's the same until one of them changes.
-lab_outside_settle :: proc(cuts: []Cut, checks: []Outside_Check, includes, dir: string) -> []Outside_Check {
-	cc_early = nil
-	asked := len(checks) != 0
-	for cut in cuts do asked ||= cut.memory != nil && len(cut.memory.outside) != 0
-	if !asked do return nil
-	Asker :: struct {
-		includes: string,
-		known: map[string]bool,
-		seen:  map[string]bool, // asked in this build, when what was kept is checked
-		c:     ^CC, // for the checks, which share what they've read
-		again: bool,
-		found: bool,
-	}
-	answer :: proc(a: ^Asker, says: string) -> bool {
-		yes, before := a.known[says]
-		if before && (!a.again || a.seen[says]) do return yes
-		if cc_early == nil && a.includes != "" do cc_early = cc_prepare(a.includes, nil)
-		now := cc_early != nil && (says[0] == '?' ? cc_outside_check(&a.c, cc_early, says[1:]) : outside_plain(cc_early, says))
-		if before && now != yes do panic("what a header said about a call was kept, and isn't what it says now")
-		a.known[says], a.seen[says] = now, true
-		a.found ||= !before
-		return now
-	}
-	a := Asker{includes = includes, again = os.get_env("SLOPPY_LAB_CC", context.temp_allocator) == "check"}
-	path := aprintf("%s/lab-outside", dir)
-	first := aprintf("%016x", xxhash.XXH3_64(transmute([]u8)strings.concatenate({compiler_identity(), includes})))
-	if data, err := os.read_entire_file(path, context.allocator); err == nil {
-		rest := string(data)
-		if line, ok := strings.split_lines_iterator(&rest); ok && line == first {
-			for line in strings.split_lines_iterator(&rest) do if len(line) > 2 do a.known[line[2:]] = line[0] == '+'
-		}
-	}
-	for &cut in cuts {
-		if cut.memory == nil do continue
-		ok := true
-		for says, i in cut.memory.outside {
-			if answer(&a, says) do continue
-			// C that gives less than the declaration says, which is only known here.
-			widened := false
-			for w in cut.memory.widens do if w.outside == i {
-				parts := strings.split(says, " ", context.temp_allocator)
-				for gives in ([]string{"i4", "u4", "i2", "u2", "i1", "u1"}) {
-					if !answer(&a, aprintf("%s %s %s", parts[0], gives, parts[2])) do continue
-					op := &cut.memory.code[w.op]
-					op^ = {op = .Extend, kind = .I64, a = op.a, value = gives[0] == 'i' ? 1 : 0, line = int(gives[1] - '0')}
-					widened = true
-					break
-				}
-			}
-			ok &&= widened
-		}
-		if !ok do cut.memory = nil
-	}
-	left := make([dynamic]Outside_Check)
-	for it in checks do if it.ask == "" || !answer(&a, it.ask) do append(&left, it)
-	if a.found && includes != "" {
-		out := strings.builder_make()
-		fmt.sbprintln(&out, first)
-		for says, yes in a.known do fmt.sbprintfln(&out, "%s %s", yes ? "+" : "-", says)
-		write_atomic(path, strings.to_string(out))
-	}
-	return left[:]
-}
-
-} // Linux: the C reader in backend_lab_cc.odin

@@ -1,5 +1,5 @@
-/* `debug(value, depth:, items:, chars:, total:)`, which only a program that gives `debug` a limit has: codegen.odin writes this into it,
- * after its includes, so no other program pays for it, and each function `need_cut` makes for a type writes through these. A value is cut
+/* `debug(value, depth:, items:, chars:, total:)`, which only a program that gives `debug` a limit reaches,
+ * so no other program pays for it, and each function backend_lab_cuts.odin makes for a type writes through these. A value is cut
  * short as it's written: past `depth` values inside one another, `items` of a list, a map or a record, `chars` characters of a string and
  * `total` bytes in all, each cut said with `…`. `in` is how deep it is now, and `full` that `total` was reached, after which nothing more
  * is written or walked. Each file of a split program that uses them has its own, and each is called, not copied where it's called, which
@@ -111,14 +111,14 @@ static SL_CUT bool sl_cut_next(SlBuilder *b, SlCut *c, int64_t at, const char *b
 
 /* A record's field for `sl_cut_record`: how far into the record it is, and how it's written: as a string, an `int`, the `..` of a C
  * struct's rest, which is only its name, or, from `SL_CUT_BY` on, by the record's `how - SL_CUT_BY`th function, given where it is. Both
- * are 32 bits, and codegen.odin's `cut_record` has C check each table fits them, so neither wraps for any record. */
+ * are 32 bits, and backend_lab_cuts.odin makes the table of them. */
 enum { SL_CUT_QUOTED, SL_CUT_INT, SL_CUT_REST, SL_CUT_BY };
 typedef struct SlCutField {
     uint32_t at, how;
 } SlCutField;
 
 /* A record, as `Quiet { a: 1, b: "x" }`, from its table: `names` is what opens it, then what's before each field, each after the NUL of
- * the one before. codegen.odin's `cut_record` makes the table, so a type costs that and a call, not a function's worth of calls. */
+ * the one before. backend_lab_cuts.odin makes the table, so a type costs that and a call, not a function's worth of calls. */
 static SL_CUT void sl_cut_record(SlBuilder *b, SlCut *c, const char *record, const char *names, const SlCutField *fields, int64_t n, void (*const *by)(SlBuilder *, SlCut *, const void *)) {
     if (!sl_cut_open(b, c, names, " }")) return;
     const char *before = names;
@@ -137,7 +137,7 @@ static SL_CUT void sl_cut_record(SlBuilder *b, SlCut *c, const char *record, con
     sl_cut_close(b, c, " }");
 }
 
-/* `debug` with limits of a value that `write` writes, as codegen.odin makes one for each type. */
+/* `debug` with limits of a value that `write` writes, as backend_lab_cuts.odin makes one for each type. */
 static SL_CUT SlString *sl_cut_debug(void (*write)(SlBuilder *, SlCut *, const void *), const void *value, int64_t depth, int64_t items, int64_t chars, int64_t total) {
     SlBuilder b;
     sl_b_init(&b);

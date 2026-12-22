@@ -1,4 +1,4 @@
-// Mistakes that used to get a message pointing somewhere else, or at nothing, or none at all until the C compiler choked.
+// Mistakes that used to get a message pointing somewhere else, or at nothing, or none at all until the program was being built.
 type Thing = { a: int }
 
 fn work(): Result<int, Error> { return Ok(1) }

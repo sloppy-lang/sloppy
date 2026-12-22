@@ -1,0 +1,49 @@
+// A union's case whose field is one of several types, an interface's value or a `Result`, given a value of one of them.
+type Shape = | Dot | Circle { r: int }
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Event =
+  | Two { a: int | string, b: int }
+  | Pos(int | string)
+  | Who(Named)
+  | Whose { n: Named, m: Named? }
+  | Kept { r: Result<int, string>, s: (int | string)? }
+  | Drawn(int | Shape)
+
+fn shown(e: Event): string {
+  return match e {
+    .Two { a, b } => "two ${debug(a)} ${b}",
+    .Pos(v) => "pos ${debug(v)}",
+    .Who(n) => "who ${n.called()}",
+    .Whose { n, m } => "whose ${n.called()} ${m?.called() ?? "none"}",
+    .Kept { r, s } => "kept ${debug(r)} ${debug(s)}",
+    .Drawn(d) => "drawn ${debug(d)}",
+  }
+}
+
+fn main() {
+  for i in 0..2 {
+    print(shown(.Two { a: "four", b: 4 }))
+    print(shown(.Two { a: 4, b: i }))
+    print("${shown(.Pos(4))} ${shown(.Pos("p"))} ${shown(.Drawn(4))} ${shown(.Drawn(Shape.Circle { r: i }))}")
+    print(shown(.Who(Dog { name: "a" })))
+    print(shown(.Whose { n: Dog { name: "a" }, m: if i > 0 { Some(Dog { name: "b" }) } else { None } }))
+    print(shown(.Kept { r: if i > 0 { Err("a") } else { Ok(1) }, s: if i > 0 { Some(1) } else { None } }))
+  }
+  print("${debug([Event.Pos(4), Event.Pos("p")])} ${Event.Pos(4) == Event.Pos(4)} ${Event.Pos(4) == Event.Pos("4")}")
+}
+
+// expect: two "four" 4
+// expect: two 4 0
+// expect: pos 4 pos "p" drawn 4 drawn Circle { r: 0 }
+// expect: who a
+// expect: whose a none
+// expect: kept Ok(1) None
+// expect: two "four" 4
+// expect: two 4 1
+// expect: pos 4 pos "p" drawn 4 drawn Circle { r: 1 }
+// expect: who a
+// expect: whose a b
+// expect: kept Err("a") Some(1)
+// expect: [Pos(4), Pos("p")] true false

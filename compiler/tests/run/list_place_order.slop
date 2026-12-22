@@ -1,0 +1,79 @@
+// `xs[i] = value` and `xs[i] += value` wherever the list comes from: a variable a closure may set, another list, a field or a call. The list a
+// variable or a field holds is read once the index and the value are worked out, and one a call gives before them.
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Row = { cells: MutList<int> }
+mutable type Lists = { var xs: MutList<int> }
+
+fn say(s: string, n: int): int {
+  print(s)
+  return n
+}
+fn give(xs: MutList<int>): MutList<int> {
+  print("list")
+  return xs
+}
+fn shown(a: MutList<int>, b: MutList<int>): string { return "${a.freeze()} ${b.freeze()}" }
+
+fn main() {
+  let a = [1, 2].toMut()
+  let b = [3, 4].toMut()
+  give(a)[say("index", 0)] = say("value", 7)
+  give(a)[say("index", 0)] += say("value", 7)
+  print(shown(a, b))
+  var xs = a
+  xs[say("index", 1)] = { xs = b
+    9 }
+  xs = a
+  xs[{ xs = b
+    0 }] = 5
+  xs = a
+  let swap = () => { xs = b }
+  xs[0] += { swap()
+    1 }
+  print(shown(a, b))
+  let lists = Lists { xs: a }
+  lists.xs[1] = { lists.xs = b
+    11 }
+  let both = [a, b].toMut()
+  both[say("outer", 0)][say("inner", 1)] = { both[0] = b
+    say("value", 13) }
+  both[1][0] += 30
+  print(shown(a, b))
+  let rows = [Row { cells: a }, Row { cells: b }]
+  rows[1].cells[0] = rows[0].cells[1]
+  rows[0].cells[1] += 100
+  let last = () => { print("called")
+    b }
+  last()[1] = 0
+  print(shown(a, b))
+
+  let named: MutList<Named> = MutList.empty()
+  named.push(Dog { name: "rex" })
+  named[0] = Dog { name: "al" }
+  let either: MutList<int | string> = MutList.empty()
+  either.push(4)
+  either[0] = "four"
+  let maybe: MutList<Named?> = MutList.empty()
+  maybe.push(None)
+  maybe[0] = Some(Dog { name: "bo" })
+  print("${named[0].called()} ${debug(either[0])} ${maybe[0]?.called() ?? "none"}")
+}
+
+// expect: list
+// expect: index
+// expect: value
+// expect: list
+// expect: index
+// expect: value
+// expect: [14, 2] [3, 4]
+// expect: index
+// expect: [14, 2] [6, 9]
+// expect: outer
+// expect: inner
+// expect: value
+// expect: [14, 13] [36, 11]
+// expect: called
+// expect: [14, 113] [13, 0]
+// expect: al "four" bo

@@ -537,36 +537,15 @@ missing_tools_are_named :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 	_ = os.make_directory_all(dir + "/bin")
 	testing.expect(t, os.write_entire_file(dir + "/hello.slop", "fn main() {\n  print(\"hi\")\n}\n") == nil)
-	testing.expect(t, os.write_entire_file(dir + "/rows.slop", "import std/sql { Db, DbError }\n\nschema sqlite {\n  create table users (id integer primary key, name text not null);\n}\n\nfn main(): Result<void, DbError> {\n  let db = try Db.open(\":memory:\")\n  try db.migrate()\n  return Ok()\n}\n") == nil)
 	here, _ := os.get_working_directory(context.allocator)
 	sloppy := fmt.tprintf("%s/build/sloppy", here)
 	cache := fmt.tprintf("XDG_CACHE_HOME=%s/build/xdg", here)
-	run :: proc(sloppy, cache, path, file: string, backend := "c") -> (int, string) {
-		command := backend == "" ? []string{sloppy, "build", "-o", "build/missing_tools/out", file} : []string{sloppy, "build", "--backend", backend, "-o", "build/missing_tools/out", file}
-		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command, env = {path, cache}})
-		return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
-	}
-	// The default, with the kit beside the compiler, needs none of them: a program with no C of its own is built with the kit alone.
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
 		if os.exists("build/kit/native.so") {
-			code, output := run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/hello.slop", backend = "")
-			testing.expectf(t, code == 0 && output == "", "the default needs no C compiler: exit %d:\n%s", code, output)
+			env := []string{fmt.tprintf("PATH=%s/%s/bin", here, dir), cache}
+			state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", "build/missing_tools/out", dir + "/hello.slop"}, env = env})
+			testing.expectf(t, state.exit_code == 0 && len(stdout) == 0 && len(stderr) == 0, "it needs no C compiler: exit %d:\n%s%s", state.exit_code, string(stdout), string(stderr))
 		}
-	}
-	// goes with the C path: with no clang, or no pkg-config, it says which is missing and what to install, before anything else goes wrong.
-	if has_c_path() {
-		code, output := run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/hello.slop")
-		testing.expectf(t, code == 1 && strings.contains(output, "there's no `clang` on the PATH to compile the program's C with. Install clang, or set SLOPPY_CC to another C compiler, as in `SLOPPY_CC=gcc`."), "exit %d:\n%s", code, output)
-		// clang alone, and no pkg-config.
-		clang := ""
-		for each in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) do if clang == "" && os.exists(fmt.tprintf("%s/clang", each)) do clang = fmt.tprintf("%s/clang", each)
-		if clang == "" {
-			_ = os.remove_all(dir)
-			return
-		}
-		_ = os.symlink(clang, dir + "/bin/clang")
-		code, output = run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/rows.slop")
-		testing.expectf(t, code == 1 && strings.contains(output, "a program with an SQLite database needs SQLite's C library, which pkg-config calls `sqlite3`, and there's no `pkg-config` to find it with") && strings.contains(output, "Install pkg-config, or pkgconf"), "exit %d:\n%s", code, output)
 	}
 	_ = os.remove_all(dir)
 }

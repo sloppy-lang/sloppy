@@ -4,7 +4,7 @@ package sloppy
 import "core:strconv"
 import "core:strings"
 
-// The built-ins that mostly call something in the runtime, as IR. Each does what `builtin_body` writes in C for it.
+// The built-ins that mostly call something in the runtime, as IR.
 
 // What a call gives back, and what's made of it.
 @(private = "file")
@@ -149,7 +149,7 @@ free :: proc(c: ^Lab_Con, object: int) {lab_con_words(c, "lab_release", {object}
 @(private = "file")
 answer :: proc(c: ^Lab_Con, word: int) {lab_mem_op(&c.b, .Return, a = word)}
 
-// What runs a call that blocks, as `fs_runner` says.
+// What runs a call that blocks.
 @(private = "file")
 runner :: proc(c: ^Lab_Con) -> int {return c.g.tasks ? lab_entry_symbol(&c.b, "sl_blocking_fs") : num(c, 0)}
 
@@ -304,7 +304,7 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 	second := len(c.params) > 1 ? c.params[1].words[0] : -1
 	switch key {
 	case ".snapshot":
-		// As stock's: whether `text` is what the snapshot called `name` holds, which says what differs if not, then both are let go. One that
+		// Whether `text` is what the snapshot called `name` holds, which says what differs if not, then both are let go. One that
 		// differs fails the test as a failed assert does, by a quiet panic.
 		if len(c.params) != 2 || !c.g.tasks do return false
 		same := lab_con_words(c, "sl_snapshot", {first, second}, .I64)
@@ -325,7 +325,7 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		if c.params[0].ct != ret do return false
 		lab_con_return(c, c.params[0])
 	case ".$ruleBound":
-		// What a type's rule says of its `field`th field, by `which`, as builtin_body's switch has it: what nothing says, unless the rule does.
+		// What a type's rule says of its `field`th field, by `which`: what nothing says, unless the rule does.
 		if len(c.params) != 2 || len(inst.to) != 1 do return false
 		nothing := rule_bound_words(no_bounds())
 		word := num(c, nothing[7])
@@ -436,7 +436,7 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		answer(c, num(c, 0))
 	case ".$mark": answer(c, num(c, 0))
 	case "stdin.readFromC":
-		// As stock's: in a program with tasks, what C reads of stdin with `sl_stdin_byte` waits as `readLine` does, parking only its task.
+		// In a program with tasks, what C reads of stdin with `sl_stdin_byte` waits as `readLine` does, parking only its task.
 		if c.g.tasks {
 			for hook in ([][2]string{{"sl_stdin_wait_hook", "sl_stdin_wait"}, {"sl_stdin_read_hook", "sl_stdin_read"}}) {
 				append(&c.b.texts, hook[0])
@@ -643,7 +643,6 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 			answer(c, out)
 			break
 		}
-		if debug_both() do return false
 		if self >= 0 do c.fn.params[self], c.fn.code[self].kind = .I64, .I64 // it's only passed on
 		b, into := builder(c)
 		lab_con_show(c, into, inst.to[0], c.params[0], inside = true, plain = true)
@@ -862,18 +861,17 @@ merge_sort :: proc(c: ^Lab_Con, keys, length, order_at: int, key_size: int, key_
 sorted_by :: proc(c: ^Lab_Con, inst: ^Instance, ret: ^C_Type, self: int) -> bool {
 	by := inst.to[len(inst.to)-1]
 	key_ct := lab_box_ctype(by)
-	// The runtime has direct orders for these three keys. Strict builds
+	// The runtime has direct orders for these three keys. Builds
 	// never ask the text generator for a comparison function.
 	compare, kind := "", -1 // in SlSortKey
-	if c.g.ir_only == nil do compare = cmp_fn(by)
-	else if order := c.g.ir_only.orders[lab_ir_order_id(by)]; order != nil do compare = order.name
+	if order := c.g.ir_only.orders[lab_ir_order_id(by)]; order != nil do compare = order.name
 	for t, i in ([3]^Type{t_int, t_float, t_string}) {
 		base := lab_box_ctype(t)
-		if c.g.ir_only != nil ? key_ct == base && order_method(by) == nil : compare == tprintf("cmp_%d", base.id) do kind = i
+		if key_ct == base && order_method(by) == nil do kind = i
 	}
 	list := list_of(c, self)
 	layout, fits := lab_mem_layout(c.g, key_ct)
-	if kind < 0 && compare == "" || c.g.ir_only == nil && key_ct.name == "SlDecimal" || !fits || !c.ok do return false
+	if kind < 0 && compare == "" || !fits || !c.ok do return false
 	size := layout.size
 	closure := c.params[1].words[0]
 	c.fn.params[closure], c.fn.code[closure].kind = .Obj, .Obj
@@ -989,9 +987,9 @@ lab_con_arms :: proc(c: ^Lab_Con, choice: Builtin_Choice, ret: ^C_Type) -> ^Lab_
 	return c.ok ? lab_con_end(c) : nil
 }
 
-// `bench(label) { work }`: in a test, `work` once. In `sloppy test --bench`'s program, runtime/counters.c's loop, as the C backend writes it:
+// `bench(label) { work }`: in a test, `work` once. In `sloppy test --bench`'s program, runtime/counters.c's loop:
 // `while (sl_bench_more(b)) { run once }`, with sl_bench_more's look at the runs left before the clock written here, so a run costs what it
-// does there. A run that panics ends it, and the test then fails; without tasks it ends the run, as the C backend's does.
+// does there. A run that panics ends it, and the test then fails; without tasks it ends the run.
 @(private = "file")
 lab_con_bench :: proc(c: ^Lab_Con, inst: ^Instance, label, work: int) -> bool {
 	held := lab_box_ctype(canon(inst.params[1]).ret)

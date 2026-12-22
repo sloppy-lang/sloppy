@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/otel/test.sh checks:
-#   tests/mutate.sh --timeout 500 tests/otel/mutants.tsv -- bash -c 'mkdir -p build && odin build src -out:build/sloppy -debug && tests/otel/test.sh release'
+#   tests/mutate.sh --timeout 500 tests/otel/mutants.tsv -- bash -c 'mkdir -p build && odin build src -out:build/sloppy -debug && kit/build.sh && tests/otel/test.sh release'
 parent_ignored	compiler/lib/otel.slop	let above = if let said = parent { parseTraceparent(said) } else { None }	let above: SpanContext? = None
 unsampled_sent	compiler/lib/otel.slop	if !self.context.sampled { return }	if false { return }
 gauge_takes_nan	compiler/lib/otel.slop	if !value.isFinite() { return } // and the latest	if false { return } // and the latest

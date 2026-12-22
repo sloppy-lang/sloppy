@@ -17,7 +17,7 @@ lab_result_tag_self :: proc(inst: ^Instance) -> bool {
 	case "isOk", "isErr":
 		return types_equal(inst.ret, t_bool) && !lab_result_type(self)
 	case "ok", "err":
-		return (!lab_result_type(self) || !lab_instance_value(inst.ret) && !lab_held_option(inst.ret)) &&
+		return (!lab_result_type(self) || !lab_instance_value(inst.ret) && !lab_held_option(inst.ret) && !lab_interface_option(inst.ret)) &&
 		       inst.ret.info == option_info && types_equal(inst.ret.args[0], self.args[f.name == "ok" ? 0 : 1])
 	}
 	return false
@@ -56,18 +56,19 @@ lab_result_type :: proc(t: ^Type) -> bool {
 		// also be forwarded when it has a supported held layout.
 		for m in type_members(err) {
 			m := prune(m)
-			simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_nominal_int(m) || lab_string_wrapper(m)
+			simple := lab_simple_type(m) || lab_interface(m) || lab_nullable(m) || lab_option_type(m) || lab_held_option(m) || lab_nominal_int(m) || lab_string_wrapper(m)
 			// Strict enums use the same tagged heap layout as other
 			// unions, including when held by an error set.
-			if simple || ir_only_build && lab_enum(m) || lab_result_type(m) do continue
-			if m.kind != .Named || !lab_reference(lab_kind(m)) || lab_enum(m) || !ir_only_build && c_struct_of(m) != nil do return false
+			if simple || lab_enum(m) || lab_result_type(m) do continue
+			// `[Err(Shape.Dot), read()]` has a case by itself, which is laid out as its union.
+			if m.kind != .Named && !(m.kind == .Variant && lab_union(m)) || !lab_reference(lab_kind(m)) do return false
 		}
 		return len(type_members(err)) > 1
 	}
 	// A Result or a held option as the error, as `Result<int, Result<int, string>>`, is held in a box of its own, as one as the value is: asked
 	// last, as this is asked of every Result and the rest answer for most.
-	if !lab_simple_type(err) && !lab_reference(lab_kind(err)) && !lab_held_wrapper(err) && !lab_float_type(err) && !lab_float_word(err) && !lab_ref_option(err) &&
-	   !lab_result_type(err) && !lab_held_option(err) && !(ir_only_build && (lab_word_number(err) || lab_decimal_type(err))) {return false}
+	if !lab_simple_type(err) && !lab_reference(lab_kind(err)) && !lab_held_wrapper(err) && !lab_float_type(err) && !lab_float_word(err) && !lab_nullable(err) && !lab_option_type(err) &&
+	   !lab_result_type(err) && !lab_held_option(err) && !(lab_word_number(err) || lab_decimal_type(err)) {return false}
 	return true
 }
 
@@ -99,7 +100,7 @@ lab_held_option :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil || t.kind != .Named || t.info != option_info || len(t.args) != 1 do return false
 	item := t.args[0]
-	return lab_result_type(item) || lab_reply_set(item) || lab_numeric_payload(item) || lab_nested_option(t) ||
+	return lab_result_type(item) || lab_reply_set(item) || lab_numeric_payload(item) || lab_nested_option(t) || lab_held_wrapper(item) ||
 	       lab_field_option(t) && lab_nominal_int(item) && !lab_duration(item)
 }
 
@@ -111,7 +112,7 @@ lab_result_value_kind :: proc(t: ^Type) -> Lab_Kind {
 	// Generated keys and checked wrappers with an int base travel as words.
 	if t != nil && prune(t).kind == .Never do return .I64
 	if lab_number_type(t) || lab_float_word(t) || lab_char_type(t) do return .I64
-	if lab_ref_option(t) || lab_result_inner(t) do return .Obj
+	if lab_nullable(t) || lab_result_inner(t) do return .Obj
 	if lab_option_type(t) do return .Optional
 	return lab_kind(t)
 }
@@ -169,7 +170,6 @@ Lab_Result :: struct {
 	instance: ^Instance,
 	signature: ^Type,
 	field: string,
-	field_type: ^Type,
 	reuse: bool, // every site lends a dying temporary, never a binding
 }
 
@@ -206,56 +206,7 @@ lab_result_helper :: proc(call: ^Lab_Call) -> string {
 	return ""
 }
 
-lab_result_word :: proc(item: ^Type, kind: Lab_Kind, key: string) -> bool {
-	ct := lab_box_ctype(item)
-	switch kind {
-	case .I64: return item.kind == .Prim && (item.prim == .Int || item.prim == .I64) && ct.name == "int64_t"
-	case .Str: return item.kind == .Prim && item.prim == .String && ct.name == "SlString *"
-	case .Obj:
-		return item.kind == .Named && c_struct_of(item) == nil && (lab_heap_record(item) || is_list(item.info) || lab_union(item)) &&
-		       ct.heap && ct.rc && ct.name == tprintf("sl_%s *", key)
-	case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
-	}
-	return false
-}
-
-// A word in IR needn't be a word in C, and an object may be a boxed
-// copy of an inline aggregate. Admit only direct fields of a held union.
-// Emit the layout proof in the first user's cut alongside its adapters.
-lab_result_direct :: proc(g: ^Gen, call: ^Lab_Call, written: ^map[string]bool) -> bool {
-	if !strings.has_prefix(call.instance, "fn_result_") || lab_result_helper(call) == "" do return false
-	part, found := g.lab_results[call.instance]
-	if !found || part.member != -1 || !lab_held_union(part.type) || lab_record_key(part.type) != call.records[1] do return false
-	field, offset, width := "v.tag", 16, 1
-	#partial switch part.op {
-	case .Is_Ok, .Is_Err:
-		if !strings.has_prefix(call.instance, part.op == .Is_Ok ? "fn_result_is_ok_" : "fn_result_is_err_") do return false
-	case .Value, .Error:
-		if !strings.has_prefix(call.instance, part.op == .Value ? "fn_result_value_" : "fn_result_error_") do return false
-		if part.op == .Error && part.type.info != result_info do return false
-		item := lab_result_item(part.type, part.op, -1)
-		if !lab_result_word(item, call.result, call.records[0]) do return false
-		offset, width = 24, 8
-		field = part.op == .Error ? "v.as.v_f_Err.sl_p0" : part.type.info == option_info ? "v.as.v_f_Some.sl_p0" : "v.as.v_f_Ok.sl_p0"
-	case: return false
-	}
-	held := lab_result_box(part.type).held
-	// Both predicates inspect the same byte.
-	proof := call.result == .Bool ? held : call.instance
-	lab_result_proof(g, written, proof, held, field, offset, width)
-	return true
-}
-
-lab_result_proof :: proc(g: ^Gen, written: ^map[string]bool, proof, held, field: string, offset, width: int) {
-	if !written^[proof] {
-		written^[proof] = true
-		// Apart from the body that needs it first, as that can change: see `Lab_Bridge_Apart`.
-		append(&g.lab_proofs, [2]string{aprintf("lab_proof_%s", proof),
-		       aprintf("_Static_assert(offsetof(%s, %s) == %d && sizeof(((%s *)0)->%s) == %d, \"held union layout\");\n", held, field, offset, held, field, width)})
-	}
-}
-
-// Stock converters consume a single value and produce a C aggregate.
+// A conversion consumes a single value and produces an aggregate.
 // Keep the same converter identity when boxing its result for the IR.
 lab_box_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type, convert: string, from_override: ^Type = nil) -> (int, bool) {
 	if convert == "" do return 0, false
@@ -271,7 +222,7 @@ lab_box_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type, conve
 	                            args = slice.clone([]int{id})}), true
 }
 
-// Use the same member order as the generated C, not the order written.
+// The members in order of their layout, not the order written.
 lab_result_member :: proc(set, member: ^Type) -> int {
 	for m, i in lab_result_members(set) do if types_equal(m, member) || lab_same_object(m, member) do return i
 	return -1
@@ -282,6 +233,8 @@ lab_error_fits :: proc(from, to: ^Type) -> bool {
 	// An infallible arm contributes no error member to the join.
 	if from.kind == .Never || from.kind == .Void || types_equal(from, to) do return true
 	if lab_interface(to) do return !lab_interface(from)
+	// One case of a union where the union is passed on, as `try read().mapErr(why => Failed.Read { why })` is: it's that union's value.
+	if from.kind == .Variant && lab_union(to) && from.info == to.info do return lab_same_object(from, to)
 	if to.kind != .Set do return false
 	if from.kind != .Set do return lab_result_member(to, from) >= 0
 	for m in type_members(from) do if lab_result_member(to, m) < 0 do return false
@@ -292,9 +245,10 @@ lab_error_fits :: proc(from, to: ^Type) -> bool {
 // the original box with the destination layout, even for a subset.
 lab_result_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, box: int, target: ^Type) -> (result: int, success: bool) {
 	from, to := lab_body_type(l, e), prune(target)
-	if lab_numeric_option(to) do return box, !l.early && types_equal(from, to)
-	if lab_held_option(to) do return box, !l.early && lab_same_result(from, to)
-	if l.early || !lab_result_type(from) || !lab_result_type(to) do return 0, false
+	if lab_numeric_option(to) do return box, types_equal(from, to)
+	if lab_held_option(to) do return box, lab_same_result(from, to)
+	if lab_held_wrapper(to) || lab_interface_option(to) do return box, types_equal(from, to)
+	if !lab_result_type(from) || !lab_result_type(to) do return 0, false
 	if lab_record_key(from) == lab_record_key(to) do return box, true
 	if !lab_same_literal_layout(from.args[0], to.args[0]) || !lab_error_fits(from.args[1], to.args[1]) do return 0, false
 	return lab_result_convert(l, e, box, to, .Widen), true
@@ -381,7 +335,7 @@ Lab_Rule :: struct {
 }
 
 lab_expected_rule :: proc(l: ^Lab_Lowering, res: Res_Call, expected: ^Type) -> bool {
-	return !l.early && res.f.owner == result_info && lab_expect(res.f) && res.receiver != nil &&
+	return res.f.owner == result_info && lab_expect(res.f) && res.receiver != nil &&
 	       gf.fc.lab_rules[res.receiver].why != "" && types_equal(expected, lab_body_type(l, res.receiver).args[0])
 }
 
@@ -391,7 +345,7 @@ lab_expected_rule :: proc(l: ^Lab_Lowering, res: Res_Call, expected: ^Type) -> b
 // record or union variant here instead. A ruled make already has a rule site
 // and goes through lab_expected_rule.
 lab_fused_expect :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
-	if l.early || res.f.owner != result_info || !lab_expect(res.f) || res.receiver == nil || e in gf.fc.lab_calls {
+	if res.f.owner != result_info || !lab_expect(res.f) || res.receiver == nil || e in gf.fc.lab_calls {
 		return 0, false
 	}
 	r := res.receiver
@@ -413,7 +367,6 @@ lab_fused_expect :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: 
 }
 
 lab_ruled_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
-	if l.early do return 0, false
 	#partial switch v in e.v {
 	case Record_Lit: if v.asks do return lab_record(l, e, v)
 	case With_Expr: if v.asks do return lab_with(l, e, v)
@@ -426,8 +379,7 @@ lab_ruled_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 					id := lab_decimal_operand(l, v.args[0].value) or_return
 					// An asking constructor produces a Result, even when
 					// the next operation will immediately expect its value.
-					if l.gen.ir_only != nil do return lab_check_rule(l, e, base, id)
-					return lab_decimal_rule(l, e, base, id)
+					return lab_check_rule(l, e, base, id)
 				}
 			}
 			return lab_wrapper(l, e, v, conv)
@@ -439,7 +391,7 @@ lab_ruled_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 // A one-value conversion keeps its base representation. Even a literal
 // can have a runtime check, so follow the ordinary constructor's decision.
 lab_wrapper :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion) -> (result: int, success: bool) {
-	if l.early || call_made(v) != nil || len(v.args) != 1 do return 0, false
+	if call_made(v) != nil || len(v.args) != 1 do return 0, false
 	t := lab_body_type(l, e)
 	if v.asks {
 		if !lab_result_type(t) || t.args[1].info != refusal_info do return 0, false
@@ -473,8 +425,7 @@ lab_wrapper :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion) -
 	// that reports a bad field rather than panicking at construction.
 	if !v.asks {
 		if v.unchecked || gf.in_decoder || e.rule_proved || rule_of(t.info) == nil do return value, true
-		if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
-		if gf.fc.lab_rules[e].why == "" do return 0, false
+		return lab_ir_check_value(l, e, t, value)
 	}
 	return lab_check_rule(l, e, t, value)
 }
@@ -503,7 +454,7 @@ lab_check_rule :: proc(l: ^Lab_Lowering, e: ^Expr, made: ^Type, value: int) -> (
 	}
 	kind := l.fn.code[value].kind
 	key := kind == .Obj ? lab_record_key(made) : ""
-	borrow := (l.gen.ir_only != nil || inst.lent_name != "") && param_borrowed(inst.f, 0)
+	borrow := param_borrowed(inst.f, 0)
 	take := lab_reference(kind) && !borrow
 	append(&l.fn.calls, Lab_Call{instance = inst.name, symbol = borrow && inst.lent_name != "" ? inst.lent_name : inst.name,
 	                            result = .Bool, params = slice.clone([]Lab_Kind{kind}), takes = slice.clone([]bool{take}),
@@ -521,10 +472,8 @@ lab_check_rule :: proc(l: ^Lab_Lowering, e: ^Expr, made: ^Type, value: int) -> (
 	}
 	t := lab_body_type(l, e)
 	refusal, found := l.gen.refusals[made.info]
-	if l.gen.ir_only != nil {
-		if !lab_result_type(t) || t.args[1].info != refusal_info do return 0, false
-		refusal, found = lab_ir_refusal(l.gen, made.info)
-	}
+	if !lab_result_type(t) || t.args[1].info != refusal_info do return 0, false
+	refusal, found = lab_ir_refusal(l.gen, made.info)
 	if !found do return 0, false
 	dest := lab_record_key(t)
 	name := aprintf("fn_result_ruled_%s", dest)
@@ -544,8 +493,9 @@ lab_rule_panic :: proc(l: ^Lab_Lowering, e: ^Expr, valid: int, why: string) {
 }
 
 lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
+	if made := lab_made(l, e); made != nil do return lab_result_expr(l, made)
 	if lab_handle_fallback(l, e) do return 0, false
-	defer if success && l.assert_values != nil do l.assert_values[e] = {-1, result}
+	defer if success && l.assert_values != nil do lab_assert_note(l, e, {-1, result})
 	#partial switch v in e.v {
 	case Record_Lit, With_Expr:
 		if gf.fc.lab_rules[e].why != "" do return 0, false
@@ -557,7 +507,7 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 	case Try_Expr: return lab_result_try(l, v.value)
 	case Index_Expr:
 		// Strictly, an item of a list of Results, as `Task.allSettled` gives, which the list holds in its box.
-		if l.gen.ir_only != nil && !v.optional do return lab_list_read(l, e, v.base, v.index)
+		if !v.optional do return lab_list_read(l, e, v.base, v.index)
 	case Block_Expr:
 		// Statements end their own expressions. Protect earlier operands
 		// across the block, including a return or try that leaves it early.
@@ -573,14 +523,13 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 	}
 	#partial switch res in e.res {
 	case Res_Const:
-		if res.binding.at_start == nil && res.binding.const_value != nil && res.binding.const_value != e && lab_result_type(lab_body_type(l, e)) {
-			return lab_result_expr(l, res.binding.const_value)
-		}
-		return 0, false
+		id, _, ok := lab_held_const(l, e)
+		return id, ok
 	case Res_Conversion:
 		if gf.fc.lab_rules[e].why != "" do return 0, false
 		return lab_ruled_value(l, e)
 	case Res_Local:
+		if id, boxed := lab_box_read(l, e); boxed do return id, true
 		if slot, found := l.list_slots[res.binding]; found && types_equal(lab_binding_type(l, res.binding), lab_body_type(l, e)) {
 			return lab_list_index(l, slot.key, .Obj, lab_body_type(l, e), slot.holder, slot.index, e.pos), true
 		}
@@ -590,14 +539,14 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		return id, !res.binding.is_var && l.fn.code[id].kind == .Obj
 	case Res_Call:
 		if lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
-		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
+		lab_ir_callee(l, e, res)
 		if lab_same_cast(l, e, res) do return lab_result_expr(l, res.slots[0])
 		if site, found := gf.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
 		inst := gf.fc.lab_calls[e]
 		if inst != nil && lab_json_decoder(inst) && lab_tag_box(inst.ret) do return lab_tag_call(l, e)
 		if inst == nil || !lab_result_type(inst.ret) do return 0, false
 		if self := res.receiver; self != nil && lab_moves(l, self) && len(inst.params) == 1 &&
-		   lab_http_reader(l, inst.params[0]) && inst.params[0].info.name == "Part" {
+		   lab_http_reader(inst.params[0]) && inst.params[0].info.name == "Part" {
 			return lab_lend_part(l, e, self)
 		}
 		op := lab_call(l, e, false) or_return
@@ -625,7 +574,7 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		if res.index == 0 && lab_json_decoder(gf.emitting) {
 			if box, ok := lab_decoded_local(l, arg, payload); ok do return lab_result_part(l, e, .Decoded, box), true
 		}
-		if res.index == 0 && lab_char_type(payload) && (l.gen.ir_only != nil || lab_json_decoder(gf.emitting)) {
+		if res.index == 0 && lab_char_type(payload) {
 			id := lab_char_value(l, arg) or_return
 			return lab_result_part(l, e, .Ok, id), true
 		}
@@ -664,7 +613,7 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 				payload = lab_result_members(payload)[member]
 			}
 		}
-		if res.index == 1 && l.gen.ir_only != nil && lab_char_type(payload) {
+		if res.index == 1 && lab_char_type(payload) {
 			id := lab_char_value(l, arg) or_return
 			return lab_result_part(l, e, .Err, id, member), true
 		}
@@ -688,19 +637,19 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 				id = lab_set_coerce(l, arg, id, payload) or_return
 			} else {
 				if !types_equal(payload, lab_body_type(l, arg)) do return 0, false
-				append(&l.held_types, payload)
 			}
 			return lab_result_part(l, e, res.index == 0 ? .Ok : .Err, id, member), true
 		}
 		if payload.kind == .Set do return 0, false
-		if res.index == 0 && (lab_option_type(payload) || lab_ref_option(payload)) {
+		if lab_option_type(payload) || lab_nullable(payload) {
 			if !types_equal(payload, lab_body_type(l, arg)) do return 0, false
+			part := res.index == 0 ? Lab_Result_Op.Ok : .Err
 			if lab_option_type(payload) {
 				opt := lab_option(l, arg) or_return
-				return lab_result_part(l, e, .Ok, opt.value, present = opt.present), true
+				return lab_result_part(l, e, part, opt.value, member, present = opt.present), true
 			}
 			id := lab_ref_value(l, arg) or_return
-			return lab_result_part(l, e, .Ok, id), true
+			return lab_result_part(l, e, part, id, member), true
 		}
 		if res.index == 0 && lab_held_option(payload) {
 			if !types_equal(payload, lab_body_type(l, arg)) do return 0, false
@@ -779,7 +728,6 @@ lab_forwards_error :: proc(arm: Match_Arm) -> bool {
 }
 
 lab_result_let :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
-	if l.early do return false
 	// `var tree = Tree.decode(bytes) else { ... }` of a text or a record keeps it in a slot of its own, as a `var` of one is.
 	slotted: ^Binding
 	if v.is_var {
@@ -847,7 +795,7 @@ lab_result_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start := false) ->
 	if gf.fc.in_test && !lab_result_type(ret) do return lab_test_try(l, e, same_frame_start)
 	// A fixture's `try` says what failed as `${error}` does, into an `Error`: passing an `Error` on is the same.
 	if gf.fc.in_fixture && (!lab_result_type(t) || !lab_error_type(t.args[1])) do return lab_fixture_try(l, e, same_frame_start)
-	if l.early || !lab_result_type(ret) && !lab_json_decoder(gf.emitting) || !lab_result_type(t) || !lab_error_fits(t.args[1], ret.args[1]) {
+	if !lab_result_type(ret) && !lab_json_decoder(gf.emitting) || !lab_result_type(t) || !lab_error_fits(t.args[1], ret.args[1]) {
 		return 0, false
 	}
 	first := len(l.fn.code)
@@ -874,7 +822,7 @@ lab_result_default :: proc(l: ^Lab_Lowering, v: Binary, kind: Lab_Kind) -> (resu
 	t := lab_body_type(l, v.left)
 	if !lab_result_type(t) && !lab_held_option(t) do return 0, false
 	payload, fallback := t.args[0], lab_body_type(l, v.right)
-	word := lab_float_type(payload) || lab_number_type(payload) || lab_char_type(payload) || l.gen.ir_only != nil && lab_duration(payload)
+	word := lab_float_type(payload) || lab_number_type(payload) || lab_char_type(payload) || lab_duration(payload)
 	if word {
 		if kind != .I64 || !types_equal(payload, fallback) do return 0, false
 	} else if lab_decimal_type(payload) {
@@ -900,306 +848,11 @@ lab_result_default :: proc(l: ^Lab_Lowering, v: Binary, kind: Lab_Kind) -> (resu
 	return lab_join_value(l, slot, kind), true
 }
 
-// A native unwind returns a null object. Otherwise the C caller gets an
-// independent reference to the active payload, even if the box is shared.
-lab_result_unbox :: proc(out: ^strings.Builder, ct: ^C_Type) {
-	sbprintf(out, "  if (!r) return (%s){{0}};\n  %s out = ((%s *)r)->v; ", ct.name, ct.name, ct.held)
-	lab_retain_held(out, ct, "out")
-	strings.write_string(out, "sl_release(r); return out;\n")
-}
-
-// A closure entry takes every argument and has its environment in slot 0.
-lab_copy_result_args :: proc(out: ^strings.Builder, params: []^Type, inst: ^Instance = nil) {
-	at := inst == nil ? 1 : 0
-	for t, i in params {
-		if inst == nil ? lab_aggregate_arg(t) : lab_box_param(inst, i) && !param_borrowed(inst.f, i) {
-			ct := lab_result_box(t)
-			lab_retain_held(out, ct, tprintf("((%s *)sl_a%d)->v", ct.held, at))
-		}
-		at += lab_kind(t) == .Optional ? 2 : 1
-	}
-}
-
-// Some, Ok and Recv.Item embed a Result by value. Copy its active owner
-// in either direction: the source aggregate can still have other readers.
-lab_result_embed :: proc(out: ^strings.Builder, item: ^Type, dst: string, arg := 0) {
-	inner := lab_result_box(item)
-	sbprintf(out, "%s = ((%s *)sl_a%d)->v; ", dst, inner.held, arg)
-	lab_retain_held(out, inner, dst)
-}
-
-lab_result_extract :: proc(out: ^strings.Builder, item: ^Type, src: string) {
-	inner := lab_result_box(item)
-	sbprintf(out, "%s *box = sl_alloc(sizeof(*box), %s); box->v = %s; ", inner.held, inner.rc ? inner.held_drop : "NULL", src)
-	lab_retain_held(out, inner, "box->v")
-	strings.write_string(out, "return box; ")
-}
-
-// A try edge has proved Err. Like a single-capture callback, replace the
-// borrowed box with its borrowed pointer and tail-jump. The typed C body
-// retains before conversion and can be shared across different Ok layouts.
-lab_propagate_entry :: proc(g: ^Gen, call: ^Lab_Call, written: ^map[string]bool, memory: ^^Lab_Function) -> bool {
-	if !strings.has_prefix(call.instance, "fn_result_propagate_") || call.deferred || call.no_release ||
-	   call.result != .Obj || len(call.params) != 1 || call.params[0] != .Obj || len(call.args) != 1 ||
-	   len(call.takes) != 1 || call.takes[0] || len(call.records) != 2 {
-		return false
-	}
-	part, ok := g.lab_results[call.instance]
-	if !ok || part.op != .Propagate || part.from.info != result_info || part.type.info != result_info ||
-	   lab_record_key(part.from) != call.records[1] || lab_record_key(part.type) != call.records[0] {
-		return false
-	}
-	err := lab_box_ctype(part.from.args[1])
-	if !err.heap || !err.rc do return false
-	// Reuse the direct reader's proof, whichever comes first.
-	proof := aprintf("fn_result_error_%s", call.records[1])
-	lab_result_proof(g, written, proof, lab_result_box(part.from).held, "v.as.v_f_Err.sl_p0", 24, 8)
-	if part.reuse && part.convert == "" && g.lab_ref_runtime == .Shared && err == lab_box_ctype(part.type.args[1]) {
-		dst := lab_result_box(part.type)
-		if dst.rc && dst.held_drop != "" && g.lab_inline_sizes[dst] == 16 && g.lab_inline_sizes[lab_result_box(part.from)] == 16 {
-			append(&g.lab_makers, Lab_Maker{call.symbol, "fn_0_held_reuse_err", dst.held_drop, 32, .Held, {}})
-			return true
-		}
-	}
-	target := aprintf("fn_0_err_%s_%d_%s", call.records[0], err.id, part.convert)
-	append(&g.lab_propagations, Lab_Callback_Entry{name = call.symbol, target = target, count = 1, offsets = {0 = 24}})
-	if !written^[target] {
-		written^[target] = true
-		dst := lab_result_box(part.type)
-		size := 16 + g.lab_inline_sizes[dst]
-		if g.lab_ref_runtime == .Shared && dst.rc && dst.held_drop != "" && (size == 32 || size == 40) {
-			to := lab_box_ctype(part.type.args[1])
-			if part.convert == "" && err == to {
-				append(&g.lab_makers, Lab_Maker{target, "fn_0_held_copy_err", dst.held_drop, size, .Held, {}})
-				return true
-			}
-			if member, injected := g.lab_set_injections[part.convert]; injected && size == 40 && g.lab_inline_sizes[to] == 16 {
-				append(&g.lab_makers, Lab_Maker{target, "fn_0_held_copy_member", dst.held_drop, member, .Held, {}})
-				return true
-			}
-		}
-		sbprintf(&g.funcs, "void *%s(%s x) {{ ", target, err.name)
-		// The source is a direct counted pointer. Use the optimized retain
-		// and write only the active arm, without clearing padding at -O0.
-		if !written^["lab_retain"] {
-			written^["lab_retain"] = true
-			strings.write_string(&g.protos, "void lab_retain(void *);\n")
-		}
-		sbprintf(&g.funcs, "lab_retain(x); %s v; v.tag = 1; v.as.v_f_Err.sl_p0 = %s(x); ", dst.name, part.convert)
-		lab_result_return(&g.funcs, dst)
-		memory^ = lab_con_propagated(g, target, err, dst, part.convert)
-	}
-	return true
-}
-
-lab_result_return :: proc(out: ^strings.Builder, ct: ^C_Type) {
-	sbprintf(out, "%s *r = sl_alloc(sizeof(*r), %s); r->v = v; return r; }}\n", ct.held, ct.rc ? ct.held_drop : "NULL")
-}
-
-lab_result_body :: proc(out: ^strings.Builder, part: Lab_Result, callee: string, call: Lab_Call) {
-	ct := lab_result_box(part.type)
-	switch part.op {
-	case .Set_Tag:
-		sbprintf(out, "return ((%s *)sl_a0)->v.tag; }}\n", ct.held)
-		return
-	case .Set_Value:
-		item := lab_result_members(part.type)[part.member]
-		if lab_ref_option(item) {
-			opt := lab_box_ctype(item)
-			sbprintf(out, "%s m = ((%s *)sl_a0)->v.as.sl_m%d; if (m.tag) return NULL; sl_retain(m.as.v_f_Some.sl_p0); return m.as.v_f_Some.sl_p0; }\n", opt.name, ct.held, part.member)
-			return
-		}
-		if lab_result_inner(item) {
-			inner := lab_result_box(item)
-			sbprintf(out, "%s m = ((%s *)sl_a0)->v.as.sl_m%d; %s *b = sl_alloc(sizeof(*b), %s); b->v = m; ",
-			         inner.name, ct.held, part.member, inner.held, inner.rc ? inner.held_drop : "NULL")
-			lab_retain_held(out, inner, "b->v")
-			strings.write_string(out, "return b; }\n")
-			return
-		}
-		if call.result == .Optional {
-			sbprintf(out, "%s m = ((%s *)sl_a0)->v.as.sl_m%d; ", lab_option_c_type(item), ct.held, part.member)
-			strings.write_string(out, "return (LabOptional){m.tag, m.tag == 0 ? (int64_t)m.as.v_f_Some.sl_p0 : 0}; }\n")
-			return
-		}
-		if lab_float_type(item) || lab_f32_type(item) {
-			sbprintf(out, "%s x = ((%s *)sl_a0)->v.as.sl_m%d; ", lab_option_c_type(item), ct.held, part.member)
-			if lab_f32_type(item) {
-				strings.write_string(out, "uint32_t bits; memcpy(&bits, &x, sizeof bits); return bits; }\n")
-			} else do strings.write_string(out, "int64_t bits; memcpy(&bits, &x, sizeof bits); return bits; }\n")
-			return
-		}
-		sbprintf(out, "%s v = ((%s *)sl_a0)->v.as.sl_m%d; ", lab_c_type(call.result), ct.held, part.member)
-		if lab_reference(call.result) do strings.write_string(out, "sl_retain(v); ")
-		strings.write_string(out, "return v; }\n")
-		return
-	case .Set_Field:
-		sbprintf(out, "%s *box = (%s *)sl_a0; %s r = {{0}}; switch (box->v.tag) {{ ", ct.held, ct.held, lab_c_type(call.result))
-		members := lab_result_members(part.type)
-		for _, i in members {
-			sbprintf(out, "case %d: {{ r = box->v.as.sl_m%d->%s; ", i, i, lab_member(part.field))
-			if lab_reference(call.result) do strings.write_string(out, "if (r) sl_retain(r); ")
-			strings.write_string(out, "break; } ")
-		}
-		strings.write_string(out, "default: break; } return r; }\n")
-		return
-	case .Convert:
-		if len(call.params) == 2 && lab_option_type(part.from) {
-			opt := lab_box_ctype(part.from)
-			sbprintf(out, "%s x = {{0}}; x.tag = !sl_a0; if (sl_a0) x.as.v_f_Some.sl_p0 = (%s)sl_a1; %s v = %s(x); ", opt.name,
-			         lab_option_c_type(part.from.args[0]), ct.name, part.convert)
-		} else if lab_float_word(part.from) {
-			sbprintf(out, "double x; memcpy(&x, &sl_a0, sizeof x); %s v = %s(x); ", ct.name, part.convert)
-		} else if lab_f32_type(part.from) {
-			sbprintf(out, "uint32_t b = (uint32_t)sl_a0; float x; memcpy(&x, &b, sizeof x); %s v = %s(x); ", ct.name, part.convert)
-		} else if lab_number_type(part.from) || lab_char_type(part.from) {
-			sbprintf(out, "%s v = %s((%s)sl_a0); ", ct.name, part.convert, lab_option_c_type(part.from))
-		} else if w := lab_wrapped_option(part.from); w != nil && call.params[0] == .Obj {
-			opt := lab_box_ctype(w)
-			if lab_interface_option(w) {
-				inner := lab_result_box(w.args[0])
-				sbprintf(out, "%s x = {{.tag = sl_a0 == NULL}}; if (sl_a0) x.as.v_f_Some.sl_p0 = ((%s *)sl_a0)->v; ", opt.name, inner.held)
-				lab_retain_held(out, opt, "x")
-				sbprintf(out, "%s v = %s(x); sl_release(sl_a0); ", ct.name, part.convert)
-			} else {
-				sbprintf(out, "%s x = {{.tag = sl_a0 == NULL, .as.v_f_Some.sl_p0 = sl_a0}}; %s v = %s(x); ", opt.name, ct.name, part.convert)
-			}
-		} else if call.params[0] == .Obj && lab_ref_option(part.from) {
-			opt := lab_box_ctype(part.from)
-			sbprintf(out, "%s x = {{0}}; x.tag = sl_a0 == NULL; if (sl_a0) x.as.v_f_Some.sl_p0 = sl_a0; %s v = %s(x); ", opt.name, ct.name, part.convert)
-		} else if call.params[0] == .Obj && lab_aggregate_arg(part.from) {
-			src := lab_result_box(part.from)
-			sbprintf(out, "%s x = ((%s *)sl_a0)->v; ", src.name, src.held)
-			lab_retain_held(out, src, "x")
-			sbprintf(out, "%s v = %s(x); sl_release(sl_a0); ", ct.name, part.convert)
-		} else do sbprintf(out, "%s v = %s(sl_a0); ", ct.name, part.convert)
-	case .Set_Widen:
-		source := lab_result_box(part.from)
-		sbprintf(out, "%s x = ((%s *)sl_a0)->v; ((%s *)sl_a0)->v = (%s){{0}}; sl_release(sl_a0); ", source.name, source.held, source.held, source.name)
-		sbprintf(out, "%s v = %s(x); ", ct.name, part.convert)
-	case .Is_Ok, .Is_Err:
-		sbprintf(out, "return ((%s *)sl_a0)->v.tag == %d; }}\n", ct.held, part.op == .Is_Ok ? 0 : 1)
-		return
-	case .Is_Member:
-		sbprintf(out, "%s *r = sl_a0; return r->v.tag == 1 && r->v.as.v_f_Err.sl_p0.tag == %d; }}\n", ct.held, part.member)
-		return
-	case .Value, .Error:
-		payload0 := part.type.args[part.op == .Error && part.type.info == result_info ? 1 : 0]
-		if (part.op == .Value || part.op == .Error) && (lab_float_type(payload0) || lab_f32_type(payload0)) {
-			member := part.op == .Error ? "Err" : part.type.info == option_info ? "Some" : "Ok"
-			sbprintf(out, "%s bits; memcpy(&bits, &((%s *)sl_a0)->v.as.v_f_%s.sl_p0, sizeof bits); return bits; }}\n",
-			         lab_f32_type(payload0) ? "uint32_t" : "int64_t", ct.held, member)
-			return
-		}
-		item := lab_result_item(part.type, part.op, part.member)
-		if lab_result_inner(item) {
-			member := part.op == .Error ? "Err" : part.type.info == option_info ? "Some" : "Ok"
-			src := tprintf("((%s *)sl_a0)->v.as.v_f_%s.sl_p0", ct.held, member)
-			if part.member >= 0 do src = tprintf("%s.as.sl_m%d", src, part.member)
-			lab_result_extract(out, item, src)
-			strings.write_string(out, "}\n")
-			return
-		}
-		if part.op == .Value && (call.result == .Optional || lab_ref_option(part.type.args[0])) {
-			item := part.type.args[0]
-			member := part.type.info == option_info ? "Some" : "Ok"
-			sbprintf(out, "%s v = ((%s *)sl_a0)->v.as.v_f_%s.sl_p0; ", lab_option_c_type(item), ct.held, member)
-			if call.result == .Optional {
-				strings.write_string(out, "return (LabOptional){v.tag, v.tag == 0 ? (int64_t)v.as.v_f_Some.sl_p0 : 0}; }\n")
-			} else {
-				strings.write_string(out, "if (v.tag) return NULL; sl_retain(v.as.v_f_Some.sl_p0); return v.as.v_f_Some.sl_p0; }\n")
-			}
-			return
-		}
-		member := part.op == .Value ? "Ok" : "Err"
-		if part.type.info == option_info do member = "Some"
-		sbprintf(out, "%s v = ((%s *)sl_a0)->v.as.v_f_%s.sl_p0", lab_c_type(call.result), ct.held, member)
-		if part.member >= 0 do sbprintf(out, ".as.sl_m%d", part.member)
-		strings.write_string(out, "; ")
-		if lab_reference(call.result) do strings.write_string(out, "sl_retain(v); ")
-		strings.write_string(out, "return v; }\n")
-		return
-	case .Decoded:
-		sbprintf(out, "%s v = {{.tag = 0}}; ", ct.name)
-		lab_copy_decoded(out, part.type.args[0], "v.as.v_f_Ok.sl_p0", 0)
-	case .Ok:
-		sbprintf(out, "%s v = {{.tag = 0}}; ", ct.name)
-		member := part.type.info == option_info ? "Some" : "Ok"
-		if lab_result_inner(part.type.args[0]) {
-			lab_result_embed(out, part.type.args[0], tprintf("v.as.v_f_%s.sl_p0", member))
-		} else if lab_float_type(part.type.args[0]) {
-			sbprintf(out, "memcpy(&v.as.v_f_%s.sl_p0, &sl_a0, sizeof sl_a0); ", member)
-		} else if lab_f32_type(part.type.args[0]) {
-			sbprintf(out, "uint32_t bits = (uint32_t)sl_a0; memcpy(&v.as.v_f_%s.sl_p0, &bits, sizeof bits); ", member)
-		} else if lab_option_type(part.type.args[0]) {
-			sbprintf(out, "v.as.v_f_%s.sl_p0.tag = !sl_a0; if (sl_a0) v.as.v_f_%s.sl_p0.as.v_f_Some.sl_p0 = sl_a1; ", member, member)
-		} else if lab_ref_option(part.type.args[0]) {
-			sbprintf(out, "v.as.v_f_%s.sl_p0.tag = sl_a0 == NULL; if (sl_a0) v.as.v_f_%s.sl_p0.as.v_f_Some.sl_p0 = sl_a0; ", member, member)
-		} else if len(call.params) != 0 do strings.write_string(out, "v.as.v_f_Ok.sl_p0 = sl_a0; ")
-	case .None:
-		sbprintf(out, "%s v = {{.tag = 1}}; ", ct.name)
-	case .Some_Box:
-		// Copy the entire borrowed inner option, including its None tag.
-		inner := lab_result_box(part.type.args[0])
-		sbprintf(out, "%s v = {{.tag = 0, .as.v_f_Some.sl_p0 = ((%s *)sl_a0)->v}}; ", ct.name, inner.held)
-		if inner.rc do sbprintf(out, "ret_%d(v.as.v_f_Some.sl_p0); ", inner.id)
-	case .Some_Word:
-		sbprintf(out, "%s v = {{.tag = 0}}; ", ct.name)
-		if lab_float_type(part.type.args[0]) {
-			strings.write_string(out, "memcpy(&v.as.v_f_Some.sl_p0, &sl_a0, sizeof sl_a0); ")
-		} else if lab_f32_type(part.type.args[0]) {
-			strings.write_string(out, "uint32_t bits = (uint32_t)sl_a0; memcpy(&v.as.v_f_Some.sl_p0, &bits, sizeof bits); ")
-		} else do strings.write_string(out, "v.as.v_f_Some.sl_p0 = sl_a0; ")
-	case .Err, .Err_Unit:
-		sbprintf(out, "%s v = {{.tag = 1}}; ", ct.name)
-		dst := "v.as.v_f_Err.sl_p0"
-		if part.member >= 0 {
-			sbprintf(out, "%s.tag = %d; ", dst, part.member)
-			dst = tprintf("%s.as.sl_m%d", dst, part.member)
-		}
-		if item := lab_result_item(part.type, part.op, part.member); lab_result_inner(item) {
-			lab_result_embed(out, item, dst)
-		} else if item != nil && lab_float_type(item) && len(call.params) != 0 {
-			sbprintf(out, "memcpy(&%s, &sl_a0, sizeof sl_a0); ", dst)
-		} else if item != nil && lab_f32_type(item) && len(call.params) != 0 {
-			sbprintf(out, "{{ uint32_t bits = (uint32_t)sl_a0; memcpy(&%s, &bits, sizeof bits); }} ", dst)
-		} else if len(call.params) != 0 do sbprintf(out, "%s = sl_a0; ", dst)
-	case .Ruled:
-		drop := lab_reference(call.params[0]) ? "sl_release(sl_a0); " : ""
-		sbprintf(out, "%s v = {{.tag = !sl_a1}}; if (sl_a1) v.as.v_f_Ok.sl_p0 = sl_a0; else {{ %sv.as.v_f_Err.sl_p0 = %s; }} ", ct.name, drop, part.refusal)
-	case .Propagate:
-		src := lab_result_box(part.from)
-		err := lab_box_ctype(part.from.args[1])
-		sbprintf(out, "%s x = ((%s *)sl_a0)->v.as.v_f_Err.sl_p0; ", err.name, src.held)
-		lab_retain_held(out, err, "x")
-		sbprintf(out, "%s v = {{.tag = 1, .as.v_f_Err.sl_p0 = %s(x)}}; ", ct.name, part.convert)
-	case .Widen:
-		// Widen the whole aggregate, retaining only its active arm.
-		src := lab_result_box(part.from)
-		sbprintf(out, "%s x = ((%s *)sl_a0)->v; ", src.name, src.held)
-		lab_retain_held(out, src, "x")
-		sbprintf(out, "%s v = %s(x); ", ct.name, part.convert)
-	case .Call:
-		// An unlowered callee still returns its owned aggregate by value.
-		lab_copy_result_args(out, part.instance.params, part.instance)
-		lab_unpack_args(out, part.instance)
-		sbprintf(out, "%s v = %s(", ct.name, callee)
-		lab_option_arguments(out, part.instance.params, part.instance)
-		strings.write_string(out, "); ")
-	case .Indirect:
-		lab_callback_args(out, part.signature)
-		sbprintf(out, "SlClosure *f = sl_a0; %s v = ", ct.name)
-		lab_callback_call(out, part.signature)
-		strings.write_string(out, "; ")
-	}
-	lab_result_return(out, ct)
-}
-
-// A fixture's `try` of any other error, as stock's gen_try has it: what failed is said as `${error}` says it, into an `Error` of the fixture's
+// A fixture's `try` of any other error: what failed is said as `${error}` says it, into an `Error` of the fixture's
 // own Result, which fails the test that asked.
 lab_fixture_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (result: int, success: bool) {
 	ret, t := prune(gf.fc.ret), lab_body_type(l, e)
-	if l.early || l.gen.ir_only == nil || !lab_result_type(t) || !lab_result_type(ret) || !lab_error_type(ret.args[1]) do return 0, false
+	if !lab_result_type(t) || !lab_result_type(ret) || !lab_error_type(ret.args[1]) do return 0, false
 	err_t := lab_canon(t.args[1])
 	kind := lab_kind(err_t)
 	plain := kind == .Str && !lab_string_wrapper(err_t)

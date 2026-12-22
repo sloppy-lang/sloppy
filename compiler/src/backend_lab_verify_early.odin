@@ -4,7 +4,7 @@ import "core:slice"
 import "core:strings"
 import "core:thread"
 
-// A strict build's bodies are verified on threads while resolution runs on the main one, which leaves them as they are: it only names
+// A build's bodies are verified on threads while resolution runs on the main one, which leaves them as they are: it only names
 // what each call reaches (a call's symbol and instance), and body verification reads neither. Only a clean answer is used. Then
 // lab_verify still checks the literals, the definitions and the call and getter tables in order, and skips the bodies; with any
 // mistake, or anything else in the way, the writer verifies everything itself, so what's said is always the same.

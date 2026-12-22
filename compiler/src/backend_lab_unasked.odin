@@ -2,8 +2,7 @@ package sloppy
 
 import "core:slice"
 
-// A parameter whose default is `[]`, in a strict build, is the empty list whenever no call in the program gives it anything else, as the C
-// path's `emit_unasked` tells the C compiler. The function reads whether it's given from a word of the program's constant data, which is only
+// A parameter whose default is `[]` is the empty list whenever no call in the program gives it anything else. The function reads whether it's given from a word of the program's constant data, which is only
 // written once every body is lowered and its calls are known (`lab_ir_unasked_settle`), and takes an immortal empty list in its place when
 // it isn't. LLVM folds both, the word and the list's length, from the constant data (`fold_constants`), without having to inline anything,
 // so what the function does with a list that has something in it isn't in the program: a health route with no checks has nothing that
@@ -42,7 +41,7 @@ lab_ir_unasked_of :: proc(p: ^Lab_IR_Program, inst: ^Instance) -> ^Lab_IR_Unaske
 
 // `inst` is reached other than by a call written out, as a function's value, an interface's table or a helper: anything may be given.
 lab_ir_unasked_any :: proc(inst: ^Instance) {
-	if g.ir_only == nil || inst == nil || !lab_ir_may_write() do return
+	if inst == nil || !lab_ir_may_write() do return
 	lab_ir_unasked_of(g.ir_only, inst).given = max(u64)
 }
 
@@ -59,13 +58,13 @@ lab_ir_empty_list :: proc(l: ^Lab_Lowering, pos: Pos, t: ^Type, key: string) -> 
 @(private = "file")
 lab_ir_empty_list_object :: proc(l: ^Lab_Lowering, t: ^Type, key: string) -> (string, bool) {
 	g := l.gen
-	if g.ir_only == nil || l.early || !lab_ir_require(g, t) do return "", false
+	if !lab_ir_require(g, t) do return "", false
 	name := aprintf("lab_empty_list_%s", key)
 	if name in g.ir_only.empty_lists do return name, true
 	if !lab_ir_may_write() do return "", false
 	datum, ok := lab_const_layout(g, {kind = .No_Items, name = name, ct = lab_ir_layout(g, t)})
 	if !ok || len(datum.refs) != 1 do return "", false
-	// Not its own address, as the C path's is: LLVM reads through a constant only if it doesn't name itself.
+	// Not its own address: LLVM reads through a constant only if it doesn't name itself.
 	datum.refs[0].name = LAB_NO_ITEMS
 	g.ir_only.empty_lists[name] = datum
 	g.ir_only.const_objects[name] = true
@@ -76,7 +75,6 @@ lab_ir_empty_list_object :: proc(l: ^Lab_Lowering, t: ^Type, key: string) -> (st
 // given. A parameter it only passes on is noted as folded, for the function it's passed to, and left as it is.
 lab_ir_unasked_prologue :: proc(l: ^Lab_Lowering, inst: ^Instance) {
 	g := l.gen
-	if g.ir_only == nil || l.early do return
 	f := inst.f
 	if f.decl == nil || f.decl.body == nil do return
 	offset := f.has_self ? 1 : 0

@@ -1,5 +1,5 @@
 // What an `extern` block can say beyond a function's own parameters: C's constants and number types, what an opaque type is called, results
-// through pointers, buffers, and a string the caller frees. The block is `checked`, so the C compiler compares each line with the header.
+// through pointers, buffers, and a string the caller frees. The block is `checked`, so each line is compared with the header.
 link "support/extern_out.c"
 
 extern "support/extern_out.h" checked {

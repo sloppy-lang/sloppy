@@ -8,7 +8,7 @@
 #   tests/xml/shape.sh --speed    also times reading 30 MB into records, beside the same as a tree. It checks nothing, as the answer depends on what else is running.
 #
 # For tests/mutate.sh, with what this checks. Building the compiler each time is most of what each one takes:
-#   tests/mutate.sh --timeout 600 tests/xml/shape_mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && tests/xml/shape.sh'
+#   tests/mutate.sh --timeout 600 tests/xml/shape_mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && tests/xml/shape.sh'
 set -u
 guard_seconds=900
 . "$(dirname "$0")/../guard.sh"

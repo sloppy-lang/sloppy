@@ -1,7 +1,6 @@
 #+build !wasi
 package sloppy
 
-import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"

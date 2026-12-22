@@ -1,6 +1,6 @@
 package sloppy
 
-// The parts of an `assert`'s condition that its failure shows. Apart from codegen.odin so they outlive the C generator.
+// The parts of an `assert`'s condition that its failure shows.
 
 // The pieces of an assert's condition that can be shown, which is what's worked out in its own frame: not what's in a closure, an `if`, a
 // `match` or a block. Anything else generated along the way, such as a default argument, is from wherever that was written.

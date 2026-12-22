@@ -29,18 +29,14 @@ Library :: struct {
 	// name like `time` would replace libc's <time.h>.
 	c_name: string,
 	c, h:   string,
-	pkgs:   []string,
 	// For a library with SQL: C for the engine the program uses, built beside `c` as `c_name`_sqlite.c or _postgres.c, with that engine's packages. So a
 	// program links one engine's part and the libraries it needs.
 	sqlite_c, postgres_c:       string,
-	sqlite_pkgs, postgres_pkgs: []string,
 	// Written against the scheduler: it's only built if the program reaches tasks, and it runs on a task's stack. Its `extern`
 	// functions take the runtime's types: strings are `SlString *`, lent going in and owned coming out, so text with NUL bytes survives.
 	on_tasks: bool,
 	// Strings passed as with `on_tasks`, in a library that doesn't need the scheduler.
 	lends_strings: bool,
-	// A C function `main` calls as it ends, for whatever the library is still holding.
-	at_end: string,
 	// The library its types are shown as part of, which gives them under the same names: `httpstatus.Status` is `http.Status` in a message and
 	// in `sloppy doc`, which documents it there. For what two libraries share that can't be in either, as one imports the other. Only other
 	// libraries import one of these: to a program it isn't a library, and nothing lists it. See `importable`.
@@ -48,7 +44,6 @@ Library :: struct {
 	// Libraries whose C this one's C calls. A library's C is only built into a program that calls it, so this is what says another's has to
 	// be there too, when nothing in the program calls that one.
 	c_needs: []string,
-	extra:  proc(cc: C_Compiler, pkg_flags: []string) -> []string, // anything else to build first; returns objects to link
 }
 
 With :: struct {
@@ -69,8 +64,6 @@ LIBRARIES := []Library {
 		c_name = "gooey",
 		c = #load("../lib/gooey.c", string),
 		h = #load("../lib/gooey.h", string),
-		pkgs = GOOEY_PKGS,
-		extra = build_gooey_extras,
 	},
 	{name = "math", slop = #load("../lib/math.slop", string)},
 	// These name what the prelude declares: see `IMPORTED_NAMES`.
@@ -92,7 +85,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_crypto.c", string),
 		h = #load("../lib/sl_crypto.h", string),
 		lends_strings = true,
-		extra = write_sha1_header,
 	},
 	// What a `schema` brings, by name, whose declarations are the SQL preludes': see `sql_package`.
 	{name = "sql", slop = ""},
@@ -107,8 +99,6 @@ LIBRARIES := []Library {
 		h = #load("../lib/sl_dynamicsql.h", string),
 		sqlite_c = #load("../lib/sl_dynamicsql_sqlite.c", string),
 		postgres_c = #load("../lib/sl_dynamicsql_postgres.c", string),
-		sqlite_pkgs = {"sqlite3"},
-		postgres_pkgs = {"libpq"},
 		on_tasks = true,
 	},
 	{
@@ -118,8 +108,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_pgparse.c", string),
 		h = #load("../lib/sl_pgparse.h", string),
 		lends_strings = true,
-		at_end = "sl_pgparse_finish",
-		extra = write_pg_query,
 	},
 	{name = "resilience", slop = #load("../lib/resilience.slop", string), with = {{"log", #load("../lib/resilience_log.slop", string)}, {"otel", #load("../lib/resilience_otel.slop", string)}}},
 	{name = "cache", slop = #load("../lib/cache.slop", string), with = {{"otel", #load("../lib/cache_otel.slop", string)}}},
@@ -146,7 +134,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_log.c", string),
 		h = #load("../lib/sl_log.h", string),
 		lends_strings = true,
-		at_end = "sl_log_finish",
 	},
 	{
 		name = "http",
@@ -156,7 +143,6 @@ LIBRARIES := []Library {
 		h = #load("../lib/http.h", string),
 		with = {{"html", #load("../lib/http_html.slop", string)}, {"resilience", #load("../lib/http_resilience.slop", string)}, {"otel", #load("../lib/http_otel.slop", string)}, {"csv", #load("../lib/http_csv.slop", string)}, {"log", #load("../lib/http_log.slop", string)}, {"xml", #load("../lib/http_xml.slop", string)}, {"zstd", #load("../lib/http_zstd.slop", string)}, {"grpc", #load("../lib/http_grpc.slop", string)}},
 		on_tasks = true,
-		extra = write_websocket_header,
 	},
 	{
 		name = "fetch",
@@ -166,7 +152,6 @@ LIBRARIES := []Library {
 		h = #load("../lib/fetch.h", string),
 		with = {{"otel", #load("../lib/fetch_otel.slop", string)}, {"zstd", #load("../lib/fetch_zstd.slop", string)}, {"brotli", #load("../lib/fetch_brotli.slop", string)}},
 		on_tasks = true,
-		extra = write_fetch_headers,
 	},
 	{
 		name = "process",
@@ -194,7 +179,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_gzip.c", string),
 		h = #load("../lib/sl_gzip.h", string),
 		on_tasks = true,
-		extra = write_crc32_header,
 	},
 	{
 		name = "zstd",
@@ -203,7 +187,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_zstd.c", string),
 		h = #load("../lib/sl_zstd.h", string),
 		on_tasks = true,
-		extra = build_zstd_decoder,
 	},
 	{
 		name = "brotli",
@@ -213,7 +196,6 @@ LIBRARIES := []Library {
 		h = #load("../lib/sl_brotli.h", string),
 		on_tasks = true,
 		c_needs = {"gzip"},
-		extra = build_brotli_decoder,
 	},
 	{
 		name = "watch",
@@ -230,7 +212,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_net.c", string),
 		h = #load("../lib/sl_net.h", string),
 		on_tasks = true,
-		extra = write_dial_header,
 	},
 	{
 		name = "mail",
@@ -248,7 +229,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_binary.c", string),
 		h = #load("../lib/sl_binary.h", string),
 		lends_strings = true,
-		extra = write_crc32_header,
 	},
 	{
 		name = "dbus",
@@ -296,13 +276,6 @@ TASKS_LIB := Library {
 	on_tasks = true,
 }
 
-// The same, for a program that calls a `blocking` C function, with what tells that C its task is cancelled: see SL_BLOCKING_C in tasks.c.
-TASKS_BLOCKING_LIB := Library {
-	c_name = "tasks_blocking",
-	c = "#define SL_BLOCKING_C\n#line 1 \"tasks.c\"\n" + #load("../runtime/tasks.c", string),
-	on_tasks = true, // its header is TASKS_LIB's, which the other libraries include as tasks.h
-}
-
 // Unicode's case mapping, `trim`, normalization, grapheme clusters and `Char` questions, for the prelude. It's built and linked only if a program reaches one of
 // them, and a release build keeps only the tables what it calls needs. The header is the tables, generated by runtime/sl_unicode_gen.py.
 UNICODE_LIB := Library {
@@ -319,9 +292,7 @@ TLS_LIB := Library {
 	name = "http",
 	c_name = "http_tls",
 	c = #load("../lib/http_tls.c", string),
-	pkgs = {"openssl"},
 	on_tasks = true,
-	extra = write_ktls_header,
 }
 TLS_ENTRY :: "sl_http_tls_load"
 
@@ -330,9 +301,7 @@ FETCH_TLS_LIB := Library {
 	name = "fetch",
 	c_name = "fetch_tls",
 	c = #load("../lib/fetch_tls.c", string),
-	pkgs = {"openssl"},
 	on_tasks = true,
-	extra = write_tls_client_header,
 }
 FETCH_TLS_ENTRY :: "sl_fetch_tls_config"
 
@@ -341,40 +310,19 @@ NET_TLS_LIB := Library {
 	name = "net",
 	c_name = "sl_net_tls",
 	c = #load("../lib/sl_net_tls.c", string),
-	pkgs = {"openssl"},
 	on_tasks = true,
-	extra = write_tls_client_header,
 }
 NET_TLS_ENTRY :: "sl_net_tls_config"
 
 // What a TLS client does with OpenSSL, for `fetch` and `net`.
 TLS_CLIENT_H :: #load("../lib/tls_client.h", string)
 
-@(private = "file")
-write_tls_client_header :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_once(fmt.aprintf("%s/tls_client.h", cc.cache), TLS_CLIENT_H)
-	return nil
-}
-
 // The kernel encrypting what a TLS server sends, which the server's BIO answers OpenSSL about.
 KTLS_H :: #load("../lib/ktls.h", string)
-
-@(private = "file")
-write_ktls_header :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_once(fmt.aprintf("%s/ktls.h", cc.cache), KTLS_H)
-	return nil
-}
 
 // HTTP/2 for `import std/fetch`, built and linked with TLS, or without it for a program that reaches `sl_fetch_h2_plain`, which only `fetch.http2()` leads to. So a plain
 // client has none of it. `h2` and `hpack` know nothing of `fetch`, so the server uses them too.
 FETCH_H2_C :: #load("../lib/fetch_h2.c", string)
-FETCH_H2_LIB := Library {
-	name = "fetch",
-	c_name = "fetch_h2",
-	c = FETCH_H2_C,
-	on_tasks = true, // it runs on a task's stack and waits on the scheduler
-	extra = build_h2_frames,
-}
 FETCH_H2_ENTRY :: "sl_fetch_h2_plain"
 
 // Google's well-known types, from protobuf v29.3's src/google/protobuf with lib/protobuf/LICENSE, as raw strings after `import std/proto`'s own code, which reads
@@ -392,22 +340,6 @@ H2_H :: #load("../lib/h2.h", string)
 HPACK_C :: #load("../lib/hpack.c", string)
 HPACK_H :: #load("../lib/hpack.h", string)
 
-// The frames and header blocks, for either end. A program with both ends links these once, as main.odin links each object once.
-@(private = "file")
-build_h2_frames :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_once(fmt.aprintf("%s/h2.h", cc.cache), H2_H)
-	write_once(fmt.aprintf("%s/hpack.h", cc.cache), HPACK_H)
-	objects := make([dynamic]string)
-	for part in ([][2]string{{"h2", H2_C}, {"hpack", HPACK_C}}) {
-		source := fmt.aprintf("%s/%s.c", cc.cache, part[0])
-		write_once(source, part[1])
-		object := fmt.aprintf("%s/%s.o", cc.cache, part[0])
-		compile_once(cc, source, object, nil) // they don't know there's a scheduler
-		append(&objects, object)
-	}
-	return objects[:]
-}
-
 // HTTP/2 for `import std/http`'s server, built and linked only if a program reaches `sl_http_h2_start`, which only `.http2()` leads to. So a server that doesn't ask
 // for it has none of it, and needs nothing of `h2` and `hpack` either.
 HTTP_H2_LIB := Library {
@@ -415,10 +347,7 @@ HTTP_H2_LIB := Library {
 	c_name = "http_h2",
 	c = #load("../lib/http_h2.c", string),
 	on_tasks = true,
-	extra = build_h2_frames,
 }
-HTTP_H2_ENTRY :: "sl_http_h2_start"
-HTTP_H2_TRAIL :: "sl_http_h2_trail" // which reaches it too, as only gRPC ends a stream with trailers
 
 // The part of `import std/crypto` that's OpenSSL's: signatures, which `import std/jwt` checks with too, AES-GCM and Argon2id. A `crypto` extern whose C name starts with
 // `CRYPTO_OPENSSL_PREFIX` reaches it, and its declarations are in `sl_crypto.h` with the rest. It needs libcrypto, not `openssl`, as there's no TLS in it. `on_tasks`
@@ -427,7 +356,6 @@ CRYPTO_OPENSSL_LIB := Library {
 	name = "crypto",
 	c_name = "sl_crypto_openssl",
 	c = #load("../lib/sl_crypto_openssl.c", string),
-	pkgs = {"libcrypto"},
 	on_tasks = true,
 }
 CRYPTO_OPENSSL_PREFIX :: "sl_openssl_"
@@ -438,17 +366,9 @@ CRYPTO_ARGON2_LIB := Library {
 	name = "crypto",
 	c_name = "sl_crypto_argon2",
 	c = #load("../lib/sl_crypto_argon2.c", string),
-	pkgs = {"libcrypto"},
 	on_tasks = true,
 }
 CRYPTO_ARGON2_PREFIX :: "sl_openssl_argon2"
-
-// A task's stack is small with a guard page below it, so a large frame that doesn't touch every page could step over the guard.
-ON_TASKS_FLAGS := []string{"-fwrapv", "-fstack-clash-protection", "-DSLOPPY_USES_TASKS"}
-
-// Each function and piece of data in its own section, so linking `--release` can drop what nothing reaches. A library's objects are shared by every kind of build, and
-// this makes no difference to the others.
-SECTION_FLAGS := []string{"-ffunction-sections", "-fdata-sections"}
 
 CLAY_H := #load("../lib/clay.h", string)
 // nanosvg, from memononen/nanosvg 239e102, for Gooey's SVG images, with its changes for Gooey marked `changed for Gooey`. Its licence is lib/nanosvg-LICENSE.txt.
@@ -464,14 +384,6 @@ GOOEY_FONTS := [][2]string {
 
 Loaded_Library :: struct {
 	lib: ^Library,
-	ast: ^File_AST,
-}
-
-C_Compiler :: struct {
-	cache:    string,
-	words:    []string,
-	sanitize: []string,
-	debug_info: string, // `-g`, or `-g0` in a build for a debugger, so it has no runtime or library code to step into
 }
 
 // The libraries a program can import, which is all but those that are another's part.
@@ -678,264 +590,27 @@ write_pieces :: proc(path: string, pieces: []string) -> os.Error {
 	return err
 }
 
-write_once :: proc(path, text: string) {
-	if !path_exists(path) do write_atomic(path, text)
-}
-
-// The runtime and library compiles still to run. They're only queued, so they all run at once.
-@(private = "file")
-Queued_Compile :: struct {
-	command:            []string,
-	unfinished, object: string,
-	deps:               ^C_Deps_Compile, // kept by what it read, and not published under `object`
-}
-@(private = "file")
-queued_compiles: [dynamic]Queued_Compile
-
-// `flags` are extra arguments for the C compiler. This only queues the compile; `compile_queued` runs it.
-// A mapper can use a cheaper object until an application has built the optimised one.
-compile_once :: proc(cc: C_Compiler, source, object: string, flags: []string, for_mapper := false) -> string {
-	if path_exists(object) do return object
-	object := object
-	if for_mapper {
-		object = fmt.aprintf("%s-mapper.o", strings.trim_suffix(object, ".o"))
-		if path_exists(object) do return object
-	}
-	for queued in queued_compiles do if queued.object == object do return object
-	unfinished := private_name(object)
-	command := make([dynamic]string)
-	append(&command, ..cc.words)
-	append(&command, "-std=gnu11", "-w", for_mapper ? "-g0" : cc.debug_info, for_mapper ? "-O0" : "-O2", "-D_GNU_SOURCE", fmt.aprintf("-I%s", cc.cache))
-	append(&command, ..SECTION_FLAGS)
-	append(&command, ..cc.sanitize)
-	append(&command, ..flags)
-	append(&command, "-c", source, "-o", unfinished)
-	append(&queued_compiles, Queued_Compile{command[:], unfinished, object, nil})
-	return object
-}
-
-// As `compile_once`, for an object kept by what the C compiler read: see `C_Deps_Compile`. It's compiled to `deps.private`, which the build links.
-compile_with_deps :: proc(cc: C_Compiler, source: string, flags: []string, deps: ^C_Deps_Compile) {
-	command := make([dynamic]string)
-	append(&command, ..cc.words)
-	append(&command, "-std=gnu11", "-w", cc.debug_info, "-O2", "-D_GNU_SOURCE", fmt.aprintf("-I%s", cc.cache))
-	append(&command, ..SECTION_FLAGS)
-	append(&command, ..cc.sanitize)
-	append(&command, ..flags)
-	append(&command, "-MD", "-MF", deps.depfile, "-c", source, "-o", deps.private)
-	append(&queued_compiles, Queued_Compile{command[:], deps.private, "", deps})
-}
-
-// Runs what's queued and `also` at once, no more at a time than there are cores. On an empty cache, the queue run one by one would be most of a build, as it's
-// compiled at -O2. The queue goes first, as those take longest. Returns the runs of `also`. Whatever compiled is kept even if something else failed. A library that
-// doesn't compile ends the build and deletes `made`, which is what `also` was making.
-compile_queued :: proc(also: [][]string, made: []string = nil) -> []Child_Run {
-	commands := make([dynamic][]string)
-	for queued in queued_compiles do append(&commands, queued.command)
-	append(&commands, ..also)
-	runs := run_children(commands[:], capture = true, at_most = max(os.get_processor_core_count(), 1))
-	exit_if_told_to_stop()
-	failed := false
-	for queued, i in queued_compiles {
-		run := runs[i]
-		if run.cant_start == "" && run.code == 0 {
-			if queued.deps != nil do finish_deps(queued.deps)
-			else do publish(queued.unfinished, queued.object)
-			continue
-		}
-		failed = true
-		os.remove(queued.unfinished)
-		if queued.deps != nil do os.remove(queued.deps.depfile)
-		if run.cant_start != "" do fmt.eprintfln("sloppy: can't run %s: %s", queued.command[0], run.cant_start)
-		else do report_c_failure(queued.command[0], fmt.tprintf("%s%s", string(run.stdout), string(run.stderr)))
-	}
-	if failed {
-		for path in made do os.remove(path)
-		os.exit(1)
-	}
-	done := len(queued_compiles)
-	clear(&queued_compiles)
-	return runs[done:]
-}
-
-// Writes into the cache each library's header that the program's C includes, before any of it is compiled. A library's own is written as it's
-// built, but another's extern block can name it, as `grpc`'s names `http.h`, and `grpc` has no C of its own, so it's included wherever it's
-// imported, where `http` is only built in a program with tasks. A program without them, as one `grpc.client` runs to make a package, included
-// a header nothing had written, unless another program had built `http` in the same cache.
-write_included_headers :: proc(cache: string) {
-	for loaded in c.libraries {
-		if !program_reaches_library(loaded.lib) do continue
-		for header in loaded.ast.includes {
-			for &lib in LIBRARIES {
-				if lib.h != "" && header == fmt.tprintf("%s.h", lib.c_name) do write_once(fmt.aprintf("%s/%s", cache, header), lib.h)
-			}
-		}
-	}
-}
-
-// Builds what an imported library needs, and returns what to link.
-build_library :: proc(lib: Loaded_Library, cc: C_Compiler, for_mapper := false) -> []string {
-	info := lib.lib
-	out := make([dynamic]string)
-	link_flags: []string
-	compile_flags := make([dynamic]string)
-	// The part for the program's engine, chosen as `library_source` chooses its Sloppy.
-	sqlite := c.sql_engine == "sqlite" && info.sqlite_c != ""
-	engine, engine_c, engine_pkgs := sqlite ? "sqlite" : "postgres", sqlite ? info.sqlite_c : info.postgres_c, sqlite ? info.sqlite_pkgs : info.postgres_pkgs
-	pkgs := make([dynamic]string)
-	append(&pkgs, ..info.pkgs)
-	if engine_c != "" do append(&pkgs, ..engine_pkgs)
-	if len(pkgs) > 0 {
-		link_flags = pkg_config(pkgs[:], fmt.tprintf("`import std/%s` needs %s", info.name, strings.join(pkgs[:], ", ")))
-		for flag in link_flags {
-			if strings.has_prefix(flag, "-I") || strings.has_prefix(flag, "-D") do append(&compile_flags, flag)
-		}
-	}
-	extras: []string
-	if info.extra != nil do extras = info.extra(cc, compile_flags[:])
-	if info.h != "" do write_once(fmt.aprintf("%s/%s.h", cc.cache, info.c_name), info.h)
-	if info.on_tasks do append(&compile_flags, ..ON_TASKS_FLAGS)
-	parts := [][2]string{{info.c_name, info.c}, {fmt.aprintf("%s_%s", info.c_name, engine), engine_c}}
-	for part in parts {
-		if part[1] == "" do continue
-		source := fmt.aprintf("%s/%s.c", cc.cache, part[0])
-		write_once(source, part[1])
-		object := fmt.aprintf("%s/%s.o", cc.cache, part[0])
-		append(&out, compile_once(cc, source, object, compile_flags[:], for_mapper))
-	}
-	// After the library's own object, since an archive is only searched for what's wanted by that point.
-	append(&out, ..extras)
-	append(&out, ..link_flags)
-	return out[:]
-}
-
 // The WebSocket code `http` and `fetch` share. Each includes it as a header, so both ends run the same code.
 WEBSOCKET_H :: #load("../lib/websocket.h", string)
-
-@(private = "file")
-write_websocket_header :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_once(fmt.aprintf("%s/websocket.h", cc.cache), WEBSOCKET_H)
-	return write_sha1_header(cc, flags)
-}
 
 // Looking up a name and connecting to it, which `fetch` and `net` both do. Each includes it as a header, so neither links the other.
 DIAL_H :: #load("../lib/sl_dial.h", string)
 
-@(private = "file")
-write_dial_header :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_once(fmt.aprintf("%s/sl_dial.h", cc.cache), DIAL_H)
-	return nil
-}
-
-// What `fetch` includes: the WebSocket code it shares with `http`, and the connecting it shares with `net`.
-@(private = "file")
-write_fetch_headers :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_dial_header(cc, flags)
-	return write_websocket_header(cc, flags)
-}
-
 // SHA-1, which the WebSocket handshake and `crypto` both need. Each includes it as a header, so neither links the other.
 SHA1_H :: #load("../lib/sl_sha1.h", string)
-
-@(private = "file")
-write_sha1_header :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_once(fmt.aprintf("%s/sl_sha1.h", cc.cache), SHA1_H)
-	return nil
-}
 
 // CRC-32 and CRC-32C, which `gzip` and `binary` both need. Each includes it as a header, so neither links the other.
 CRC32_H :: #load("../lib/sl_crc32.h", string)
 
-@(private = "file")
-write_crc32_header :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_once(fmt.aprintf("%s/sl_crc32.h", cc.cache), CRC32_H)
-	return nil
-}
-
 // libpg_query, as `sql/deps.sh` built it for the compiler, without debugging information. It's named by its contents, since the cache's own name doesn't
 // take in something this size. A compiler built for another machine holds that machine's, which `release.sh` names.
 PG_QUERY_A :: #load(#config(SLOPPY_PG_QUERY_A, "../sql/lib/libpg_query_runtime.a"), string)
-
-@(private = "file")
-write_pg_query :: proc(cc: C_Compiler, flags: []string) -> []string {
-	if cross_target != "" {
-		fmt.eprintfln("sloppy: `import std/pgparse` holds a library built for this machine, so `--target %s` can't link it. Build it on the target.", cross_target)
-		os.exit(1)
-	}
-	archive := fmt.aprintf("%s/libpg_query-%x.a", cc.cache, u64(#hash(PG_QUERY_A, "fnv64a")))
-	write_once(archive, PG_QUERY_A)
-	out := make([]string, 1)
-	out[0] = archive
-	return out
-}
-
-// Gooey's other parts: Clay, the Wayland protocols and the fonts. Everything it needs ships in the compiler.
-@(private = "file")
-build_gooey_extras :: proc(cc: C_Compiler, flags: []string) -> []string {
-	cache := cc.cache
-	write_once(fmt.aprintf("%s/clay.h", cache), CLAY_H)
-	clay_src := fmt.aprintf("%s/clay_impl.c", cache)
-	// Clay's SIMD hash gives runs of one letter the same hash at unrelated lengths, and its table then takes them for the same text.
-	write_once(clay_src, "#define CLAY_DISABLE_SIMD\n#define CLAY_IMPLEMENTATION\n#include \"clay.h\"\n")
-	write_once(fmt.aprintf("%s/nanosvg.h", cache), NANOSVG_H)
-	write_once(fmt.aprintf("%s/nanosvgrast.h", cache), NANOSVGRAST_H)
-	nanosvg_src := fmt.aprintf("%s/nanosvg_impl.c", cache)
-	write_once(nanosvg_src, "#define NANOSVG_IMPLEMENTATION\n#include \"nanosvg.h\"\n#define NANOSVGRAST_IMPLEMENTATION\n#include \"nanosvgrast.h\"\n")
-	xml := fmt.aprintf("%s/layer-shell.xml", cache)
-	write_once(xml, LAYER_SHELL_XML)
-
-	// gooey.c embeds the fonts, so a program needs no other files at run time.
-	for font in GOOEY_FONTS do write_once(fmt.aprintf("%s/%s", cache, font[0]), font[1])
-
-	objects := make([dynamic]string)
-	parts := make([dynamic][2]string)
-	append(&parts, [2]string{clay_src, "clay"})
-	append(&parts, [2]string{nanosvg_src, "nanosvg"})
-	when ODIN_OS == .Linux {
-	scan :: proc(kind, xml, output: string) {
-		if path_exists(output) do return
-		unfinished := private_name(output)
-		if !exec({"wayland-scanner", kind, xml, unfinished}) do os.exit(1)
-		publish(unfinished, output)
-	}
-	data_dir := run_child({"pkg-config", "--variable=pkgdatadir", "wayland-protocols"}, capture = true)
-	exit_if_told_to_stop()
-	xdg_xml := fmt.aprintf("%s/stable/xdg-shell/xdg-shell.xml", strings.trim_space(string(data_dir.stdout)))
-	viewporter_xml := fmt.aprintf("%s/stable/viewporter/viewporter.xml", strings.trim_space(string(data_dir.stdout)))
-	layer_code := fmt.aprintf("%s/layer-shell.c", cache)
-	xdg_code := fmt.aprintf("%s/xdg-shell.c", cache)
-	viewporter_code := fmt.aprintf("%s/viewporter.c", cache)
-	scan("client-header", xml, fmt.aprintf("%s/wlr-layer-shell-client.h", cache))
-	scan("private-code", xml, layer_code)
-	scan("private-code", xdg_xml, xdg_code)
-	scan("client-header", viewporter_xml, fmt.aprintf("%s/viewporter-client.h", cache))
-	scan("private-code", viewporter_xml, viewporter_code)
-	append(&parts, [2]string{layer_code, "layer-shell"}, [2]string{xdg_code, "xdg-shell"}, [2]string{viewporter_code, "viewporter"})
-	}
-
-	for part in parts {
-		object := fmt.aprintf("%s/%s.o", cache, part[1])
-		compile_once(cc, part[0], object, flags)
-		append(&objects, object)
-	}
-	return objects[:]
-}
 
 // `sloppy build --static`, which also needs what each library needs.
 static_link: bool
 
 // The platform `sloppy build --target` builds for; empty for this machine.
 cross_target: string
-
-// A C compiler that can cross-compile with nothing but itself. Outside a project, `zig` may need its version given.
-zig_cc :: proc() -> string {
-	if run := run_child({"zig", "version"}, capture = true); run.cant_start == "" && run.code == 0 do return "zig cc"
-	exit_if_told_to_stop()
-	if run := run_child({"zig", "0.15.2", "version"}, capture = true); run.cant_start == "" && run.code == 0 do return "zig 0.15.2 cc"
-	exit_if_told_to_stop()
-	fmt.eprintln("sloppy: `--target` builds with `zig cc`, and there's no working `zig` on the PATH.")
-	os.exit(1)
-}
 
 // The flags for these pkg-config packages. Exits with `complaint` if any are missing.
 pkg_config :: proc(names: []string, complaint: string) -> []string {

@@ -1,7 +1,7 @@
 /* A test program's `main`, for a program whose tests are a table rather than C written for each: the compiler gives `sl_test_rows`, each test's body as an
- * ordinary function, and `sl_tests_begin` and `sl_tests_end`, which do what a program's `main` does before and after its own body. What stock's generated
- * `main` chose by writing different C (`--machine`, `--repeat`, a timeout) it chooses here by the arguments it's given and what each row says. It prints
- * what that generated `main` prints, line for line: see emit_test_main in codegen.odin.
+ * ordinary function, and `sl_tests_begin` and `sl_tests_end`, which do what a program's `main` does before and after its own body. `--machine`,
+ * `--repeat` and a timeout it chooses by the arguments it's given and what each row
+ * says.
  *
  * It's compiled with the runtime's headers and snapshot.c, and needs tasks: every test program has them, as a failed `assert` or a panic then ends only
  * the test it's in. But for one that measures, for `--bench` or `--counters`, which has them only where what it measures needs them: for that the kit
@@ -9,7 +9,7 @@
  * `sl_test_failed`, which an `assert` in its body sets before it returns.
  *
  * As WebAssembly, for a program the page compiled from its IR (`sloppy emit-ll --tests`), there's no other process, socket or shared memory: what runs the
- * module is the broker, as for the C the page compiles (RUN_FIXTURE_RUNTIME and TIMED_TEST_WASI in codegen.odin), and the table's words are 8 bytes, as
+ * module is the broker, and the table's words are 8 bytes, as
  * the IR writes them, where an address is 4. `--repeat`, `--machine` and coverage aren't there. */
 #include <errno.h>
 #include <fcntl.h>
@@ -853,7 +853,7 @@ static void sl_host_wait(void) {
 #endif
 }
 
-/* The end of the `scope` a fixture provides from, as stock's C ends it with sl_scope_end_within: once the test is over, or the run for one for the whole
+/* The end of the `scope` a fixture provides from: once the test is over, or the run for one for the whole
  * run, its tasks have `ns` to end in, and one that's late, or that panicked, fails the test, or the run. `early` is a way out other than its end. */
 int64_t sl_lab_fixture_scope_end(SlScope *s, int64_t early, int64_t ns, SlString *name) {
     char fixture[256];
@@ -955,7 +955,7 @@ static bool sl_test_run(void) {
 /* --- `sim test` ------------------------------------------------------------------------------------------------------------------------------ */
 
 #ifdef SL_SIM
-/* runtime/any.c, which the kit has as any.o, linked only into a program that calls `any`, as stock writes it into only such a program. Its
+/* runtime/any.c, which the kit has as any.o, linked only into a program that calls `any`. Its
  * `sl_any_test` runs the seeds in place of `sl_sim_test`, and shrinks what a failing one made. */
 bool sl_any_test(bool (*test)(void)) __attribute__((weak));
 extern const char *sl_any_called_as __attribute__((weak));
@@ -963,7 +963,7 @@ extern long long sl_any_deadline_ms __attribute__((weak));
 
 static char *sl_test_any_at;
 
-/* What the call of `any` about to be made is bound to, or how it's written, which stock's call sets `sl_any_called_as` to, and where it is: kept
+/* What the call of `any` about to be made is bound to, or how it's written, for `sl_any_called_as`, and where it is: kept
  * until the next. */
 void sl_test_any_called_as(SlString *label, SlString *place) {
     static char *kept;
@@ -975,10 +975,10 @@ void sl_test_any_called_as(SlString *label, SlString *place) {
     sl_test_any_at = strndup(place->bytes, (size_t)place->len);
 }
 
-/* Where a panic of `any`'s helpers is said: at the call of `any` that asked, as stock's helpers keep their caller's place. */
+/* Where a panic of `any`'s helpers is said: at the call of `any` that asked. */
 const char *sl_test_any_place(void) { return sl_test_any_at ? sl_test_any_at : sl_where; }
 
-/* A `sim test` once for each seed, each run being the test and its cleanup, as stock's `sl_sim_test(test_N_seed)`. */
+/* A `sim test` once for each seed, each run being the test and its cleanup. */
 static bool sl_test_seeded(void) {
     if (!(sl_test_now->flags & SL_TEST_SIM)) return sl_test_run();
     return sl_any_test ? sl_any_test(sl_test_run) : sl_sim_test(sl_test_run);

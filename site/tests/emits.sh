@@ -9,10 +9,6 @@
 # first and answers a program of rules where it has a kit to, and leaves the answers for the page's; where it hasn't, the page's is left the
 # program of rules to run, as a page is.
 #
-# goes with the C path: it asks both for the C of each sample too, which Run used to compile, and they have to end the same way. The C itself
-# isn't compared here: a rule that calls a function is asked while a program is built, and without the page the two write different C for a
-# program with such a rule in a package it imports.
-#
 #   tests/emits.sh                                    with compiler/build/sloppy and compiler/build/sloppy.wasm
 #   SLOPPY_WASM=/path/to/sloppy.wasm tests/emits.sh   with another, as one a workflow built
 #
@@ -47,10 +43,8 @@ import { loadCompiler, runCompiler } from "$run";
 import { resolve } from "node:path";
 process.exitCode = runCompiler(loadCompiler(), process.argv.slice(2), { env: { SLOPPY_RULES_DIR: resolve(".rules") } });
 EOF
-same=0
-asked=0
 sigs=${SLOPPY_C_SIGS:-$(ls "$site"/public/toolchain/c-sigs-*.ll 2>/dev/null | head -n 1)}
-[ -n "$sigs" ] || has_c_path || missing "there's no table of what the runtime's C takes on wasm32: site/toolchain.sh makes one, and SLOPPY_C_SIGS names another"
+[ -n "$sigs" ] || missing "there's no table of what the runtime's C takes on wasm32: site/toolchain.sh makes one, and SLOPPY_C_SIGS names another"
 texts=0
 [ -e "${SLOPPY_KIT:-$(dirname "$sloppy")/kit}/native.so" ] && kit=true || kit=false
 refused=0
@@ -66,31 +60,6 @@ for sample in "$site"/src/samples/*.slop; do
     mkdir "$dir/.rules"
     # Node on one thread: 22.23 crashes with a segmentation fault, nearly every time, when V8 compiles this module's functions again on another
     # thread while they run, which 22.20 and 26 don't do. It's Node that falls over there, and not the compiler.
-    #
-    # goes with the C path.
-    if has_c_path; then
-        case $name in
-        *_test) args=(emit-c --tests "$name.slop") ;;
-        *) args=(emit-c "$name.slop") ;;
-        esac
-        (cd "$dir" && "$sloppy" "${args[@]}" >"$work/$name.native.c" 2>"$work/$name.native.err")
-        native=$?
-        (cd "$dir" && SLOPPY_WASM=$wasm node --single-threaded "$work/page.mjs" "${args[@]}" >"$work/$name.wasm.c" 2>"$work/$name.wasm.err")
-        page=$?
-        if [ "$native" = 0 ] && [ "$page" != 0 ] && ls "$dir"/.rules/*.make.slop >/dev/null 2>&1; then
-            # A package that a top-level `let` names is made by a program, which the page builds and runs: the compiler left it that program.
-            asked=$((asked + 1))
-        elif [ "$page" -ge 128 ]; then
-            fail "src/samples/$name.slop: Node itself was stopped by signal $((page - 128)) running the compiler in the page, which says nothing of the compiler: $(node --version)"
-        elif [ "$native" != "$page" ]; then
-            fail "src/samples/$name.slop: the native compiler ended with $native and the one in the page with $page: $(grep -m 1 . "$work/$name.wasm.err" | cut -c1-300)"
-        elif [ "$native" = 0 ] && [ ! -s "$work/$name.wasm.c" ]; then
-            fail "src/samples/$name.slop: the compiler in the page ended with 0 and wrote no C"
-        else
-            same=$((same + 1))
-        fi
-    fi
-    [ -n "$sigs" ] || continue
     case $name in
     *_test) ll=(emit-ll --c-sigs .c-sigs.ll --tests "$name.slop") ;;
     *) ll=(emit-ll --c-sigs .c-sigs.ll "$name.slop") ;;
@@ -123,7 +92,6 @@ for sample in "$site"/src/samples/*.slop; do
         refused=$((refused + 1))
     fi
 done
-[ "$((same + texts))" -gt 0 ] || fail "no sample was read from src/samples, so this no longer reads it"
-! has_c_path || [ "$failures" -gt 0 ] || pass "the page's compiler and the native one end the same way for $same samples, and it left the page a package to make for $asked"
-[ -z "$sigs" ] || [ "$failures" -gt 0 ] || pass "emit-ll wrote the same IR natively and in the page for $texts samples, and both refused $refused alike, and left the page a package to make for $left and a program of rules to run for $rules"
+[ "$texts" -gt 0 ] || fail "no sample's IR was written from src/samples, so this no longer reads it"
+[ "$failures" -gt 0 ] || pass "emit-ll wrote the same IR natively and in the page for $texts samples, and both refused $refused alike, and left the page a package to make for $left and a program of rules to run for $rules"
 finish_tests

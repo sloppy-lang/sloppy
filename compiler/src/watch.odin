@@ -163,7 +163,7 @@ note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {
 // For `--since`: the state of what's read that isn't source, added up.
 since_inputs: u64
 
-// The kit a strict test program linked, for a watcher to run every test again for when it's prepared again. `--since` goes by what's in it
+// The kit a test program linked, for a watcher to run every test again for when it's prepared again. `--since` goes by what's in it
 // instead, `since_kit`, and so it isn't added to `since_inputs`, which goes by paths.
 note_kit_inputs :: proc(paths: []string) {
 	if watch_inputs_fd < 0 do return
@@ -195,7 +195,7 @@ write_all :: proc(text: string) {
 
 // A C file a package names, and what its `#include "..."`s bring in, found as `c_includes` finds them: beside the including file, in the package's
 // directory, and in the program's, which a build names with `-I`. A file that isn't there counts as an input too, since that name would find it if it
-// ever is. The cache of a debug build's objects goes by the same files, and more.
+// ever is.
 @(private = "file")
 note_c_file :: proc(path, package_dir, root_dir: string) {
 	if !note_input(.File, path) do return
@@ -204,9 +204,9 @@ note_c_file :: proc(path, package_dir, root_dir: string) {
 	dirs := package_dir == root_dir ? []string{package_dir} : []string{package_dir, root_dir}
 	seen := make(map[string]bool, context.temp_allocator)
 	seen[path] = true
-	reached := make([dynamic]C_Include, context.temp_allocator)
+	reached := make([dynamic]string, context.temp_allocator)
 	c_includes(path, string(text), dirs, &seen, &reached)
-	for file in reached do note_input(.File, file.path)
+	for file in reached do note_input(.File, file)
 }
 
 // What's been read so far, plus the C the packages name. That C is only read when it's compiled, which is after this.

@@ -1,7 +1,5 @@
 package sloppy
 
-import "core:strings"
-
 // A heap union has one layout key regardless of its active variant. Don't
 // walk payload types here: a child can be the union itself. Only check
 // slots we actually construct or read. Value (also $Wire) uses the same
@@ -43,7 +41,7 @@ lab_union_call :: proc(l: ^Lab_Lowering, part: Lab_Union, call: Lab_Call, line: 
 
 lab_union_make :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Variant_Call) -> (result: int, success: bool) {
 	t := lab_body_type(l, e)
-	if l.early || res.info != t.info || len(res.args) != len(t.args) do return 0, false
+	if res.info != t.info || len(res.args) != len(t.args) do return 0, false
 	return lab_union_construct(l, e, t, res.index, res.slots, nil)
 }
 
@@ -88,7 +86,7 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 		if slot == nil || call.params[at] != .Void do return 0, false
 		actual := lab_body_type(l, slot)
 		kind := lab_kind(item)
-		if !l.early && (lab_reflected_fields(gf.emitting.f) || lab_generated_reader(gf.emitting.f)) {
+		if lab_reflected_fields(gf.emitting.f) || lab_generated_reader(gf.emitting.f) {
 			if !lab_decoded_argument(l, &call, at, slot, item) do return 0, false
 			if call.params[at] != .Void {
 				if call.params[at] == .Obj do held |= 1 << uint(j)
@@ -97,15 +95,8 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 		}
 		if lab_result_inner(item) {
 			call.params[at], call.records[at+1] = .Obj, lab_record_key(item)
-			if lab_interface(item) {
-				call.args[at] = lab_maybe_interface(l, slot, item) or_return
-			} else if lab_result_type(item) {
-				call.args[at] = lab_result_payload(l, slot, item) or_return
-			} else if lab_reply_set(item) && lab_option_type(lab_body_type(l, slot)) {
-				call.args[at] = lab_set_expr(l, slot, item) or_return // a pair, made into the set
-			} else if lab_reply_set(item) {
-				id := lab_set_value(l, slot) or_return
-				call.args[at] = lab_set_coerce(l, slot, id, item) or_return
+			if lab_interface(item) || lab_result_type(item) || lab_reply_set(item) {
+				call.args[at] = lab_held_value(l, slot, item) or_return
 			} else if lab_held_option(item) {
 				// `Some(1.0)` may still say its literal's type where the field says float.
 				if !types_equal(item, actual) && !(lab_float_option(item) && lab_float_option(actual)) do return 0, false
@@ -114,7 +105,6 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 				if !types_equal(item, actual) do return 0, false
 				call.args[at] = lab_expr(l, slot) or_return
 			}
-			append(&l.held_types, item)
 			continue
 		}
 		if item.kind == .Void && actual.kind == .Void {
@@ -143,7 +133,7 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 		}
 		if kind == .Obj {
 			if !lab_same_object(item, actual) do return 0, false
-		} else if lab_char_type(item) || lab_ref_option(item) || kind == .Optional {
+		} else if lab_char_type(item) || lab_nullable(item) || kind == .Optional {
 			if !types_equal(item, actual) do return 0, false
 		} else if kind == .Void || kind != lab_kind(actual) do return 0, false
 		_ = lab_taken_argument(l, &call, at, item, slot) or_return
@@ -160,36 +150,4 @@ lab_union_index :: proc(t: ^Type, ctor: Pat_Ctor) -> (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-lab_union_body :: proc(out: ^strings.Builder, part: Lab_Union) {
-	variant := part.type.info.variants[part.index]
-	name := lab_variant(variant.name)
-	key := lab_record_key(part.type)
-	sbprintf(out, "sl_%s *r = %s; r->tag = %d; ", key, lab_union_alloc(part.type), part.index)
-	at := 0
-	for i in 0..<len(variant.fields) + len(variant.payload) {
-		named := len(variant.fields) > 0
-		member := named ? lab_member(variant.fields[i].name) : tprintf("sl_p%d", i)
-		raw := named ? variant.fields[i].type : variant.payload[i]
-		item := subst(raw, part.type.info.params, part.type.args)
-		if part.held & (1 << uint(i)) != 0 {
-			lab_copy_decoded(out, item, tprintf("r->as.%s.%s", name, member), at)
-			at += 1
-		} else if lab_result_inner(item) {
-			lab_result_embed(out, item, tprintf("r->as.%s.%s", name, member), at)
-			at += 1
-		} else if lab_double_type(item) {
-			sbprintf(out, "memcpy(&r->as.%s.%s, &sl_a%d, sizeof(double)); ", name, member, at)
-			at += 1
-		} else if lab_char_type(item) {
-			sbprintf(out, "r->as.%s.%s = (%s)sl_a%d; ", name, member, lab_option_c_type(item), at)
-			at += 1
-		} else {
-			sbprintf(out, "r->as.%s.%s = ", name, member)
-			at = lab_value_argument(out, item, at)
-			strings.write_string(out, "; ")
-		}
-	}
-	strings.write_string(out, "return r; ")
 }

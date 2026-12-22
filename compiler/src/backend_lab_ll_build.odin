@@ -4,13 +4,13 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
-// `sloppy emit-ll`: a program lowered as a strict build lowers it, and printed for wasm32 as one module of LLVM IR in text, its
+// `sloppy emit-ll`: a program lowered as a build lowers it, and printed for wasm32 as one module of LLVM IR in text, its
 // functions and its data, for a clang to compile and link with the runtime compiled for wasm32. It's what the playground's compiler,
-// built for WASI, gives the clang in the page in place of C (site/src/build.ts). It lowers on one thread, starts no other program and
+// built for WASI, gives the clang in the page (site/src/build.ts). It lowers on one thread, starts no other program and
 // writes no file, so it's the same in the compiler for WebAssembly as in this one.
 //
 // So far it takes what a short program in a page does, with tasks and as a file of tests: no SQL, no build-time evaluation and no C of
-// the program's own. What it can't print it says, as a strict build does (`unsupported: ...`), and the page can fall back to C.
+// the program's own. What it can't print it says, as a build does (`unsupported: ...`).
 
 // What C's functions take and give on wasm32, read from clang's own `define` and `declare` lines for the runtime and the libraries
 // (site/c-sigs.sh writes them), and its struct types: a word goes to C as the `int`, `size_t` or address C has, and comes back, and a
@@ -20,7 +20,7 @@ Lab_LL_C_Sigs :: struct {
 	sigs:    map[string]Lab_LL_C_Sig,
 	refused: map[string]string,
 	globals: map[string]int, // C's data narrower than a word, by its size: see Lab_LL.c_globals
-	// What each system header the page has prepared declares and lays out, its facts.txt as a strict build's preparation writes it, from the
+	// What each system header the page has prepared declares and lays out, its facts.txt as a build's preparation writes it, from the
 	// table's `;facts\tHEADER\tLINE` lines: what a program's own `extern "stdlib.h"` is checked against (lab_ll_system_prepared).
 	headers: map[string]string,
 }
@@ -229,7 +229,7 @@ lab_ll_sigs: ^Lab_LL_C_Sigs
 LAB_LL_WAITING :: "waiting for the page to answer what the build asks"
 
 // The program for wasm32, or what keeps it from being printed. `sigs` is lab_ll_c_sigs's. With `roots`, the program that answers what a
-// build asks of them, as lab_ir_ask has a strict build make one, which reads its questions from standard input (runtime/sl_rules_ir.c).
+// build asks of them, as lab_ir_ask has a build make one, which reads its questions from standard input (runtime/sl_rules_ir.c).
 lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Root = nil) -> (text, problem: string) {
 	unsupported :: proc(why: string, args: ..any) -> (string, string) {return "", fmt.aprintf(why, ..args)}
 	// A program's own `extern`s of system headers, checked against the facts the table has for them for wasm32 (lab_ll_system_prepared). Its
@@ -240,7 +240,7 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	for one in prepared do if !one.system do return unsupported("the program's own C, `%s`, %s", one.source, LAB_LL_NOT_HERE)
 	facts := len(prepared) > 0 ? prepared[0].read : nil
 	p: Lab_IR_Program
-	// As a strict build asks (lab_ir_build): what's left of the rules and the `inline for`s before it starts, and again each time making the
+	// As a build asks (lab_ir_build): what's left of the rules and the `inline for`s before it starts, and again each time making the
 	// program leaves more, as a template's instance can.
 	asked: map[^Expr]bool
 	for {

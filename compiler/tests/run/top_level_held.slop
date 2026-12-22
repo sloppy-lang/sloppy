@@ -1,0 +1,46 @@
+// A top-level `let` of what's kept in a box, or that's two words: worked out as the program starts, or known as it's built.
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Maybe(int?)
+type Names(List<string>)
+type Ratio(float)
+
+fn parsed(i: int): Result<int, string> { return if i % 2 == 0 { Ok(i) } else { Err("odd ${i}") } }
+fn pet(i: int): Named? { return if i == 0 { None } else { Some(Dog { name: "d${i}" }) } }
+fn count(i: int): int? { return if i == 0 { None } else { Some(i * 10) } }
+fn letter(i: int): Char { return if i == 0 { 'a' } else { 'é' } }
+
+let RAN = parsed(1)
+let NEVER: Result<int, string> = Err("never")
+let COUNT = count(2)
+let NO_COUNT = count(0)
+let TEN: int? = Some(10)
+let LETTER = letter(1)
+let RATIO = Ratio(0.5 + (if count(1) is Some(10) { 1.0 } else { 2.0 }))
+let EITHER: int | string = if letter(0) == 'a' { "a" } else { 1 }
+let PET: Named = Dog { name: "rex" }
+let MAY_BE = pet(3)
+let MAYBE = Maybe(Some(4))
+let WORKED_OUT = Maybe(count(3))
+let NAMES = Names(["a", "b"])
+let MANY = [Maybe(None), Maybe(Some(1))]
+
+fn main() {
+  print("${debug(RAN)} ${debug(NEVER)}")
+  print("${debug(COUNT)} ${debug(NO_COUNT)} ${debug(TEN)} ${COUNT ?? 0}")
+  print("${LETTER} ${RATIO} ${debug(EITHER)}")
+  print("${PET.called()} ${MAY_BE?.called() ?? "none"}")
+  print("${debug(MAYBE)} ${debug(WORKED_OUT)} ${debug(NAMES)} ${debug(MANY)}")
+  // Each read has one of its own to let go of.
+  var all: List<Result<int, string>> = []
+  for _ in 0..3 { all = all.add(RAN) }
+  print("${all.length} ${debug(all[2])}")
+}
+
+// expect: Err("odd 1") Err("never")
+// expect: Some(20) None Some(10) 20
+// expect: é 1.5 "a"
+// expect: rex d3
+// expect: Some(4) Some(30) ["a", "b"] [None, Some(1)]
+// expect: 3 Err("odd 1")

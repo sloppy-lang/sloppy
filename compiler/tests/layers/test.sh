@@ -72,26 +72,15 @@ check "with its tests and no others of the package" grep -qx "3 passed, 0 failed
 run --layer integration --layer unit
 is "two layers, in the order they're listed and not the order asked" "== unit: src/app == integration: tests/integration/orders " "$(headings)"
 
-# The program is the same whichever tests it's asked for, so nothing's compiled for another layer, or another `--only`.
-# goes with the C path: this, so that there's more than one file of C to leave alone.
-export SLOPPY_SPLIT_BYTES=1000
+# The program is the same whichever tests it's asked for, and it's written from what was checked, so no C is compiled for another layer, or another `--only`.
 run --time --layer unit
 run --time --layer ui
-# goes with the C path: it compiles the program's C in parts and keeps them. A strict build compiles no C for it at all: it writes the program from what it
-# checked, every time, so there it's that nothing says it compiled any.
-compiled_nothing() {
-    if [ "${SLOPPY_BACKEND:-}" = c ]; then
-        grep -q "^  0 of [0-9]* C files compiled" "$work/out"
-    else
-        grep -q "^strict: link" "$work/out" && ! grep -q "C files compiled" "$work/out"
-    fi
-}
+compiled_nothing() { grep -q "^strict: link" "$work/out" && ! grep -q "C files compiled" "$work/out"; }
 check "another layer of a package compiles nothing" compiled_nothing
 run --time --layer ui --only "ui t"
 check "and nor does another --only" compiled_nothing
 check "which is only those" grep -qx "2 passed, 0 failed, in 1 package" "$work/out"
 check "and not the others" sh -c "! grep -q 'ui one' '$work/out'"
-unset SLOPPY_SPLIT_BYTES
 run --only "ui t"
 is "--only over every layer leaves out a layer with nothing called that" "== ui: src/app " "$(headings)"
 run --only "nothing like it"

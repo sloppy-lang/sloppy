@@ -4,7 +4,7 @@ import "core:strings"
 
 // The names of what values are, and what's asked about an interface's table, as IR.
 
-// Puts the name of the type `v` is in the slot `out`, as value_named does. With `failed`, as failed_named does, which leaves it for what's said as text.
+// Puts the name of the type `v` is in the slot `out`. With `failed`, what's said as text is left out of it.
 lab_con_named :: proc(c: ^Lab_Con, out: int, t: ^Type, v: Lab_Con_Value, failed := false) {
 	t := canon(t)
 	if !c.ok do return
@@ -30,11 +30,9 @@ lab_con_named :: proc(c: ^Lab_Con, out: int, t: ^Type, v: Lab_Con_Value, failed 
 	}
 	if failed && lab_says_text(t) do return
 	say :: proc(c: ^Lab_Con, out: int, text: string) {
-		if c.g.ir_only != nil {
-			// Strict literal symbols hold a pointer to the immortal string.
-			ptr := start_static(c, lab_data_symbol(c.g, strings.clone(text)))
-			lab_mem_op(&c.b, .Store, .Void, out, lab_mem_op(&c.b, .Read, .I64, ptr, width = 8))
-		} else do lab_mem_op(&c.b, .Store, .Void, out, lab_entry_symbol(&c.b, lab_literal_name(text)))
+		// Strict literal symbols hold a pointer to the immortal string.
+		ptr := start_static(c, lab_data_symbol(c.g, strings.clone(text)))
+		lab_mem_op(&c.b, .Store, .Void, out, lab_mem_op(&c.b, .Read, .I64, ptr, width = 8))
 	}
 	by_value := (t.kind == .Named || t.kind == .Variant) && is_by_value_union(t.info)
 	switch {
@@ -65,13 +63,8 @@ lab_con_named :: proc(c: ^Lab_Con, out: int, t: ^Type, v: Lab_Con_Value, failed 
 			return
 		}
 		named: string
-		if c.g.ir_only != nil {
-			if it := lab_ir_interface(c.g, v.ct); !it.named && lab_ir_may_write() do it.named = true
-			named = aprintf("lab_held_name_%d", v.ct.id)
-		} else {
-			named = strings.clone(lab_held_name(t))
-			lab_con_words(c, strings.concatenate({named, "_made"}), {})
-		}
+		if it := lab_ir_interface(c.g, v.ct); !it.named && lab_ir_may_write() do it.named = true
+		named = aprintf("lab_held_name_%d", v.ct.id)
 		lab_mem_op(&c.b, .Store, .Void, out, lab_con_words(c, named, {v.words[0], v.words[1]}, .I64))
 	case: say(c, out, lab_described(t))
 	}
@@ -79,7 +72,6 @@ lab_con_named :: proc(c: ^Lab_Con, out: int, t: ^Type, v: Lab_Con_Value, failed 
 
 // held_name's function, with a case for each table. Without any it can't be called.
 lab_con_held_name :: proc(g: ^Gen, name: string, cases: []Lab_Con_Held) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, strings.clone(name), {&lab_con_pointer, &lab_con_pointer}, lab_box_ctype(t_string)) do return nil
 	self, vt := c.params[0].words[0], c.params[1].words[0]
@@ -99,9 +91,8 @@ lab_con_held_name :: proc(g: ^Gen, name: string, cases: []Lab_Con_Held) -> ^Lab_
 	return lab_con_end(&c)
 }
 
-// held_as's function: the other interface's table for each table whose type says both.
+// The other interface's table for each table whose type says both.
 lab_con_held_as :: proc(g: ^Gen, name: string, cases: [][2]string) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, strings.clone(name), {&lab_con_pointer}, &lab_con_pointer) do return nil
 	for it in cases {
@@ -111,14 +102,4 @@ lab_con_held_as :: proc(g: ^Gen, name: string, cases: [][2]string) -> ^Lab_Funct
 	}
 	lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 	return lab_con_end(&c)
-}
-
-// What's asked before a call on an interface nothing was made a value of.
-lab_con_unmade :: proc(g: ^Gen, name, why: string) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
-	c: Lab_Con
-	if !lab_con_begin(&c, g, name, {}, nil) do return nil
-	lab_con_panic(&c, `""`, strings.clone(why))
-	lab_mem_op(&c.b, .Return)
-	return c.ok ? lab_con_end(&c) : nil
 }

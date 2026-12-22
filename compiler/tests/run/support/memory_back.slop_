@@ -2,7 +2,6 @@
 // once its mmap threshold had risen, and dbui's batches, of about 30 KB each with what made them in between, stayed until a trim, which comes when there's nothing to do.
 // But a program that's only waiting a moment between large blocks keeps them, as trims come at most once in 250 ms. Under ASan, which keeps what's freed for a
 // while, none of this holds, so it runs without.
-import std/env
 import std/fs
 
 type Batch = { rows: int, data: Bytes }
@@ -77,9 +76,9 @@ fn main() {
   print("${wereLarge} ${fromLarge < 8000}") // expect: true true
   let (fromRows, wereRows) = heldAfter(1000, i => rows(i), 20000)
   print("${wereRows} ${fromRows < 8000}") // expect: true true
-  // musl gives a large block back as it's freed, so there the next one faults its pages in each time, and there's no trim whose gap this could check. The
-  // suite on musl builds with a compiler it names in `SLOPPY_CC`.
-  let musl = (env.get("SLOPPY_CC") ?? "").contains("musl")
+  // musl gives a large block back as it's freed, so there the next one faults its pages in each time, and there's no trim whose gap this could check. Its
+  // loader is `/lib/ld-musl-x86_64.so.1`, or as the machine is.
+  let musl = (fs.list("/lib") ?? []).any(name => name.startsWith("ld-musl-"))
   let faults = faultsWhileBusy(40)
   print("${faults >= 0 && (musl || faults < 40 * 1024)}") // expect: true
 }

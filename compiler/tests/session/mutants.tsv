@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/session/test.sh checks. A check that's gone still reads what it read, or it wouldn't compile. Building the compiler each time is most of what each one takes:
-#   tests/mutate.sh --timeout 400 tests/session/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_SESSION_FLAVOURS=sanitize tests/session/test.sh'
+#   tests/mutate.sh --timeout 400 tests/session/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_SESSION_FLAVOURS=sanitize tests/session/test.sh'
 # The store in PostgreSQL has a list of its own, postgres_mutants.tsv, as it takes a PostgreSQL to notice those.
 the store keeps the id itself	compiler/lib/session.slop	  return crypto.sha256(id).toBase64(url: true, padding: false)	  return id
 anything in the cookie is looked up	compiler/lib/session.slop	if id.length != 43 || !id.chars().all(c => c.isAsciiLetter() || c.isAsciiDigit() || c is '-' | '_') { return None }	if false { return None }

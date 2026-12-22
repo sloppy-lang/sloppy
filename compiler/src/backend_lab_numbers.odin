@@ -100,14 +100,13 @@ lab_number_operand :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (resu
 
 lab_number_rule :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type, value: int) -> (result: int, success: bool) {
 	t := prune(expected)
-	if l.early || !lab_nominal_int(t) || rule_of(t.info) == nil || e.rule_proved || gf.in_decoder do return value, true
-	if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
-	if gf.fc.lab_rules[e].why == "" do return 0, false
-	return lab_check_rule(l, e, t, value)
+	if !lab_nominal_int(t) || rule_of(t.info) == nil || e.rule_proved || gf.in_decoder do return value, true
+	return lab_ir_check_value(l, e, t, value)
 }
 
 lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result: int, success: bool) {
-	defer if success && l.assert_values != nil do l.assert_values[e] = {-1, result}
+	if made := lab_made(l, e); made != nil do return lab_number_value(l, made, expected)
+	defer if success && l.assert_values != nil do lab_assert_note(l, e, {-1, result})
 	if e == nil do return 0, false
 	actual := lab_body_type(l, e)
 	if actual != nil && actual.kind == .Var && actual.literal == .Int do actual = t_int
@@ -120,7 +119,6 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 	}
 	made := nominal && base != nil && types_equal(actual, expected)
 	math_type := base != nil ? base : expected
-	if l.early && (lab_duration(expected) || lab_f32_type(expected)) do return 0, false
 	if lab_duration(expected) {
 		// Duration? travels as a presence bit and a word, not a held box.
 		#partial switch _ in e.v {
@@ -129,23 +127,21 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 	}
 	if lab_f32_type(expected) {
 		if literal := lab_float_digits(e, l); literal != "" {
-			if l.gen.ir_only != nil do return lab_ir_real(l, literal, true)
-			return lab_single_call(l, e, aprintf("literal_%s", sha256_hex(transmute([]u8)literal)), literal, nil), true
+			return lab_ir_real(l, literal, true)
 		}
 	}
 	#partial switch v in e.v {
 	case If_Expr: return lab_if_value(l, e, v, .I64, result_type = expected)
 	case Match_Expr: return lab_match_value(l, v, .I64, result_type = expected)
 	case Block_Expr:
-		if !l.early do return lab_block_value(l, e, v, .I64, result_type = prune(expected))
+		return lab_block_value(l, e, v, .I64, result_type = prune(expected))
 	case Ident:
 		if res, ok := e.res.(Res_Const); ok {
-			if l.early do return 0, false
 			b := res.binding
 			if b.at_start != nil {
 				if !types_equal(b.type, expected) do return 0, false
 				name := l.gen.lets[b]
-				if l.gen.ir_only != nil do name = lab_ir_global(b)
+				name = lab_ir_global(b)
 				if name == "" do return 0, false
 				call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64}
 				l.globals[call.instance] = name
@@ -176,12 +172,12 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		}
 		return id, bound
 	case Try_Expr:
-		if !l.early do return lab_result_try(l, v.value)
+		return lab_result_try(l, v.value)
 	case Index_Expr:
 		if v.optional do return 0, false
 		return lab_list_read(l, e, v.base, v.index)
 	case Field_Expr:
-		if l.early || field_optional(v) do return 0, false
+		if field_optional(v) do return 0, false
 		base := lab_body_type(l, v.base)
 		if base != nil && prune(base).kind == .Named && lab_f32_type(base) && reads_held(base, v.name) do return lab_number_value(l, v.base, base)
 		if base != nil && lab_nominal_int(base) {
@@ -217,7 +213,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 	case Unary:
 		if v.op == .Neg && lab_f32_type(expected) {
 			a := lab_number_value(l, v.value, expected) or_return
-			return lab_decimal_rule(l, e, expected, lab_single_call(l, e, "neg", "-x0", {a}))
+			return lab_decimal_rule(l, e, expected, lab_single_call(l, e, "neg", {a}))
 		}
 		if v.op == .Bit_Not && math_type.kind == .Prim && is_int_prim(math_type.prim) {
 			a := lab_number_operand(l, v.value, expected) or_return
@@ -241,13 +237,13 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		if nominal do return lab_number_rule(l, e, expected, value)
 		return value, true
 	case Binary:
-		if !l.early && v.op == .Coalesce do return lab_result_default(l, v, .I64)
+		if v.op == .Coalesce do return lab_result_default(l, v, .I64)
 		if lab_f32_type(expected) {
-			name, format := lab_float_arithmetic(v.op)
+			name := lab_float_arithmetic(v.op)
 			if name == "" do return 0, false
 			a := lab_number_operand(l, v.left, expected) or_return
 			b := lab_number_operand(l, v.right, expected) or_return
-			return lab_decimal_rule(l, e, expected, lab_single_call(l, e, name, format, {a, b}))
+			return lab_decimal_rule(l, e, expected, lab_single_call(l, e, name, {a, b}))
 		}
 		if math_type.kind != .Prim || !is_int_prim(math_type.prim) do return 0, false
 		#partial switch v.op {
@@ -278,11 +274,20 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 			if lab_narrow_int(expected) || lab_i64_type(expected) || lab_f32_type(expected) do return lab_extern_call(l, e, res)
 			return 0, false
 		}
-		if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil do lab_ir_callee(l, e, res)
+		if site, found := lab_dispatch_word(l, e); found do return lab_dispatch_call(l, e, site)
+		if res, ok := e.res.(Res_Call); ok do lab_ir_callee(l, e, res)
 		op := lab_call(l, e, false) or_return
 		return lab_invoke(l, op), true
 	}
 	return 0, false
+}
+
+// The interface's method that `e` calls, as `order.id()`, where what it gives is lowered apart: a `UserId`, or a `UserId?`.
+lab_dispatch_word :: proc(l: ^Lab_Lowering, e: ^Expr) -> (site: Lab_Dispatch, found: bool) {
+	res := e.res.(Res_Call) or_return
+	if res.f.owner != nil && res.f.owner.kind == .Interface do lab_ir_dispatch(l, e, res)
+	site, found = gf.fc.lab_dispatches[e]
+	return
 }
 
 // A type whose values are kept as a word by a map of their own beside `locals`: an int of a width or a type of one's own, a float, a char.
@@ -305,8 +310,6 @@ lab_method_ordered :: proc(l: ^Lab_Lowering, v: Binary, t: ^Type) -> ^Fn_Info {
 }
 
 lab_method_compare :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary, t: ^Type, method: ^Fn_Info) -> (result: int, success: bool) {
-	// Beside the C path, C asks it, and so the whole function is C's.
-	if l.gen.ir_only == nil || l.early do return 0, false
 	read :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (int, bool) {
 		if lab_float_word(t) do return lab_float_value(l, e)
 		if lab_number_type(t) do return lab_number_operand(l, e, t)
@@ -361,12 +364,10 @@ lab_updated :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type, old, value: int)
 		if op != .Add && op != .Sub && op != .Mul && op != .Div && op != .Rem do return 0, false
 		return lab_decimal_rule(l, v.target, t, lab_decimal_call(l, v.target, {op = op}, {old, value}))
 	}
-	// Stock's C asks the rule here itself: see gen_rule_check.
-	if l.gen.ir_only == nil && t.kind == .Named && rule_of(t.info) != nil && gf.fc.lab_rules[v.target].why == "" do return 0, false
 	if lab_float_word(t) || lab_f32_type(t) {
-		name, format := lab_float_arithmetic(op)
+		name := lab_float_arithmetic(op)
 		if name == "" do return 0, false
-		made := lab_f32_type(t) ? lab_single_call(l, v.target, name, format, {old, value}) : lab_float_call(l, pos, name, format, .I64, {old, value})
+		made := lab_f32_type(t) ? lab_single_call(l, v.target, name, {old, value}) : lab_float_call(l, pos, name, .I64, {old, value})
 		return lab_decimal_rule(l, v.target, t, made)
 	}
 	if types_equal(t, t_int) {
@@ -384,6 +385,15 @@ lab_updated :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type, old, value: int)
 	return lab_decimal_rule(l, v.target, t, made)
 }
 
+// `e` in the box a `t` that's held in one here is in, made a `t` where it's something that goes where one is wanted.
+lab_held_value :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (result: int, ok: bool) {
+	if lab_interface(t) do return lab_maybe_interface(l, e, t)
+	if lab_reply_set(t) do return lab_set_expr(l, e, t)
+	id := lab_expr(l, e) or_return
+	if lab_result_abi(t) do return lab_result_coerce(l, e, id, t)
+	return id, types_equal(t, lab_body_type(l, e)) && l.fn.code[id].kind == .Obj
+}
+
 // What `y` is in `x = y` and `x op= y`, for the same types, and in `x = y` for one that's held in a box.
 lab_update_value :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type) -> (result: int, ok: bool) {
 	if lab_result_inner(t) {
@@ -391,10 +401,7 @@ lab_update_value :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type) -> (result:
 			if !lab_decimal_type(t) do return 0, false
 			return lab_decimal_rhs(l, op, v.value)
 		}
-		if lab_reply_set(t) do return lab_set_expr(l, v.value, t)
-		id := lab_expr(l, v.value) or_return
-		if lab_result_abi(t) do return lab_result_coerce(l, v.value, id, t)
-		return id, types_equal(t, lab_body_type(l, v.value)) && l.fn.code[id].kind == .Obj
+		return lab_held_value(l, v.value, t)
 	}
 	switch {
 	case lab_float_word(t): result, ok = lab_float_value(l, v.value)
@@ -469,11 +476,9 @@ lab_number_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Conv
 	id: int
 	from: Prim
 	if is_decimal(source) {
-		if l.early do return 0, false
 		id = lab_expr(l, arg) or_return
 		from = .Decimal
 	} else if lab_float_type(source) {
-		if l.early do return 0, false
 		id = lab_float_value(l, arg) or_return
 		from = .Float
 	} else if lab_number_prim(source) {
@@ -489,8 +494,7 @@ lab_number_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Conv
 }
 
 lab_numeric_cast :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, from: Prim, target: ^Type) -> int {
-	// One checked cast per site, using the original location. Commit the C
-	// expression only after the whole body succeeds, just like lab_math_call.
+	// One checked cast per site, using the original location.
 	name := aprintf("fn_convert_%s_%d", gf.fc.name, len(l.fn.calls))
 	append(&l.conversions, Lab_Conversion{name, from, target, e.pos})
 	call := Lab_Call{instance = name, symbol = name, result = .I64, params = slice.clone([]Lab_Kind{l.fn.code[id].kind}),

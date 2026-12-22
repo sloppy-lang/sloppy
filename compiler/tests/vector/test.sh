@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The vector code in runtime/sloppy_vector.h and lib/sl_crc32.h: tests/vector/unit.c, which runs each against its plain C, under ASan and UBSan and at -O2, then
 # tests/vector/run.slop through the libraries, under the sanitizers and in --release. Then that a program that doesn't import `gzip` or `binary` has no CRC in
-# it, and, where there's zig, that it all builds for ARM64 Linux and Mac, whose NEON code can only be compiled here, not run.
+# it, and, where there's zig, that it all builds for ARM64 Linux, whose NEON code can only be compiled here, not run.
 #
 #   tests/vector/test.sh --unit    only unit.c, which is what tests/vector/mutants.tsv needs
 #   tests/vector/test.sh --bench   also times tests/vector/bench.slop, which checks nothing, as the answer depends on what else is running
@@ -22,7 +22,7 @@ export SLOPPY_CHECK_LEAKS=1
 here=tests/vector
 quiet() { ! grep -q 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked ' "$1"; }
 
-# On musl, tests/image/musl_cc.sh is gcc with what musl's sanitizers can do, and gcc's warnings aren't clang's, so they don't stop it there.
+# A clang that SLOPPY_CC names, as on musl (tests/image/musl_cc.sh), can warn of something else, which doesn't stop it.
 cc=${SLOPPY_CC:-clang}
 strict=-Werror
 [ -n "${SLOPPY_CC:-}" ] && strict=
@@ -69,10 +69,6 @@ builds_for() { # the target
     fi
 }
 if target_kit aarch64-linux-musl; then builds_for aarch64-linux-musl; else no_target_kit "building for ARM64"; fi
-# goes with the C path: a Mac, whose NEON code is the same file's. The kit has no runtime for one.
-if has_c_path; then
-    if command -v zig >/dev/null; then builds_for aarch64-macos; else skip "building for a Mac: there's no zig to build with"; fi
-fi
 
 if [ "${1:-}" = --bench ]; then
     build/sloppy test --bench "$here/bench.slop"

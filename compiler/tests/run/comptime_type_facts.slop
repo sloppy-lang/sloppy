@@ -1,5 +1,5 @@
 // What a program can read about a type at compile time, besides its fields and variants: its type arguments, its name, the comments on it and on its
-// fields and variants, its rule, what its methods say, and what it implements. Each is a constant in the C, made only for a type that's asked about.
+// fields and variants, its rule, what its methods say, and what it implements. Each is a constant in the program, made only for a type that's asked about.
 import std/collections { Map }
 import std/shape { docOf, interfacesOf, literalsOf, nameOf, ruleOf }
 

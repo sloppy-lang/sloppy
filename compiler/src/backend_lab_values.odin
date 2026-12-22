@@ -136,7 +136,6 @@ lab_value_arm :: proc(l: ^Lab_Lowering, join: ^Lab_Match_Join, e: ^Expr, owned :
 // A block expression is its last statement's value, with its defers run
 // before publishing the selected word and cleanups on every leaving edge.
 lab_block_value :: proc(l: ^Lab_Lowering, e: ^Expr, v: Block_Expr, kind: Lab_Kind, present := -1, result_type: ^Type = nil) -> (result: int, success: bool) {
-	if l.early do return 0, false
 	outer := len(l.owned)
 	append(&l.owned, ..l.temps[:])
 	clear(&l.temps)

@@ -1,7 +1,6 @@
 package sloppy
 
 // Liveness and ownership: which parameters a function only reads and so is lent, what's live where, and what can be changed in place.
-// Apart from codegen.odin so they outlive the C generator.
 
 import "base:intrinsics"
 import "core:slice"
@@ -31,15 +30,6 @@ same_place :: proc(a, b: ^Expr) -> bool {
 	return false
 }
 
-// `self.xs = self.xs.add(x)`, which would copy the list every time, because the field still holds it while it's being added to. A local gets
-// this by moving, except one a closure can see. These built-ins run no Sloppy, so nothing can see the field empty in between.
-replaces_receiver :: proc(v: Assign_Stmt) -> bool {
-	res, is_call := v.value.res.(Res_Call)
-	if !is_call || !makes_a_changed_copy(res) do return false
-	if target, is_local := v.target.res.(Res_Local); is_local && !target.binding.boxed do return false
-	return same_place(v.target, res.receiver)
-}
-
 // What a `for` names for each item: its position, if it has one, and then the item, or the names its pattern gives the pieces of it.
 loop_bindings :: proc(s: ^Stmt, out: ^[dynamic]^Binding) {
 	v := s.v.(For_Stmt)
@@ -66,78 +56,6 @@ is_held_read :: proc(e: ^Expr) -> bool {
 	if !is_field || field_optional(v) || v.base.type == nil do return false
 	return reads_held(prune(v.base.type), v.name)
 }
-
-// A pattern that takes something apart reaches into its type too, with no expression of that type for `reach` to see: a tuple inside a
-// variant's payload, as `.Item((settings, problems))` has, is only ever a place.
-reach_type :: proc(type: ^Type) {
-	if g.no_text || type == nil || type.kind == .Prim do return
-	t := mono(type)
-	if t.canon_id == 0 || t.kind == .Prim do return
-	if n := len(g.reached); n > g.reached_from && g.reached[n - 1] == t.canon_id do return
-	append(&g.reached, t.canon_id)
-}
-
-// Reading a field: a record's directly, and one that every variant has by checking which variant it is.
-field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> string {
-	if discard_temps() do return "field"
-	t := canon(t)
-	#partial switch t.kind {
-	case .Prim:
-		if t.prim == .Decimal do return tprintf("sl_dec_%s_of(%s)", name, base)
-		return tprintf("%s->len", base)
-	case .Named, .Variant:
-		// Worked out from its ends, as nothing stores it.
-		if t.info.is_prelude && t.info.name == "Range" && name == "length" do return tprintf("SL_RANGE_LENGTH(%s->f_from, %s->f_to, %s->f_inclusive, %s)", base, base, base, where_text(pos))
-		if t.info.kind == .Record {
-			place := tprintf("%s->%s", base, c_field(name))
-			return place
-		}
-		if reads_held(t, name) do return base
-		if t.info.is_prelude && (t.info.name == "Bytes" || t.info.name == "MutBytes") && name == "length" do return tprintf("%s->len", base)
-		if t.kind == .Variant {
-			variant := t.info.variants[t.variant]
-			// `square[0]`, what it holds by position.
-			if len(variant.payload) > 0 && len(name) > 0 && name[0] >= '0' && name[0] <= '9' do return tprintf("%s%sas.%s.sl_p%s", base, is_by_value_union(t.info) ? "." : "->", c_variant(variant.name), name)
-			return tprintf("%s->as.%s.%s", base, c_variant(variant.name), c_field(name))
-		}
-		// Whichever variants have it. The checker made sure the value can only be one of those.
-		b := strings.builder_make(context.temp_allocator)
-		count := 0
-		for variant, i in t.info.variants {
-			has := false
-			for f in variant.fields do has = has || f.name == name
-			if !has do continue
-			if count > 0 do strings.write_string(&b, " : ")
-			sbprintf(&b, "%s->tag == %d ? %s->as.%s.%s", base, i, base, c_variant(variant.name), c_field(name))
-			count += 1
-		}
-		text := strings.to_string(b)
-		// The last option needs no test.
-		last := strings.last_index(text, "?")
-		if count > 0 {
-			last_colon := strings.last_index(text, " : ")
-			head := last_colon >= 0 ? strings.concatenate({text[:last_colon], " : "}) : ""
-			return strings.clone(tprintf("(%s%s)", head, strings.trim_space(text[last + 1:])))
-		}
-	case .Set:
-		b := strings.builder_make(context.temp_allocator)
-		strings.write_byte(&b, '(')
-		for m, i in type_members(t) {
-			inner := field_place(tprintf("%s.as.sl_m%d", base, i), m, name)
-			if i < len(type_members(t)) - 1 {
-				sbprintf(&b, "%s.tag == %d ? %s : ", base, i, inner)
-			} else {
-				strings.write_string(&b, inner)
-			}
-		}
-		strings.write_byte(&b, ')')
-		return strings.clone(strings.to_string(b))
-	}
-	return "0 /* no such field */"
-}
-
-// The lists in `xs[i]` whose check `loop_in_range` left out, so `sloppy loops` says nothing of them. Only kept for that.
-index_check_left_out: map[^Expr]bool
 
 // `r = r with { names: r.names.put(k, v) }`, which would copy the map every time, because the record still holds it while it's being added to. If nothing else has the
 // record, nothing can see it either, so the map's taken out of it for the call, and the record itself is reused.
@@ -223,13 +141,6 @@ analyze_fn :: proc(f: ^Fn_Info) {
 	live_start()
 	live := make(Live)
 	analyze_block(f.decl.body, &live)
-}
-
-@(private = "file")
-analyze_test_loop :: proc(s: ^Stmt) -> bool {
-	if !gf.test_loops.analyzing || gf.current_depth != 0 do return false
-	append(&gf.test_loops.around, s)
-	return true
 }
 
 analyze_block :: proc(b: ^Block, live: ^Live) {
@@ -319,7 +230,7 @@ analyze_stmt :: proc(s: ^Stmt, live: ^Live) {
 			analyze_borrowed(target.base, v.value, live)
 			return
 		case Index_Expr:
-			// In the order gen_assign reads them, backwards.
+			// In the order an assignment reads them, backwards.
 			if borrows_in_place(target.base) do analyze_expr(target.base, live)
 			analyze_expr(v.value, live)
 			analyze_expr(target.index, live)
@@ -336,27 +247,14 @@ analyze_stmt :: proc(s: ^Stmt, live: ^Live) {
 		clear(live)
 		live_union(live, v.is_continue ? gf.current_loop.head : gf.current_loop.after)
 	case While_Stmt:
-		pushed := analyze_test_loop(s)
 		analyze_loop(v.body, c.bindings[s], v.cond, live)
-		if pushed do pop(&gf.test_loops.around)
 	case For_Stmt:
 		lend_loop_item(c.bindings[s], v)
-		pushed := analyze_test_loop(s)
 		analyze_loop(v.body, c.bindings[s], nil, live)
-		if pushed do pop(&gf.test_loops.around)
 		analyze_expr(v.iterable, live)
 	case Defer_Stmt:
 		analyze_expr(v.expr, live)
 	case Assert_Stmt:
-		around := gf.test_loops.around[:]
-		if gf.test_loops.analyzing && gf.current_depth == 0 && len(around) > 0 {
-			if _, in_for := around[len(around) - 1].v.(For_Stmt); in_for {
-				gf.test_loops.asserted = true
-				names := make([dynamic]^Binding, context.temp_allocator)
-				for l in around do if _, is_for := l.v.(For_Stmt); is_for do loop_bindings(l, &names)
-				for b in names do live_add(live, b)
-			}
-		}
 		analyze_expr(v.cond, live)
 	case Scope_Stmt:
 		analyze_block(v.body, live)
@@ -566,7 +464,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case ".$isAbsent": // only its address is looked at
 		return 1, true
-	case ".$holdStill": // the runtime calls what it's given and keeps none of it, so a closure written in the call goes on the stack: see `gen_call`
+	case ".$holdStill": // the runtime calls what it's given and keeps none of it, so a closure written in the call goes on the stack
 		return 1, false
 	case ".debug": // with limits, which runtime/cut.c is lent; without, it's the one `as_it_was` makes, and its C is as it was
 		if len(f.params) > 1 do return 1, false
@@ -578,7 +476,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 param_borrowed :: proc(f: ^Fn_Info, index: int) -> bool {
 	f := f.taken != nil ? f.taken : f // a default a type took is lent what the default is
 	if f.borrow_state == .Unchecked {
-		// Analysis, which a strict pass does for what a function's body names before lowering it (`lab_ir_analyze_ahead`). One that
+		// Analysis, which a pass does for what a function's body names before lowering it (`lab_ir_analyze_ahead`). One that
 		// lowering comes to that its body doesn't name, as the `toString` a `${}` calls in a nested template, is worked out behind a door.
 		lab_door(.Borrows)
 		defer lab_door_close()
@@ -800,7 +698,7 @@ walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
 				walk_expr(walk, slot, true)
 			}
 		case Res_Conversion:
-			// `int(d)` and `float(d)` only read a `Decimal`: see `gen_conversion`.
+			// `int(d)` and `float(d)` only read a `Decimal`.
 			if len(v.args) > 0 do walk_expr(walk, v.args[0].value, !(is_decimal(v.args[0].value.type) && res.info.kind == .Prim && !is_decimal(res.info.self_type)))
 		case Res_Local, Res_Const, Res_Fn, Res_Unit, Res_Record, Res_Lambda:
 		}
@@ -818,7 +716,7 @@ walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
 			walk_expr(walk, v.left, false)
 			walk_expr(walk, v.right, true)
 		case:
-			// `Decimal` arithmetic only reads its sides: see `gen_binary`.
+			// `Decimal` arithmetic only reads its sides.
 			keeps := !is_decimal(e.type)
 			walk_expr(walk, v.left, keeps)
 			walk_expr(walk, v.right, keeps)
@@ -1035,7 +933,7 @@ lends_in_place :: proc(v: Call, res: Res_Call, index: int) -> bool {
 
 // Whether a call only lends what it passes in this place. A call of a bound's method on a `T` is decided once for every instance, before
 // it's known whose method it'll be, and lends everything, as a method usually only reads what it's given. Then an instance costs what
-// calling that method directly would, and one whose method keeps something pays for its own reference, in `lend_owned`.
+// calling that method directly would, and one whose method keeps something pays for its own reference.
 @(private = "file")
 lends_param :: proc(res: Res_Call, index: int) -> bool {
 	if is_bound_call(res) do return true

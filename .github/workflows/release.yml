@@ -3,7 +3,8 @@
 #   a tag v*          a release of that name, made as a draft to be read over and published by hand
 #   each night        the `nightly` prerelease, made again at master when master has moved
 #
-# Each binary is run on a machine of its kind before anything's published: `sloppy version`, and a program built and run.
+# Each binary is run on a machine of its kind before anything's published: `sloppy version`, and a program built and run, or on a Mac, where there's
+# no kit to build with, checked.
 name: Release
 
 on:
@@ -142,7 +143,8 @@ jobs:
 
   # A program that imports nothing. Linux's archives have a kit, which builds it with no C compiler and says nothing on stderr, `--release` and
   # `--static`, and for musl where the kit has it, too: on Ubuntu 22.04, the oldest glibc they're for, with only the C library's development files
-  # and GCC's, which a build links with, and on Alpine with those and Alpine's LLVM. macOS's take the C compiler the runner has.
+  # and GCC's, which a build links with, and on Alpine with those and Alpine's LLVM. macOS's has no kit: it checks the program, and refuses to
+  # build it, saying so.
   try:
     needs: build
     strategy:
@@ -178,19 +180,23 @@ jobs:
           tar -xzf "$NAME.tar.gz"
           ./sloppy version
           printf 'fn main() {\n  print("hello from ${1 + 1}")\n}\n' >hello.slop
+          ./sloppy check hello.slop
+          if [ "$(uname -s)" = Darwin ]; then
+            if ./sloppy build -o hello hello.slop 2>err; then echo "there's no kit for a Mac, and it built something"; exit 1; fi
+            cat err
+            grep -q 'on Linux only' err
+            exit 0
+          fi
           ./sloppy run hello.slop 2>err | tee said
           grep -qx 'hello from 2' said
-          if [ -d kit ]; then
-            # Strict, or it would have said it took the C path.
+          cat err; [ ! -s err ]
+          target=$(uname -m)-linux-musl
+          for how in --release --static "--release --static" "--target $target"; do
+            [ "$how" != "--target $target" ] || [ -d kit/$target ] || continue
+            ./sloppy build $how -o hello hello.slop 2>err || { cat err; exit 1; }
             cat err; [ ! -s err ]
-            target=$(uname -m)-linux-musl
-            for how in --release --static "--release --static" "--target $target"; do
-              [ "$how" != "--target $target" ] || [ -d kit/$target ] || continue
-              ./sloppy build $how -o hello hello.slop 2>err || { cat err; exit 1; }
-              cat err; [ ! -s err ]
-              ./hello | grep -qx 'hello from 2'
-            done
-          fi
+            ./hello | grep -qx 'hello from 2'
+          done
           EOF
 
       - name: sloppy version, and a program
@@ -229,7 +235,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        run: gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --generate-notes release/*
+        run: |
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --generate-notes \
+            --notes "The macOS archives check programs and can't build them: Sloppy builds on Linux only." release/*
 
       # Made again rather than added to, so its tag moves to this commit and it has nothing left from before.
       - name: nightly
@@ -239,4 +247,4 @@ jobs:
         run: |
           gh release delete nightly -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
           gh release create nightly -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "Nightly" \
-            --notes "Built from $GITHUB_SHA on $(date -u +%Y-%m-%d). It changes each night master does, and may not work." release/*
+            --notes "Built from $GITHUB_SHA on $(date -u +%Y-%m-%d). It changes each night master does, and may not work. The macOS archives check programs and can't build them: Sloppy builds on Linux only." release/*

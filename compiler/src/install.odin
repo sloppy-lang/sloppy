@@ -228,7 +228,7 @@ resolve :: proc(inst: ^Install, w: ^Want) {
 @(private = "file")
 run_git :: proc(inst: ^Install, args: []string, stdin := "/dev/null", seconds := GIT_SECONDS) -> (ok: bool, said: string) {
 	if !path_is_dir(inst.tmp) {
-		if err := os.make_directory_all(inst.tmp); err != nil && err != .Exist {
+		if err := make_directories(inst.tmp); err != nil {
 			install_fail(inst, "can't create %s: %v", inst.tmp, err)
 			return false, ""
 		}

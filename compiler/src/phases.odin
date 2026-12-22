@@ -14,10 +14,6 @@ Phase :: enum u8 {
 	Lower,
 	Declare,
 	Check,
-	Generate,
-	Split, // cutting a debug build's C into files and working out each file's name
-	C_Compiler,
-	Link,
 }
 
 @(private = "file", thread_local)

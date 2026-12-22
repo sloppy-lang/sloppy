@@ -1,7 +1,6 @@
 package sloppy
 
-// Top-level `let`s: each one reached, worked out at start, and what each needs before it. Apart from codegen.odin so they outlive the C
-// generator.
+// Top-level `let`s: each one reached, worked out at start, and what each needs before it.
 
 import "core:strings"
 
@@ -32,7 +31,6 @@ needs :: proc(name: string, f: ^Fn_Info = nil) {
 		append(&log.needs, Lab_Logged_Need{node = gf.node, name = f != nil ? name : strings.clone(name), f = f})
 		return
 	}
-	if s := g.lab_saving; s != nil && s.on && s.depth == 0 do lab_ask_need(&g, name, f == nil)
 	list := &g.needs[gf.node]
 	if list == nil {
 		g.needs[gf.node] = make([dynamic]string)
@@ -58,10 +56,6 @@ started_let :: proc(b: ^Binding) -> string {
 		g.let_of[name] = b
 		append(&g.let_work, b)
 		append(&g.lets_reached, b)
-		if g.ir_only == nil {
-			sbprintf(&g.protos, "static %s %s;\n", ctype(canon(b.type)).name, name)
-			lab_const_note(&g, {name = name, kind = .Let, ct = ctype(canon(b.type))})
-		}
 	}
 	// Its own value read while it's worked out, as `let A = A + 1`, is a circle of one, which `needs` leaves out as a function calling itself.
 	if gf.node == name {
@@ -80,7 +74,9 @@ started_let :: proc(b: ^Binding) -> string {
 let_instance :: proc(b: ^Binding, let: string, t: ^Type) -> ^Instance {
 	d := b.at_start
 	ret, body, decl, f, inst := new(Stmt), new(Block), new(Fn_Decl), new(Fn_Info), new(Instance)
-	ret^ = {pos = d.value.pos, end = d.value.end, v = Return_Stmt{value = d.value}}
+	value := d.value
+	if !types_equal(t, canon(b.type)) do value = lab_made_some(value, t) // an option that's kept in a box: see `lab_started_type`
+	ret^ = {pos = d.value.pos, end = d.value.end, v = Return_Stmt{value = value}}
 	body.pos, body.stmts = d.pos, make([]^Stmt, 1)
 	body.stmts[0] = ret
 	decl.name, decl.pos, decl.body = d.name, d.pos, body

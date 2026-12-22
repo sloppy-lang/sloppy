@@ -10,8 +10,8 @@ Read these first:
 
 1. `docs/internals.md`: how the compiler works inside, from a file to a program.
 2. `src/check.odin`: the checker. It decides what's allowed and what each type is inferred to be, and it reports most of the errors `sloppy check` prints.
-3. `src/codegen.odin`: the code generator, which turns the checked tree into C. What a strict build needs of it is in files of its own: liveness and ownership in `src/ownership.odin`, instances in `src/instances.odin`, type layout in `src/types_layout.odin`, and the generator's state in `src/gen_state.odin`.
-4. `runtime/sloppy.h`: what every generated program links against: objects, strings and the checks the language promises. `sloppy.c` is the rest of it, and `tasks.h` the scheduler.
+3. `src/lowering_driver.odin` and `src/backend_lab.odin`: a build's passes, and the lowering of the checked tree to the compiler's own IR, which the kit's writers make machine code of. What it asks about the program is in files of its own: liveness and ownership in `src/ownership.odin`, instances in `src/instances.odin`, type layout in `src/types_layout.odin`, and the state it all works through in `src/gen_state.odin`.
+4. `runtime/sloppy.h`: what every program links against: objects, strings and the checks the language promises. `sloppy.c` is the rest of it, and `tasks.h` the scheduler.
 5. `src/libraries.odin`: the table of what `import std/NAME` brings in, with each library's C and the packages it asks `pkg-config` for. The library itself is `lib/NAME.slop`, beside its C, and one nested under another's, as `queue/admin`, is `lib/queue_admin.slop`.
 
 ## Building the compiler
@@ -20,48 +20,41 @@ Read these first:
 sql/deps.sh                                  # once: builds PostgreSQL's parser and SQLite into sql/lib
 mkdir -p build
 odin build src -out:build/sloppy -debug      # while changing the compiler
-kit/build.sh                                 # the kit builds take by default, into build/kit; test.sh runs it too
+kit/build.sh                                 # what a build of a program needs, into build/kit; test.sh runs it too
 build/sloppy check file.slop                 # the compiler you built, not the one on your PATH
 ./test.sh
 ```
 
-It needs Odin `dev-2026-10` or newer. `sql/deps.sh` needs `curl`, `unzip` and `openssl`. The tests take clang 18 with lld, gcc 13 and OpenSSL 3.0 as the oldest, which is what GitHub's Ubuntu 24.04 runner has (`.github/actions/setup`). `tests/crypto/passwords.slop` needs OpenSSL 3.2, and is skipped with an older one.
+It needs Odin `dev-2026-10` or newer. `sql/deps.sh` needs `curl`, `unzip` and `openssl`. The kit needs clang 20 or newer with `llvm-config` of the same version, which Ubuntu 24.04 hasn't got: `kit/llvm.sh DIR` fetches LLVM 22, and with `DIR/bin` first on the `PATH` and `KIT_LLVM=DIR`, `kit/build.sh` uses it, as GitHub's runners do (`.github/actions/setup`). The tests take OpenSSL 3.0 as the oldest. `tests/crypto/passwords.slop` needs OpenSSL 3.2, and is skipped with an older one.
 
 There are two ways to build it:
 
-- `-debug` is for changing the compiler, and it's what `test.sh` builds. It warns when the runtime, a library or the prelude on disk differs from what's built into it. It also stops where a release build would quietly compile a split C file again with every type in full, so a missed case is found.
+- `-debug` is for changing the compiler, and it's what `test.sh` builds. It warns when the runtime, a library or the prelude on disk differs from what's built into it.
 - `-o:speed -use-separate-modules` is a faster compiler, for day-to-day use or for timing builds. Add `-define:SLOPPY_COMMIT=g$(git rev-parse --short HEAD)` to set what `sloppy version` says.
 
-**The kit** is what `--backend native` and `--backend llvm` build programs with, on Linux, with glibc or musl, and so what a build given no backend builds with there: `kit/native.so` and `kit/llvm.so`, the two writers, built from `kit/native.cpp` and `kit/llvm.cpp`, and `runtime/`, the runtime and the libraries' C compiled for this machine by `kit/prepare.py`. A compiler in `build/` finds it in `build/kit`. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs `python3`, a C++ compiler, clang, and `llvm-config` from the same LLVM version as clang. On ARM64 there's only `llvm.so`, which writes debug builds too. A compiler built after a change to the runtime's or a library's C refuses a kit built before it, and says to run `kit/build.sh`. Without a kit, a build given no backend goes through C and says so on stderr, which a test comparing stderr sees.
-
-**Which path the tests take.** `test.sh` builds the kit after the compiler, so what the suite builds without `--backend` is strict, as a user's build is, in the compiler's own tests and the steps `STRICT_STEPS` in `test.sh` names; the other steps are held on the C path with `SLOPPY_BACKEND=c` until each passes strictly, and run by hand they want the same. The C path is tested where a test asks for it: `emit-c`, a Mac as `--target`, `loops`, the program only `--backend c` builds (`extern_symbols`, whose C names are reserved by design), and the checks that compare both backends by name. What's only about it says `goes with the C path` in a comment above, and why, so a search for those words finds what to delete with the C generator. With `SLOPPY_NO_C=1`, which refuses the C path, the parts of a test or a script marked so aren't run, and a compiler test marked whole fails. The lab's gate compares every program in `tests/run` built both ways.
+**The kit** is what a program is built with, on Linux, with glibc or musl: `kit/native.so` and `kit/llvm.so`, the two writers of machine code, built from `kit/native.cpp` and `kit/llvm.cpp`, and `runtime/`, the runtime and the libraries' C compiled for this machine by `kit/prepare.py`. A compiler in `build/` finds it in `build/kit`, and without one it checks programs and can't build them. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs `python3`, a C++ compiler, clang, `llvm-config` from the same LLVM version as clang, and `pkg-config` with the development files of SQLite, libpq and OpenSSL. On ARM64 there's only `llvm.so`, which writes debug builds too. A compiler built after a change to the runtime's or a library's C refuses a kit built before it, and says to run `kit/build.sh`.
 
 **A new checkout or worktree:** `sql/lib`'s archives and `build/` aren't in git. Run `sql/deps.sh`, or copy `libpg_query.a`, `libpg_query_runtime.a`, `libsqlite3.a`, `.tag` and `.sqlite-tag` from another checkout's `compiler/sql/lib`. Then `mkdir -p build`.
 
-**For other machines:** `release.sh` builds the compiler for Linux and macOS, on x86-64 and ARM64, into `build/release`. It needs zig as well as Odin. The one for Alpine, `x86_64-linux-musl`, comes out of the Dockerfile instead, with its kit. Only the build this machine can run is tried, so check the others with `sloppy version` and a program on the machine they're for.
+**For other machines:** `release.sh` builds the compiler for Linux and macOS, on x86-64 and ARM64, into `build/release`. It needs zig as well as Odin. The one for Alpine, `x86_64-linux-musl`, comes out of the Dockerfile instead, with its kit. The macOS ones have no kit, so they check programs and can't build them. Only the build this machine can run is tried, so check the others with `sloppy version` and a program on the machine they're for.
 
 **As WebAssembly:** `./build_wasm.sh` builds `build/sloppy.wasm`. See [The compiler as WebAssembly](compiler/docs/internals.md#the-compiler-as-webassembly).
 
 ## On a Mac
 
-From a clean Apple Silicon machine with Homebrew:
+Building programs on a Mac isn't supported: there's no kit for one. The compiler builds there and checks, formats and answers an editor. From a clean Apple Silicon machine with Homebrew:
 
 ```sh
-xcode-select --install                      # the SDK and its headers
-brew install odin llvm pkgconf sdl3 sdl3_ttf coreutils bash openssl@3
-export PATH="$(brew --prefix llvm)/bin:$(brew --prefix coreutils)/libexec/gnubin:$PATH"   # for #embed, and for the tests' `timeout`
-export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$PKG_CONFIG_PATH"       # Homebrew keeps OpenSSL out of the usual place
+xcode-select --install                      # clang, the SDK and its headers
+brew install odin
 git clone https://github.com/sloppy-lang/sloppy.git && cd sloppy/compiler
 sql/deps.sh
 mkdir -p build
 odin build src -out:build/sloppy -o:speed -use-separate-modules
-build/sloppy run ../examples/window/window.slop
-./test.sh
+build/sloppy check ../examples/window/window.slop
 ```
 
-The window should have a title bar, a corner to drag, and text as sharp as the rest of the display. What differs there for a program is on the [install page](site/src/content/docs/install.mdx).
-
-No test runs on a Mac by itself. On Linux, `test.sh` builds for macOS in `tests/cross` and, where there's zig, `tests/vector`, but runs none of it. So code that's only for macOS is tested by hand, with the steps above.
+`test.sh` needs the kit, so it doesn't run there. `release.yml` tries the macOS archive on a Mac: `sloppy version`, a check, and that a build is refused.
 
 ## Files
 
@@ -71,18 +64,16 @@ No test runs on a Mac by itself. On Linux, `test.sh` builds for macOS in `tests/
 | `src/types.odin` | How types are represented |
 | `src/check.odin` | Declarations, inference, patterns and exhaustiveness |
 | `src/diagnostics.odin` | Error messages with the source line |
-| `src/codegen.odin` | C generation, and the build that mixes C with the strict lowering |
-| `src/gen_state.odin`, `gen_types.odin` | The generator's state, `g` and each thread's `gf`, which the strict lowering works through too |
-| `src/ownership.odin`, `instances.odin`, `types_*.odin`, `conversions.odin`, `shown_values.odin` and the rest moved out of codegen.odin | Liveness and ownership, instances, interned types and their layouts, and the rest that the strict lowering and the C generator share |
-| `src/lowering_driver.odin`, `lowering_support.odin` | The strict build's passes, and what the lowering asks of the generator's state |
-| `src/c_files.odin` | A build's C split into files, so an edit recompiles only the files it changed |
-| `src/c_errors.odin` | What the compiler says of a C compiler's or a linker's error before their own lines |
-| `src/main.odin`, `program.odin` | The command line, loading a program, and running the C compiler |
-| `src/backend_kit.odin`, `backend_kit_prepare.odin` | `--backend`, finding the kit, and preparing a package's own C for `native` and `llvm` |
+| `src/gen_state.odin`, `gen_types.odin` | The state a build works through, `g` and each thread's `gf` |
+| `src/ownership.odin`, `instances.odin`, `types_*.odin`, `conversions.odin`, `shown_values.odin` | Liveness and ownership, instances, interned types and their layouts, and the rest that the lowering asks for |
+| `src/lowering_driver.odin`, `lowering_support.odin` | A build's passes, and what the lowering asks of the state |
+| `src/c_errors.odin` | What the compiler says of clang's or a linker's error before their own lines |
+| `src/main.odin`, `program.odin` | The command line, and loading a program |
+| `src/backend_kit.odin`, `backend_kit_choose.odin`, `backend_kit_prepare.odin` | Finding the kit, `--backend`, and preparing a package's own C with clang |
 | `src/backend_lab_*.odin` | Lowering a checked program to the compiler's own IR, and writing it with the kit's writers |
 | `kit/` | The writers, `native.cpp` and `llvm.cpp`, with the IR they read in `lab.h`, and what builds the kit: `build.sh` and `prepare.py` |
 | `src/packages.odin` | Finding packages, what each shows, and what a name in a file can mean |
-| `src/libraries.odin` | What `import` can name, and the cache of compiled C |
+| `src/libraries.odin` | What `import` can name |
 | `src/cache.odin` | The cache, its locks and pruning |
 | `src/prelude.slop` | What every file can see, but for what `IMPORTED_NAMES` in `src/packages.odin` keeps behind an import |
 | `src/sql_lower.odin`, `prelude_sql.slop`, `prelude_pg.slop`, `prelude_sqlite.slop` | `db.sql { ... }` turned into generated functions, and what they call |
@@ -180,7 +171,7 @@ A ` ```slop ` sample in `compiler/docs/language.md`, `compiler/docs/grammar.md`,
 
 ```
 printf 'no grace\tcompiler/src/processes.odin\tposix.kill(-pid, .SIGKILL)\t\n' > mutants.tsv
-tests/mutate.sh --timeout 900 mutants.tsv -- bash -c 'cd compiler && mkdir -p build && odin build src -out:build/sloppy -debug && tests/processes/test.sh'
+tests/mutate.sh --timeout 900 mutants.tsv -- bash -c 'cd compiler && mkdir -p build && odin build src -out:build/sloppy -debug && kit/build.sh && tests/processes/test.sh'
 ```
 
 Many steps keep their list as `tests/NAME/mutants.tsv`. Don't run several at once, as each compiles and tests a lot. Anything that can change the desktop needs its `PATH` cut down to fakes, as `examples/gallery/test.sh` does.

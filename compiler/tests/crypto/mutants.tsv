@@ -1,7 +1,7 @@
 # For tests/mutate.sh, with what tests/crypto/test.sh checks of the part of `import std/crypto` that needs no OpenSSL: checking an HMAC and a one-time code, what a code can be
 # made with, the hashes' padding, PBKDF2, and what `Bytes` refuses as hex, base32 or base64, which is in the runtime. A check that's gone still reads what it read, or it wouldn't compile. Building the
 # compiler each time is most of what each one takes:
-#   tests/mutate.sh --timeout 600 tests/crypto/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && tests/crypto/test.sh'
+#   tests/mutate.sh --timeout 600 tests/crypto/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && tests/crypto/test.sh'
 # Nothing here can notice a comparison that stops at the first difference, as that only shows in how long it takes.
 hmac_any_tag_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), tag)	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), tag) || tag.length == hash.size()
 hmac_checked_with_sha256_whatever_is_asked	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), tag)	return sl_crypto_equal(sl_crypto_hmac(1, rawKey(key), raw(message)), tag)

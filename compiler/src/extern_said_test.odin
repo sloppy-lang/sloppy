@@ -1,9 +1,8 @@
 #+build !wasi
 package sloppy
 
-// The mistakes in an `extern` block, said by a strict build at the declaration, in the compiler's words: the same programs as the tests that
-// pin C's words (check_test.odin), which go with the C path. Each wrong program's errors are each a line of what's said, once, and are all of
-// them, and a right one runs, and `check` says what the build does. Nothing said names the C compiler, its flags, or another backend.
+// The mistakes in an `extern` block, said by a build at the declaration, in the compiler's words. Each wrong program's errors are each a line of what's said, once, and are all of
+// them, and a right one runs, and `check` says what the build does. Nothing said names the C compiler or its flags.
 
 import "core:fmt"
 import "core:os"
@@ -69,7 +68,7 @@ externs_said :: proc(t: ^testing.T, group: string, cases: []Extern_Said) {
 }
 
 @(test)
-a_checked_extern_is_compared_with_its_header_without_c :: proc(t: ^testing.T) {
+a_checked_extern_is_compared_with_its_header :: proc(t: ^testing.T) {
 	externs_said(t, "box", {
 		{name = "box_right", run = true, main = "extern \"box.h\" checked {\n  const LIMIT: cint\n  const MASK: cuint\n  type Box = \"box_t\"\n  fn box_size(name: string, room: out clong): culong\n  fn box_open(n: cint): Box?\n}\nfn main() {\n  let (size, room) = box_size(\"a\")\n  print(\"${LIMIT} ${MASK} ${size} ${room} ${box_open(1).isNone()}\")\n}\n",
 		 files = {{"box.h", "#define LIMIT 10\n#define MASK 0x80000000u\ntypedef void *box_t;\nstatic inline unsigned long box_size(const char *name, long *room) { *room = 4; return 2; }\nstatic inline box_t box_open(int n) { return 0; }\n"}},
@@ -91,7 +90,7 @@ a_checked_extern_is_compared_with_its_header_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-an_extern_the_header_has_not_is_said_without_c :: proc(t: ^testing.T) {
+an_extern_the_header_has_not_is_said :: proc(t: ^testing.T) {
 	externs_said(t, "answer", {
 		{name = "answer_undeclared", run = false, main = "extern \"answer.h\" {\n  fn answer(): cint\n  fn nowhere(): string\n}\nfn main() {\n  print(\"${answer()} ${nowhere()}\")\n}\n",
 		 files = {{"answer.h", "static inline int answer(void) { return 42; }\n"}},
@@ -103,7 +102,7 @@ an_extern_the_header_has_not_is_said_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_checked_extern_holds_each_parameter_without_c :: proc(t: ^testing.T) {
+a_checked_extern_holds_each_parameter :: proc(t: ^testing.T) {
 	externs_said(t, "calls", {
 		{name = "calls_right", run = true, main = "extern \"calls.h\" checked {\n  type Shade = int \"enum shade\"\n  type Narrow = int \"narrow_t\"\n  fn writes(room: pointer MutBytes)\n  fn reads(data: pointer Bytes): cint\n  fn ufill(x: out cuint)\n  fn narrow(n: cint): clong\n  fn vsum(n: cint): cint\n  fn TWICE(x: cint): cint\n  fn other(s: Shade): Shade\n  fn narrowed(n: Narrow): Narrow\n  fn many(a: string, b: string, c: string, d: string, e: string, f: string, g: string, h: pointer Bytes, i: pointer Bytes, j: pointer Bytes): cint\n}\nfn main() {\n  let room = MutBytes.zeroed(1)\n  writes(room)\n  let one = Bytes.new([1])\n  print(\"${room.at(0)} ${reads(one)} ${ufill()} ${narrow(4)} ${vsum(5)} ${TWICE(3)} ${other(0)} ${narrowed(65535)} ${many(\"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\", one, one, one)}\")\n}\n",
 		 files = {{"calls.h", "enum shade { DARK, LIGHT };\ntypedef unsigned short narrow_t;\n#define TWICE(x) ((x) * 2)\nstatic inline void writes(char *room) { room[0] = 'w'; }\nstatic inline int reads(const char *data) { return data[0]; }\nstatic inline void ufill(unsigned int *x) { *x = 7; }\nstatic inline long narrow(int n) { return n; }\nstatic inline int vsum(int n, ...) { return n; }\nstatic inline enum shade other(enum shade s) { return s == DARK ? LIGHT : DARK; }\nstatic inline narrow_t narrowed(narrow_t n) { return n; }\nstatic inline int many(const char *a, char *b, const char *c, const char *d, const char *e, const char *f, const char *g, const void *h, const unsigned char *i, const signed char *j) { return a[0] + b[0] + c[0] + d[0] + e[0] + f[0] + g[0] + *(const char *)h + i[0] + j[0]; }\n"}},
@@ -124,7 +123,16 @@ a_checked_extern_holds_each_parameter_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-the_wrong_externs_are_each_said_without_c :: proc(t: ^testing.T) {
+a_name_c_or_the_compiler_keeps_is_said :: proc(t: ^testing.T) {
+	externs_said(t, "kept", {
+		{name = "kept_names", run = false, main = "extern \"kept.h\" checked {\n  fn sl_width(a: cint): cint\n  fn fn_width(a: cint): cint\n  fn lab_width(a: cint): cint\n  fn _width(a: cint): cint\n  fn width_t(a: cint): cint\n  fn width(a: cint): cint\n}\nfn main() {\n  print(\"${sl_width(1)} ${fn_width(1)} ${lab_width(1)} ${_width(1)} ${width_t(1)} ${width(1)}\")\n}\n",
+		 files = {{"kept.h", "static inline int sl_width(int a) { return a; }\nstatic inline int fn_width(int a) { return a; }\nstatic inline int lab_width(int a) { return a; }\nstatic inline int _width(int a) { return a; }\nstatic inline int width_t(int a) { return a; }\nstatic inline int width(int a) { return a; }\n"}},
+		 wants = {"main.slop:2:6: error: `sl_width` can't be declared here: C names that start with `sl_`, `fn_` or `lab_` are the runtime's and the compiler's own", "main.slop:3:6: error: `fn_width` can't be declared here: C names that start with `sl_`, `fn_` or `lab_` are the runtime's and the compiler's own", "main.slop:4:6: error: `lab_width` can't be declared here: C names that start with `sl_`, `fn_` or `lab_` are the runtime's and the compiler's own", "main.slop:5:6: error: `_width` can't be declared here: C keeps names that start with `_` or end in `_t` for itself", "main.slop:6:6: error: `width_t` can't be declared here: C keeps names that start with `_` or end in `_t` for itself", "  help: Call it from a `static inline` function with another name, in a header of your own, and declare that one."}},
+	})
+}
+
+@(test)
+the_wrong_externs_are_each_said :: proc(t: ^testing.T) {
 	externs_said(t, "two", {
 		{name = "two_wrong", run = false, main = "extern \"two.h\" checked {\n  type Thing = \"thing_t *\" drops takes_number\n  fn first(n: clong): cint\n  fn thing_new(): Thing?\n  fn second(x: out cint): clong\n}\nfn main() {\n  let (a, b) = second()\n  print(\"${first(1)} ${a} ${b} ${thing_new().isSome()}\")\n}\n",
 		 files = {{"two.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline long first(int n) { return n; }\nstatic inline unsigned second(unsigned *x) { *x = 1; return 2; }\n"}},
@@ -133,7 +141,7 @@ the_wrong_externs_are_each_said_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_checked_struct_is_compared_with_its_header_without_c :: proc(t: ^testing.T) {
+a_checked_struct_is_compared_with_its_header :: proc(t: ^testing.T) {
 	externs_said(t, "cell", {
 		{name = "cell_right", run = true, main = "extern \"cell.h\" checked {\n  type Cell = struct {\n    x: f32\n    n: clong\n    grid: cint[3]\n  }\n  fn cell_make(x: f32): Cell\n  fn cell_sum(c: pointer Cell): clong\n}\nfn main() {\n  let cell = cell_make(1.5)\n  print(\"${cell.x} ${cell.n} ${cell.grid} ${cell_sum(cell)}\")\n}\n",
 		 files = {{"cell.h", "typedef struct { float x; long n; int grid[3]; char *note; const int fixed; } Cell;\nstatic inline Cell cell_make(float x) { return (Cell){x, 7, {1, 2, 3}, 0}; }\nstatic inline long cell_sum(const Cell *c) { return c->n + c->grid[0] + c->grid[1] + c->grid[2]; }\n"}},
@@ -151,7 +159,7 @@ a_checked_struct_is_compared_with_its_header_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_drop_no_block_declares_is_held_to_the_header_without_c :: proc(t: ^testing.T) {
+a_drop_no_block_declares_is_held_to_the_header :: proc(t: ^testing.T) {
 	externs_said(t, "thing", {
 		{name = "thing_drops_free", run = true, frees = true, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops free\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
@@ -187,7 +195,7 @@ a_drop_no_block_declares_is_held_to_the_header_without_c :: proc(t: ^testing.T) 
 }
 
 @(test)
-a_struct_kept_whole_is_held_to_the_header_without_c :: proc(t: ^testing.T) {
+a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
 	externs_said(t, "cfg", {
 		{name = "cfg_right", run = true, main = "extern \"cfg.h\" checked {\n  type Config = struct \"cfg_t\" { seen: clong, .. }\n  fn cfg_set(c: inout Config, width: u32)\n  fn cfg_width(c: pointer Config): u32\n}\n\nfn other(n: int): int {\n  return n + 1\n}\n\nfn main() {\n  let c = cfg_set(Config { seen: other(1) }, 640)\n  print(\"width after set: ${cfg_width(c)}, seen ${c.seen}\")\n}\n",
 		 files = {{"cfg.h", "#include <stdint.h>\ntypedef struct { struct { uint32_t width; } private_impl; long seen; } cfg_t;\ntypedef struct dec_s dec_t;\nstatic inline void cfg_set(cfg_t *c, uint32_t width) { c->private_impl.width = width; c->seen += 1; }\nstatic inline uint32_t cfg_width(const cfg_t *c) { return c->private_impl.width; }\nstatic inline void dec_reset(dec_t *d) { (void)d; }\n"}},
@@ -202,7 +210,7 @@ a_struct_kept_whole_is_held_to_the_header_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_drop_no_block_declares_says_what_is_wrong_without_c :: proc(t: ^testing.T) {
+a_drop_no_block_declares_says_what_is_wrong :: proc(t: ^testing.T) {
 	externs_said(t, "d", {
 		{name = "d_thing_free_int_checked", run = true, frees = true, main = "extern \"d.h\" checked {\n  type T = \"thing *\" drops thing_free_int\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}\nfn main() {\n  let t = thing_new() else { return }\n  print(\"${thing_n(t)}\")\n}\n",
 		 files = {{"d.h", "#include <stdlib.h>\ntypedef struct thing { int n; } thing;\nstatic inline thing *thing_new(void) { return calloc(1, sizeof(thing)); }\nstatic inline int thing_n(const thing *t) { return t->n; }\nstatic inline void thing_free2(thing *t, int flags) { (void)flags; free(t); }\nstatic inline thing *thing_free_ret(thing *t) { free(t); return NULL; }\nstatic inline int thing_free_int(thing *t) { free(t); return 0; }\nvoid thing_free_missing(thing *t);\n#define thing_free_macro(t) free(t)\n"}},
@@ -229,7 +237,7 @@ a_drop_no_block_declares_says_what_is_wrong_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_struct_kept_whole_is_aligned_as_a_record_is_without_c :: proc(t: ^testing.T) {
+a_struct_kept_whole_is_aligned_as_a_record_is :: proc(t: ^testing.T) {
 	externs_said(t, "al", {
 		// Aligned to 16, as a record is, it's kept, and C gets it where it can be: `vec_hidden` counts how far off it is.
 		{name = "al_fits", run = true, release = true, main = "extern \"al.h\" {\n  type Vec = struct \"vec_t\" { x: i32, .. }\n  fn vec_fill(a: out Vec, v: cint)\n  fn vec_hidden(a: pointer Vec): cint\n}\nfn main() {\n  let kept: MutList<Vec> = MutList.empty()\n  for i in 0..9 { kept.push(vec_fill(i)) }\n  var sum = 0\n  for v in kept { sum += vec_hidden(v) + int(v.x) }\n  print(\"${sum}\")\n}\n",
@@ -248,7 +256,7 @@ a_struct_kept_whole_is_aligned_as_a_record_is_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-what_a_struct_keeps_whole_is_a_struct_without_c :: proc(t: ^testing.T) {
+what_a_struct_keeps_whole_is_a_struct :: proc(t: ^testing.T) {
 	externs_said(t, "k", {
 		{name = "k_union_whole", run = true, main = "extern \"k.h\" {\n  type U = struct \"un_t\" { .. }\n  fn un_set(u: inout U, i: cint)\n  fn un_get(u: pointer U): cint\n}\nfn main() {\n  print(\"${un_get(un_set(U {}, 7))}\")\n}\n",
 		 files = {{"k.h", "typedef struct thing { int n; } thing;\ntypedef int arr_t[4];\nstatic inline void arr_set(arr_t a) { a[0] = 5; }\ntypedef union { int i; float f; } un_t;\ntypedef enum { EA, EB } en_t;\nstatic inline void un_set(un_t *u, int i) { u->i = i; }\nstatic inline int un_get(const un_t *u) { return u->i; }\nstatic inline int en_get(en_t e) { return (int)e; }\nstatic inline int thing_get(thing *t) { return t ? t->n : -1; }\nstatic inline int int_get(int i) { return i; }\n"}},
@@ -290,7 +298,7 @@ what_a_struct_keeps_whole_is_a_struct_without_c :: proc(t: ^testing.T) {
 }
 
 @(test)
-a_lent_field_is_held_to_the_header_without_c :: proc(t: ^testing.T) {
+a_lent_field_is_held_to_the_header :: proc(t: ^testing.T) {
 	externs_said(t, "span", {
 		{name = "span_right", run = true, main = "extern \"span.h\" checked {\n  type Span = struct \"span_t\" {\n    ptr: pointer MutBytes\n    len: csize = lengthOf ptr\n    at: clong\n  }\n  type View = struct \"view_t\" {\n    ptr: pointer Bytes\n    len: culonglong = lengthOf ptr\n  }\n  fn span_first(s: Span): cint\n  fn span_fill(s: inout Span)\n  fn view_first(v: View): cint\n}\nfn main() {\n  let room = MutBytes.zeroed(3)\n  let filled = span_fill(Span { ptr: room, at: 0 })\n  print(\"${span_first(filled)} ${filled.at} ${room.at(2)} ${view_first(View { ptr: room.freeze() })}\")\n}\n",
 		 files = {{"span.h", "#include <stddef.h>\n#include <stdint.h>\ntypedef struct { uint8_t *ptr; size_t len; long at; } span_t;\ntypedef struct { const void *ptr; unsigned long long len; } view_t;\nstatic inline int span_first(span_t s) { return s.len > 0 ? s.ptr[0] : -1; }\nstatic inline void span_fill(span_t *s) { for (size_t i = 0; i < s->len; i++) s->ptr[i] = 9; s->at = (long)s->len; }\nstatic inline int view_first(view_t v) { return v.len > 0 ? *(const unsigned char *)v.ptr : -1; }\n"}},
@@ -322,7 +330,7 @@ a_checked_macro_is_said_at_its_declaration :: proc(t: ^testing.T) {
 		{name = "mac_no_result", run = false, main = "extern \"m.h\" checked {\n  fn NAME(x: cint)\n}\nfn main() {\n  NAME(1)\n}\n",
 		 files = {{"m.h", "#define TWICE(x) ((x) * 2)\n#define NAME(x) ((x) ? \"y\" : \"n\")\n"}},
 		 wants = {"main.slop:2:6: error: `NAME` is a macro in m.h that gives `char *`, and this declares no result", "  help: In a `checked` block what C gives back is declared: declare a result that's C's `char *`."}},
-		// Each wrong one in a block is said, as stock's C compiler said them all, and not only the first.
+		// Each wrong one in a block is said, and not only the first.
 		{name = "mac_three_wrong", run = false, main = "extern \"m.h\" checked {\n  fn TWICE(x: cint): string\n  fn NAME(x: cint)\n  fn THRICE(x: string): cint\n}\nfn main() {\n  print(TWICE(2))\n  NAME(1)\n  print(\"${THRICE(\"a\")}\")\n}\n",
 		 files = {{"m.h", "#define TWICE(x) ((x) * 2)\n#define NAME(x) ((x) ? \"y\" : \"n\")\n#define THRICE(x) ((x) * 3)\n"}},
 		 wants = {"main.slop:2:22: error: `TWICE` is a macro in m.h that gives `int`, and this declares `string`, which is `const char *` in C", "main.slop:3:6: error: `NAME` is a macro in m.h that gives `char *`, and this declares no result",

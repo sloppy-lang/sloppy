@@ -4,7 +4,7 @@
 # checked by the compiler's own tests too, and are here so a mutation run has one script to run.
 #
 # For tests/mutate.sh, with the checks on lengths and overflow. From compiler/:
-#   tests/mutate.sh --timeout 300 tests/binary/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && SLOPPY_BINARY_FLAVOURS=--sanitize tests/binary/test.sh'
+#   tests/mutate.sh --timeout 300 tests/binary/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_BINARY_FLAVOURS=--sanitize tests/binary/test.sh'
 set -u
 guard_seconds=600
 . "$(dirname "$0")/../guard.sh"

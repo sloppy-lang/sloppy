@@ -1,0 +1,47 @@
+// `xs = xs.add(v)` changes the list where it is, and only the list it was when the statement began: where working out `v` gives the variable, or
+// the record the list is in, another value, that one isn't added to, and what's worked out goes where the assignment says then.
+mutable type Inner = { var names: List<string> }
+mutable type Rec = { var xs: List<string>, var inner: Inner, var results: List<Result<int, string>> }
+
+fn rec(s: string): Rec { return Rec { xs: [s], inner: Inner { names: [s] }, results: [Err(s)] } }
+
+fn main() {
+  var xs = ["a"]
+  xs = xs.add({ xs = ["q"]
+    "b" })
+  xs = xs.add({ xs = xs.add("z")
+    "c" })
+  xs = xs.add("${xs.length}")
+  print("${xs}")
+
+  var kept = ["a"]
+  let grow = () => { kept = kept.add("q")
+    "b" }
+  kept = kept.add(grow())
+  print("${kept}")
+
+  var a = rec("a")
+  let first = a
+  a.xs = a.xs.add({ a = rec("z")
+    "b" })
+  print("${a.xs} ${first.xs}")
+  let second = a
+  let swap = () => { a = rec("y")
+    4 }
+  a.results = a.results.add(Ok(swap()))
+  print("${a.results} ${second.results}")
+
+  let c = rec("c")
+  let was = c.inner
+  c.inner.names = c.inner.names.add({ c.inner = Inner { names: ["n"] }
+    "d" })
+  c.xs = c.xs.add({ c.xs = ["gone"]
+    "e" })
+  print("${c.inner.names} ${was.names} ${c.xs}")
+}
+
+// expect: ["a", "b", "c", "3"]
+// expect: ["a", "b"]
+// expect: ["a", "b"] ["a"]
+// expect: [Err("z"), Ok(4)] [Err("z")]
+// expect: ["c", "d"] ["c"] ["c", "e"]

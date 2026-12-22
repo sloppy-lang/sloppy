@@ -3,7 +3,6 @@ package sloppy
 
 import "base:runtime"
 import "core:fmt"
-import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -17,15 +16,6 @@ CAN_START_PROGRAMS :: true
 
 @(private = "file")
 rules: Runner
-
-rule_plugin: string // only for a supported lab build, never for check, test or a package maker
-
-// Each request's answer from the program made of `c_source`, in order, or `ok` false where it can't be built or started.
-answer_rules_by_running :: proc(path, c_source: string, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
-	binary, built := rules_binary(path, c_source)
-	if !built do return nil, false
-	return answer_rules_binary(path, binary, requests)
-}
 
 answer_rules_binary :: proc(path, binary: string, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
 	answers = make([]Rule_Answer, len(requests))
@@ -55,90 +45,8 @@ answer_rules_binary :: proc(path, binary: string, requests: []string) -> (answer
 	return answers, true
 }
 
-// A small runner is cheaper as ordinary C. Keep that path too for foreign
-// headers and link inputs, and where a panic must show the C call stack.
-@(private = "file")
-can_lower_rules :: proc() -> bool {
-	if _, trace := os.lookup_env("SLOPPY_BACKTRACE", context.temp_allocator); trace do return false
-	// Only hash a concrete plugin file, not a loader search name. Keep
-	// the warm check cheap even with a large, statically linked backend.
-	if !strings.contains_rune(rule_plugin, '/') do return false
-	info, err := os.stat(rule_plugin, context.temp_allocator)
-	if err != nil || info.type != .Regular || info.size > 8 << 20 do return false
-	if len(c.user_ast.includes) + len(c.user_ast.links) != 0 do return false
-	for pkg in c.packages {
-		if pkg.lib != nil || pkg == c.prelude || is_sql_pkg(pkg) do continue
-		if pkg.ast == nil || len(pkg.ast.includes) + len(pkg.ast.links) != 0 do return false
-	}
-	return true
-}
-
-// Key both paths on the complete C, never on just the surviving wrappers.
-// A failed native build leaves the parent ready to build that C, before
-// any request is sent. Never retry an actual rule (even one that panics).
-@(private = "file")
-rules_binary :: proc(path, c_source: string) -> (binary: string, ok: bool) {
-	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
-	if rule_plugin != "" && len(c_source) >= SPLIT_BYTES && cc == "" && can_lower_rules() {
-		if plugin, err := os.read_entire_file(rule_plugin, context.temp_allocator); err == nil {
-			tag := fmt.tprintf("\x00lab:%s:%x", rule_plugin, text_hash(string(plugin)))
-			if built, ready := build_rules_binary(path, c_source, tag, rule_plugin); ready do return built, true
-		}
-	}
-	return build_rules_binary(path, c_source, cc, "")
-}
-
-@(private = "file")
-build_rules_binary :: proc(path, c_source, tag, plugin: string) -> (binary: string, ok: bool) {
-	key := hash.fnv64a(transmute([]u8)strings.concatenate({c_source, compiler_identity(), tag}, context.temp_allocator))
-	base := cache_dir(context.temp_allocator)
-	if base == "" do return "", false
-	dir := fmt.tprintf("%s/rule-runner", base)
-	binary = fmt.aprintf("%s/%x", dir, key, allocator = runtime.heap_allocator())
-	// Its time is when it was last used, which is what pruning goes by: see cache.odin.
-	if posix.utimes(strings.clone_to_cstring(binary, context.temp_allocator), nil) == .OK do return binary, true
-	if err := make_directories(dir); err != nil do return "", false
-	// A check on a machine that can't build has always been a check, so there the rules wait, as they do with the variable set.
-	cc := strings.fields(os.get_env("SLOPPY_CC", context.temp_allocator), context.temp_allocator)
-	if !on_path(len(cc) > 0 ? cc[0] : "clang") && !(len(cc) > 0 && path_exists(cc[0])) do return "", false
-	unfinished := private_name(binary)
-	// In a copy of this process, as a C build that fails ends the process, and says why, where this only means the rules wait: a program's own C
-	// can need what a program of its rules doesn't link, such as tasks.
-	// The copy has only this thread, and would wait for ever for the one that's keeping lowered bodies.
-	lab_saving_wait()
-	pid := posix.fork()
-	if pid < 0 do return "", false
-	if pid == 0 {
-		if quiet := posix.open("/dev/null", {.WRONLY}); quiet >= 0 {
-			posix.dup2(quiet, 1)
-			posix.dup2(quiet, 2)
-		}
-		cross_target = "" // it runs here, whatever the program is being built for
-		source := c_source
-		if plugin != "" {
-			made: bool
-			source, made = generate_lab_rules()
-			if !made do posix._exit(1)
-		}
-		compile(path, source, Options{output = unfinished, rules = true, lab_plugin = plugin})
-		posix._exit(0)
-	}
-	status: i32
-	for posix.waitpid(pid, &status, {}) < 0 {
-		if posix.errno() != .EINTR do return "", false
-	}
-	if status != 0 {
-		os.remove(unfinished)
-		return "", false
-	}
-	if !path_exists(unfinished) do return "", false
-	publish(unfinished, binary)
-	return binary, true
-}
-
 Runner_State :: enum {
 	Not_Asked,
-	Off,
 	Running,
 	Failed,
 }
@@ -253,10 +161,7 @@ give_up_on_runner :: proc(r: ^Runner) {
 }
 
 
-// `check --backend c`, or SLOPPY_BACKEND=c, which asks a check's rules through C as before.
-rules_through_c: bool
-
-// The runtime and the native writer a program of rules is built with where it's built strictly: SLOPPY_LAB_IR_ONLY's, or the kit beside the
+// The runtime and the native writer a program of rules is built with: SLOPPY_LAB_IR_ONLY's, or the kit beside the
 // compiler. Nothing without either.
 kit_for_rules :: proc() -> (runtime_dir, plugin: string) {
 	runtime_dir = os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
@@ -266,14 +171,12 @@ kit_for_rules :: proc() -> (runtime_dir, plugin: string) {
 	return fmt.tprintf("%s/runtime", kit), fmt.tprintf("%s/native.so", kit)
 }
 
-// `check`'s rules, and `lint`'s, `fix`'s and an editor's, asked as a strict build asks them: a program of them built with the kit's native
-// writer and run (`lab_ir_ask`), after which the program checked goes on as it was. All of them, as C asks them, and not first what a build
+// `check`'s rules, and `lint`'s, `fix`'s and an editor's, asked as a build asks them: a program of them built with the kit's native
+// writer and run (`lab_ir_ask`), after which the program checked goes on as it was. All of them, and not first what a build
 // knows without running anything (`lab_ir_rules`): a value that breaks one of those is an error that would keep the rest from being asked.
-// False, with the rules still to ask, where there's no kit or the program of rules can't be built that way, for `run_pending_rules` to ask
-// through C, until there's no C to ask through.
+// False, with the rules still to ask, where there's no kit or the program of rules can't be built that way: they wait for the program to run.
 rules_by_kit_to_check :: proc(file: ^Source_File) -> bool {
 	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return true
-	if rules_through_c || os.get_env("SLOPPY_BACKEND", context.temp_allocator) == "c" do return false
 	runtime_dir, plugin := kit_for_rules()
 	if runtime_dir == "" do return false
 	pending, uses := slice.clone(pending_rules[:]), slice.clone(comptime_uses[:])
@@ -295,7 +198,7 @@ rules_by_kit_to_check :: proc(file: ^Source_File) -> bool {
 		inject_at(&source.diagnostics, 0, ..said[i])
 	}
 	if problem == "" do return true
-	// Asked again through C from where it started, with nothing said of what wasn't answered.
+	// Back where it started, with nothing said of what wasn't answered.
 	clear(&pending_rules)
 	clear(&comptime_uses)
 	append(&pending_rules, ..pending)
@@ -303,8 +206,8 @@ rules_by_kit_to_check :: proc(file: ^Source_File) -> bool {
 	return false
 }
 
-// The answers of `emit-ll`'s program of rules, which is IR for wasm32 and can't run here: the same roots built strictly with the kit beside
-// the compiler, or SLOPPY_LAB_IR_ONLY's, and run, as a strict build runs its own (lab_ir_ask). Without a kit, `ok` is false.
+// The answers of `emit-ll`'s program of rules, which is IR for wasm32 and can't run here: the same roots built with the kit beside
+// the compiler, or SLOPPY_LAB_IR_ONLY's, and run, as a build runs its own (lab_ir_ask). Without a kit, `ok` is false.
 rules_answered_by_kit :: proc(file: ^Source_File, roots: []Rule_Root, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
 	runtime_dir, plugin := kit_for_rules()
 	if runtime_dir == "" do return nil, false

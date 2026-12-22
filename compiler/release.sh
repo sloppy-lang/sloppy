@@ -15,11 +15,14 @@
 # It needs Odin and zig, with ZIG="zig 0.15.2" to say which. Odin compiles the compiler to an object for the target, since it links only for the machine
 # it's on, and `zig cc` compiles SQLite and libpg_query and links. A Linux one runs on glibc 2.28 or newer, and a macOS one on 11 or newer.
 #
-# Only one that this machine can run is tried here. One with no kit beside it needs clang where it runs: a build goes through C.
+# Only one that this machine can run is tried here.
 #
-# Without KIT_LLVM there's no kit in what's built, so the default strict build, `--backend native` and `--backend llvm`, needs one built where
-# the compiler runs (kit/build.sh, which install.sh runs); without it, builds take the C path and say so. With KIT_LLVM naming an LLVM 22 with
-# its static libraries, as LLVM's own releases for Linux are, the archive for Linux with glibc on this machine's architecture carries a kit that kit/build.sh builds
+# There's no kit for a Mac, so building programs there isn't supported: the macOS ones check, format and answer an editor, and say so when asked for
+# a build.
+#
+# Without KIT or KIT_LLVM there's no kit in what's built, and the compiler can't build a program until there's one, from kit/build.sh in the same
+# checkout where it runs. With KIT_LLVM naming an LLVM 22 with its static libraries, as LLVM's own releases for Linux are, the archive for Linux with
+# glibc on this machine's architecture carries a kit that kit/build.sh builds
 # into build/cross/TRIPLE/kit: LLVM and lld linked into it, its own ld.lld, and a link recipe that finds the C library's and GCC's startup files
 # where it links. Building one needs this machine to be Linux, with clang, python3 and the libraries' development files kit/build.sh asks
 # for. The kit needs a glibc as new as the one it was built with, and so does a program it builds, so build it on the oldest glibc that's to be
@@ -33,7 +36,7 @@ set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
 if [ -z "${ZIG:-}" ]; then
-  # As `--target` looks for it: plain zig, or one that's told its version each time.
+  # Plain zig, or one that's told its version each time.
   if zig version >/dev/null 2>&1; then ZIG=zig
   elif zig 0.15.2 version >/dev/null 2>&1; then ZIG="zig 0.15.2"
   else

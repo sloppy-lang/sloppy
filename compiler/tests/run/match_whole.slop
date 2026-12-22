@@ -1,0 +1,36 @@
+// A `match` whose arms name the whole subject, where that's an interface's value, a map, a list that can change or a function; and a closure made
+// in a loop over numbers that aren't an `int`.
+import std/collections.*
+
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type UserId(int)
+
+fn named(i: int): Named { return Dog { name: "n${i}" } }
+fn plus(i: int): fn(int): int { return n => n + i }
+
+fn main() {
+  for i in 0..2 {
+    var v = named(i)
+    let kept = match v { w if w.called() == "n0" => w, _ => named(7) }
+    let was = match v { w => { v = named(5)
+      w.called() } }
+    print("${kept.called()} ${was} ${v.called()} ${match (named(i), 1) { (w, 1) => w.called(), (w, _) => "${w.called()}!" }}")
+    let m = Map.empty<string, int>().put("a", i)
+    let xs = [i].toMut()
+    print("${match m { w if i == 0 => debug(w), w => "${w.length}" }} ${match xs { ys => ys.length }} ${match plus(i) { f => f(4) }}")
+  }
+  var ids: List<fn(): UserId> = []
+  for id in [UserId(1), UserId(2)] { ids = ids.add(() => id) }
+  var bytes: List<fn(): u8> = []
+  let few: List<u8> = [200, 3]
+  for b in few { bytes = bytes.add(() => b) }
+  print("${ids.map(f => f())} ${bytes.map(f => f())}")
+}
+
+// expect: n0 n0 n5 n0
+// expect: {"a": 0} 1 4
+// expect: n7 n1 n5 n1
+// expect: 1 1 5
+// expect: [1, 2] [200, 3]

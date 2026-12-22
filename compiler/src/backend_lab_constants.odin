@@ -1,8 +1,6 @@
 package sloppy
 
-import "core:fmt"
 import "core:mem"
-import "core:strconv"
 import "core:strings"
 
 // The program's constants as bytes and the addresses in them, which is all an object file needs: lists, records, units, tables of methods,
@@ -26,7 +24,7 @@ Lab_Const_Part :: struct {
 
 Lab_Const_Def :: struct {
 	name: string,
-	kind: enum u8 {Record, Variant, List, Items, Table, Function, Value, Let, No_Items, No_Text},
+	kind: enum u8 {Record, Variant, List, Items, Table, Function, Value, Let, No_Items},
 	ct: ^C_Type, // the object's, or an item's
 	value: Lab_Const, // a record's is its fields
 	items: []Lab_Const,
@@ -43,62 +41,6 @@ Lab_Datum_Ref :: struct {
 	at:   int,
 	name: string, // "" for no text
 	add:  int,
-}
-
-lab_const_note :: proc(g: ^Gen, d: Lab_Const_Def) {
-	if lab_con_wanted(g) do append(&g.lab_constants, d)
-}
-
-lab_const_name :: proc(name: string) -> Lab_Const {return {kind = .Name, name = strings.clone(name)}}
-
-// A value that's written the same in C as anywhere: a number, a bool, or the address of something with a name.
-lab_const_leaf :: proc(text: string) -> (v: Lab_Const) {
-	text := text
-	for strings.has_prefix(text, "(") && strings.has_suffix(text, ")") {
-		// Only a pair around all of it.
-		depth := 0
-		for ch, i in text {
-			if ch == '(' do depth += 1
-			if ch == ')' do depth -= 1
-			if depth == 0 && i < len(text)-1 {
-				depth = -1
-				break
-			}
-		}
-		if depth != 0 do break
-		text = text[1:len(text)-1]
-	}
-	for cast_of in ([?]string{"(int64_t)", "(uint64_t)", "(uint32_t)", "(uint16_t)", "(uint8_t)", "(int32_t)", "(int16_t)", "(int8_t)", "(double)", "(float)"}) {
-		if !strings.has_prefix(text, cast_of) do continue
-		v = lab_const_leaf(text[len(cast_of):])
-		if v.kind == .Word && (cast_of == "(double)" || cast_of == "(float)") do return {kind = .Float, float = f64(v.word)}
-		if v.kind == .Word || v.kind == .Float && (cast_of == "(double)" || cast_of == "(float)") do return v
-		return {}
-	}
-	switch text {
-	case "true": return {kind = .Word, word = 1}
-	case "false", "NULL", "0": return {kind = .Word}
-	}
-	if strings.has_prefix(text, "&") {
-		for ch in text[1:] do if !(ch == '_' || ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z') do return {}
-		return lab_const_name(text[1:])
-	}
-	if strings.has_prefix(text, "-(") {
-		v = lab_const_leaf(text[1:])
-		if v.kind != .Word && v.kind != .Float do return {}
-		v.word, v.float = -v.word, -v.float
-		return v
-	}
-	digits := strings.trim_right(text, "UL")
-	if strings.has_prefix(digits, "0x") {
-		n, ok := strconv.parse_u64(digits[2:], 16)
-		return ok ? {kind = .Word, word = transmute(i64)n} : {}
-	}
-	if n, ok := strconv.parse_i64(digits, 10); ok do return {kind = .Word, word = n}
-	if n, ok := strconv.parse_u64(digits, 10); ok do return {kind = .Word, word = transmute(i64)n}
-	for ch in text do if !(ch >= '0' && ch <= '9' || ch == '.' || ch == '-' || ch == '+' || ch == 'e' || ch == 'E') do return {}
-	if f, ok := strconv.parse_f64(text); ok do return {kind = .Float, float = f}
-	return {}
 }
 
 @(private = "file")
@@ -209,35 +151,58 @@ lab_const_layout :: proc(g: ^Gen, it: Lab_Const_Def) -> (d: Lab_Datum, ok: bool)
 	case .Let:
 		layout := lab_mem_layout(g, it.ct) or_return
 		d.bytes = make([]u8, max(layout.size, 1))
-	case .No_Text:
-		object(&d, 32)
-		append(&d.refs, Lab_Datum_Ref{24, "", 0})
-		d.fixed = true
 	}
 	return d, true
 }
 
-// All that's understood, by name, for split_c to leave out of the C.
-lab_const_settle :: proc(g: ^Gen) -> map[string]Lab_Datum {
-	made := make(map[string]Lab_Datum, len(g.lab_constants))
-	if g.lab_ref_runtime != .Shared do return made
-	for it in g.lab_constants do if d, ok := lab_const_layout(g, it); ok do made[d.name] = d
-	else do when #config(LAB_SAY_DATA, false) do fmt.eprintfln("DATA %v", it)
-	return made
-}
-
+// An object with the program's constants, and the words its lets start in. A constant's own addresses are relocations, so it's read-only once
+// they're in.
 lab_data_object :: proc(data: []Lab_Datum) -> []u8 {
 	when LAB_HOST {
-		o := CC_Object{tag = "constants"}
-		append(&o.ro, 0)
-		for d in data {
-			to := &o.data[d.fixed ? 1 : 0]
-			for len(to.bytes) % 16 != 0 do append(&to.bytes, 0)
-			start := len(to.bytes)
-			append(&to.bytes, ..d.bytes)
-			append(&o.symbols, CC_Symbol{d.name, start, len(d.bytes), d.fixed ? 2 : 1})
-			for r in d.refs do append(&to.relocs, CC_Reloc{at = start + r.at, kind = r.name == "" ? .Text : .Name, name = r.name, add = r.add})
+		RODATA :: 1
+		DATA :: 2
+		RELRO :: 3
+		SYMTAB :: 4
+		STRTAB :: 5
+		THREAD :: 8
+		if len(data) == 0 do return nil
+		names := make([dynamic]u8, 1)
+		symbols := make([dynamic]Lab_ELF_Symbol, 1)
+		for section in ([4]u16le{RODATA, DATA, RELRO, THREAD}) do append(&symbols, Lab_ELF_Symbol{info = 3, section = section})
+		externals: map[string]u32le
+		bytes: [2][dynamic]u8 // what changes, and what doesn't
+		starts := make([]int, len(data), context.temp_allocator)
+		for d, i in data {
+			to := &bytes[d.fixed ? 1 : 0]
+			for len(to) % 16 != 0 do append(to, 0)
+			starts[i] = len(to)
+			append(to, ..d.bytes)
+			if d.name in externals do continue
+			externals[d.name] = u32le(len(symbols))
+			append(&symbols, Lab_ELF_Symbol{name = lab_elf_string(&names, d.name), info = 0x11, other = 2, section = d.fixed ? RELRO : DATA, value = u64le(starts[i]), size = u64le(len(d.bytes))})
 		}
-		return cc_object(&o)
+		// A word's address: R_X86_64_64, or R_AARCH64_ABS64 for an AArch64 target.
+		ABS64 := u32le(lab_arm() ? 257 : 1)
+		relocs: [2][dynamic]Lab_ELF_Rela
+		for fixed in 0 ..< 2 do for d, i in data do if int(d.fixed) == fixed do for r in d.refs {
+			to := r.name == "" ? RODATA : lab_elf_external(&symbols, &names, &externals, r.name)
+			append(&relocs[fixed], Lab_ELF_Rela{u64le(starts[i] + r.at), ABS64, to, i64le(r.add)})
+		}
+		empty := []u8{0} // the text of an empty string
+		sections := [?]Lab_ELF_Section{
+			{},
+			{name = lab_elf_string(&names, ".rodata"), kind = 1, flags = 2, alignment = 8},
+			{name = lab_elf_string(&names, ".data"), kind = 1, flags = 3, alignment = 16},
+			{name = lab_elf_string(&names, ".data.rel.ro"), kind = 1, flags = 3, alignment = 16},
+			{name = lab_elf_string(&names, ".symtab"), kind = 2, link = STRTAB, info = 5, alignment = 8, entsize = 24},
+			{name = lab_elf_string(&names, ".strtab"), kind = 3, alignment = 1},
+			{name = lab_elf_string(&names, ".rela.data"), kind = 4, flags = 64, link = SYMTAB, info = DATA, alignment = 8, entsize = 24},
+			{name = lab_elf_string(&names, ".rela.data.rel.ro"), kind = 4, flags = 64, link = SYMTAB, info = RELRO, alignment = 8, entsize = 24},
+			// Empty, for its alignment, which the program's thread-local data then has.
+			{name = lab_elf_string(&names, ".tdata"), kind = 1, flags = 0x403, alignment = 16},
+			{name = lab_elf_string(&names, ".note.GNU-stack"), kind = 1, alignment = 1},
+		}
+		contents := [len(sections)][]u8{nil, empty, bytes[0][:], bytes[1][:], mem.slice_to_bytes(symbols[:]), names[:], mem.slice_to_bytes(relocs[0][:]), mem.slice_to_bytes(relocs[1][:]), nil, nil}
+		return lab_elf_object(sections[:], contents[:], STRTAB)
 	} else do return nil
 }

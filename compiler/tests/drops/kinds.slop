@@ -1,15 +1,15 @@
 import std/collections { MutMap, Map }
 import std/tasks { Weak, Atom, catchPanic }
 
-// Kinds of object whose drops are the same C, and what still tells them apart: what may go to another core, what's on a cycle, where things are in
+// Kinds of object whose drops do the same, and what still tells them apart: what may go to another core, what's on a cycle, where things are in
 // the object, and what `Weak` and `debug` see. `test.sh` reads this program's C to see which share a drop, and runs it under ASan with leak checking,
 // whose check at the end passes only if every cycle here was collected.
 type Target = { n: int }
 
-// The same C but for their names, so one drop.
+// The same but for their names.
 type Holding = { to: Target }
 type Keeping = { kept: Target }
-// The same C again, but a `Weak` stays on its thread, so another core is refused this, and it has a drop of its own: the runtime tells them apart by it.
+// The same again, but a `Weak` stays on its thread, so another core is refused this, and it has a drop of its own: the runtime tells them apart by it.
 type Pointing = { to: Weak<Target> }
 
 // What a closure given as a value holds is only known once it's about to cross.
@@ -84,7 +84,7 @@ fn places(): string {
   return "${counted.text}${maybe.text}${cells} ${trees[0].n}${targets[0].n}${graphs.get("g")?.n ?? 0}${named.get("t")?.n ?? 0} ${later()} ${sooner()}"
 }
 
-// Two unions on cycles whose `trace_`s are the same C, but for where their second variant has the field that leads back, so they're two.
+// Two unions on cycles whose `trace_`s are the same, but for where their second variant has the field that leads back, so they're two.
 mutable type Pen = { var fork: Fork? }
 mutable type Coop = { var swap: Swap? }
 type Fork = | Left { a: Pen, b: Target } | Right { a: Pen, z: Target }

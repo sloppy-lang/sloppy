@@ -137,12 +137,6 @@ ll_kind :: proc(kind: Lab_ABI_Kind) -> (LL_Ty, string) {
 	return .I64, ""
 }
 
-@(private = "file")
-ll_kind_text :: proc(kind: Lab_ABI_Kind) -> string {
-	t, agg := ll_kind(kind)
-	return ll_type(t, agg)
-}
-
 // For wasm32, a function of the program's takes and gives an address, a `bool` and nothing as a word, i64, as calls to it say one or
 // the other and wasm checks that a call and what it calls agree, and a call through an address in one is the same. One that the
 // runtime's C calls through its address (`natural`: Lab_Function.c_form, a drop, a share or a trace) takes and gives what its kinds say,
@@ -906,7 +900,6 @@ ll_print :: proc(w: ^Lab_LL, data: ^Lab_LL_Data) -> string {
 		for d in data.literals do w.data[d.symbol] = true
 		for u in data.units {
 			w.data[u.name] = true
-			if u.entry != "" do w.data[u.entry] = true
 		}
 		for d in data.slots do w.data[d.name] = true
 		if len(data.shares) > 0 do w.data["sl_share_types"] = true
@@ -981,7 +974,6 @@ ll_data :: proc(w: ^Lab_LL, b: ^strings.Builder, data: ^Lab_LL_Data) {
 	}
 	for u in data.units {
 		fmt.sbprintf(b, "%s = constant {{ i32, i16, i16, ptr, i32, i64 }} {{ i32 1, i16 2, i16 0, ptr null, i32 0, i64 %d }, align 8\n", ll_name(u.name), u.tag)
-		if u.entry != "" do fmt.sbprintf(b, "define i64 %s() {{\n  ret i64 ptrtoint (ptr %s to i64)\n}\n", ll_name(u.entry), ll_name(u.name))
 	}
 	if len(data.shares) > 0 {
 		for row in data.shares {

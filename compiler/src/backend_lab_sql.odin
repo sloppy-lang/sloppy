@@ -57,7 +57,7 @@ lab_sql_constraints :: proc(f: ^Fn_Info) -> bool {
 	return is_sql_pkg(f.pkg) && f.pkg.engine == "postgres" && f.name == "$pgConstraints"
 }
 
-// In strict mode discover even the calls folded into another entry (clear
+// Finds even the calls folded into another entry (clear
 // and affected). They must pass the same header checks as direct calls.
 lab_sql_driver :: proc(l: ^Lab_Lowering, e: ^Expr, pkg: ^Package, op: string, arity: int) -> (res: Res_Call, ok: bool) {
 	if e == nil do return
@@ -67,8 +67,7 @@ lab_sql_driver :: proc(l: ^Lab_Lowering, e: ^Expr, pkg: ^Package, op: string, ar
 	name := tprintf("%s%s", engine_c_prefix(pkg.engine), op)
 	if f.pkg != pkg || f.name != name || !f.decl.is_extern || f.decl.is_blocking ||
 	   f.decl.c_sig == nil || !f.decl.c_sig.checked || len(res.slots) != arity || res.receiver != nil {return res, false}
-	if l.gen.ir_only != nil do return res, lab_ir_bundle_signature(l.gen, f)
-	return res, gf.fc.lab_extern_names[e] == name
+	return res, lab_ir_bundle_signature(l.gen, f)
 }
 
 // SQLite's batched insert uses the driver's row-list entry point.
@@ -169,7 +168,7 @@ lab_sql_run :: proc(l: ^Lab_Lowering, tail: []^Stmt) -> bool {
 	return true
 }
 
-Lab_Sql_Op :: enum {None, Param, Deadline, Count, ErrorText, Run, Length, Cell, Open, Close, Control, NotifyCut, Stream,
+Lab_Sql_Op :: enum {None, Param, Deadline, Count, ErrorText, Run, Length, Cell, Open, Close, Control, Stream,
                     RowsBegin, CellInt, CellFloat, CellBool, CellText, CellNull, RowsEnd, RowsDone, Quote, MaybeText}
 
 // Only the SQL prelude creates or mutates the opaque stream. Use its
@@ -180,8 +179,8 @@ lab_stream_type :: proc(t: ^Type) -> bool {
 	       t.info.is_mutable && lab_heap_record(t)
 }
 
-lab_db_stream :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
-	return !l.early && gf.emitting.f.pkg == c.sql_pkg && lab_stream_type(t)
+lab_db_stream :: proc(t: ^Type) -> bool {
+	return gf.emitting.f.pkg == c.sql_pkg && lab_stream_type(t)
 }
 
 // $as changes the layout key, not the SlHandle or its drop. Use the
@@ -210,72 +209,11 @@ lab_defer_ready :: proc(arg: ^Expr) -> bool {
 lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: bool) {
 	block, ok := e.v.(Block_Expr)
 	if !ok {
-		// Simple calls need no separate entry. Avoid speculatively
-		// emitting any argument here when it depends on an exit-time read.
-		// Strict builds discover callees while lowering the cleanup itself,
-		// including ordinary calls whose arguments happen to be ready now.
-		if call, direct := e.res.(Res_Call); l.gen.ir_only == nil && direct && call.f.decl != nil {
-			if call.f.decl.is_extern && is_sql_pkg(call.f.pkg) && call.f.pkg != c.sql_pkg && lab_db_op(l, e, call.f) == .RowsDone {
-				ready := call.receiver == nil
-				for arg in call.slots do if !lab_defer_ready(arg) do ready = false
-				if !ready do return
-				return lab_sql_defer_rows_done(l, e, call)
-			}
-			if !call.f.decl.is_extern && call.f.ret.kind != .Never || closes_handle(call.f) && lab_adapted_extern(call.f) {
-				ready := lab_defer_ready(call.receiver)
-				for arg in call.slots do if !lab_defer_ready(arg) do ready = false
-				if ready do return lab_call(l, e, true)
-			}
-		}
 		stmt := Stmt{pos = e.pos, v = Expr_Stmt{e}}
 		return lab_cleanup(l, e, &Block{stmts = {&stmt}})
 	}
 	f := gf.emitting.f
-	if l.gen.ir_only != nil || !is_sql_pkg(f.pkg) || f.pkg == c.sql_pkg do return lab_cleanup(l, e, block.block)
-	// The driver captures the mutable predicate by reference and borrows
-	// the handle. The checked body decides when to arm and disarm.
-	if l.early || f.pkg.engine == "" ||
-	   l.sql_finished != nil || len(block.block.stmts) != 1 {
-		return
-	}
-	stmt, expr := block.block.stmts[0].v.(Expr_Stmt)
-	if !expr do return
-	branch, cond := stmt.expr.v.(If_Expr)
-	if !cond || branch.otherwise != nil || branch.cond == nil || branch.let_name != "" ||
-	   len(if_clauses(branch)) != 0 || len(branch.then.stmts) != 1 {
-		return
-	}
-	predicate := branch.cond
-	nested := -1
-	if pair, binary := predicate.v.(Binary); binary {
-		// With notify the mark is restored only for a failed savepoint.
-		left, bound := pair.left.res.(Res_Local)
-		if f.pkg.engine != "sqlite" || pair.op != .And || !bound || left.binding.is_var || !types_equal(left.binding.type, t_bool) do return
-		nested = lab_expr(l, pair.left) or_return
-		predicate = pair.right
-	}
-	neg, unary := predicate.v.(Unary)
-	if !unary || neg.op != .Not do return
-	flag, local := neg.value.res.(Res_Local)
-	if !local || !flag.binding.is_var || flag.binding.boxed || !types_equal(flag.binding.type, t_bool) do return
-	undo, single := branch.then.stmts[0].v.(Expr_Stmt)
-	if !single do return
-	id := lab_sql_flag(l, neg.value, flag.binding) or_return
-	if nested >= 0 do return lab_sqlite_cut(l, undo.expr, nested, id)
-	inst := gf.fc.lab_calls[undo.expr]
-	if inst == nil || inst.f.pkg != f.pkg || inst.f.name != tprintf("%sUndo", engine_helper_prefix(f.pkg.engine)) || len(inst.params) != 2 ||
-	   !lab_db_handle(inst.params[0]) || !types_equal(inst.params[1], t_bool) || !param_borrowed(inst.f, 0) {
-		return
-	}
-	op := lab_call(l, undo.expr, true) or_return
-	call := &l.fn.calls[op.a]
-	call.instance = aprintf("fn_sql_undo_%s", call.symbol)
-	call.symbol = call.instance
-	call.params = slice.clone([]Lab_Kind{.Obj, .Bool, .Obj})
-	call.takes = make([]bool, 3)
-	call.records = slice.clone([]string{"", call.records[1], "", lab_defer_key()})
-	call.args = slice.clone([]int{call.args[0], call.args[1], id})
-	return op, true
+	return lab_cleanup(l, e, block.block)
 }
 
 lab_sql_flag :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, success: bool) {
@@ -291,49 +229,6 @@ lab_sql_flag :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, s
 	return id, true
 }
 
-lab_sql_defer_rows_done :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: Lab_Op, success: bool) {
-	if len(res.slots) != 1 || res.slots[0] == nil || res.receiver != nil do return
-	f := res.f
-	name, reached := gf.fc.lab_extern_names[e]
-	if !reached do return
-	arg := res.slots[0]
-	t := prune(f.params[0].type)
-	local, bound := arg.res.(Res_Local)
-	if !bound || local.binding.is_var || local.binding.boxed || !types_equal(t, lab_body_type(l, arg)) do return
-	id, found := l.locals[local.binding]
-	if !found || l.fn.code[id].kind != .Obj do return
-	at := gf.written_at != nil ? gf.written_at^ : e.pos
-	key := aprintf("fn_extern_%s_%d", gf.fc.name, len(l.fn.calls))
-	l.externs[key] = {f = f, name = name, location = source_location(gf.file, at), sql = .RowsDone, pos = at, deferred = true}
-	call := Lab_Call{instance = key, symbol = key, deferred = true,
-	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
-	                 records = slice.clone([]string{"", lab_record_key(t)}), args = slice.clone([]int{id})}
-	append(&l.fn.calls, call)
-	return {op = .Defer_Call, a = len(l.fn.calls) - 1, line = int(e.pos.line)}, true
-}
-
-lab_sqlite_cut :: proc(l: ^Lab_Lowering, e: ^Expr, nested, flag: int) -> (result: Lab_Op, success: bool) {
-	res := lab_sql_driver(l, e, gf.emitting.f.pkg, "notify_cut", 2) or_return
-	db := lab_body_type(l, res.slots[0])
-	if res.f.ret.kind != .Void || !lab_db_handle(db) || db.info.pkg != res.f.pkg || db.info.name != "Db" ||
-	   !types_equal(lab_body_type(l, res.slots[1]), t_int) {
-		return
-	}
-	for arg in res.slots {
-		local, ok := arg.res.(Res_Local)
-		if !ok || local.binding.is_var || local.binding.boxed do return
-	}
-	handle := lab_expr(l, res.slots[0]) or_return
-	mark := lab_expr(l, res.slots[1]) or_return
-	name := aprintf("fn_sql_cut_%s_%d", gf.fc.name, len(l.fn.calls))
-	l.externs[name] = {f = res.f, name = res.f.name, location = source_location(gf.file, e.pos), sql = .NotifyCut}
-	append(&l.fn.calls, Lab_Call{instance = name, symbol = name, deferred = true,
-	                            params = slice.clone([]Lab_Kind{.Obj, .I64, .Bool, .Obj}), takes = make([]bool, 4),
-	                            args = slice.clone([]int{handle, mark, nested, flag}),
-	                            records = slice.clone([]string{"", lab_record_key(db), "", "", lab_defer_key()})})
-	return {op = .Defer_Call, a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
-}
-
 lab_sqlite_set_flag :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 	if v.op != .Set || !types_equal(lab_body_type(l, v.value), t_bool) do return false
 	value, ok := lab_expr(l, v.value)
@@ -342,56 +237,6 @@ lab_sqlite_set_flag :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 	                           records = slice.clone([]string{"", lab_defer_key(), ""}), takes = make([]bool, 2),
 	                           args = slice.clone([]int{l.sql_flag, value})})
 	lab_end_expr(l)
-	return true
-}
-
-lab_sqlite_bridge :: proc(out: ^strings.Builder, call: Lab_Call, site: Lab_Extern, tasks: bool) -> bool {
-	call := call
-	call.instance = lab_defer_ref_base(call.instance)
-	switch {
-	case call.instance == "fn_pool_watch":
-		strings.write_string(out, "return sl_alloc(sizeof(LabPoolWatch), lab_pool_watch_drop); }\n")
-	case call.instance == "fn_pool_watch_set":
-		strings.write_string(out, "LabPoolWatch *p = sl_a0; void *old = p->db; p->db = sl_a1; sl_release(old); return 0; }\n")
-	case call.instance == "fn_pool_watch_get":
-		strings.write_string(out, "void *db = ((LabPoolWatch *)sl_a0)->db; sl_retain(db); return db; }\n")
-	case call.instance == "fn_sql_flag":
-		strings.write_string(out, "LabDeferFlag *p = sl_alloc(sizeof(*p), NULL); p->value = sl_a0; return p; }\n")
-	case call.instance == "fn_sql_flag_set":
-		strings.write_string(out, "((LabDeferFlag *)sl_a0)->value = sl_a1; return 0; }\n")
-	case call.instance == "fn_sql_flag_get":
-		strings.write_string(out, "return ((LabDeferFlag *)sl_a0)->value; }\n")
-	case call.instance == "fn_defer_ref":
-		strings.write_string(out, "LabDeferRef *p = sl_alloc(sizeof(*p), lab_defer_ref_drop); p->value = sl_a0; return p; }\n")
-	case call.instance == "fn_defer_ref_set":
-		strings.write_string(out, "LabDeferRef *p = sl_a0; void *old = p->value; p->value = sl_a1; sl_release(old); return 0; }\n")
-	case call.instance == "fn_defer_ref_get":
-		strings.write_string(out, "void *v = ((LabDeferRef *)sl_a0)->value; sl_retain(v); return v; }\n")
-	case call.instance == "fn_defer_i64":
-		strings.write_string(out, "LabDeferInt *p = sl_alloc(sizeof(*p), NULL); p->value = sl_a0; return p; }\n")
-	case call.instance == "fn_defer_i64_set":
-		strings.write_string(out, "((LabDeferInt *)sl_a0)->value = sl_a1; return 0; }\n")
-	case call.instance == "fn_defer_i64_get":
-		strings.write_string(out, "return ((LabDeferInt *)sl_a0)->value; }\n")
-	case call.instance == "fn_option_recast":
-		strings.write_string(out, "return sl_a0; }\n")
-	case call.deferred && (site.sql == .NotifyCut || site.sql == .RowsDone || strings.has_prefix(call.instance, "fn_sql_undo_")):
-		// Shield the action even on the cold edge. The handle is read at
-		// execution, never at registration: work can close an alias.
-		if tasks do strings.write_string(out, "SlDefer saved = sl_defer_begin(); ")
-		if site.sql == .NotifyCut {
-			strings.write_string(out, "if (sl_a2 && !((LabDeferFlag *)sl_a3)->value) { SlHandle *h = sl_a0; ")
-			sbprintf(out, "if (!h->handle) sl_panic(%s, \"this `Db` was used after `close` closed it\"); else %s(h->handle, sl_a1); }} ", site.location, site.name)
-		} else if site.sql == .RowsDone {
-			strings.write_string(out, "SlHandle *h = sl_a0; ")
-			sbprintf(out, "if (!h->handle) sl_panic(%s, \"this `Db` was used after `close` closed it\"); else %s(h->handle); ", site.location, site.name)
-		} else {
-			sbprintf(out, "if (!((LabDeferFlag *)sl_a2)->value) %s(sl_a0, sl_a1); ", strings.trim_prefix(call.instance, "fn_sql_undo_"))
-		}
-		if tasks do strings.write_string(out, "sl_defer_end(saved); ")
-		strings.write_string(out, "}\n")
-	case: return false
-	}
 	return true
 }
 
@@ -478,7 +323,7 @@ lab_db_op :: proc(l: ^Lab_Lowering, e: ^Expr, f: ^Fn_Info) -> Lab_Sql_Op {
 // last release (and hence the release of SQLite's locks).
 lab_sql_open :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
 	pkg := gf.emitting.f.pkg
-	if l.early || !is_sql_pkg(pkg) || b.is_var do return false
+	if !is_sql_pkg(pkg) || b.is_var do return false
 	op, arity := "open", 4
 	if pkg.engine == "postgres" do op, arity = "connect", 7
 	else if pkg.engine != "sqlite" do return false
@@ -537,16 +382,6 @@ lab_sql_returning :: proc(l: ^Lab_Lowering, pkg: ^Package, binding: ^Binding, ro
 	l.sql_rows.binding, l.sql_rows.id = binding, id
 	falls, handled = lab_sequence(l, &Block{stmts = rest}, nil, false)
 	return handled && !falls
-}
-
-// The drop has the runtime's SlObj signature. Only unwrap the counted
-// header here; the driver's pointer is passed back to its own clear.
-lab_sql_drop :: proc(out: ^strings.Builder, site: Lab_Extern, written: ^map[string]bool) {
-	prefix := engine_c_prefix(site.f.pkg.engine)
-	name := aprintf("lab_%sdrop_rows", prefix)
-	if written^[name] do return
-	written^[name] = true
-	sbprintf(out, "static void %s(SlObj *o) {{ %sclear(((SlHandle *)o)->handle); }}\n", name, prefix)
 }
 
 lab_sql_error_text :: proc(l: ^Lab_Lowering, f: ^Fn_Info) -> bool {

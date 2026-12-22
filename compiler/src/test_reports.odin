@@ -420,7 +420,7 @@ junit_text :: proc() -> string {
 @(private = "file")
 write_junit :: proc(path: string) -> bool {
 	dir := filepath.dir(path)
-	if err := os.make_directory_all(dir); err != nil && err != .Exist {
+	if err := make_directories(dir); err != nil {
 		fmt.eprintfln("sloppy: can't make %s for the report: %s", dir, os.error_string(err))
 		return false
 	}

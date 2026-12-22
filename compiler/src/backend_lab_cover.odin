@@ -5,11 +5,11 @@ import "core:hash"
 import "core:slice"
 import "core:strings"
 
-// What a strict test program records of what each test entered, for a watcher's choice of tests and for `sloppy test --since`, as TEST_COVER does for
-// stock's (test_cover.odin, test_select.odin and test_since.odin say what's done with it). Each function the lowering makes from an instance calls
-// `sl_cover_enter` with its byte as it starts. What a function is, for both, is a number from its lowered body: its code, what it calls, its records
+// What a test program records of what each test entered, for a watcher's choice of tests and for `sloppy test --since`
+// (test_cover.odin, test_select.odin and test_since.odin say what's done with it). Each function the lowering makes from an instance calls
+// `sl_cover_enter` with its byte as it starts. What a function is, is a number from its lowered body: its code, what it calls, its records
 // and its texts, without where in the source it is. What it calls that has no byte of its own, as a helper the lowering made for the call does, is
-// part of it, as what a C function mentions is part of it in `cover_hashes`.
+// part of it.
 //
 // A function's byte and name are from what it is made from and for (`instance_identity`), not from the name the lowering gives it, which is a
 // number in the order it was come to and so different in the program `--since` compares with.
@@ -25,7 +25,7 @@ Lab_Cover_Fn :: struct {
 }
 
 // Whether the build being lowered records what its tests enter.
-lab_cover_on :: proc(g: ^Gen) -> bool {return g.ir_only != nil && lab_testing && test_cover}
+lab_cover_on :: proc() -> bool {return lab_testing && test_cover}
 
 // The byte of the function an instance is lowered as, and what it's recorded as.
 lab_cover_of :: proc(g: ^Gen, inst: ^Instance) -> ^Lab_Cover_Fn {
@@ -64,7 +64,7 @@ lab_cover_add :: proc(g: ^Gen, at, identity, field: string) -> ^Lab_Cover_Fn {
 	g.lab_cover_keys[key] = at
 	slot := cover_slot(key)
 	if test_since {
-		// As `write_function`: a byte to each, the next free one after its own.
+		// A byte to each, the next free one after its own.
 		for tries := 0; tries < COVER_SLOTS; tries += 1 {
 			owner, taken := g.cover_taken[slot]
 			if !taken || owner == key do break
@@ -76,11 +76,11 @@ lab_cover_add :: proc(g: ^Gen, at, identity, field: string) -> ^Lab_Cover_Fn {
 	return &g.lab_cover[at]
 }
 
-// A lambda's, as a function of its own, as stock's closure is: named for the function it's in, and which of that function's lambdas it is,
+// A lambda's, as a function of its own: named for the function it's in, and which of that function's lambdas it is,
 // counting in the order they're lowered, and in a report as `closure in fn NAME`, where it is.
 lab_cover_lambda :: proc(l: ^Lab_Lowering, e: ^Expr, inst: ^Instance) {
 	g := l.gen
-	if l.early || !lab_cover_on(g) || inst.asked_by == nil do return
+	if !lab_cover_on() || inst.asked_by == nil do return
 	outer := lab_cover_of(g, inst.asked_by)^
 	n := g.lab_cover_lambdas[outer.key]
 	g.lab_cover_lambdas[outer.key] = n + 1
@@ -100,7 +100,7 @@ lab_cover_lambda_named :: proc(l: ^Lab_Lowering) {
 
 // At the start of a body, once its arguments are bound: its byte is set.
 lab_cover_enter :: proc(l: ^Lab_Lowering, inst: ^Instance) {
-	if l.early || !lab_cover_on(l.gen) do return
+	if !lab_cover_on() do return
 	lab_cover_call(l, inst.f.decl.pos, lab_cover_of(l.gen, inst).slot)
 }
 
@@ -115,7 +115,7 @@ LAB_COVER_ENTER :: "fn_cover_enter"
 
 // And the name it's published as.
 lab_cover_named :: proc(l: ^Lab_Lowering, inst: ^Instance) {
-	if l.early || !lab_cover_on(l.gen) do return
+	if !lab_cover_on() do return
 	lab_cover_of(l.gen, inst).fn = l.fn.name
 }
 

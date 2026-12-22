@@ -4,16 +4,15 @@ package sloppy
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
-import "core:slice"
 import "core:strings"
 
-// `sloppy test` in a strict build. Each test's body is lowered as an ordinary function of no arguments, a test fails by panicking, and the kit's
+// `sloppy test` in a build. Each test's body is lowered as an ordinary function of no arguments, a test fails by panicking, and the kit's
 // tests.o (runtime/sl_tests.c) is the program's `main`: it reads `sl_test_rows`, a table this writes as data, and runs what the command line
-// chooses, saying what stock's generated `main` says. `sl_tests_begin` and `sl_tests_end` are what a program's `main` does around its body.
+// chooses. `sl_tests_begin` and `sl_tests_end` are what a program's `main` does around its body.
 //
 // What the table can't say yet is refused here, before anything is lowered: see `lab_test_refusal`.
 
-// What a strict test program can't do yet, said once and plainly.
+// What a test program can't do yet, said once and plainly.
 @(private = "file")
 lab_test_refusal :: proc(options: Options) -> string {
 	return ""
@@ -30,7 +29,7 @@ lab_ir_test_build :: proc(file: ^Source_File, path, runtime: string, options: Op
 		test_since, test_cover, since_everything = true, true, true
 		lab_ir_passes_path = ""
 	}
-	// As emit_test_main: asking for tests none of which there are is a mistake, whichever way the program is built.
+	// Asking for tests none of which there are is a mistake.
 	asked_for := 0
 	for d in c.user_ast.tests {
 		in_files := len(test_files) == 0
@@ -63,7 +62,7 @@ lab_ir_test_build :: proc(file: ^Source_File, path, runtime: string, options: Op
 	return output
 }
 
-// The kit's runner, which a strict test program links in place of a `main` of its own (without tasks, its build of SL_TESTS_ALONE),
+// The kit's runner, which a test program links in place of a `main` of its own (without tasks, its build of SL_TESTS_ALONE),
 // runtime/counters.c with it where it measures, and
 // runtime/any.c where something reached calls `any`.
 lab_ir_test_objects :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, objects: ^[dynamic]string) -> string {
@@ -84,7 +83,7 @@ lab_ir_test_objects :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, objects: ^[dynami
 		append(objects, fmt.aprintf("%s/counters.o", kit.runtime))
 	}
 	if !lab_ir_any_used(p) do return ""
-	// Stock can't build this either: any.c needs the simulation, which only a program with a `sim test` has.
+	// any.c needs the simulation, which only a program with a `sim test` has.
 	if !lab_sim do return "unsupported: `any` is called, and the program has no `sim test` for it to make values in"
 	if stamp, known := lab_kit_stamp(kit, "any.id"); !known {
 		expected := fmt.tprintf("%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)TASKS_LIB.h), sha256_hex(transmute([]u8)ANY_C))
@@ -94,7 +93,7 @@ lab_ir_test_objects :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, objects: ^[dynami
 	return ""
 }
 
-// Whether something reached calls `any`, which is what stock's `any_used` says: one of the built-ins it draws with was lowered.
+// Whether something reached calls `any`: one of the built-ins it draws with was lowered.
 lab_ir_any_used :: proc(p: ^Lab_IR_Program) -> bool {
 	for _, inst in p.gen.ir_only.builtins {
 		if inst.f.pkg == c.prelude && inst.f.owner == nil && strings.has_prefix(inst.f.name, "$any") && inst.f.name != "$anyNearest" do return true
