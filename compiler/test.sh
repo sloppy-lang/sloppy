@@ -76,7 +76,8 @@ if ! $which; then
 	odin build src -out:build/sloppy -debug || exit 1
 	# What a build here builds with, as a user's does: the kit beside the compiler. This only builds what changed: under a second when nothing did,
 	# about a minute from nothing. It says what's missing where it can't, and the tests build with `--release` and the sanitizers, which are llvm.so's.
-	kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
+	# Without a clang of its own where KIT_LLVM would give it one: tests watch the one on the PATH, and take it away. test_alpine.sh tries the kit's.
+	KIT_CLANG=0 kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
 	[ -e build/kit/llvm.so ] || { echo "the tests need the kit's llvm.so, which kit/build.sh builds where there's an llvm-config of clang's version (LLVM_CONFIG says which)" >&2; exit 1; }
 fi
 

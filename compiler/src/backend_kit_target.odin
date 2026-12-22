@@ -60,6 +60,78 @@ kit_targets_held :: proc(kit: string) -> string {
 	return fmt.tprintf(": it has them for %s and %s", strings.join(held[:len(held) - 1], ", ", context.temp_allocator), held[len(held) - 1])
 }
 
+// What a build is for where nothing said, on a machine a program can't be linked for as it is: one without its C library's development files or
+// GCC's startup files, as an image with only the compiler has none. The kit's musl runtime for this architecture needs neither, and what it
+// makes is one static file that runs on any Linux of it, this one too. So `build`, `run` and `test` use that there, and so does what a build
+// runs while it builds. No triple where this machine links its own programs, or the kit holds no such runtime.
+kit_own_target :: proc(kit: string) -> Lab_Target {
+	when !LAB_HOST {
+		return LAB_THIS_MACHINE
+	} else {
+		if kit == "" do return LAB_THIS_MACHINE
+		if own, asked := kit_own_targets[kit]; asked do return own
+		own := LAB_THIS_MACHINE
+		triple := LAB_HOST_ARCH == .AArch64 ? "aarch64-linux-musl" : "x86_64-linux-musl"
+		if dir := kit_target_dir(kit, triple); dir != "" && kit_cant_link_here(kit) {
+			own = {triple = triple, arch = LAB_HOST_ARCH, dir = strings.clone(dir, os.heap_allocator()),
+			       host_runtime = fmt.aprintf("%s/runtime", kit, allocator = os.heap_allocator()),
+			       host_plugin  = fmt.aprintf("%s/%s", kit, path_exists(fmt.tprintf("%s/native.so", kit)) ? "native.so" : "llvm.so", allocator = os.heap_allocator())}
+		}
+		if kit_own_targets == nil do kit_own_targets = make(map[string]Lab_Target, os.heap_allocator())
+		kit_own_targets[strings.clone(kit, os.heap_allocator())] = own
+		return own
+	}
+}
+
+@(private = "file")
+kit_own_targets: map[string]Lab_Target
+
+// Whether this machine lacks what the kit's own link recipe names of it. A recipe that names nothing by the words of a kit that's carried was
+// made on this machine, for it.
+@(private = "file")
+kit_cant_link_here :: proc(kit: string) -> bool {
+	text, err := os.read_entire_file(fmt.tprintf("%s/runtime/link.txt", kit), context.temp_allocator)
+	if err != nil do return false
+	_, problem := kit_link_lines(strings.split_lines(strings.trim_space(string(text)), context.temp_allocator), fmt.tprintf("%s/llvm.so", kit))
+	return problem != ""
+}
+
+// Why a build that didn't ask for a target is for the kit's musl one (kit_own_target), to end what's said when that's in the way.
+KIT_STATIC_HERE :: "This machine has no C library to link with, so what's built here is static, with only what the kit holds. With the C library's development files and GCC's (`libc6-dev` and `gcc` on Debian and Ubuntu), and the library's own, it can be built for this machine."
+
+// What libpq.a leaves to who links it, of the libraries a target's kit has where it was given them (kit/prepare.py's TARGET_LIBS).
+@(rodata)
+KIT_PQ_NEEDS := []string{"-lpgcommon_shlib", "-lpgport_shlib", "-lssl", "-lcrypto"}
+
+// What pkg-config would say of these packages where a build is for a target whose kit has them all, as `link "pkg:libpq"` asks. The kit's
+// headers for the target have theirs, so there's nothing to say of those.
+kit_target_packages :: proc(names: []string) -> (flags: []string, held: bool) {
+	if lab_target.triple == "" do return nil, false
+	out := make([dynamic]string)
+	for name in names {
+		archive: string
+		switch name {
+		case "sqlite3":
+			archive = "libsqlite3.a"
+			append(&out, "-lsqlite3")
+		case "libpq":
+			archive = "libpq.a"
+			append(&out, "-lpq")
+			append(&out, ..KIT_PQ_NEEDS)
+		case "openssl", "libssl":
+			archive = "libssl.a"
+			append(&out, "-lssl", "-lcrypto")
+		case "libcrypto":
+			archive = "libcrypto.a"
+			append(&out, "-lcrypto")
+		case:
+			return nil, false
+		}
+		if !path_exists(fmt.tprintf("%s/runtime/%s", lab_target.dir, archive)) do return nil, false
+	}
+	return out[:], true
+}
+
 // This machine's, for "".
 kit_target_arch :: proc(triple: string) -> Lab_Arch {
 	for t in KIT_TARGETS do if t.triple == triple do return t.arch
@@ -97,6 +169,7 @@ lab_writer_target :: proc(entry: rawptr) -> string {
 // The libraries' kit stamp a target's kit leaves out, because they need one of this machine's libraries: what a build that
 // imports one says.
 lab_target_lacks :: proc(name: string) -> string {
+	if cross_target == "" do return fmt.tprintf("%s needs a library the kit for %s has none of. %s", name, lab_target.triple, KIT_STATIC_HERE)
 	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it: a build for another target links only what its kit holds", name, lab_target.triple)
 }
 

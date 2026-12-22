@@ -1,0 +1,18 @@
+import std/crypto
+import std/pgparse
+
+link "own.c"
+link "pkg:sqlite3"
+
+extern "own.h" {
+  fn own_digits(): cint
+  fn own_sqlite(): cint
+}
+
+fn main(): Result<void> {
+  print("${own_digits()} digits, SQLite ${own_sqlite()}")
+  let kept = crypto.hashPassword("correct horse")
+  print("${try crypto.verifyPassword("correct horse", kept).context("checking it")}")
+  print("select 1 parses: ${pgparse.parses("select 1")}, selec 1: ${pgparse.parses("selec 1")}")
+  return Ok()
+}

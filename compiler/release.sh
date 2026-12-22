@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the compiler for other machines from this one, into build/release: a .tar.gz holding `sloppy` for each, and SHA256SUMS.
+# Builds the compiler for other machines from this one, into build/release: a .tar.xz holding `sloppy` for each, and SHA256SUMS.
 #
 #   ./release.sh                                   Linux and macOS, x86-64 and ARM64
 #   ./release.sh aarch64-macos.11.0                only what's named, as zig names a target
@@ -8,7 +8,7 @@
 #   KIT_LLVM=DIR ./release.sh x86_64-linux-gnu.2.28
 #                                                  with the kit too, as kit/ beside `sloppy`, where the compiler finds it
 #   KIT="DIR ..." ./release.sh TRIPLE...           with the kit in DIR for each Linux glibc triple of its architecture, built from this checkout by
-#                                                  `KIT_LLVM=... KIT_PG_QUERY=... kit/build.sh --no-sanitizers --target ARCH-linux-musl` on another
+#                                                  `KIT_LLVM=... KIT_LIBS=1 KIT_PG_QUERY=... kit/build.sh --no-sanitizers --target ARCH-linux-musl` on another
 #                                                  machine, as CI builds it on an older glibc, for x86-64 and for ARM64, with
 #                                                  build/cross/TRIPLE/libpg_query.a from there too
 #
@@ -27,8 +27,10 @@
 # where it links. Building one needs this machine to be Linux, with clang, python3 and the libraries' development files kit/build.sh asks
 # for. The kit needs a glibc as new as the one it was built with, and so does a program it builds, so build it on the oldest glibc that's to be
 # supported, which it names in kit/glibc, for the compiler to say so on an older one. It has no sanitizers' runtimes, which are most of a kit's
-# size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds the runtime for `--target ARCH-linux-musl`
-# of its architecture too, which zig's C library is built into once (KIT_ZIG names that zig, or it's ZIG's).
+# size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds a clang for a package's own C, and the runtime for
+# `--target ARCH-linux-musl` of its architecture, with zig's C library (KIT_ZIG names that zig, or it's ZIG's) and what kit/libs.sh builds,
+# OpenSSL, SQLite, libpq and libpg_query. So it needs nothing of the machine it's on to build a static program with any of those, and on one
+# with no C library to link with, that's what a build makes.
 #
 # Alpine's compiler is linked with musl's shared libc, since a static program can't load the kit's writers. Its kit uses Alpine's own LLVM, llvm20-libs,
 # and its linker and startup files, gcc's and musl-dev's, which are the packages to add where it runs.
@@ -48,12 +50,16 @@ export ZIG
 
 [ $# -gt 0 ] || set -- x86_64-linux-gnu.2.28 aarch64-linux-gnu.2.28 aarch64-macos.11.0 x86_64-macos.11.0
 
-commit=g$(git rev-parse --short HEAD)
-git diff --quiet HEAD || commit+=-dirty
+# COMMIT says it where there's no git, as in the Dockerfile, and can be empty.
+if [ -n "${COMMIT+said}" ]; then commit=$COMMIT
+else
+  commit=g$(git rev-parse --short HEAD)
+  git diff --quiet HEAD || commit+=-dirty
+fi
 
 add() { # an archive in $out, to its sums
-  (cd "$out" && { sha256sum "$1.tar.gz" 2>/dev/null || shasum -a 256 "$1.tar.gz"; } >> SHA256SUMS)
-  echo "$out/$1.tar.gz"
+  (cd "$out" && { sha256sum "$1.tar.xz" 2>/dev/null || shasum -a 256 "$1.tar.xz"; } >> SHA256SUMS)
+  echo "$out/$1.tar.xz"
 }
 
 out=$PWD/build/release
@@ -91,7 +97,7 @@ for triple in "$@"; do
   mkdir "$deps/odin"
   # Source locations are only file names, and `-s` leaves out debugging information, so nothing says where this machine keeps its checkout.
   odin build src -build-mode:obj "-target:${odin_os}_$odin_arch" -o:speed -source-code-locations:filename "-out:$deps/odin/sloppy.o" \
-    "-define:SLOPPY_COMMIT=$commit" "-define:SLOPPY_PG_QUERY_A=$deps/libpg_query.a"
+    ${commit:+"-define:SLOPPY_COMMIT=$commit"} "-define:SLOPPY_PG_QUERY_A=$deps/libpg_query.a"
   $ZIG cc -target "$triple" -s -o "$deps/sloppy" "$deps"/odin/*.o "$deps/libsqlite3.a" "$deps/libpg_query.a" "${libs[@]}"
 
   # The same machine can still lack the libc it was linked for, so one that doesn't start isn't an error.
@@ -119,16 +125,16 @@ for triple in "$@"; do
   elif [ -n "${KIT_LLVM:-}" ]; then
     if [ "$os-$abi" = linux-gnu ] && [ "$(uname -s)-$(uname -m)" = "Linux-$arch" ]; then
       # Without the sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them.
-      # With the same architecture's musl, for a static program built with nothing else (4 MB more packed).
+      # With the same architecture's musl and its static libraries, for a static program built with nothing else.
       kit_zig=${KIT_ZIG:-$($ZIG env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')}
       # With the libpg_query this compiler holds, which it checks the kit's against.
-      KIT_OUT=$deps/kit KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target "$arch-linux-musl"
+      KIT_OUT=$deps/kit KIT_LIBS=1 KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target "$arch-linux-musl"
       carried+=(kit)
     else
       echo "release.sh: $name has no kit: one for Linux is built on a machine of its architecture, and named by KIT elsewhere, and there's none for macOS"
     fi
   fi
   # What kit/build.sh keeps to know what's up to date stays here.
-  tar -czf "$out/$name.tar.gz" --exclude='*.inputs' -C "$deps" "${carried[@]}"
+  tar -cf - --exclude='*.inputs' -C "$deps" "${carried[@]}" | xz -T0 -6 >"$out/$name.tar.xz"
   add "$name"
 done

@@ -41,8 +41,8 @@ jobs:
 
   # The kit each Linux glibc archive carries, built on a machine of its own architecture and on the oldest glibc it's for, since its writers and
   # what it builds need that one or newer: Ubuntu 22.04's 2.35 (LLVM's own clang, which prepares the runtime, needs 2.34, and its libraries
-  # libstdc++ 12). LLVM and lld linked in, the same architecture's runtime for musl too, and no sanitizers' runtimes. Packed, as an artifact
-  # keeps no file modes.
+  # libstdc++ 12). LLVM, lld and clang linked in, the same architecture's runtime for musl too, with kit/libs.sh's static libraries, and no
+  # sanitizers' runtimes. Packed, as an artifact keeps no file modes. The Dockerfile builds one the same way, for the image.
   kit:
     needs: changed
     if: needs.changed.outputs.run == 'true'
@@ -61,7 +61,7 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git gcc g++-12 make unzip xz-utils \
-            zstd python3 pkg-config libpq-dev libssl-dev libsqlite3-dev openssl binutils
+            zstd python3 pkg-config libpq-dev libssl-dev libsqlite3-dev openssl binutils bison bzip2 flex perl
           ldd --version | head -1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,6 +81,13 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
+      # kit/libs.sh compares what's there with what it pins.
+      - name: The libraries for musl, kept
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: compiler/build/cross/${{ matrix.arch }}-linux-musl
+          key: libs-${{ matrix.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('compiler/kit/libs.sh', 'compiler/sql/deps.sh') }}
+
       - name: The kit
         working-directory: compiler
         env:
@@ -89,7 +96,7 @@ jobs:
         run: |
           # The libpg_query this architecture's compiler will hold, which it checks the kit's against: built here, and handed to release.sh.
           sql/deps.sh cross "$ARCH-linux-gnu.2.28"
-          PATH=$HOME/llvm-22/bin:$PATH KIT_LLVM=$HOME/llvm-22 KIT_ZIG=$(command -v zig) KIT_OUT=$PWD/build/release-kit-$ARCH \
+          PATH=$HOME/llvm-22/bin:$PATH KIT_LLVM=$HOME/llvm-22 KIT_LIBS=1 KIT_ZIG=$(command -v zig) KIT_OUT=$PWD/build/release-kit-$ARCH \
             KIT_PG_QUERY=$PWD/build/cross/$ARCH-linux-gnu.2.28/libpg_query.a kit/build.sh --no-sanitizers --target "$ARCH-linux-musl"
           echo "glibc $(cat "build/release-kit-$ARCH/glibc")"
           tar -czf "build/release-kit-$ARCH.tar.gz" --exclude='*.inputs' -C build "release-kit-$ARCH" "cross/$ARCH-linux-gnu.2.28"
@@ -142,9 +149,9 @@ jobs:
           if-no-files-found: error
 
   # A program that imports nothing. Linux's archives have a kit, which builds it with no C compiler and says nothing on stderr, `--release` and
-  # `--static`, and for musl where the kit has it, too: on Ubuntu 22.04, the oldest glibc they're for, with only the C library's development files
-  # and GCC's, which a build links with, and on Alpine with those and Alpine's LLVM. macOS's has no kit: it checks the program, and refuses to
-  # build it, saying so.
+  # `--static`, and for musl where the kit has it, too: on Ubuntu 22.04, the oldest glibc they're for, with nothing installed, where it's static, and then
+  # with the C library's development files and GCC's, which a build links with there; and on Alpine with those and Alpine's LLVM. Where the kit has
+  # a clang, a program with C of its own too. macOS's has no kit: it checks the program, and refuses to build it, saying so.
   try:
     needs: build
     strategy:
@@ -176,8 +183,8 @@ jobs:
         run: |
           cat >try.sh <<'EOF'
           set -eu
-          grep " $NAME.tar.gz\$" SHA256SUMS | { sha256sum -c 2>/dev/null || shasum -a 256 -c; }
-          tar -xzf "$NAME.tar.gz"
+          grep " $NAME.tar.xz\$" SHA256SUMS | { sha256sum -c 2>/dev/null || shasum -a 256 -c; }
+          tar -xf "$NAME.tar.xz"
           ./sloppy version
           printf 'fn main() {\n  print("hello from ${1 + 1}")\n}\n' >hello.slop
           ./sloppy check hello.slop
@@ -197,6 +204,12 @@ jobs:
             cat err; [ ! -s err ]
             ./hello | grep -qx 'hello from 2'
           done
+          if [ -d kit/clang ]; then
+            printf '#include <float.h>\nint digits(void) { return DBL_DIG; }\n' >digits.c
+            printf 'int digits(void);\n' >digits.h
+            printf 'link "digits.c"\n\nextern "digits.h" {\n  fn digits(): cint\n}\n\nfn main() {\n  print("${digits()}")\n}\n' >own.slop
+            ./sloppy run own.slop | grep -qx 15
+          fi
           EOF
 
       - name: sloppy version, and a program
@@ -209,7 +222,8 @@ jobs:
         if: matrix.ubuntu2204
         run: |
           docker run --rm -v "$PWD:/w" -w /w -e NAME ubuntu:22.04 sh -c \
-            'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libc6-dev libgcc-11-dev >/dev/null && sh try.sh'
+            'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xz-utils >/dev/null && sh try.sh &&
+             DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libc6-dev libgcc-11-dev >/dev/null && sh try.sh'
         env:
           NAME: ${{ matrix.name }}
 

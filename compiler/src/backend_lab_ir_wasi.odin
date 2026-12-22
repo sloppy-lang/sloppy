@@ -37,6 +37,8 @@ lab_kit_variant :: proc() -> string {return ""}
 lab_ir_prepared_sanitized :: proc() -> []string {return nil}
 lab_ir_target_flags :: proc() -> (flags: []string, problem: string) {return nil, ""}
 kit_prepared_root :: proc() -> string {return ""}
+kit_target_packages :: proc(names: []string) -> (flags: []string, held: bool) {return nil, false}
+KIT_STATIC_HERE :: ""
 
 lab_kit_file_digest :: proc(kit: ^Lab_Kit, path: string) -> (digest: string, ok: bool) {return "", false}
 

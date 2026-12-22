@@ -79,7 +79,7 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 			refuse("sloppy: %s builds for %s with the kit's runtime for it, and the kit at %s has none%s. `compiler/kit/build.sh --target %s` prepares one, with zig.",
 			       name, cross_target, kit, kit_targets_held(kit), cross_target)
 		}
-		if cross_target == "" && !kit_has_static(kit) {
+		if cross_target == "" && !kit_has_static(kit) && kit_own_target(kit).triple == "" {
 			refuse("sloppy: %s links `--static` as the kit's runtime/link-static.txt says, and the kit at %s has none. `compiler/kit/build.sh` prepares it where this machine's C library has libc.a. `--target x86_64-linux-musl` is static too, with musl, where the kit has a runtime for it.",
 			       name, kit)
 		}
@@ -105,11 +105,17 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 		refuse("sloppy: %s: %s %s", name, older, KIT_GLIBC_FROM)
 	}
 	kit_beside = true
-	runtime^ = aprintf("%s/runtime", kit_dir)
 	plugin^ = aprintf("%s/%s", kit_dir, writer)
+	// `--static` too, there: it asks for one file that needs nothing, which is what this makes.
+	if own := kit_own_target(kit_dir); cross_target == "" && own.triple != "" && !options.sanitize && !options.tsan {
+		lab_target = own
+		lab_target.host_plugin = plugin^ // what a build runs while it builds is written by the writer it's written by
+		options.static = false
+	}
+	runtime^ = aprintf("%s/runtime", lab_target.triple != "" ? lab_target.dir : kit_dir)
 	if cross_target != "" {
 		// The writer is the same for every target, and told which it writes for. What runs while this builds is built with this machine's runtime.
-		lab_target = {triple = cross_target, arch = kit_target_arch(cross_target), dir = kit_target_dir(kit_dir, cross_target), host_runtime = runtime^, host_plugin = plugin^}
+		lab_target = {triple = cross_target, arch = kit_target_arch(cross_target), dir = kit_target_dir(kit_dir, cross_target), host_runtime = aprintf("%s/runtime", kit_dir), host_plugin = plugin^}
 		runtime^ = aprintf("%s/runtime", lab_target.dir)
 	}
 	lab_static = options.static

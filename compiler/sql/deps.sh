@@ -102,7 +102,8 @@ if [ "${1:-}" = amalgamation ]; then
   if [ ! -f "../build/sqlite-amalgamation-$SQLITE/sqlite3.c" ]; then
     fetch "$SQLITE_URL" "$work/sqlite.zip" "$SQLITE_SHA3"
     unzip -q -d "$work" "$work/sqlite.zip"
-    mv "$work/sqlite-amalgamation-$SQLITE" ../build/
+    # Another run can have put it there meanwhile.
+    mv "$work/sqlite-amalgamation-$SQLITE" ../build/ 2>/dev/null || [ -f "../build/sqlite-amalgamation-$SQLITE/sqlite3.c" ]
   fi
   echo "$PWD/../build/sqlite-amalgamation-$SQLITE"
   exit 0

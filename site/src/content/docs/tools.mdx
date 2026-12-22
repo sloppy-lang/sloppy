@@ -73,13 +73,15 @@ A build writes the program's machine code itself, from the checked program. The 
 - `llvm.so` isn't in a kit built where there was no `llvm-config`, and what `llvm` writes needs it.
 - `--sanitize` and `--tsan` need the sanitizers' runtimes, which a kit built with `--no-sanitizers` hasn't got.
 - `--static` needs the C library's `libc.a` on the machine the kit was built on.
-- `--target T` needs the runtime for that target, which `compiler/kit/build.sh --target T` prepares, for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`.
+- `--target T` needs the runtime for that target, which `compiler/kit/build.sh --target T` prepares, for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`. With `KIT_LIBS=1` a musl one also gets OpenSSL, SQLite, libpq and libpg_query, built from pinned sources, for programs that link them.
 
 There are kits for Linux only, on x86-64 and ARM64. Building isn't supported on a Mac, nor for one: the compiler checks programs there, and stops when asked to build.
 
 A build links with `ld.lld` or `ld`, whichever the kit was built with, or with the kit's own when it was built with `KIT_LLVM`. Either way the program links against the machine's C library, with its startup files and GCC's, so it needs their development files, as `libc6-dev` and `gcc` on Debian and Ubuntu, or `musl-dev` and `gcc` on Alpine. A kit with its own linker looks for them where the build runs, and says which are missing. On a machine that keeps its C library elsewhere, as NixOS does, `SLOPPY_LIBC_DIRS` names the directories that have it, separated by colons, and they're looked in first.
 
-A program needs `clang` only for C that isn't the standard library's: a file it `link`s, as `link "x.c"`, and a header an `extern` block names. The compiler has clang compile the file and read what the header declares and lays out the first time a build or a check needs it, and again when the file or a header it reads changes. `SLOPPY_CC` names another clang than the one on the `PATH`, with flags if it needs any.
+Where those files are missing and the kit has a musl runtime for the machine's own architecture, `build`, `run` and `test` use that instead, and the program is one static file. The image to build programs in works like that. So what a build makes depends on whether the machine has a C library to link with: `--static` or `--target` says which you want.
+
+A program needs `clang` only for C that isn't the standard library's: a file it `link`s, as `link "x.c"`, and a header an `extern` block names. The compiler has clang compile the file and read what the header declares and lays out the first time a build or a check needs it, and again when the file or a header it reads changes. It's the kit's own clang where the kit has one, as one built with `KIT_LLVM` has, and otherwise the one on the `PATH`. `SLOPPY_CC` names another, with flags if it needs any.
 
 ## Format and lint
 
