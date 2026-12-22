@@ -1,0 +1,11 @@
+// A default is worked out where it's left out, so a `let` that leaves one out needs what the default reads.
+let first: int = next() // error: `first` needs `second`, which needs `first`
+let second: int = first + 1
+
+fn next(x: int = second): int {
+  return x + 1
+}
+
+fn main() {
+  print("${first} ${second}")
+}

@@ -1,0 +1,13 @@
+// The same for a field a literal leaves out.
+fn deeper<T>(x: T, n: int): int {
+  if n == 0 {
+    return 0
+  }
+  return deeper([x], n - 1) // error: `deeper` is given a type 49 deep here
+}
+
+type Start = { at: int = deeper("a", 2) }
+
+fn main() {
+  print("${Start {}.at}")
+}
