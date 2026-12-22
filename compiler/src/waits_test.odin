@@ -140,11 +140,9 @@ c_node :: proc(m: ^C_Mentions, file, word: string) -> string {
 	return word
 }
 
-// Each C function of a package that can come to `cancel_due`, by any way at all, is on the list, so what calls it while held is said to be unknown, and
-// each that's on the list can. A function that's new, or that starts to wait, fails this until it's there.
-@(test)
-c_that_waits_is_on_the_list :: proc(t: ^testing.T) {
-	m: C_Mentions
+// What the C of the packages and the runtime mentions.
+@(private = "file")
+read_the_c :: proc(t: ^testing.T) -> (m: C_Mentions) {
 	for dir in ([]string{"lib", "runtime"}) {
 		for ext in ([]string{"c", "h"}) {
 			files, _ := filepath.glob(fmt.tprintf("%s/*.%s", dir, ext))
@@ -157,18 +155,24 @@ c_that_waits_is_on_the_list :: proc(t: ^testing.T) {
 			}
 		}
 	}
+	return
+}
+
+// Everything that can come to `cancel_due`, by any way at all, and what each comes to it by.
+@(private = "file")
+what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
 	by := make(map[string][dynamic]string)
 	for key, words in m.of {
 		file := key in m.own ? key[:strings.index_byte(key, ':')] : m.home[key]
 		for word in words {
-			node := c_node(&m, file, word)
+			node := c_node(m, file, word)
 			if node not_in by do by[node] = make([dynamic]string)
 			append(&by[node], key)
 		}
 	}
 	// The runtime's hooks that a program with tasks gives something that waits, and a closure run from C.
 	queue := make([dynamic]string)
-	append(&queue, "runtime/tasks.c:cancel_due", "a call through a field", "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(&m, "", "SL_CLOSURE_RUN"))
+	append(&queue, "runtime/tasks.c:cancel_due", "a call through a field", "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
 	testing.expect(t, queue[0] in m.own, "tasks.c has no `cancel_due`")
 	waits := make(map[string]string)
 	for node in queue do waits[node] = ""
@@ -182,7 +186,15 @@ c_that_waits_is_on_the_list :: proc(t: ^testing.T) {
 			append(&queue, key)
 		}
 	}
+	return waits
+}
 
+// Each C function of a package that can come to `cancel_due`, by any way at all, is on the list, so what calls it while held is said to be unknown, and
+// each that's on the list can. A function that's new, or that starts to wait, fails this until it's there.
+@(test)
+c_that_waits_is_on_the_list :: proc(t: ^testing.T) {
+	m := read_the_c(t)
+	waits := what_waits(t, &m)
 	listed := make(map[string]bool)
 	for name in C_THAT_WAITS do listed[name] = true
 	seen := make(map[string]bool)
@@ -214,4 +226,76 @@ c_that_waits_is_on_the_list :: proc(t: ^testing.T) {
 	}
 	for name in C_THAT_WAITS do testing.expectf(t, name in seen, "`%s` is in C_THAT_WAITS and no package has it", name)
 	testing.expect(t, len(seen) > 500, "the packages' C wasn't found")
+}
+
+// The C that each of the prelude's functions with no body is made into, from the lowering's text: a line of a table, or a `case` up to the next.
+@(private = "file")
+lowered_to :: proc(t: ^testing.T, keys: map[string]bool) -> map[string]map[string]bool {
+	into := make(map[string]map[string]bool)
+	for file in ([]string{"src/backend_lab_calls.odin", "src/backend_lab_methods.odin"}) {
+		text, err := os.read_entire_file(file, context.allocator)
+		testing.expect(t, err == nil, file)
+		open := make([dynamic]string)
+		depth := 0
+		for line in strings.split_lines(string(text)) {
+			trimmed := strings.trim_left(line, "\t")
+			tabs := len(line) - len(trimmed)
+			quoted := strings.split(trimmed, "\"")
+			row := strings.has_prefix(trimmed, "\"") && strings.contains(trimmed, "= {\"")
+			if row || strings.has_prefix(trimmed, "case ") || trimmed == "case:" || trimmed != "" && tabs < depth {
+				if row || len(open) == 0 || tabs <= depth {
+					clear(&open)
+					depth = tabs
+					for i := 1; i < len(quoted); i += 2 do if quoted[i] in keys do append(&open, strings.clone(quoted[i]))
+				}
+			}
+			for key in open {
+				if key not_in into do into[key] = make(map[string]bool)
+				symbols := &into[key]
+				for i := 1; i < len(quoted); i += 2 do if strings.has_prefix(quoted[i], "sl_") do symbols[quoted[i]] = true
+				// What the C is handed to run what blocks, or to read stdin: `B` and `I` in the table.
+				given := row ? strings.fields(quoted[5]) : nil
+				if slice.contains(given, "B") || !row && strings.contains(line, "runner(c)") do symbols["sl_blocking_fs"] = true
+				if slice.contains(given, "I") do symbols["sl_stdin_read"] = true
+			}
+		}
+	}
+	return into
+}
+
+// `gives_way`, which is written by hand, says of each of the prelude's functions with no body what its C does.
+@(test)
+what_the_prelude_waits_in_is_known :: proc(t: ^testing.T) {
+	m := read_the_c(t)
+	waits := what_waits(t, &m)
+	text, err := os.read_entire_file("src/prelude.slop", context.allocator)
+	testing.expect(t, err == nil)
+	keys := make(map[string]bool)
+	for line in strings.split_lines(string(text)) {
+		if !strings.has_prefix(line, "fn ") do continue
+		// What it says after `//` can have a brace in it.
+		declared := strings.split(line, "//")[0]
+		if strings.contains(declared, " {") && !strings.contains(declared, "= {") do continue
+		name := declared[3:strings.index_any(declared, "(<")]
+		keys[strings.contains(name, ".") ? name : fmt.aprintf(".%s", name)] = true
+	}
+	found := 0
+	for key, symbols in lowered_to(t, keys) {
+		dot := strings.index_byte(key, '.')
+		said := gives_way(key[:dot], key[dot + 1:])
+		way := ""
+		for symbol in symbols do if node := c_node(&m, "", symbol); node in waits do way = node
+		found += 1
+		switch key {
+		case ".$holdStill", ".$cancelRun", ".catchPanic", "List.sortedBy":
+			// They run what they're handed, which is followed there.
+			continue
+		case "Channel.$trySend", ".$cancelState", "stdin.readFromC", "Scope.spawn", ".$parallelStart":
+			// The first two share a `case` with one that does, the third only names what will wait, and the others' C mentions what the new task runs.
+			testing.expectf(t, !said, "`%s` doesn't wait", key)
+			continue
+		}
+		testing.expectf(t, said == (way != ""), "`gives_way` in waits.odin says %v of `%s`, whose C is %v, and which can wait by `%s`", said, key, symbols, way)
+	}
+	testing.expectf(t, found > 100, "only %d of the prelude's functions were found in the lowering", found)
 }

@@ -1,5 +1,9 @@
 import std/tasks { Atom, Counter, catchPanic }
 
+// Its function out of a list, where the compiler doesn't follow it: one that's known to give way in an `update` doesn't compile, and this is about what
+// happens when it isn't known.
+fn unfollowed<T>(f: fn(T): T): fn(T): T { return [f][0] }
+
 fn main() {
   let text = Atom.new("before")
   let snapshot = text.get()
@@ -15,7 +19,7 @@ fn main() {
   }
   print("${snapshot} ${text.get()} ${hits.get()} ${total.get()}") // expect: before after! 1 0.5
   let nested = catchPanic(() => text.update(old => { text.set("lost"); old }))
-  let waited = catchPanic(() => text.update(old => { yield(); old }))
+  let waited = catchPanic(() => text.update(unfollowed(old => { yield(); old })))
   print("${nested.isErr()} ${waited.isErr()} ${text.get()}") // expect: true true after!
   print("${text == text} ${text == Atom.new(text.get())}") // expect: true false
 }

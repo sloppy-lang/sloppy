@@ -124,6 +124,6 @@ fn main() {
 
 <Sample file="atom.slop" />
 
-`update` takes the current value and returns the new one. It's atomic: nothing else runs between the read and the write, which a `get` followed by a `set` can't guarantee. Its function can't wait: a `sleep` or a channel in it is a panic, and so is a `defer` in it that waits.
+`update` takes the current value and returns the new one. It's atomic: nothing else runs between the read and the write, which a `get` followed by a `set` can't guarantee. Its function can't wait: a `sleep`, a file or a channel in it is an error, however many calls away, and so is a `defer` in it that waits. Where the compiler can't tell what's called, as with a function kept in a list, or can't be sure that it waits, as with `fetch`, waiting there is a panic.
 
 An `Atom` must hold the immutable kind, so it's a `Set` here, not a `MutSet`.

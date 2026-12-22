@@ -381,7 +381,7 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 	// Again for each `$mark` found, as a branch on one is only taken once it's known there's one.
 	from_main: map[string]bool
 	for {
-		w := Concrete_Walk{file = file, codecs = codecs, waits = waits_asked()}
+		w := Concrete_Walk{file = file, codecs = codecs, waits = waits_graph()}
 		walk_gen_fresh(file)
 		walk_pass(&w, has_main ? main : nil, with_tests)
 		c.walked, c.grew_said = w.made_order, g.grew_said
@@ -433,7 +433,7 @@ Concrete_Walk :: struct {
 	shows:        [dynamic]Walk_Shows, // each interface whose values are shown by what they hold
 	asked:        [dynamic]^Walk_Asked, // each interface whose values are asked for another
 	made:         map[^Expr][dynamic]Box_Use, // of the body being walked, by where it's made
-	waits:        ^Wait_Graph, // what's told of each body for `SLOPPY_WAITS`, or nil
+	waits:        ^Wait_Graph, // what's told of each body, for which held functions can give way
 	// Where the walk is: the node, the file, the expression that asks for what's made, and the instance it's in, with what its type
 	// parameters are.
 	node:         string,
@@ -850,11 +850,10 @@ walk_show :: proc(w: ^Concrete_Walk, t: ^Type, inside: bool) {
 	t := shown_as(canon(t), inside)
 	if t.kind == .Variant do t = canon(parent_of(t))
 	key := fmt.tprintf("%s|%t", key_telling_variants(t), inside)
-	if w.waits != nil do waits_call(w.waits, w.at, fmt.tprintf("show %s", key))
+	waits_call(w.waits, w.at, fmt.tprintf("show %s", key))
 	if key in w.shown do return
 	w.shown[strings.clone(key)] = true
-	outer: ^Wait_Body
-	if w.waits != nil do outer = waits_enter(w.waits, fmt.tprintf("show %s", key), nil, w.in_file)
+	outer := waits_enter(w.waits, fmt.tprintf("show %s", key), nil, w.in_file)
 	defer waits_leave(w.waits, outer)
 	if inside && shows_what_it_holds(t) {
 		append(&w.shows, Walk_Shows{iface = t, name = strings.clone(key)})
@@ -1194,7 +1193,7 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 		if len(own_tparams(f)) > 0 || w.codecs && f.decl.is_generated && is_wire_method(f.name) {
 			iface := canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))]))
 			walk_dispatch(w, e, iface, f, method_args(f, from, to), res.slots)
-		} else if w.waits != nil do waits_dispatch(w.waits, e, canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))])), f, res.slots)
+		} else do waits_dispatch(w.waits, e, canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))])), f, res.slots)
 		return
 	}
 	if f.decl.body == nil {
@@ -1467,8 +1466,7 @@ walk_cover :: proc(w: ^Concrete_Walk) -> bool {
 			table := w.tables_of[iface_key][w.shows[i].covered]
 			w.shows[i].covered += 1
 			w.at, w.in_file, w.by, w.node = table.at, table.file, table.by, table.name
-			outer: ^Wait_Body
-			if w.waits != nil do outer = waits_enter(w.waits, fmt.tprintf("show %s", w.shows[i].name), nil, table.file)
+			outer := waits_enter(w.waits, fmt.tprintf("show %s", w.shows[i].name), nil, table.file)
 			walk_show(w, table.concrete, true)
 			waits_leave(w.waits, outer)
 			added = true

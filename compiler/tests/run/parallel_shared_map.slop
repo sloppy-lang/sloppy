@@ -10,6 +10,10 @@ fn numbers(n: int): List<int> {
   return out.freeze()
 }
 
+// Its function out of a list, where the compiler doesn't follow it: one that's known to give way in an `update` doesn't compile, and this is about what
+// happens when it isn't known.
+fn unfollowed<T>(f: fn(T?): T): fn(T?): T { return [f][0] }
+
 fn main() {
   // On one thread it's an ordinary map.
   let small: SharedMap<string, int> = SharedMap.empty()
@@ -44,10 +48,10 @@ fn main() {
   let early: SharedMap<string, string> = SharedMap.empty()
   early.put("here", "made before")
   print("${[1].parallelMap(n => early.get("here") ?? "nothing")}")
-  print("waiting in one: ${catchPanic(() => early.update("here", was => {
+  print("waiting in one: ${catchPanic(() => early.update("here", unfollowed(was => {
     sleep(Duration.millis(1))
     return was ?? ""
-  })).isErr()}")
+  }))).isErr()}")
   early.put("after", "still works")
   print(early.get("after") ?? "nothing")
   // Changing the key being updated from inside would lose one change, so it panics and puts back what was there. Another key is fine.

@@ -1,0 +1,53 @@
+// What's known to give way in a function that an `Atom` or a `SharedMap` runs is refused where the function is handed over.
+import std/collections { SharedMap }
+import std/fs
+import std/tasks { Atom, catchPanic }
+
+type Slow = { n: int }
+fn Slow.compare(self, other: Slow): int {
+  sleep(Duration.millis(1)) // related: `sleep` can give way
+  return self.n - other.n
+}
+
+fn twice(a: Atom<int>, f: fn(int): int) {
+  a.update(f)
+  a.update(n => f(n))
+}
+fn load(path: string): string { return fs.readText(path).ok() ?? "" } // related: `readText` can give way
+fn change<T>(a: Atom<T>, f: fn(T): T, wait: bool) {
+  a.update(v => { // error: what's given to `update` can't give way, and this can
+    if wait { yield() } // related: `yield` can give way
+    f(v)
+  })
+}
+
+fn main() {
+  let a = Atom.new(0)
+  let words = Atom.new("")
+  let m: SharedMap<string, int> = SharedMap.empty()
+  let c: Channel<int> = Channel.bounded(1)
+  a.update(n => { sleep(Duration.millis(1)); n }) // error `a.update`: what's given to `update` can't give way, and this can // related: `sleep` can give way
+  let _ = a.modify(n => (n, c.recv())) // error: what's given to `modify` can't give way, and this can // related: `recv` can give way
+  m.update("a", n => { c.send(1); n ?? 0 }) // error: what's given to `update` can't give way, and this can // related: `send` can give way
+  m.change("a", n => { scope s { s.spawn(() => print("x")) }; n }) // error: what's given to `change` can't give way, and this can // related: `scope` can give way
+  words.update(_ => load("a")) // error: what's given to `update` can't give way, and this can
+  twice(a, n => { yield(); n }) // error: what's given to `twice` can't give way, and this can: it runs inside // related: `yield` can give way
+  a.update(n => if (Slow { n }) < (Slow { n: 2 }) { 1 } else { 2 }) // error: what's given to `update` can't give way, and this can
+  let _ = catchPanic(() => a.update(n => { yield(); n })) // error: what's given to `update` can't give way, and this can // related: `yield` can give way
+  // Once, whichever types it's made for.
+  change(a, n => n + 1, wait: true)
+  change(words, w => w, wait: false)
+  // What's waited for before, what another task does, and what's only kept.
+  let text = load("b")
+  words.update(w => "${w}${text}")
+  scope s {
+    a.update(n => { s.spawn(() => sleep(Duration.millis(1))); n })
+  }
+  twice(a, n => { if c.trySend(n) { n } else { n + 1 } })
+  let f = () => yield()
+  a.update(n => { let _ = f; n })
+}
+
+test "one that gives way in a test" {
+  Atom.new(0).update(n => { yield(); n }) // error: what's given to `update` can't give way, and this can // related: `yield` can give way
+}

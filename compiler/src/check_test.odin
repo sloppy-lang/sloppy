@@ -4956,11 +4956,12 @@ scanning_panics_name_the_line :: proc(t: ^testing.T) {
 	}
 }
 
-// The line that called it is blamed, not the prelude line that noticed. What it runs in between sets where it is too.
+// The line that called it is blamed, not the prelude line that noticed. What it runs in between sets where it is too. The two that wait come out of a
+// list, as they wouldn't compile where that's known.
 @(test)
 an_atoms_panics_name_the_line_that_called_it :: proc(t: ^testing.T) {
 	dir := "build/atom_panic_test"
-	lines := []string{"a.update(n => {\n    a.set(1)\n    n\n  })", "let _ = a.modify(n => {\n    a.set(1)\n    print(\"é\".slice(0, to: 2))\n    (n, n)\n  })", "a.update(n => {\n    print(\"é\".slice(0, to: 2))\n    sleep(Duration.millis(1))\n    n\n  })", "let _ = a.modify(n => {\n    sleep(Duration.millis(1))\n    (n, n)\n  })", "a.update(n => {\n    a.update(m => {\n      a.set(2)\n      m\n    })\n    n\n  })"}
+	lines := []string{"a.update(n => {\n    a.set(1)\n    n\n  })", "let _ = a.modify(n => {\n    a.set(1)\n    print(\"é\".slice(0, to: 2))\n    (n, n)\n  })", "a.update([(n: int) => {\n    print(\"é\".slice(0, to: 2))\n    sleep(Duration.millis(1))\n    n\n  }][0])", "let _ = a.modify([(n: int) => {\n    sleep(Duration.millis(1))\n    (n, n)\n  }][0])", "a.update(n => {\n    a.update(m => {\n      a.set(2)\n      m\n    })\n    n\n  })"}
 	wants := []string{"changed while", "changed while", "can't give way", "can't give way", "changed while"}
 	for line, i in lines {
 		write_program(t, dir, {{"a.slop", "fn other() { }\n"}, {"b.slop", fmt.aprintf("import std/tasks {{ Atom }}\n\nfn main() {{\n  let a = Atom.new(0)\n  %s\n}}\n", line)}})
@@ -4973,27 +4974,43 @@ an_atoms_panics_name_the_line_that_called_it :: proc(t: ^testing.T) {
 	}
 }
 
-// `SLOPPY_WAITS=1` says of each function that's held what the program finds as it runs, as the program's own `// expect:` has it: what gives way is said
-// and nothing else is.
+// What's found of the functions in `tests/waits` without running them is what they do when they're run, and it's refused. `SLOPPY_WAITS=1` builds what's
+// refused otherwise, which is how they're run.
 @(test)
-what_gives_way_is_found_out :: proc(t: ^testing.T) {
-	path := TESTS_DIR + "/run/waits_found.slop"
-	text, _ := os.read_entire_file(path, context.allocator)
+what_gives_way_is_an_error :: proc(t: ^testing.T) {
 	env := make([dynamic]string)
 	whole, _ := os.environ(context.allocator)
 	append(&env, ..whole)
 	append(&env, "SLOPPY_WAITS=1")
-	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", path}, env = env[:]})
-	testing.expectf(t, state.exit_code == 0, "%s", string(stderr))
-	asked := 0
-	for line, i in strings.split_lines(string(text)) {
-		if !strings.contains(line, "// expect: ") do continue
-		asked += 1
-		said := strings.contains(string(stderr), fmt.aprintf("held %s:%d:3 Waits ", path, i + 1))
-		testing.expectf(t, said == strings.has_suffix(line, "gave way"), "%s\nsaid: %v", line, said)
+	for name in ([]string{"found", "prelude"}) {
+		path := fmt.aprintf("%s/waits/%s.slop", TESTS_DIR, name)
+		text, _ := os.read_entire_file(path, context.allocator)
+		binary := fmt.aprintf("build/waits_%s", name)
+		built, _, reported, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", binary, path}, env = env[:]})
+		testing.expectf(t, built.exit_code == 0, "%s", string(reported))
+		_, printed, _, _ := exec_through_signals(os.Process_Desc{command = {"timeout", "-s", "KILL", "60", binary}})
+		wanted := strings.builder_make()
+		code, refused := sloppy_in(".", "check", path)
+		testing.expectf(t, code != 0, "%s should be refused", path)
+		asked := 0
+		for line, i in strings.split_lines(string(text)) {
+			at := strings.index(line, "// expect: ")
+			if at < 0 do continue
+			said := strings.trim_suffix(line[at + len("// expect: "):], " // not known")
+			fmt.sbprintln(&wanted, said)
+			held := strings.index(line, "held(")
+			if held < 0 do continue
+			place := fmt.aprintf("%s:%d:%d", path, i + 1, held + 1)
+			asked += 1
+			gives_way := strings.has_suffix(line, "gave way")
+			testing.expectf(t, strings.contains(string(reported), fmt.aprintf("held %s Waits ", place)) == gives_way, "reported wrong: %s", line)
+			testing.expectf(t, strings.contains(string(reported), fmt.aprintf("held %s Unknown ", place)) == strings.has_suffix(line, " // not known"), "unknown or not: %s", line)
+			// Those with one cause are said together, the others as `also at`.
+			testing.expectf(t, strings.contains(refused, place) == gives_way, "refused wrong: %s", line)
+		}
+		testing.expect(t, asked > 10)
+		testing.expectf(t, string(printed) == strings.to_string(wanted), "%s printed\n%s\nand not\n%s", path, string(printed), strings.to_string(wanted))
 	}
-	testing.expect(t, asked > 0)
-	testing.expectf(t, !strings.contains(string(stderr), " Unknown "), "%s", string(stderr))
 }
 
 // A prelude function written in Sloppy, or one in C that panics in the runtime, names the line that called it, as `<prelude>:N` and a function's

@@ -1,0 +1,66 @@
+// Every function of the prelude's that's said to give way, called in an `update`, and a few that aren't. See `what_gives_way_is_an_error` in check_test.odin.
+
+import std/fs
+import std/io { stdin, stdout }
+import std/program
+import std/tasks { Atom, catchPanic }
+import std/time
+
+fn held(what: string, f: fn(int): int) {
+  let a = Atom.new(0)
+  let gone = catchPanic(() => a.update(f))
+  print("${what}: ${if gone is Ok(_) { "fine" } else { "gave way" }}")
+}
+
+fn main() {
+  let d = fs.createTempDir(prefix: "waits").expect("a temporary directory")
+  defer { let _ = fs.removeTree(d) }
+  let _ = fs.writeText("${d}/a", "hello")
+  held("readText", n => { let _ = fs.readText("${d}/a"); n }) // expect: readText: gave way
+  held("writeText", n => { let _ = fs.writeText("${d}/b", "x"); n }) // expect: writeText: gave way
+  held("writeText atomic", n => { let _ = fs.writeText("${d}/b", "x", atomic: true); n }) // expect: writeText atomic: gave way
+  held("create", n => { let _ = fs.create("${d}/c", "x"); n }) // expect: create: gave way
+  held("list", n => { let _ = fs.list(d); n }) // expect: list: gave way
+  held("exists", n => if fs.exists(d) { n } else { n + 1 }) // expect: exists: gave way
+  held("isFile", n => if fs.isFile(d) { n } else { n + 1 }) // expect: isFile: gave way
+  held("isDir", n => if fs.isDir(d) { n } else { n + 1 }) // expect: isDir: gave way
+  held("realPath", n => { let _ = fs.realPath(d); n }) // expect: realPath: gave way
+  held("rename", n => { let _ = fs.rename("${d}/b", "${d}/e"); n }) // expect: rename: gave way
+  held("remove", n => { let _ = fs.remove("${d}/e"); n }) // expect: remove: gave way
+  held("mkdir", n => { let _ = fs.mkdir("${d}/f"); n }) // expect: mkdir: gave way
+  held("mtime", n => { let _ = fs.mtime(d); n }) // expect: mtime: gave way
+  held("size", n => { let _ = fs.size("${d}/a"); n }) // expect: size: gave way
+  held("readAt", n => { let _ = fs.readAt("${d}/a", 0, 2); n }) // expect: readAt: gave way
+  held("sync", n => { let _ = fs.sync("${d}/a"); n }) // expect: sync: gave way
+  held("readBytes", n => { let _ = fs.readBytes("${d}/a"); n }) // expect: readBytes: gave way
+  held("append", n => { let _ = fs.append("${d}/a", "more"); n }) // expect: append: gave way
+  held("nothing at the path", n => { let _ = fs.readText("${d}/none"); n }) // expect: nothing at the path: gave way
+  // With nothing on it, which is how the test runs this.
+  held("readLine", n => { let _ = stdin.readLine(); n }) // expect: readLine: gave way
+  held("readAll", n => { let _ = stdin.readAll(); n }) // expect: readAll: gave way
+  held("stdin.readBytes", n => { let _ = stdin.readBytes(); n }) // expect: stdin.readBytes: gave way
+  let c: Channel<int> = Channel.bounded(1)
+  held("send", n => { c.send(n); n }) // expect: send: gave way
+  held("trySend", n => if c.trySend(n) { n } else { n + 1 }) // expect: trySend: fine
+  held("sendIfOpen", n => if c.sendIfOpen(1) { n } else { n + 1 }) // expect: sendIfOpen: gave way
+  held("recvWithin", n => { let _ = c.recvWithin(Duration.millis(1)); n }) // expect: recvWithin: gave way
+  held("recv closed", n => { c.close(); c.recv() ?? n }) // expect: recv closed: gave way
+  held("removeTree", n => { let _ = fs.removeTree("${d}/f"); n }) // expect: removeTree: gave way
+  held("removeTree of nothing", n => { let _ = fs.removeTree("${d}/zz"); n }) // expect: removeTree of nothing: gave way
+  held("sleep nothing", n => { sleep(Duration.millis(0)); n }) // expect: sleep nothing: gave way
+  held("parallelMap", n => [1, 2].parallelMap(x => x).length + n) // expect: parallelMap: gave way
+  held("a scope with nothing", n => { scope _ { let _ = 1 }; n }) // expect: a scope with nothing: gave way
+  held("yield", n => { yield(); n }) // expect: yield: gave way
+  held("waitForStop", n => { let _ = program.waitForStop(within: Duration.millis(1)); n }) // expect: waitForStop: gave way
+  scope s {
+    held("spawn", n => { s.spawn(() => yield()); n }) // expect: spawn: fine
+    held("parallel", n => { let _ = s.parallel(() => 1); n }) // expect: parallel: fine
+    held("cancel", n => { s.cancel(); n }) // expect: cancel: fine
+  }
+  held("the clock", n => { let _ = time.Now.instant(); n }) // expect: the clock: fine
+  held("print", n => { print("printed"); n }) // expect: printed
+  // expect: print: fine
+  held("stdout", n => { stdout.write("written\n"); stdout.flush(); n }) // expect: written
+  // expect: stdout: fine
+  held("what C will read", n => { stdin.readFromC(); n }) // expect: what C will read: fine
+}
