@@ -1,0 +1,31 @@
+// What an `Err` holds is made the interface its type says, so the walk makes its table.
+fn grow<T>(x: T, n: int): int {
+  if n == 0 {
+    return 0
+  }
+  return grow([x], n - 1) // error: `grow` is given a type 49 deep here
+}
+
+interface Sized {
+  fn size(self): int
+}
+
+type Odd: Sized = { n: int }
+
+fn Odd.size(self): int {
+  return grow(self.n, self.n)
+}
+
+type Even: Sized = { n: int }
+
+fn Even.size(self): int {
+  return self.n
+}
+
+fn read(n: int): Result<int, Sized> {
+  return Err(Odd { n })
+}
+
+fn main() {
+  if let Err(why) = read(1) { print("${why.size()}") }
+}

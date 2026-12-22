@@ -1,0 +1,17 @@
+// What puts two values in order is called by `<`, so the walk goes into it.
+fn grow<T>(x: T, n: int): int {
+  if n == 0 {
+    return 0
+  }
+  return grow([x], n - 1) // error: `grow` is given a type 49 deep here
+}
+
+type P = { x: int }
+
+fn P.compare(self, other: P): int {
+  return grow(1, 2)
+}
+
+fn main() {
+  print("${P { x: 1 } < P { x: 2 }}")
+}

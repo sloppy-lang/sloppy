@@ -428,6 +428,7 @@ Concrete_Walk :: struct {
 	from_main:    map[string]bool, // the `$mark`s of what `main` reaches, before the tests are walked
 	shown:        map[string]bool, // each type shown, and whether inside another value
 	shows:        [dynamic]Walk_Shows, // each interface whose values are shown by what they hold
+	asked:        [dynamic]^Walk_Asked, // each interface whose values are asked for another
 	made:         map[^Expr][dynamic]Box_Use, // of the body being walked, by where it's made
 	// Where the walk is: the node, the file, the expression that asks for what's made, and the instance it's in, with what its type
 	// parameters are.
@@ -478,7 +479,16 @@ Walk_Shows :: struct {
 	covered: int,
 }
 
-// A method with type parameters of its own, called through an interface with these, which each table of the interface has made for them.
+// An interface whose values a pattern asks for another one of, as each type held as the first that says the second has its table made.
+@(private = "file")
+Walk_Asked :: struct {
+	name:         string,
+	held, target: ^Type,
+	covered:      int,
+}
+
+// A method with type parameters of its own, called through an interface with these, which each table of the interface has made for them. Or one that
+// puts a value on the wire, which a table has only once it's called.
 @(private = "file")
 Walk_Dispatch :: struct {
 	name:    string,
@@ -523,7 +533,11 @@ may_hold_interface :: proc(t: ^Type, depth: int) -> bool {
 walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 	w.in_file = w.file
 	if main != nil {
-		walk_instance(w, main, nil, nil)
+		if inst := walk_instance(w, main, nil, nil); inst != nil {
+			// What it fails with is said as the program ends.
+			w.node, w.by = inst.name, inst
+			if ret := canon(inst.ret); ret.kind == .Named && ret.info == result_info do walk_show(w, ret.args[1], !lab_says_text(ret.args[1]))
+		}
 		walk_drain(w)
 		w.from_main = make(map[string]bool, len(w.marks))
 		for mark in w.marks do w.from_main[mark] = true
@@ -716,6 +730,7 @@ walk_stmt :: proc(w: ^Concrete_Walk, s: ^Stmt) {
 	switch v in s.v {
 	case Let_Stmt:
 		walk_expr(w, v.value)
+		if p := let_pattern(v); p != nil do walk_pattern(w, p, walk_type(w, v.value.type), v.value)
 		walk_block(w, v.otherwise)
 	case Assign_Stmt:
 		walk_expr(w, v.target)
@@ -814,7 +829,7 @@ walk_interpolated :: proc(w: ^Concrete_Walk, t: ^Type) {
 walk_show :: proc(w: ^Concrete_Walk, t: ^Type, inside: bool) {
 	t := shown_as(canon(t), inside)
 	if t.kind == .Variant do t = canon(parent_of(t))
-	key := fmt.tprintf("%s|%t", type_key(t), inside)
+	key := fmt.tprintf("%s|%t", key_telling_variants(t), inside)
 	if key in w.shown do return
 	w.shown[strings.clone(key)] = true
 	if inside && shows_what_it_holds(t) {
@@ -874,22 +889,46 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 		} else do walk_expr(w, v.callee)
 		for arg in v.args do walk_expr(w, arg.value)
 		walk_expr(w, call_trailing(v))
+		#partial switch res in e.res {
+		case Res_Conversion:
+			walk_rule(w, e)
+		case Res_Variant_Call:
+			// What it holds is made what the variant says it is, as in an `Err(NotFound {})` returned as a `Result<User, HttpError>`.
+			payload := res.info.variants[res.index].payload
+			for slot, i in res.slots {
+				if slot == nil || slot.type == nil || i >= len(payload) do continue
+				want := subst(payload[i], res.info.params, res.args)
+				if !may_hold_interface(want, 0) do continue
+				w.at = slot
+				walk_made_value(w, walk_type(w, slot.type), walk_type(w, want))
+			}
+		}
 	case Record_Lit:
 		for field in v.fields {
 			if field.from_default do walk_field_left_out(w, e, field)
 			else do walk_expr(w, field.value)
 		}
+		walk_rule(w, e)
 	case With_Expr:
 		walk_expr(w, v.base)
 		for field in v.fields do walk_expr(w, field.value)
+		walk_rule(w, e)
 	case Into_Expr:
 		walk_expr(w, v.base)
 		walk_expr(w, v.literal)
+		walk_rule(w, e)
 	case Lambda:
 		walk_expr(w, v.body)
 	case Binary:
 		walk_expr(w, v.left)
 		walk_expr(w, v.right)
+		#partial switch v.op {
+		case .Lt, .Le, .Gt, .Ge:
+			w.at = e
+			walk_order(w, walk_type(w, v.left.type))
+		case .Add, .Sub, .Mul, .Div, .Rem, .Add_Wrap, .Sub_Wrap, .Mul_Wrap:
+			walk_rule(w, e)
+		}
 	case Unary:
 		walk_expr(w, v.value)
 	case Try_Expr:
@@ -903,7 +942,10 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 				break
 			}
 		}
-		for clause in if_clauses(v) do walk_expr(w, clause.value)
+		for clause in if_clauses(v) {
+			walk_expr(w, clause.value)
+			if clause.pattern != nil do walk_pattern(w, clause.pattern, walk_type(w, clause.value.type), clause.value)
+		}
 		walk_expr(w, v.cond)
 		walk_block(w, v.then)
 		walk_expr(w, v.otherwise)
@@ -912,6 +954,7 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 		subject := walk_type(w, v.subject.type)
 		for arm in v.arms {
 			if asks_for_no_type(arm.pattern, subject) do continue
+			walk_pattern(w, arm.pattern, subject, v.subject)
 			walk_expr(w, arm.guard)
 			walk_expr(w, arm.body)
 		}
@@ -930,11 +973,138 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 	case Path_Expr:
 		for s in v.steps do walk_expr(w, s.index)
 	}
+	walk_joined(w, e)
 	if len(w.made) > 0 {
 		if made, ok := w.made[e]; ok {
 			w.at = e
 			for m in made do walk_made_value(w, walk_type(w, m.from), walk_type(w, m.to))
 		}
+	}
+}
+
+// What a pattern takes as an interface's value, as `known: HttpError` does of an error, is made one, with its type's table. `t` is what it's asked of.
+@(private = "file")
+walk_pattern :: proc(w: ^Concrete_Walk, p: ^Pattern, t: ^Type, at: ^Expr) {
+	t := canon(t)
+	#partial switch v in p.v {
+	case Pat_Alt:
+		for option in v.options do walk_pattern(w, option, t, at)
+	case Pat_Ctor:
+		if t.kind == .Set {
+			// One of a member's own.
+			for m in type_members(t) do if canon(m).info == v.info do walk_pattern(w, p, m, at)
+			return
+		}
+		if t.kind == .Variant do t = canon(parent_of(t))
+		if t.kind != .Named || len(v.parts) == 0 do return
+		for variant in t.info.variants {
+			if variant.name != v.parts[len(v.parts) - 1] do continue
+			for arg, i in v.args do if i < len(variant.payload) do walk_pattern(w, arg, canon_in(variant.payload[i], t.info.params, t.args), at)
+			for field in v.fields {
+				if field.pattern == nil do continue
+				for f in variant.fields do if f.name == field.name do walk_pattern(w, field.pattern, canon_in(f.type, t.info.params, t.args), at)
+			}
+		}
+	case Pat_Typed:
+		target := walk_type(w, c.pattern_types[p])
+		if !asking_for_interface(target, t) do return
+		w.at = at
+		if t.kind != .Set {
+			walk_ask(w, t, target)
+			return
+		}
+		for m in type_members(t) do walk_ask(w, canon(m), target)
+	}
+}
+
+// What the branches of an `if` or a `match` come to is made what the whole of it is, where they're of different types.
+@(private = "file")
+walk_joined :: proc(w: ^Concrete_Walk, e: ^Expr) {
+	if e.type == nil do return
+	of_block :: proc(b: ^Block) -> ^Expr {
+		if b == nil || len(b.stmts) == 0 do return nil
+		last, ok := b.stmts[len(b.stmts) - 1].v.(Expr_Stmt)
+		return ok ? last.expr : nil
+	}
+	join :: proc(w: ^Concrete_Walk, value: ^Expr, want: ^Type) {
+		if value == nil || value.type == nil do return
+		w.at = value
+		walk_made_value(w, walk_type(w, value.type), want)
+	}
+	#partial switch v in e.v {
+	case If_Expr, Match_Expr, Block_Expr:
+		if !may_hold_interface(e.type, 0) do return
+		want := walk_type(w, e.type)
+		#partial switch v in e.v {
+		case If_Expr:
+			join(w, of_block(v.then), want)
+			join(w, v.otherwise, want)
+		case Match_Expr:
+			for arm in v.arms do join(w, arm.body, want)
+		case Block_Expr:
+			join(w, of_block(v.block), want)
+		}
+	}
+}
+
+@(private = "file")
+walk_ask :: proc(w: ^Concrete_Walk, t, target: ^Type) {
+	if t.kind == .Named && t.info.kind == .Interface {
+		if type_key(t) == type_key(target) || !implements_here(t, target) && !could_be_both(t, target) do return
+		for asked in w.asked {
+			if type_key(asked.held) != type_key(t) || type_key(asked.target) != type_key(target) do continue
+			walk_needs(w, asked.name)
+			return
+		}
+		asked := new(Walk_Asked)
+		asked^ = {name = fmt.aprintf("ask_%d", len(w.asked) + 1), held = t, target = target}
+		append(&w.asked, asked)
+		walk_needs(w, asked.name)
+	} else if implements_here(t, target) {
+		walk_table(w, t.kind == .Variant ? canon(parent_of(t)) : t, target)
+	}
+}
+
+// The rule of the type a value is made one of, which is asked as the program runs unless it's known to hold.
+@(private = "file")
+walk_rule :: proc(w: ^Concrete_Walk, e: ^Expr) {
+	if e.rule_proved do return
+	info: ^Named_Info
+	args: []^Type
+	#partial switch res in e.res {
+	case Res_Conversion:
+		info, args = res.info, res.args
+	case Res_Record:
+		if res.variant >= 0 do return
+		info, args = res.info, res.args
+	case:
+		t := prune(e.type)
+		if t == nil || t.kind != .Named do return
+		// A change that can break the rule gives a `Result` of it.
+		if t.info == result_info && len(t.args) > 0 do t = prune(t.args[0])
+		if t.kind != .Named do return
+		info, args = t.info, t.args
+	}
+	rule := rule_of(info)
+	if rule == nil || len(rule.tparams) != len(args) do return
+	to := make([]^Type, len(args))
+	for t, i in args do to[i] = walk_type(w, t)
+	w.at = e
+	walk_instance(w, rule, rule.tparams, to)
+}
+
+// What putting two values of `t` in order calls: its type's `compare`, or that of what it's made of.
+@(private = "file")
+walk_order :: proc(w: ^Concrete_Walk, t: ^Type) {
+	t := canon(t)
+	if t.kind == .Variant do t = canon(parent_of(t))
+	if t.kind != .Named do return
+	if method := order_method(t); method != nil {
+		walk_instance(w, method, own_params(method), t.args)
+	} else if t.info.is_tuple {
+		for a in t.args do walk_order(w, a)
+	} else if t.info.kind == .Distinct && t.info.base != nil {
+		walk_order(w, canon_in(t.info.base, t.info.params, t.args))
 	}
 }
 
@@ -984,8 +1154,8 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 		if own, own_from, own_to := bound_method(f, res.receiver, from, to); own != nil do f, from, to = own, own_from, own_to
 	}
 	if f.owner != nil && f.owner.kind == .Interface {
-		// Through the table. One with type parameters of its own is made for them for each table there is.
-		if len(own_tparams(f)) > 0 {
+		// Through the table. One with type parameters of its own is made for them for each table there is, and one for the wire once it's called.
+		if len(own_tparams(f)) > 0 || w.codecs && f.decl.is_generated && is_wire_method(f.name) {
 			iface := canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))]))
 			walk_dispatch(w, e, iface, f, method_args(f, from, to))
 		}
@@ -997,6 +1167,9 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 		if w.codecs && f.pkg == c.prelude && f.owner == nil && len(to) == 1 do walk_codec(w, f, to[0])
 		// What `debug` and a list's `join` show.
 		if f.pkg == c.prelude && f.owner == nil && f.name == "debug" && len(res.slots) > 0 && res.slots[0] != nil do walk_show(w, walk_type(w, res.slots[0].type), true)
+		// What it panics with says the error.
+		if f.owner == result_info && f.name == "expect" && len(to) > 1 do walk_show(w, to[1], false)
+		if f.owner == list_info && f.name == "sortedBy" && len(to) > 0 do walk_order(w, to[len(to) - 1])
 		if f.owner == list_info && f.name == "join" && res.receiver != nil {
 			if list := walk_type(w, res.receiver.type); list.kind == .Named && len(list.args) > 0 do walk_show(w, list.args[0], true)
 		}
@@ -1015,11 +1188,23 @@ walk_codec :: proc(w: ^Concrete_Walk, f: ^Fn_Info, t: ^Type) {
 	case: return
 	}
 	t := canon(t)
-	if t.kind == .Set && f.name == "$wireOf" || lab_interface(t) do return
+	if lab_interface(t) {
+		// Through its table, which has it once it's called.
+		if method := t.info.methods[f.name]; method != nil do walk_dispatch(w, w.at, t, method, nil)
+		if f.name == "$writeJson" {
+			if target := marshal_target_of(t, f.name); target != nil && target.f.decl.body != nil do walk_instance(w, target.f, target.from, target.to)
+		}
+		return
+	}
+	if t.kind == .Set && f.name == "$wireOf" do return
 	if t.kind == .Never && f.name != "$wireOf" do t = t_void
 	if t.kind == .Set && f.name != "$readJson" && f.name != "$readJsonSpelled" {
+		if f.name == "$unmarshal" do walk_instance(w, marshal_helper("$unionKind"), nil, nil)
 		for m in type_members(t) {
-			if lab_interface(m) do continue
+			if lab_interface(m) {
+				walk_codec(w, f, m)
+				continue
+			}
 			if target := marshal_target_of(m, f.name); target != nil && target.f.decl.body != nil do walk_instance(w, target.f, target.from, target.to)
 		}
 		return
@@ -1148,7 +1333,8 @@ walk_made_value :: proc(w: ^Concrete_Walk, from, to: ^Type) {
 // A type's table for an interface: each method it has, its own or the interface's default, but those with type parameters of their own.
 @(private = "file")
 walk_table :: proc(w: ^Concrete_Walk, concrete, iface: ^Type) {
-	key := fmt.tprintf("%s:%s", type_key(concrete), type_key(iface))
+	// A `Box` of a variant has methods made for the variant, though it's the type a `Box` of the union is.
+	key := fmt.tprintf("%s:%s", key_telling_variants(concrete), type_key(iface))
 	if name, ok := w.tables[key]; ok {
 		walk_needs(w, name)
 		return
@@ -1235,6 +1421,17 @@ walk_cover :: proc(w: ^Concrete_Walk) -> bool {
 			added = true
 		}
 	}
+	for i := 0; i < len(w.asked); i += 1 {
+		a := w.asked[i]
+		held_key := type_key(a.held)
+		for a.covered < len(w.tables_of[held_key]) {
+			table := w.tables_of[held_key][a.covered]
+			a.covered += 1
+			w.at, w.in_file, w.by, w.node = table.at, table.file, table.by, a.name
+			if implements_here(table.concrete, a.target) do walk_table(w, table.concrete, a.target)
+			added = true
+		}
+	}
 	for i := 0; i < len(w.dispatches); i += 1 {
 		d := w.dispatches[i]
 		w.node = d.name
@@ -1245,7 +1442,10 @@ walk_cover :: proc(w: ^Concrete_Walk) -> bool {
 			// Made where the type became the interface's value, unless it's the call's types that grew.
 			w.at, w.in_file, w.by = table.at, table.file, table.by
 			for t in d.given do if type_size(t) > MAX_TYPE_SIZE / 2 || type_nesting(t, 0) > MAX_TYPE_NESTING / 2 do w.at, w.in_file, w.by = d.at, d.file, d.by
-			walk_thunk(w, table.concrete, table.iface, d.method, d.given)
+			if is_wire_method(d.method) {
+				target := marshal_target_of(table.concrete, d.method)
+				if target != nil && target.f.decl.body != nil do walk_instance(w, target.f, target.from, target.to)
+			} else do walk_thunk(w, table.concrete, table.iface, d.method, d.given)
 			walk_needs(w, table.name)
 			added = true
 		}

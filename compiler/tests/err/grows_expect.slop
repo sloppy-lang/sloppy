@@ -1,0 +1,21 @@
+// What `expect` panics with shows the error, so the walk goes into its `toString`.
+fn grow<T>(x: T, n: int): int {
+  if n == 0 {
+    return 0
+  }
+  return grow([x], n - 1) // error: `grow` is given a type 49 deep here
+}
+
+type Odd = { n: int }
+
+fn Odd.toString(self): string {
+  return "${grow(self.n, self.n)}"
+}
+
+fn read(n: int): Result<int, Odd> {
+  return if n > 0 { Ok(n) } else { Err(Odd { n }) }
+}
+
+fn main() {
+  print("${read(1).expect("it's there")}")
+}
