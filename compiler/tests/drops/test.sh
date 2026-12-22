@@ -142,6 +142,8 @@ for each in record:770 union:700 closure:220 captures:430; do
     what=${each%:*} most=${each#*:}
     few=$(code_and_data "$what" 10) many_more=$(code_and_data "$what" 110)
     cost=$(((${many_more:-0} - ${few:-0}) / 100))
+    # A closure is a pointer in constant data too, which takes 24 bytes more to relocate where that isn't packed, as with musl (lab_libc_packs).
+    if [ "$what" = closure ] && ! readelf -d "$work/shape" | grep '(RELR)' >/dev/null; then most=$((most + 24)); fi
     if [ -n "$few" ] && [ "$cost" -gt 0 ] && [ "$cost" -lt "$most" ]; then
         pass "one more $what of a shape there is costs a release build $cost bytes, under $most"
     else

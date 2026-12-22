@@ -78,7 +78,8 @@ is "it reports the layouts" 0 "$code"
 cp "$work/out" "$work/layout.tsv"
 # Every size, alignment and offset, without the names of the types and fields in memory, which are numbered as the build reaches them. layout.expect
 # has what C's `sizeof`, `_Alignof` and `offsetof` said of the same structs on x86-64, which ARM64's agree with.
-awk -F'\t' 'BEGIN { OFS = FS } $1 == "layout" { $3 = ""; print } $1 == "field" { $3 = $5 = ""; print }' "$work/layout.tsv" | sort -u >"$work/layout.said"
+# In bytes' order, as another machine's language has another.
+awk -F'\t' 'BEGIN { OFS = FS } $1 == "layout" { $3 = ""; print } $1 == "field" { $3 = $5 = ""; print }' "$work/layout.tsv" | LC_ALL=C sort -u >"$work/layout.said"
 if cmp -s tests/loops/layout.expect "$work/layout.said"; then
     pass "each type's size, alignment and offsets are as they should be: $(wc -l <"$work/layout.said") of them"
 else
