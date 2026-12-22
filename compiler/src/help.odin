@@ -75,7 +75,7 @@ COMMANDS := []Command_Help {
 			{"--no-packed-relocs", "a release build that doesn't need glibc 2.36, for an older one, which refuses it with \"version `GLIBC_ABI_DT_RELR' not found\"; it's a little bigger"},
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
-			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl or aarch64-linux-gnu with the kit's runtime for it, which `kit/build.sh --target TRIPLE` prepares"},
+			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl, x86_64-linux-gnu or aarch64-linux-gnu with the kit's runtime for it, which `kit/build.sh --target TRIPLE` prepares"},
 			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; or `llvm`, optimized with --release. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release or for AArch64"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
@@ -186,7 +186,7 @@ COMMANDS := []Command_Help {
 }
 
 // What `build --target` knows. No kit can hold a runtime for macOS or WebAssembly yet, which `choose_backend` says of them.
-TARGETS :: []string{"aarch64-macos", "aarch64-linux-musl", "aarch64-linux-gnu", "x86_64-linux-musl", "x86_64-macos", "wasm32-wasi"}
+TARGETS :: []string{"aarch64-macos", "aarch64-linux-musl", "aarch64-linux-gnu", "x86_64-linux-musl", "x86_64-linux-gnu", "x86_64-macos", "wasm32-wasi"}
 
 // A mistake on the command line: what's wrong, the nearest of `meant` if one is close, and where to read more. A short line, as the whole usage is twenty.
 @(private = "file")

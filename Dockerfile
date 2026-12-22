@@ -1,6 +1,6 @@
 # The image to build Sloppy programs in: Alpine, with the compiler and its kit as a release has them, and nothing else a build needs. The kit has
 # LLVM, a linker, a clang for a package's own C, and musl with static OpenSSL, SQLite, libpq and libpg_query (compiler/kit/libs.sh), so what comes
-# out is one static file.
+# out is one static file. For a desktop app, which can't be static, it has glibc's names to link with and SDL (compiler/kit/gooey.sh).
 # The site's install page (site/src/content/docs/install.mdx) says what to do with it, and compiler/test_alpine.sh for what's checked.
 #
 #   docker build -t sloppy-build:0 .
@@ -37,7 +37,7 @@ RUN chown -R sloppy /sloppy && sed -i 's/-lpgcommon -lpgport/-lpgcommon_shlib -l
 ENV PATH=/odin:$PATH
 
 FROM compiler AS pack
-RUN apk add --no-cache xz && mkdir /out && tar -cf - --exclude='*.inputs' -C /sloppy/compiler/build sloppy kit | xz -T0 -6 >"/out/sloppy-linux-$(uname -m)-musl.tar.xz"
+RUN apk add --no-cache xz && mkdir /out && tar -cf - --exclude='*.inputs' -C /sloppy/compiler/build sloppy kit | xz -T0 -9 >"/out/sloppy-linux-$(uname -m)-musl.tar.xz"
 
 FROM scratch AS archive
 COPY --from=pack /out/ /
@@ -53,6 +53,10 @@ RUN /llvm.sh /llvm-22
 FROM ubuntu AS toolchain
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils bison bzip2 flex g++-12 gcc libpq-dev libsqlite3-dev libssl-dev make openssl perl \
     pkg-config python3 unzip zstd >/dev/null
+# What kit/gooey.sh builds SDL against: only headers.
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake ninja-build libdbus-1-dev libdecor-0-dev libegl-dev libgl-dev \
+    libgles-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev libxrender-dev \
+    libxss-dev libxtst-dev wayland-protocols >/dev/null
 RUN case "$(uname -m)" in \
     x86_64) odin=amd64 odin_sha256=c3c8b095621fd0c75f7f73e3a0829f1b4d45324225f20ba11ed8dc4da310a8ab zig_sha256=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;; \
     aarch64) odin=arm64 odin_sha256=99c43e9670a285901d6cfee5f56197b74c7d6f7c537b35ecba0c1b44ac2e4df8 zig_sha256=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;; \
@@ -63,9 +67,9 @@ RUN case "$(uname -m)" in \
     tar -xzf /odin.tar.gz -C /odin --strip-components=1 && tar -xJf /zig.tar.xz -C /zig --strip-components=1 && rm /odin.tar.gz /zig.tar.xz
 ENV PATH=/llvm-22/bin:/odin:/zig:$PATH
 # The libraries, apart from the compiler's sources, so a change to those doesn't build them again.
-COPY compiler/kit/libs.sh /sloppy/compiler/kit/
+COPY compiler/kit/libs.sh compiler/kit/gooey.sh /sloppy/compiler/kit/
 COPY compiler/sql/deps.sh /sloppy/compiler/sql/
-RUN cd /sloppy/compiler && kit/libs.sh "$(uname -m)-linux-musl" && ZIG=zig sql/deps.sh cross "$(uname -m)-linux-gnu.2.28"
+RUN cd /sloppy/compiler && kit/libs.sh "$(uname -m)-linux-musl" && kit/libs.sh "$(uname -m)-linux-gnu" && kit/gooey.sh "$(uname -m)-linux-gnu" && ZIG=zig sql/deps.sh cross "$(uname -m)-linux-gnu.2.28"
 COPY --from=llvm /llvm-22 /llvm-22
 
 FROM toolchain AS release

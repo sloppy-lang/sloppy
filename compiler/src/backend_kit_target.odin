@@ -23,7 +23,7 @@ import "core:strings"
 KIT_TARGETS := [?]struct {
 	triple: string,
 	arch:   Lab_Arch,
-}{{"x86_64-linux-musl", .X86_64}, {"aarch64-linux-musl", .AArch64}, {"aarch64-linux-gnu", .AArch64}}
+}{{"x86_64-linux-musl", .X86_64}, {"aarch64-linux-musl", .AArch64}, {"x86_64-linux-gnu", .X86_64}, {"aarch64-linux-gnu", .AArch64}}
 
 // The kit's directory for `triple`, when the kit holds a runtime for it, or "".
 kit_target_dir :: proc(kit, triple: string) -> string {
@@ -41,7 +41,7 @@ kit_can_hold :: proc(triple: string) -> bool {
 	return false
 }
 
-// The targets a kit can hold, as a message lists them: "x86_64-linux-musl, aarch64-linux-musl and aarch64-linux-gnu".
+// The targets a kit can hold, as a message lists them: "x86_64-linux-musl, aarch64-linux-musl, x86_64-linux-gnu and aarch64-linux-gnu".
 kit_targets_said :: proc() -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for t, i in KIT_TARGETS {
@@ -182,6 +182,24 @@ kit_lacks_argon2 :: proc() -> string {
 		return fmt.tprintf("%s `--target %s` builds it, as a static program with the kit's own OpenSSL.", LACKS, triple)
 	}
 	return LACKS + " Install OpenSSL 3.2 or newer, then build the compiler and its kit here with install.sh."
+}
+
+// What a program with a window is told where the kit can't build one. SDL opens the desktop's libraries while a program runs, which a static musl one can't,
+// and this machine's kit has Gooey only if SDL was there when it was made, as it isn't for a release's. A glibc target's kit has an SDL of its own, where it
+// was given one (kit/gooey.sh), as a release's was.
+kit_lacks_gooey :: proc() -> string {
+	why := "`import std/gooey` takes SDL 3.4 or newer, SDL_ttf and Wayland's headers, and this compiler's kit was made without them."
+	if strings.has_suffix(lab_target.triple, "-musl") {
+		why = "A program with `import std/gooey` can't be a static one, as it opens the desktop's libraries while it runs."
+	} else if lab_target.triple != "" {
+		why = fmt.tprintf("`import std/gooey` takes SDL, and the kit for %s was made without it.", lab_target.triple)
+	}
+	triple := kit_target_arch(lab_target.triple) == .AArch64 ? "aarch64-linux-gnu" : "x86_64-linux-gnu"
+	if dir := kit_target_dir(kit_dir, triple); dir != "" && path_exists(fmt.tprintf("%s/runtime/gooey.abi", dir)) {
+		return fmt.tprintf("%s `--target %s` builds it with SDL in it, for a Linux desktop with glibc 2.31 or newer.", why, triple)
+	}
+	if lab_target.triple == "" do return fmt.tprintf("%s Install them, then build the compiler and its kit here with install.sh.", why)
+	return fmt.tprintf("%s `KIT_GOOEY=1 compiler/kit/build.sh --target %s` prepares a kit that builds it.", why, triple)
 }
 
 // What a package's own C is compiled for the target with, after the flags it's always prepared with: the kit's runtime/cflags.txt, which

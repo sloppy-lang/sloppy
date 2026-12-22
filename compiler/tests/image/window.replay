@@ -1,0 +1,7 @@
+settle
+click "Press me"
+settle
+click "Press me"
+settle
+snapshot pressed
+close

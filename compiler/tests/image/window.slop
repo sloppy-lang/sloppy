@@ -1,0 +1,35 @@
+// A desktop app, which can't be static: it's for a Linux desktop with glibc. Its clicks are kept in a file, and a password's hash takes the kit's OpenSSL.
+import std/crypto
+import std/gooey.*
+import std/sql { DbError, Db }
+
+schema sqlite {
+  create table clicks (id integer primary key, at text not null) strict;
+}
+
+fn click(): Result<int, DbError> {
+  let db = try Db.open("clicks.db")
+  try db.migrate()
+  try db.sql { insert into clicks (at) values ('here') }
+  return db.sql { select count(*) as n from clicks }
+}
+
+mutable type App = { var said: string }
+
+fn main() {
+  let app = App { said: "Nothing yet" }
+  runSurfaces(() => {
+    Window("window", title: "Sloppy", width: 320, height: 160) {
+      Box(direction: .Column, pad: 24, gap: 16) {
+        if Button("Press me") {
+          app.said = match click() {
+            Ok(n) => "click ${n}, a hash of ${crypto.hashPassword("correct horse").length}"
+            Err(e) => e.message
+          }
+          print(app.said)
+        }
+        Text(app.said)
+      }
+    }
+  })
+}
