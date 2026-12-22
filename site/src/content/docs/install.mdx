@@ -64,7 +64,7 @@ A few parts link a library of the system's. The compiler finds it with `pkg-conf
 | Fedora | `sqlite-devel` | `libpq-devel` | `openssl-devel` | `SDL3-devel SDL3_ttf-devel wayland-devel wayland-protocols-devel` |
 | Alpine | `sqlite-dev` | `libpq-dev` | `openssl-dev` | `sdl3-dev sdl3_ttf-dev wayland-dev wayland-protocols` |
 
-Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so check what `pkg-config --modversion sdl3` says. Gooey is in the kit only if its packages, `wayland-scanner` among them, were there when the kit was built. After installing them, run `install.sh` again. TLS and signing need OpenSSL 3.0 or newer. `crypto.hashPassword` and the rest of Argon2id need OpenSSL 3.2 or newer when the kit is built: with an older one, as Ubuntu 24.04's 3.0, a program that hashes or checks a password doesn't build, and says so, and the rest works.
+Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so check what `pkg-config --modversion sdl3` says. Gooey is in the kit only if its packages, `wayland-scanner` among them, were there when the kit was built. After installing them, run `install.sh` again. TLS and signing need OpenSSL 3.0 or newer. `crypto.hashPassword` and the rest of Argon2id need OpenSSL 3.2 or newer when the kit is built: with an older one, as Ubuntu 24.04's 3.0, a program that hashes or checks a password doesn't build, and says so, and the rest works. The compiler from a release is such a one, and has OpenSSL 3.5 for static programs: `--target x86_64-linux-musl`, or `aarch64-linux-musl` on ARM64, builds it.
 
 ## One file with everything in it
 
