@@ -5,8 +5,9 @@
 #   :sha-abc1234  each build
 #
 # For x86-64 and ARM64, each built on a runner of its own kind, as the kit is built for the machine it's built on. LLVM's release is fetched once
-# and what's kept of it is in the build cache, until compiler/kit/llvm.sh changes. A pull request that changes what's in the image builds it for
-# x86-64 and pushes nothing.
+# and what's kept of it is in the build cache, until compiler/kit/llvm.sh changes. Each is tried on that runner before it's pushed, by
+# compiler/test_alpine.sh. Only master and a version's tag push one: started by hand on another branch, this builds and tries both, and a pull
+# request that changes what's in the image does so for x86-64.
 name: Image
 
 on:
@@ -49,7 +50,7 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - if: github.event_name != 'pull_request'
+      - if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
@@ -61,8 +62,7 @@ jobs:
         with:
           images: ${{ env.IMAGE }}
 
-      # By digest alone: the tags go on in `merge`, once both platforms are there.
-      - id: build
+      - name: The image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -71,17 +71,38 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=image-${{ steps.platform.outputs.pair }}
           cache-to: type=gha,mode=max,scope=image-${{ steps.platform.outputs.pair }}
-          outputs: ${{ github.event_name == 'pull_request' && 'type=cacheonly' || format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', env.IMAGE) }}
+          load: true
+          tags: sloppy-build:tried
+
+      # Servers with TLS, SQLite and PostgreSQL among them, built in the image and run. Those are built FROM it, which only Docker's own builder sees.
+      - name: test_alpine.sh
+        working-directory: compiler
+        run: ./test_alpine.sh
+        env:
+          SLOPPY_IMAGE: sloppy-build:tried
+          BUILDX_BUILDER: default
+
+      # The same again, from the builder. By digest alone: the tags go on in `merge`, once both platforms are there.
+      - id: build
+        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: build
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=image-${{ steps.platform.outputs.pair }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Its digest
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p "$RUNNER_TEMP/digests"
           touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
 
-      - if: github.event_name != 'pull_request'
+      - if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-${{ steps.platform.outputs.pair }}
@@ -90,7 +111,7 @@ jobs:
           retention-days: 1
 
   merge:
-    if: github.event_name != 'pull_request'
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-24.04
     permissions:

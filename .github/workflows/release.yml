@@ -210,6 +210,38 @@ jobs:
             printf 'link "digits.c"\n\nextern "digits.h" {\n  fn digits(): cint\n}\n\nfn main() {\n  print("${digits()}")\n}\n' >own.slop
             ./sloppy run own.slop | grep -qx 15
           fi
+          # The static libraries of kit/libs.sh. TLS and PostgreSQL need a server, which image.yml tries them with.
+          if [ -f "kit/$target/runtime/libcrypto.a" ]; then
+            cat >libs.slop <<'SLOP'
+          import std/crypto
+          import std/pgparse
+          import std/sql { Db, DbError }
+
+          schema sqlite {
+            create table visits (id integer primary key, path text not null) strict;
+          }
+
+          fn visits(): Result<int, DbError> {
+            let db = try Db.open("libs.db")
+            try db.migrate()
+            try db.sql { insert into visits (path) values ('/') }
+            return db.sql { select count(*) as n from visits }
+          }
+
+          fn main(): Result<void> {
+            let kept = crypto.hashPassword("correct horse")
+            let same = try crypto.verifyPassword("correct horse", kept).context("checking it")
+            let other = try crypto.verifyPassword("battery staple", kept).context("checking another")
+            let n = try visits().context("counting")
+            print("${n} visit, ${same} ${other}, ${pgparse.parses("select 1")} ${pgparse.parses("selec 1")}")
+            return Ok()
+          }
+          SLOP
+            rm -f libs.db
+            ./sloppy build --release --target "$target" -o libs libs.slop
+            ./libs | tee said
+            grep -qx '1 visit, true false, true false' said
+          fi
           EOF
 
       - name: sloppy version, and a program
