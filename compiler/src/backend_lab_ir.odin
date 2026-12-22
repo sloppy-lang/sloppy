@@ -738,6 +738,8 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				prototypes[line[:at]] = line[at+1:]
 			}
 			for name, sig in signatures {
+				// Argon2id isn't in a kit made with an OpenSSL older than 3.2, as kit/prepare.py has it. A target's kit has it with the rest, or none.
+				if lab_target.triple == "" && name not_in prototypes && strings.has_prefix(name, CRYPTO_ARGON2_PREFIX) do return aprintf("%s%s", LAB_IR_WRONG, kit_lacks_argon2())
 				// What OpenSSL does in crypto isn't in a target's kit, as kit/prepare.py has it.
 				if lab_target.triple != "" && name not_in prototypes && strings.has_prefix(name, CRYPTO_OPENSSL_PREFIX) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("What `import std/crypto` does with OpenSSL"))
 				if lab_target.triple != "" && name not_in prototypes && strings.contains(name, "_tls_") do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
@@ -928,11 +930,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 		else if strings.has_prefix(symbol, CRYPTO_OPENSSL_PREFIX) do openssl = true
 	}
 	if openssl do append(objects, aprintf("%s/sl_crypto_openssl.o", runtime))
-	// Only a kit made with OpenSSL 3.2 or later has it.
-	if argon2 {
-		if "sl_crypto_argon2.o" not_in artifacts do return "a password hash takes Argon2id, which OpenSSL has from 3.2, and this kit was made with an older one"
-		append(objects, aprintf("%s/sl_crypto_argon2.o", runtime))
-	}
+	if argon2 do append(objects, aprintf("%s/sl_crypto_argon2.o", runtime))
 	openssl ||= argon2
 	tls := server_tls || client_tls || net_tls
 	// A target's kit has no OpenSSL, which is this machine's.

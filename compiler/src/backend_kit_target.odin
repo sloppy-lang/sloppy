@@ -173,6 +173,17 @@ lab_target_lacks :: proc(name: string) -> string {
 	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it: a build for another target links only what its kit holds", name, lab_target.triple)
 }
 
+// What a program that hashes a password is told where this machine's kit was made with an OpenSSL that has no Argon2id, as a release's is, on Ubuntu 22.04.
+// The kit's musl target has an OpenSSL of its own, where it was given one (kit/libs.sh), so there's a way to build it even so.
+kit_lacks_argon2 :: proc() -> string {
+	LACKS :: "std/crypto's passwords (crypto.hashPassword, crypto.verifyPassword) are Argon2id, which OpenSSL has from 3.2, and this compiler's kit was made with an older one."
+	triple := LAB_HOST_ARCH == .AArch64 ? "aarch64-linux-musl" : "x86_64-linux-musl"
+	if dir := kit_target_dir(kit_dir, triple); dir != "" && path_exists(fmt.tprintf("%s/runtime/libcrypto.a", dir)) {
+		return fmt.tprintf("%s `--target %s` builds it, as a static program with the kit's own OpenSSL.", LACKS, triple)
+	}
+	return LACKS + " Install OpenSSL 3.2 or newer, then build the compiler and its kit here with install.sh."
+}
+
 // What a package's own C is compiled for the target with, after the flags it's always prepared with: the kit's runtime/cflags.txt, which
 // names the target and the kit's headers for it (kit/prepare.py), with @INCLUDE@ the kit's include/. For this machine, nothing.
 lab_ir_target_flags :: proc() -> (flags: []string, problem: string) {
