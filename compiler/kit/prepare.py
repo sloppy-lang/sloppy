@@ -75,7 +75,18 @@ TARGETS = {
 }
 
 
-def target_setup(triple, zig, out):
+# What --target-libs has in DIR/lib. libpq.a leaves its own parts, and OpenSSL, to who links it: KIT_PQ_NEEDS in the compiler.
+TARGET_LIBS = ("libssl.a", "libcrypto.a", "libsqlite3.a", "libpq.a", "libpgcommon_shlib.a", "libpgport_shlib.a")
+# And what `pgparse` links, which the kit has under the name this machine's is known by.
+TARGET_PG_QUERY = "libpg_query.a"
+
+
+def lacks_libs():
+    """Whether this is for a target with none of the libraries the compiler links besides the C library."""
+    return bool(TARGET) and not TARGET["libs"]
+
+
+def target_setup(triple, zig, out, libs=None):
     """Copies zig's headers of the C library for `triple` to OUT/../include, has zig build the C library, its startup files and builtins, and
     gives what TARGET holds. The files are found as zig's linker is given them (--verbose-link), and copied by name."""
     if triple not in TARGETS:
@@ -107,7 +118,24 @@ def target_setup(triple, zig, out):
     names = [Path(f).name for f in files]
     if len(set(names)) != len(names) or not {"crt1.o", "libcompiler_rt.a"} <= set(names):
         raise SystemExit(f"unexpected files in zig's link for {triple}: {files}")
-    return {"triple": triple, "flags": flags, "libc": dict(zip(names, files)), "include_dir": include, **spec}
+    found = {"triple": triple, "flags": flags, "libc": dict(zip(names, files)), "include_dir": include, "libs": None, **spec}
+    licenses = out.parent / "licenses"
+    shutil.rmtree(licenses, ignore_errors=True)
+    if triple.endswith("musl"):
+        licenses.mkdir()
+        shutil.copyfile(Path(subprocess.check_output([zig, "env"], text=True).split('.lib_dir = "')[1].split('"')[0]) / "libc" / "musl" / "COPYRIGHT",
+                        licenses / "musl.txt")
+    if libs:
+        # Static libraries built for the target, OpenSSL's, SQLite's and libpq's, which what needs them is compiled against and a program links.
+        missing = [name for name in (*TARGET_LIBS, TARGET_PG_QUERY) if not (libs / "lib" / name).is_file()]
+        if missing:
+            raise SystemExit(f"{libs}/lib has no {', '.join(missing)}")
+        found["libs"] = libs
+        shutil.copytree(libs / "licenses", licenses, dirs_exist_ok=True)
+        # Their headers go in the kit too, after the C library's, for a package's own C that includes them.
+        shutil.copytree(libs / "include", include / "libs")
+        flags.append(f"-isystem{include / 'libs'}")
+    return found
 
 
 def link_recipe(clang, work, sanitize=None, static=False):
@@ -346,7 +374,7 @@ def prepare_sqlite(compiler, work, clang, flags):
                                                  for line in header_abi(clang, options, unit, prefix, exported).splitlines()})
     # PostgreSQL alone, and both engines in one program. With both, the
     # shared header asks each connection which engine it is for.
-    pq = subprocess.check_output(["pkg-config", "--cflags", "libpq"], text=True).split()
+    pq = [] if TARGET else subprocess.check_output(["pkg-config", "--cflags", "libpq"], text=True).split()
     for engines, names in (("pg", ("sloppy_pg.h", "sloppy_db.h")),
                            ("pg-sqlite", ("sloppy_pg.h", "sloppy_sqlite.h", "sloppy_db.h"))):
         unit = work / f"{engines}.c"
@@ -694,7 +722,7 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
                       (lib / "dynamicsql_sqlite.slop", lib / "sl_dynamicsql_sqlite.c", sources / "sloppy_sqlite.h"))
     if name == "pgparse":
         archive = work / "libpg_query_runtime.a"
-        shutil.copyfile(PG_QUERY or compiler / "sql" / "lib" / archive.name, archive)
+        shutil.copyfile(TARGET["libs"] / "lib" / TARGET_PG_QUERY if TARGET else PG_QUERY or compiler / "sql" / "lib" / archive.name, archive)
         inputs.append(hashlib.sha256(archive.read_bytes()).hexdigest())
         prepared.append(archive.name)
     if name == "random":
@@ -714,11 +742,11 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
         prefixes += ("sl_ws_",)
     if name == "gzip":
         prefixes += ("sl_inflate_",)
-    if name == "crypto" and not TARGET:
+    if name == "crypto" and not lacks_libs():
         prefixes += ("sl_openssl_",)
     subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
     exported = functions(work / f"{name}.o")
-    if name == "crypto" and not TARGET:
+    if name == "crypto" and not lacks_libs():
         # Argon2id is OpenSSL's from 3.2 only. With an older one the kit has none, and a program that hashes a password is
         # refused.
         made = subprocess.run([clang, *flags, *ON_TASKS, "-I", sources, "-c", lib / "sl_crypto_argon2.c", "-o", "sl_crypto_argon2.o"],
@@ -730,7 +758,7 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
         obj = f"{unit}.o"
         # OpenSSL is this machine's, and a target's kit has none of what needs it: TLS and OpenSSL's hashes, which a program that doesn't
         # reach them doesn't link (lab_ir_bundle_objects).
-        if TARGET and (unit == "sl_crypto_openssl" or unit.endswith("_tls")):
+        if lacks_libs() and (unit == "sl_crypto_openssl" or unit.endswith("_tls")):
             continue
         # Only http.c provides the out-of-line header helpers.
         unit_flags = ON_TASKS if unit == "sl_crypto_openssl" else extra
@@ -743,7 +771,7 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
         # accessors share a header but are separate translation units.
         for engine, pkg in (("sqlite", []), ("postgres", ["libpq"])):
             obj = f"dynamicsql-{engine}.o"
-            cflags = subprocess.check_output(["pkg-config", "--cflags", *pkg], text=True).split() if pkg else []
+            cflags = subprocess.check_output(["pkg-config", "--cflags", *pkg], text=True).split() if pkg and not TARGET else []
             subprocess.run([clang, *options, *cflags, "-c", lib / f"sl_dynamicsql_{engine}.c", "-o", obj], cwd=work, check=True)
             exported |= functions(work / obj)
             prepared.append(obj)
@@ -789,8 +817,8 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
         if TARGET:
             flags += TARGET["flags"]
         lib = compiler / "lib"
-        # SQLite and PostgreSQL are this machine's libraries, which a target's kit has none of.
-        prepared = ["prelude.abi", *([] if TARGET else prepare_sqlite(compiler, work, clang, flags))]
+        # SQLite and PostgreSQL are this machine's libraries, which a target's kit has only where it was given some.
+        prepared = ["prelude.abi", *([] if lacks_libs() else prepare_sqlite(compiler, work, clang, flags))]
         # The system linker recipe already includes libm. Only the checked
         # header declarations are needed here, not a generated wrapper.
         math = work / "math.c"
@@ -850,8 +878,8 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
         for name in ("process", "watch", "time", "crypto", "http", "fetch", "log",
                      "net", "gzip", "binary", "archive", "regex", "term", "mail", "pgparse", "random", "dynamicsql", "system", "dbus"):
             if TARGET:
-                # What compiles for the target with nothing but its C library. libpg_query is this machine's archive.
-                if name == "pgparse":
+                # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
+                if name == "pgparse" and lacks_libs():
                     continue
                 had = len(prepared)
                 try:
@@ -901,6 +929,9 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             prepared.append("link-static.txt")
         if TARGET:
             prepared.extend(target_libc(work))
+            for archive in TARGET_LIBS if TARGET["libs"] else ():
+                shutil.copyfile(TARGET["libs"] / "lib" / archive, work / archive)
+                prepared.append(archive)
         if sanitize:
             prepared.extend(["sanitizer-runtime.txt", *(work / "sanitizer-runtime.txt").read_text().split()])
         if llvm:
@@ -936,6 +967,7 @@ if __name__ == "__main__":
     parser.add_argument("--portable", action="store_true", help="as with --lld, for a kit carried to machines that have a linker")
     parser.add_argument("--target", choices=sorted(TARGETS), help="prepare the runtime for this target, with --zig's C library for it")
     parser.add_argument("--zig", type=Path, help="with --target, the zig whose C library and headers the target's kit is made with")
+    parser.add_argument("--target-libs", type=Path, help="with --target, static libraries built for it, in DIR/lib, with DIR/include")
     parser.add_argument("--pg-query", type=Path, help="the libpg_query the compiler holds, when not sql/lib/libpg_query_runtime.a")
     args = parser.parse_args()
     KIT_LLD = args.lld and args.lld.resolve()
@@ -946,10 +978,18 @@ if __name__ == "__main__":
             raise SystemExit("--target needs --zig, and no sanitizer is prepared for a target")
         if not args.output.is_absolute():
             raise SystemExit("supply an absolute output directory")
-        TARGET = target_setup(args.target, str(args.zig), args.output)
-        args.no_sim = True
+        TARGET = target_setup(args.target, str(args.zig), args.output, args.target_libs and args.target_libs.resolve())
+        # A `sim test` runs here, so only a target this machine runs has the simulation: see kit_own_target in the compiler.
+        args.no_sim = TARGET["arch"] != ARCH or "interpreter" in TARGET
     prepare(args.compiler.resolve(), args.output, args.llvm and args.llvm.resolve(),
             sanitized=[*(k for k in args.sanitizers.split(",") if k), *([] if args.no_sim else
                        ["sim", *(f"{k}-sim" for k in args.sanitizers.split(",") if k)])])
+    # What a variant has the same as the plain runtime, as the libraries are, is a link to it: a kit is carried, so it holds each once.
+    for variant in (path for path in args.output.iterdir() if (path / "artifacts.sha256").is_file()):
+        for path in variant.iterdir():
+            plain = args.output / path.name
+            if path.is_file() and plain.is_file() and path.read_bytes() == plain.read_bytes():
+                path.unlink()
+                path.symlink_to(Path("..") / path.name)
     # What a build knows this runtime by, wherever it's put.
     print("runtime", hashlib.sha256((args.output / "artifacts.sha256").read_bytes()).hexdigest())

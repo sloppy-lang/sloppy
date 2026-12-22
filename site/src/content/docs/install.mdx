@@ -16,14 +16,14 @@ There are no prebuilt binaries yet, so Sloppy is built from source. It runs on L
 
 `install.sh` builds the compiler and its [kit](/docs/tools#the-kit): the runtime and the standard library's C, compiled for this machine, and what writes a program's machine code. The kit goes in `~/.local/lib/sloppy/kit`, or `lib/sloppy/kit` beside the directory `SLOPPY_BIN` names. If it can't be built, `install.sh` says why and installs nothing. Without `llvm-config` it's built, but a program can't be built with `--release`, `-g` or `--sanitize`.
 
-Where the distribution's LLVM is older, as Ubuntu 24.04's is, `compiler/kit/llvm.sh` fetches LLVM's own release of LLVM 22, 1.9 GB, and keeps the 560 MB that's needed:
+Where the distribution's LLVM is older, as Ubuntu 24.04's is, `compiler/kit/llvm.sh` fetches LLVM's own release of LLVM 22, 1.9 GB, and keeps the 665 MB that's needed:
 
 ```sh
 compiler/kit/llvm.sh ~/llvm-22
 PATH=~/llvm-22/bin:$PATH KIT_LLVM=~/llvm-22 ./install.sh
 ```
 
-A kit built with `KIT_LLVM` carries LLVM and a linker of its own, and works on another Linux machine of the same architecture with a glibc as new as this one's.
+A kit built with `KIT_LLVM` carries LLVM, a linker and a clang of its own, and works on another Linux machine of the same architecture with a glibc as new as this one's.
 
 ## Steps
 
@@ -72,12 +72,14 @@ Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so chec
 sloppy build --release --static -o app app.slop
 ```
 
-`--static` puts everything in the one file, libc too, so it runs with nothing around it, as in an empty container. It's for Linux only, and needs the static version of each library the program links: on Alpine, `sqlite-static` and `openssl-libs-static` beside the packages above. The `Dockerfile` at the top of the repository makes an Alpine image with the compiler, its kit, those libraries, and clang for a package's own C:
+`--static` puts everything in the one file, libc too, so it runs with nothing around it, as in an empty container. It's for Linux only, and needs the static version of each library the program links: on Alpine, `sqlite-static` and `openssl-libs-static` beside the packages above. The `Dockerfile` at the top of the repository makes an Alpine image with the compiler and a kit that has everything a build needs: those libraries, a linker, and clang for a package's own C. Every build in it is static, with `--static` or without:
 
 ```sh
 docker build -t sloppy-build:0 .
 docker run --rm -v "$PWD:/src" sloppy-build:0 sloppy build --release --static -o app app.slop
 ```
+
+The kit's OpenSSL, SQLite and libpq go into the program, so a security fix to one reaches it when it's built again with an image that has the fix. Gooey isn't in the image.
 
 In the image the program runs in:
 
@@ -112,7 +114,7 @@ USER nobody
 ENTRYPOINT ["/app"]
 ```
 
-`sloppy build --release --target T` cross-compiles, for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`. It takes the kit's runtime for that target, which `compiler/kit/build.sh --target T` prepares once, with zig, and needs nothing else. A musl target gives one static file, and a glibc one asks for glibc 2.31 or newer. `--target` refuses a program that links a library through pkg-config: Gooey, TLS and the databases. Build those on the machine they're for. There's no target for a Mac or for Windows.
+`sloppy build --release --target T` cross-compiles, for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`. It takes the kit's runtime for that target, which `compiler/kit/build.sh --target T` prepares once, with zig, and needs nothing else. A musl target gives one static file, and a glibc one asks for glibc 2.31 or newer. `KIT_LIBS=1 compiler/kit/build.sh --target T` also builds OpenSSL, SQLite and libpq for a musl target, from pinned sources, for programs that use TLS or a database. Without them, `--target` refuses such a program, and it always refuses Gooey: build those on the machine they're for. There's no target for a Mac or for Windows.
 
 ## On an older Linux
 

@@ -23,6 +23,8 @@ target_kit() {
     fi
     # Built without the sanitizers' runtimes, as on musl, it stays so.
     [ -d build/kit/runtime/asan ] || without=(--no-sanitizers)
+    # And without a clang of its own, as test.sh builds it.
+    [ -d build/kit/clang ] || local -x KIT_CLANG=0
     # Two steps can want one at once.
     if ! KIT_ZIG=$zig flock build/kit.lock kit/build.sh "${without[@]}" --target "$1" >"$log" 2>&1; then
         target_kit_why="kit/build.sh --target $1 failed: $(tail -3 "$log")"

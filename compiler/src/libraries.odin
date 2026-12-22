@@ -614,7 +614,12 @@ cross_target: string
 
 // The flags for these pkg-config packages. Exits with `complaint` if any are missing.
 pkg_config :: proc(names: []string, complaint: string) -> []string {
-	// Its answer describes this machine, and a program linked with it wouldn't be for the target, if it linked at all.
+	// Its answer describes this machine, and a program linked with it wouldn't be for the target, if it linked at all. The kit answers for what it has.
+	if flags, held := kit_target_packages(names); held do return flags
+	if cross_target == "" && lab_target.triple != "" {
+		fmt.eprintfln("sloppy: %s, and the kit for %s has none. %s", complaint, lab_target.triple, KIT_STATIC_HERE)
+		os.exit(1)
+	}
 	if cross_target != "" {
 		fmt.eprintfln("sloppy: %s, and only this machine's are known here, so `--target %s` can't link them. Build it on the target.", complaint, cross_target)
 		os.exit(1)

@@ -311,7 +311,12 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	defer lab_sanitizer, lab_sim = sanitizer, sim
 	// And for this machine, with its runtime, whatever the program is built for: it runs here, while the program builds.
 	target, static := lab_target, lab_static
-	if len(roots) > 0 do lab_target, lab_static = LAB_THIS_MACHINE, false
+	// Where this machine can't link one of its own, with the kit's C library: see kit_own_target.
+	runtime := runtime
+	if len(roots) > 0 {
+		lab_target, lab_static = LAB_THIS_MACHINE, false
+		if own := kit_own_target(filepath.dir(runtime)); own.triple != "" do lab_target, runtime = own, aprintf("%s/runtime", own.dir)
+	}
 	defer lab_target, lab_static = target, static
 	ask_runtime, ask_plugin := runtime, plugin
 	if lab_target.triple != "" do ask_runtime, ask_plugin = lab_target.host_runtime, lab_target.host_plugin
@@ -338,7 +343,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if len(comptime_uses) != 0 do return aprintf("unsupported: compile-time evaluations need IR: inline for in `%s`", comptime_uses[0].f.name)
 	if !strings.has_prefix(runtime, "/") do return "SLOPPY_LAB_IR_ONLY must name an absolute runtime directory"
 	// A sanitized build reads the kit's sanitized runtime and writes through LLVM; what it asks of an evaluator is built plain.
-	runtime, plugin := runtime, plugin
+	plugin := plugin
 	sanitized := lab_sanitizer != ""
 	if lab_kit_variant() != "" {
 		variant, writer, why := lab_sanitized_kit(runtime, plugin)
@@ -545,6 +550,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	if release && libraries do append(&objects, "--no-as-needed")
 	if lab_static do lab_ir_static_libraries(&objects)
+	if lab_target.triple != "" && slice.contains(objects[:], "-lpq") do append(&objects, ..KIT_PQ_NEEDS)
 	if parts {
 		// The runtime as bitcode, when it was prepared so, lets an optimizing
 		// writer inline its small functions; the rest of the link says what
@@ -685,7 +691,8 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				name := aprintf("%s.id", stamp)
 				found, known := lab_kit_stamp(kit, name)
 				if key == "pgparse" && known {
-					// The parser's archive is embedded in the compiler, and its digest is the last part of a stamp found right.
+					// The parser's archive is embedded in the compiler, and its digest is the last part of a stamp found right. A target's is
+					// its own, which the kit was given.
 					digest := found[strings.last_index_byte(found, ':') + 1:]
 					if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a; run prepare29.py"
 				}
@@ -714,7 +721,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 						                 sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)(pg ? RUNTIME_PG_H : RUNTIME_SQLITE_H)))
 					}
 					if key == "pgparse" {
-						digest := sha256_hex(transmute([]u8)PG_QUERY_A)
+						digest := lab_target.triple != "" ? artifacts["libpg_query_runtime.a"] : sha256_hex(transmute([]u8)PG_QUERY_A)
 						if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a; run prepare29.py"
 						wanted = aprintf("%s:%s", wanted, digest)
 					}
@@ -929,7 +936,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	openssl ||= argon2
 	tls := server_tls || client_tls || net_tls
 	// A target's kit has no OpenSSL, which is this machine's.
-	if lab_target.triple != "" && (tls || openssl) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(tls ? "TLS, with OpenSSL," : "What `import std/crypto` does with OpenSSL"))
+	if lab_target.triple != "" && (tls || openssl) && "libssl.a" not_in artifacts do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(tls ? "TLS, with OpenSSL," : "What `import std/crypto` does with OpenSSL"))
 	if tls do append(objects, "-lssl")
 	if tls || openssl do append(objects, "-lcrypto")
 	// C the program links that asks `sl_cancelled` is answered by tasks.c built with SL_BLOCKING_C, or a false one without tasks.

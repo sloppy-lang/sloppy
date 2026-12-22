@@ -245,7 +245,7 @@ lab_ir_import_archive :: proc(path: string) -> bool {
 
 // What preparation compiled a package's own C with. Must equal FLAGS in the
 // lab's prepare31.py; the link's own directories and defines follow.
-LAB_IR_PREPARED_FLAGS :: []string{"-std=gnu11", "-O2", "-fwrapv", "-fstack-clash-protection", "-ffunction-sections", "-fdata-sections", "-D_GNU_SOURCE"}
+LAB_IR_PREPARED_FLAGS :: []string{"-std=gnu11", "-O2", "-fwrapv", "-fstack-protector-strong", "-fstack-clash-protection", "-ffunction-sections", "-fdata-sections", "-D_GNU_SOURCE"}
 LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 4" // 2: absent beside the file that includes it; 3: constant and macro entries without `link`'s defines (62caa3b);
 // 4: the members of a struct or union with no name, and a function whose type can't be read, as one with no prototype
 LAB_IR_FACTS_FORMAT :: "sloppy-facts 2" // 2: with `enum` rows
@@ -336,7 +336,10 @@ lab_ir_package_cflags :: proc(pkg: ^Package) -> []string {
 			// SQL's own link is only for its library, which the kit can name with no pkg-config on the machine. Nobody wrote it, so where
 			// pkg-config can't answer, what's missing is said by the C that includes the header, if any does.
 			known := pkg == c.root || pkg.file == nil || !strings.has_prefix(pkg.file.path, "<")
-			if !known && (cross_target != "" || !pkg_config_knows(name)) do continue
+			if !known {
+				_, held := kit_target_packages({name})
+				if !held && (cross_target != "" || lab_target.triple != "" || !pkg_config_knows(name)) do continue
+			}
 			for arg in pkg_config({name}, pkg_config_needs(name)) {
 				if (strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D")) && !slice.contains(flags[:], arg) do append(flags, arg)
 			}

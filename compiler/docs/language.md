@@ -1,6 +1,6 @@
 # Sloppy on one page
 
-This binary builds programs on Linux, with the kit beside it. Only a program's own C needs `clang`. SQLite, PostgreSQL, TLS and Gooey also need `pkg-config` and their development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment. `sloppy help run` lists a command's flags.
+This binary builds programs on Linux, with the kit beside it. Unless the kit has them, a program's C needs `clang`, and SQLite, PostgreSQL, TLS and Gooey `pkg-config` and development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment. `sloppy help run` lists a command's flags.
 
 ```sh
 sloppy check app.slop     # everything but building it: the fastest way to find out

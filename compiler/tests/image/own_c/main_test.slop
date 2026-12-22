@@ -1,0 +1,14 @@
+link "own.c"
+link "pkg:sqlite3"
+
+extern "own.h" {
+  fn own_digits(): cint
+}
+
+test "C of its own" {
+  assert own_digits() == 15
+}
+
+sim test "a minute of sleeping takes no time" {
+  sleep(Duration.minutes(1))
+}

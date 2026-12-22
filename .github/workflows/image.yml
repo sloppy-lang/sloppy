@@ -4,8 +4,9 @@
 #   :1.2.3 :1.2 :latest   a tag v1.2.3
 #   :sha-abc1234  each build
 #
-# For x86-64 and ARM64, each built on a runner of its own kind, as Odin is built from source in it. A pull request that changes what's in the
-# image builds it for x86-64 and pushes nothing.
+# For x86-64 and ARM64, each built on a runner of its own kind, as the kit is built for the machine it's built on. LLVM's release is fetched once
+# and what's kept of it is in the build cache, until compiler/kit/llvm.sh changes. A pull request that changes what's in the image builds it for
+# x86-64 and pushes nothing.
 name: Image
 
 on:

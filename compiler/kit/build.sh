@@ -20,6 +20,11 @@
 #                                   DIR, an LLVM 22 with its static libraries (LLVM's own releases for Linux have them), linked into
 #                                   llvm.so, and the kit's own ld.lld beside it, which the link recipe names with nothing else of this
 #                                   machine's: a build finds the C library's and GCC's startup files where it links (src/backend_kit_link.odin)
+#                                   Where DIR has clang's static libraries too, llvm.so has a clang for C in it, and clang/bin/clang starts it
+#                                   (kit/clang.cpp), so preparing a package's own C needs none of the machine's. KIT_CLANG=0 leaves it out
+#   KIT_LIBS=1 kit/build.sh --target TRIPLE
+#                                   with static libraries for a musl TRIPLE in its runtime, which kit/libs.sh builds from pinned sources:
+#                                   OpenSSL, SQLite, libpq and libpg_query. Without, a program that links one is refused for that target
 #   KIT_PORTABLE=1 kit/build.sh     a kit that can be carried to another machine that has the same LLVM's shared library and a linker, as the
 #                                   Alpine image and archive have it (the Dockerfile): only the link recipe differs from a plain one's
 #
@@ -110,7 +115,7 @@ if [ -n "$llvm_config" ] && [ -z "$kit_llvm" ]; then
 		mv -f "$out/.llvm.so.$$" "$out/llvm.so"
 		echo "$llvm" >"$out/llvm.so.inputs"
 	fi
-	rm -f "$out/ld.lld" "$out/ld.lld.inputs"
+	rm -rf "$out/ld.lld" "$out/ld.lld.inputs" "$out/clang" # which are llvm.so's, where it has LLVM in it
 elif [ -n "$kit_llvm" ]; then
 	# The writer and lld in one llvm.so, so the kit carries LLVM once (the writer knows itself by its build ID), with what LLVM asks of the system linked in too: libstdc++ and libgcc
 	# statically, zstd from lib/zstd and zlib's few functions from kit/zlib.c. It then needs only libc, libm and the dynamic loader. lld's
@@ -118,8 +123,10 @@ elif [ -n "$kit_llvm" ]; then
 	# get empty initializers, so their code isn't linked in. ld.lld is a small program that calls lld in llvm.so beside it.
 	components="core bitreader bitwriter linker object passes instrumentation x86 aarch64 lto dtlto option debuginfodwarf"
 	mapfile -t zstd_sources < <(find lib/zstd -name '*.c' | sort)
-	extra=("$(clang++ --version | head -1)" "$("$llvm_config" --version) $kit_llvm" "static $components")
-	llvm=$(digest kit/llvm.cpp kit/lab.h kit/lld.cpp kit/lld-main.c kit/zlib.c "${zstd_sources[@]}" $(find lib/zstd -name '*.h'))
+	with_clang=
+	[ "${KIT_CLANG:-1}" = 0 ] || [ ! -e "$kit_llvm/lib/libclangDriver.a" ] || with_clang=1
+	extra=("$(clang++ --version | head -1)" "$("$llvm_config" --version) $kit_llvm" "static $components${with_clang:+ clang}")
+	llvm=$(digest kit/llvm.cpp kit/lab.h kit/lld.cpp kit/lld-main.c kit/clang.cpp kit/clang-main.c kit/zlib.c "${zstd_sources[@]}" $(find lib/zstd -name '*.h'))
 	if fresh llvm.so "$llvm" && fresh ld.lld "$llvm"; then
 		say "llvm.so and ld.lld are up to date"
 	else
@@ -148,22 +155,59 @@ elif [ -n "$kit_llvm" ]; then
 		# shellcheck disable=SC2046
 		clang++ -O3 -DNDEBUG -fPIC $("$llvm_config" --cxxflags) -c kit/lld.cpp -o "$work/lld.o" &
 		pids+=($!)
+		clang_libs=() clang_components=()
+		if [ -n "$with_clang" ]; then
+			# shellcheck disable=SC2046
+			clang++ -O2 -DNDEBUG -fPIC $("$llvm_config" --cxxflags) -c kit/clang.cpp -o "$work/clang.o" &
+			pids+=($!)
+			# What clang's compiler and driver are made of: --gc-sections drops what of it C doesn't reach.
+			clang_libs=("$work/clang.o" -lclangCodeGen -lclangFrontend -lclangDriver -lclangOptions -lclangSerialization -lclangParse -lclangSema
+				-lclangAPINotes -lclangEdit -lclangAnalysis -lclangAnalysisLifetimeSafety -lclangASTMatchers -lclangAST -lclangSupport -lclangLex -lclangBasic)
+			clang_components=(frontendopenmp frontendhlsl windowsdriver coverage frontenddriver)
+			for i in "${!clang_libs[@]}"; do
+				case "${clang_libs[$i]}" in -l*) [ -e "$kit_llvm/lib/lib${clang_libs[$i]#-l}.a" ] || unset "clang_libs[$i]" ;; esac
+			done
+		fi
 		for pid in "${pids[@]}"; do wait "$pid" || fail "compiling llvm.so's parts failed, as above"; done
 		# lld links faster than ld; either does.
 		# Without Polly, which lld.cpp stands in for.
 		# shellcheck disable=SC2046
 		clang++ -shared $(command -v ld.lld >/dev/null && echo -fuse-ld=lld) -o "$work/llvm.so" "$work/llvm.o" "$work/lld.o" "$work/zlib.o" "$work/targets.o" "${objects[@]}" \
-			-L"$kit_llvm/lib" -Wl,--start-group -llldELF -llldCommon $("$llvm_config" --link-static --libs $components | sed 's/ -lPolly\(ISL\)\?\b//g') -Wl,--end-group \
+			-L"$kit_llvm/lib" -Wl,--start-group -llldELF -llldCommon "${clang_libs[@]}" $("$llvm_config" --link-static --libs $components "${clang_components[@]}" | sed 's/ -lPolly\(ISL\)\?\b//g') -Wl,--end-group \
 			-static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--strip-all -Wl,--build-id=sha1 -Wl,-z,defs -Wl,-soname,llvm.so \
 			-lpthread -ldl -lm -lrt
 		clang -O2 kit/lld-main.c "$work/llvm.so" -Wl,-rpath,'$ORIGIN' -Wl,--strip-all -o "$work/ld.lld"
 		"$work/ld.lld" --version >/dev/null || fail "the kit's ld.lld doesn't run"
 		mv -f "$work/llvm.so" "$out/llvm.so"
 		mv -f "$work/ld.lld" "$out/ld.lld"
+		mkdir -p "$out/licenses"
+		cp "$kit_llvm/include/llvm/Support/LICENSE.TXT" "$out/licenses/LLVM.txt"
+		rm -rf "$out/clang"
+		if [ -n "$with_clang" ]; then
+			mkdir -p "$out/clang/bin"
+			clang -O2 kit/clang-main.c "$out/llvm.so" -Wl,-rpath,'$ORIGIN/../..' -Wl,--strip-all -o "$out/clang/bin/clang"
+			"$out/clang/bin/clang" --version >/dev/null || fail "the kit's clang doesn't run"
+		fi
 		rm -rf "$work"
 		echo "$llvm" >"$out/llvm.so.inputs"
 		echo "$llvm" >"$out/ld.lld.inputs"
 	fi
+fi
+
+# What the kit's clang reads of its own, apart from llvm.so, so that a change to which of it is kept doesn't link LLVM again.
+if [ -n "${with_clang:-}" ]; then
+	headers=$out/clang/lib/clang/${kit_clang_major:=$("$out/clang/bin/clang" -dumpversion | cut -d. -f1)}/include
+	rm -rf "$out/clang/lib"
+	mkdir -p "$headers"
+	# clang's own headers, without those of other languages and of the architectures no kit is for. What's left out is listed, not what's
+	# kept, as many are included only by another of them.
+	from=$kit_llvm/lib/clang/$kit_clang_major/include
+	(cd "$from" && find -L . -name '*.h' ! -path './*/*' -o -path './sanitizer/*' -name '*.h') |
+		grep -vE '^\./(__clang_|cuda|opencl|hlsl|omp|altivec|amo|andes|riscv|sifive|hexagon|hvx|msa|s390|vec|velintrin|wasm|htm|lasx|lsx|larch|nvptx|amdgpu|spirv|gpuintrin|ppc)' |
+		case "$machine" in *x86_64) grep -vE '^\./arm(_sve|_sme|_mve|_cde|_cmse|_neon_sve|intr|64intr)' ;; *) grep -vE '^\./([a-z0-9_]*mmintrin|avx|amx|sm[34]|x86|immintrin)' ;; esac |
+		tar -C "$from" -chT - | tar -C "$headers" -x
+	printf '#include <float.h>\n#include <limits.h>\n#include <stdatomic.h>\n#include <tgmath.h>\n%s\n' "$(case "$machine" in *x86_64) echo '#include <x86intrin.h>' ;; *) echo '#include <arm_neon.h>' ;; esac)" |
+		"$out/clang/bin/clang" -x c -fsyntax-only - || fail "the kit's clang lacks headers of its own, as above"
 fi
 
 # The runtime: everything prepare.py reads, which is the runtime's and the libraries' sources, the preludes it stamps and libpg_query.
@@ -192,7 +236,12 @@ for target in "${targets[@]}"; do
 	[ -n "$llvm_config" ] || fail "a runtime for $target needs llvm.so, which needs llvm-config"
 	zig=${KIT_ZIG:-zig}
 	zig_version=$("$zig" version) || fail "$target's runtime needs a zig, which KIT_ZIG names, and \`$zig version\` failed"
-	extra=("$(clang --version | head -1)" "target=$target" "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
+	target_libs=
+	if [ -n "${KIT_LIBS:-}" ] && [[ $target = *-musl ]]; then
+		say "the libraries for $target"
+		target_libs=$(KIT_ZIG=$zig kit/libs.sh "$target" | tail -1) || fail "$target's libraries didn't build, as above"
+	fi
+	extra=("$(clang --version | head -1)" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
 	digested=$(digest "${inputs[@]}")
 	if fresh "$target/runtime" "$digested"; then
 		say "$target's runtime is up to date"
@@ -200,7 +249,7 @@ for target in "${targets[@]}"; do
 	fi
 	say "preparing the runtime for $target"
 	rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
-	python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"}
+	python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"}
 	[ ! -e "$out/$target/runtime" ] || mv "$out/$target/runtime" "$out/$target/runtime.old"
 	mv "$out/$target/runtime.new" "$out/$target/runtime"
 	rm -rf "$out/$target/runtime.old"

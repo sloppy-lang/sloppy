@@ -31,7 +31,9 @@ expect() { # what, what it should be, what it is
 # The Dockerfiles below are the install page's samples, so it has to have them before anything is built.
 samples=../site/src/content/docs/install.mdx
 [ "$(grep -c '^```dockerfile$' "$samples")" -ge 2 ] || { echo "$samples should have two \`\`\`dockerfile samples, one FROM scratch and one FROM alpine" >&2; exit 1; }
-docker build --quiet --target build -t "$build_image" .. >/dev/null || exit 1
+# SLOPPY_IMAGE names an image that's already built, to try one made another way.
+if [ -n "${SLOPPY_IMAGE:-}" ]; then docker tag "$SLOPPY_IMAGE" "$build_image" || exit 1
+else docker build --quiet --target build -t "$build_image" .. >/dev/null || exit 1; fi
 images+=("$build_image")
 echo "build image: $(docker image inspect --format '{{.Size}}' "$build_image") bytes"
 
@@ -94,15 +96,32 @@ start plain -p 127.0.0.1::8080 "$plain"
 expect "plain, as nobody, with no /etc/passwd" "hello" "$(ask "http://127.0.0.1:$(port_of plain 8080)/")"
 stop_clean plain 5
 
-# What that test would see from a program that isn't static.
+# The image has no C library to link with but the kit's, so a build is static without being asked.
 dynamic_dir=$work/dynamic
 mkdir -p "$dynamic_dir"
 cp tests/image/plain.slop "$dynamic_dir/app.slop"
 sample "$SCRATCH" | sed 's/ --static//' >"$dynamic_dir/Dockerfile"
 docker build --quiet -t "$name:dynamic" "$dynamic_dir" >/dev/null || exit 1
 images+=("$name:dynamic")
-containers+=("$name-dynamic")
-if docker run --memory 512m --cpus 2 --name "$name-dynamic" "$name:dynamic" >/dev/null 2>&1; then fail "a program that isn't static shouldn't run with nothing around it"; else pass "a program that isn't static can't run with nothing around it, so the ones above are"; fi
+start dynamic -p 127.0.0.1::8080 "$name:dynamic"
+expect "built without --static, with nothing around it" "hello" "$(ask "http://127.0.0.1:$(port_of dynamic 8080)/")"
+stop_clean dynamic 5
+# And what would show that the ones above aren't: a program of the C library's own image, with nothing around it.
+printf 'FROM %s AS from\nFROM scratch\nCOPY --from=from /bin/busybox /app\nENTRYPOINT ["/app", "true"]\n' "$build_image" >"$dynamic_dir/Dockerfile"
+docker build --quiet -t "$name:shared" "$dynamic_dir" >/dev/null || exit 1
+images+=("$name:shared")
+containers+=("$name-shared")
+if docker run --name "$name-shared" "$name:shared" >/dev/null 2>&1; then fail "a program that isn't static shouldn't run with nothing around it"; else pass "a program that isn't static can't run with nothing around it, so the ones above are"; fi
+
+# What the image has nothing of the system's for: a package's own C, with the headers of a library the kit has; PostgreSQL's parser; Argon2id, which
+# takes OpenSSL 3.2 or newer; and a program run as it's built and tested. None of it asks for the network.
+in_image() { # what to run in tests/image/own_c, where what it writes stays in the container
+    docker run --rm --network none --memory 4g --memory-swap 4g --cpus 4 -v "$PWD/tests/image/own_c:/given:ro" "$build_image" sh -c "cp -r /given/. . && $1" 2>&1
+}
+expect "a package's own C, which uses SQLite, and Argon2id and PostgreSQL's parser" $'15 digits, SQLite 3\ntrue\nselect 1 parses: true, selec 1: false' "$(in_image 'sloppy run main.slop')"
+expect "the same with --release" $'15 digits, SQLite 3\ntrue\nselect 1 parses: true, selec 1: false' "$(in_image 'sloppy build --release -o app main.slop && ./app')"
+expect "sloppy test, with a simulated one" "2 passed, 0 failed" "$(in_image 'sloppy test main_test.slop' | tail -1)"
+expect "there's no C compiler, linker or pkg-config of the system's" "" "$(in_image 'command -v cc gcc clang ld ld.lld pkg-config python3')"
 
 # The other choice, with tools.
 image_for plain "$ALPINE"

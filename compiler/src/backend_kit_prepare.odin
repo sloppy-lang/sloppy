@@ -161,7 +161,7 @@ kit_runtime_headers :: proc(prepared: string) -> (string, string) {
 	return kit_realpath(dir), ""
 }
 
-// The clang that prepares C: SLOPPY_CC's where it names one (see lab_ir_sloppy_cc), or else the one on the PATH. Without it, why not, to end
+// The clang that prepares C: SLOPPY_CC's where it names one (see lab_ir_sloppy_cc), or else the kit's, or the one on the PATH. Without it, why not, to end
 // a sentence with, saying what to install.
 @(private = "file")
 kit_clang :: proc() -> (clang: string, why: string) {
@@ -169,6 +169,11 @@ kit_clang :: proc() -> (clang: string, why: string) {
 		clang = strings.contains(cc[0], "/") ? (path_exists(cc[0]) ? strings.clone(cc[0]) : "") : kit_find_program(cc[0])
 		if clang == "" do return "", fmt.aprintf("SLOPPY_CC names `%s`, and there's no such program. Install it, or set SLOPPY_CC to a clang that's there.", cc[0])
 		return clang, ""
+	}
+	// The kit's own, where it carries one, so what's prepared doesn't depend on which clang a machine has.
+	if kit := find_kit(); kit != "" {
+		carried := fmt.tprintf("%s/clang/bin/clang", kit)
+		if path_exists(carried) do return strings.clone(carried), ""
 	}
 	clang = kit_find_program("clang")
 	if clang == "" do return "", fmt.aprintf("there's no clang on the PATH. %s", KIT_CLANG_FROM)
