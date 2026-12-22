@@ -135,7 +135,7 @@ The workflows are in `.github/workflows`, and `.github/actions/setup` sets up a 
 |---|---|---|
 | `test.yml` | Each pull request and push to master | `./test.sh --quick` |
 | `nightly.yml` | Each night master has moved, or by hand | `./test.sh`, its lanes shared out over four runners with `--lanes`, and `./test_alpine.sh --suite` |
-| `image.yml` | A push to master or a `v*` tag that changes what's in the image | The Dockerfile's `build` stage, as `ghcr.io/sloppy-lang/sloppy`, for x86-64 and ARM64 |
+| `image.yml` | A push to master or a `v*` tag that changes what's in the image, or by hand | The Dockerfile's `build` stage, for x86-64 and ARM64, tried with `./test_alpine.sh`. From master or a tag, it's then pushed as `ghcr.io/sloppy-lang/sloppy` |
 | `site.yml` | A push to master, and a pull request, that changes the site or the compiler | The site, built and checked. From master, it's deployed to Cloudflare, as a Worker with only static assets |
 | `release.yml` | A `v*` tag, each night master has moved, or by hand | `release.sh`, each binary run on a machine of its kind, then a draft release for the tag or the `nightly` prerelease |
 
