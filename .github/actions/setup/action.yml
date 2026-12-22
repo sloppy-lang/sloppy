@@ -29,6 +29,8 @@ runs:
           libpq-dev libssl-dev libsqlite3-dev tzdata
         # Odin links with plain `clang`, and `sloppy` compiles a program's own C with it.
         sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+        # The compiler's tests read a program's functions from its debug information with it.
+        sudo ln -sf /usr/bin/llvm-dwarfdump-18 /usr/local/bin/llvm-dwarfdump
         clang --version | head -1
 
     - name: Odin, kept
