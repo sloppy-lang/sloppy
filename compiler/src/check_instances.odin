@@ -381,7 +381,7 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 	// Again for each `$mark` found, as a branch on one is only taken once it's known there's one.
 	from_main: map[string]bool
 	for {
-		w := Concrete_Walk{file = file, codecs = codecs}
+		w := Concrete_Walk{file = file, codecs = codecs, waits = waits_asked()}
 		walk_gen_fresh(file)
 		walk_pass(&w, has_main ? main : nil, with_tests)
 		c.walked, c.grew_said = w.made_order, g.grew_said
@@ -392,7 +392,10 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 			marks_known[strings.clone(mark)] = true
 			grew = true
 		}
-		if program_has_errors(file) || !grew do break
+		if program_has_errors(file) || !grew {
+			if !program_has_errors(file) do waits_finish(w.waits)
+			break
+		}
 	}
 	// What a build lowers is what `main` reaches, so it starts from what `main` marks, and not what the tests mark as well.
 	marks := make([dynamic]string, 0, len(from_main))
@@ -430,6 +433,7 @@ Concrete_Walk :: struct {
 	shows:        [dynamic]Walk_Shows, // each interface whose values are shown by what they hold
 	asked:        [dynamic]^Walk_Asked, // each interface whose values are asked for another
 	made:         map[^Expr][dynamic]Box_Use, // of the body being walked, by where it's made
+	waits:        ^Wait_Graph, // what's told of each body for `SLOPPY_WAITS`, or nil
 	// Where the walk is: the node, the file, the expression that asks for what's made, and the instance it's in, with what its type
 	// parameters are.
 	node:         string,
@@ -475,6 +479,7 @@ Walk_Table :: struct {
 // An interface whose values are shown by what they hold, as each table of it has its type shown.
 @(private = "file")
 Walk_Shows :: struct {
+	name:    string, // as `walk_show` has it
 	iface:   ^Type,
 	covered: int,
 }
@@ -536,6 +541,8 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 		if inst := walk_instance(w, main, nil, nil); inst != nil {
 			// What it fails with is said as the program ends.
 			w.node, w.by = inst.name, inst
+			outer := waits_enter(w.waits, inst.name)
+			defer waits_leave(w.waits, outer)
 			if ret := canon(inst.ret); ret.kind == .Named && ret.info == result_info do walk_show(w, ret.args[1], !lab_says_text(ret.args[1]))
 		}
 		walk_drain(w)
@@ -551,6 +558,8 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 			w.node, w.by, w.in_file, w.at = "", nil, w.file, nil
 			walk_gen_in(nil, nil, w.file)
 			walk_collect(w, d.made[:])
+			outer := waits_enter(w.waits, fmt.tprintf("test %d", d.pos.offset), nil, w.file)
+			defer waits_leave(w.waits, outer)
 			walk_expr(w, d.timeout_value)
 			walk_block(w, d.body)
 		}
@@ -609,6 +618,8 @@ walk_body :: proc(w: ^Concrete_Walk, inst: ^Instance) {
 		w.from, w.to = nil, nil
 	}
 	walk_collect(w, f.made[:])
+	outer := waits_enter(w.waits, inst.name, f, w.in_file)
+	defer waits_leave(w.waits, outer)
 	walk_block(w, f.decl.body)
 }
 
@@ -621,6 +632,8 @@ walk_let :: proc(w: ^Concrete_Walk, b: ^Binding) {
 	walk_gen_in(&ctx, nil, w.in_file)
 	defer walk_gen_in(nil, nil, w.file)
 	walk_collect(w, d.made[:])
+	outer := waits_enter(w.waits, w.node, nil, w.in_file)
+	defer waits_leave(w.waits, outer)
 	walk_expr(w, d.value)
 }
 
@@ -636,6 +649,8 @@ walk_default :: proc(w: ^Concrete_Walk, d: ^Walk_Default) {
 		w.from, w.to = nil, nil
 	}
 	walk_collect(w, d.made)
+	outer := waits_enter(w.waits, d.name, d.inst.f, d.file)
+	defer waits_leave(w.waits, outer)
 	walk_expr(w, d.value)
 }
 
@@ -653,6 +668,8 @@ walk_leaves_out :: proc(w: ^Concrete_Walk, value: ^Expr, want: ^Type, made: []Bo
 		append(&w.left_out, d)
 	}
 	walk_needs(w, d.name)
+	waits_call(w.waits, w.at, d.name)
+	waits_left_out(w.waits, inst, value, d.name)
 }
 
 // The arguments a call leaves out. `inst` is what it calls, made for its types.
@@ -730,6 +747,7 @@ walk_stmt :: proc(w: ^Concrete_Walk, s: ^Stmt) {
 	switch v in s.v {
 	case Let_Stmt:
 		walk_expr(w, v.value)
+		waits_named(w.waits, v, c.bindings[s])
 		if p := let_pattern(v); p != nil do walk_pattern(w, p, walk_type(w, v.value.type), v.value)
 		walk_block(w, v.otherwise)
 	case Assign_Stmt:
@@ -739,6 +757,7 @@ walk_stmt :: proc(w: ^Concrete_Walk, s: ^Stmt) {
 		walk_expr(w, v.expr)
 	case Return_Stmt:
 		walk_expr(w, v.value)
+		waits_gives(w.waits, v.value)
 	case Jump_Stmt:
 	case While_Stmt:
 		walk_expr(w, v.cond)
@@ -752,6 +771,7 @@ walk_stmt :: proc(w: ^Concrete_Walk, s: ^Stmt) {
 		walk_expr(w, v.cond)
 		walk_assert_parts(w, v.cond)
 	case Scope_Stmt:
+		waits_scope(w.waits, s.pos)
 		walk_block(w, v.body)
 	}
 }
@@ -830,10 +850,14 @@ walk_show :: proc(w: ^Concrete_Walk, t: ^Type, inside: bool) {
 	t := shown_as(canon(t), inside)
 	if t.kind == .Variant do t = canon(parent_of(t))
 	key := fmt.tprintf("%s|%t", key_telling_variants(t), inside)
+	if w.waits != nil do waits_call(w.waits, w.at, fmt.tprintf("show %s", key))
 	if key in w.shown do return
 	w.shown[strings.clone(key)] = true
+	outer: ^Wait_Body
+	if w.waits != nil do outer = waits_enter(w.waits, fmt.tprintf("show %s", key), nil, w.in_file)
+	defer waits_leave(w.waits, outer)
 	if inside && shows_what_it_holds(t) {
-		append(&w.shows, Walk_Shows{iface = t})
+		append(&w.shows, Walk_Shows{iface = t, name = strings.clone(key)})
 		return
 	}
 	f := show_method(t, inside)
@@ -890,6 +914,8 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 		for arg in v.args do walk_expr(w, arg.value)
 		walk_expr(w, call_trailing(v))
 		#partial switch res in e.res {
+		case Res_Value_Call:
+			waits_invoke(w.waits, e, v.callee)
 		case Res_Conversion:
 			walk_rule(w, e)
 		case Res_Variant_Call:
@@ -918,6 +944,8 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 		walk_expr(w, v.literal)
 		walk_rule(w, e)
 	case Lambda:
+		outer := waits_enter_closure(w.waits, e)
+		defer waits_leave(w.waits, outer)
 		walk_expr(w, v.body)
 	case Binary:
 		walk_expr(w, v.left)
@@ -1113,12 +1141,16 @@ walk_order :: proc(w: ^Concrete_Walk, t: ^Type) {
 walk_named :: proc(w: ^Concrete_Walk, e: ^Expr) -> bool {
 	#partial switch res in e.res {
 	case Res_Fn:
-		if res.f == nil || res.f.decl.is_extern do return true
+		if res.f == nil do return true
+		if res.f.decl.is_extern {
+			waits_value(w.waits, e, res.f, nil)
+			return true
+		}
 		w.at = e
 		to := make([]^Type, len(res.to), context.temp_allocator)
 		for t, i in res.to do to[i] = walk_type(w, t)
 		widen_handed(to, res.asks)
-		walk_instance(w, res.f, res.from, to)
+		waits_value(w.waits, e, res.f, walk_instance(w, res.f, res.from, to, called = false))
 		return true
 	case Res_Const:
 		b := res.binding
@@ -1138,7 +1170,11 @@ walk_named :: proc(w: ^Concrete_Walk, e: ^Expr) -> bool {
 @(private = "file")
 walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 	f := res.f
-	if f == nil || f.decl == nil || f.decl.is_extern || is_name_of(f) do return
+	if f == nil || f.decl == nil || is_name_of(f) do return
+	if f.decl.is_extern {
+		waits_builtin(w.waits, e, f, res.slots)
+		return
+	}
 	to := make([]^Type, len(res.to))
 	for t, i in res.to do to[i] = walk_type(w, t)
 	widen_handed(to, res.asks)
@@ -1157,11 +1193,12 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 		// Through the table. One with type parameters of its own is made for them for each table there is, and one for the wire once it's called.
 		if len(own_tparams(f)) > 0 || w.codecs && f.decl.is_generated && is_wire_method(f.name) {
 			iface := canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))]))
-			walk_dispatch(w, e, iface, f, method_args(f, from, to))
-		}
+			walk_dispatch(w, e, iface, f, method_args(f, from, to), res.slots)
+		} else if w.waits != nil do waits_dispatch(w.waits, e, canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))])), f, res.slots)
 		return
 	}
 	if f.decl.body == nil {
+		waits_builtin(w.waits, e, f, res.slots)
 		// Its being in the program is all a `$mark` does.
 		if f.pkg == c.prelude && f.owner == nil && f.name == "$mark" && len(to) == 2 do w.marks[strings.clone(marked_key(to))] = true
 		if w.codecs && f.pkg == c.prelude && f.owner == nil && len(to) == 1 do walk_codec(w, f, to[0])
@@ -1175,7 +1212,10 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 		}
 		return
 	}
-	if inst := walk_instance(w, f, from, to); inst != nil do walk_arguments_left_out(w, res, inst)
+	if inst := walk_instance(w, f, from, to, called = false); inst != nil {
+		waits_call(w.waits, e, inst.name, inst.f, res.slots)
+		walk_arguments_left_out(w, res, inst)
+	}
 }
 
 // What `$marshal<T>` and the other codecs come to for a `T`: the body a build makes for it, as `lab_ir_codec_target` finds it, or each of
@@ -1229,9 +1269,17 @@ walk_specialized :: proc(w: ^Concrete_Walk, f: ^Fn_Info, types: []^Type) -> ^Fn_
 	return made.f
 }
 
+// The instance of `f` for these types, which what's being walked calls, unless it's only named or in a table, or the call is told of by whoever asks.
+@(private = "file")
+walk_instance :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type, called := true) -> ^Instance {
+	inst := walk_made_for(w, f, from, to)
+	if called && inst != nil do waits_call(w.waits, w.at, inst.name, inst.f)
+	return inst
+}
+
 // The instance of `f` for these types, which is come to once. Nothing's made for types that grow without end, which is said once, where it's asked.
 @(private = "file")
-walk_instance :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type) -> ^Instance {
+walk_made_for :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	f, from, to := f, from, to
 	if f.taken != nil do f, from, to = taken_instance(f, from, to)
 	ready_body(f)
@@ -1246,7 +1294,7 @@ walk_instance :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type) -> ^Ins
 		concrete := make([]^Type, len(given), context.temp_allocator)
 		for t, i in given do concrete[i] = canon(t)
 		made := walk_specialized(w, f, concrete)
-		return walk_instance(w, made, made_from(made), given)
+		return walk_made_for(w, made, made_from(made), given)
 	}
 	// Found by the numbers of its concrete types first, as `find_instance` does, which is the same instance as its key finds.
 	quick := Walk_Key{f = f}
@@ -1382,14 +1430,15 @@ walk_thunk :: proc(w: ^Concrete_Walk, concrete, iface: ^Type, method_name: strin
 		iface_from = slice.concatenate([][]^Type{iface.info.params, own_tparams(declared)}, context.temp_allocator)
 		iface_to = slice.concatenate([][]^Type{iface.args, given}, context.temp_allocator)
 	}
-	inst := walk_instance(w, own, from, to)
+	inst := walk_instance(w, own, from, to, called = given != nil)
+	if inst != nil && given == nil do waits_table_method(w.waits, iface, method_name, inst)
 	if inst == nil || declared.ret == nil do return
 	// A method may give a narrower type than the interface says, which is made what it says.
 	walk_made_value(w, inst.ret, canon_in(declared.ret, iface_from, iface_to))
 }
 
 @(private = "file")
-walk_dispatch :: proc(w: ^Concrete_Walk, e: ^Expr, iface: ^Type, f: ^Fn_Info, given: []^Type) {
+walk_dispatch :: proc(w: ^Concrete_Walk, e: ^Expr, iface: ^Type, f: ^Fn_Info, given: []^Type, slots: []^Expr = nil) {
 	key := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&key, "%s.%s", type_key(iface), f.name)
 	for t in given do fmt.sbprintf(&key, ",%s", key_telling_variants(t))
@@ -1401,6 +1450,7 @@ walk_dispatch :: proc(w: ^Concrete_Walk, e: ^Expr, iface: ^Type, f: ^Fn_Info, gi
 		append(&w.dispatches, d)
 	}
 	walk_needs(w, d.name)
+	waits_call(w.waits, e, d.name, f, slots)
 }
 
 // Gives each dispatch what each table of its interface made since it last looked makes of its method. Whether there was any, as that can make more.
@@ -1417,7 +1467,10 @@ walk_cover :: proc(w: ^Concrete_Walk) -> bool {
 			table := w.tables_of[iface_key][w.shows[i].covered]
 			w.shows[i].covered += 1
 			w.at, w.in_file, w.by, w.node = table.at, table.file, table.by, table.name
+			outer: ^Wait_Body
+			if w.waits != nil do outer = waits_enter(w.waits, fmt.tprintf("show %s", w.shows[i].name), nil, table.file)
 			walk_show(w, table.concrete, true)
+			waits_leave(w.waits, outer)
 			added = true
 		}
 	}
@@ -1435,6 +1488,8 @@ walk_cover :: proc(w: ^Concrete_Walk) -> bool {
 	for i := 0; i < len(w.dispatches); i += 1 {
 		d := w.dispatches[i]
 		w.node = d.name
+		outer := waits_enter_any(w.waits, d.name)
+		defer waits_leave(w.waits, outer)
 		iface_key := type_key(d.iface)
 		for d.covered < len(w.tables_of[iface_key]) {
 			table := w.tables_of[iface_key][d.covered]

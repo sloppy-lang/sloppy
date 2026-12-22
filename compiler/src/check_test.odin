@@ -4973,6 +4973,29 @@ an_atoms_panics_name_the_line_that_called_it :: proc(t: ^testing.T) {
 	}
 }
 
+// `SLOPPY_WAITS=1` says of each function that's held what the program finds as it runs, as the program's own `// expect:` has it: what gives way is said
+// and nothing else is.
+@(test)
+what_gives_way_is_found_out :: proc(t: ^testing.T) {
+	path := TESTS_DIR + "/run/waits_found.slop"
+	text, _ := os.read_entire_file(path, context.allocator)
+	env := make([dynamic]string)
+	whole, _ := os.environ(context.allocator)
+	append(&env, ..whole)
+	append(&env, "SLOPPY_WAITS=1")
+	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", path}, env = env[:]})
+	testing.expectf(t, state.exit_code == 0, "%s", string(stderr))
+	asked := 0
+	for line, i in strings.split_lines(string(text)) {
+		if !strings.contains(line, "// expect: ") do continue
+		asked += 1
+		said := strings.contains(string(stderr), fmt.aprintf("held %s:%d:3 Waits ", path, i + 1))
+		testing.expectf(t, said == strings.has_suffix(line, "gave way"), "%s\nsaid: %v", line, said)
+	}
+	testing.expect(t, asked > 0)
+	testing.expectf(t, !strings.contains(string(stderr), " Unknown "), "%s", string(stderr))
+}
+
 // A prelude function written in Sloppy, or one in C that panics in the runtime, names the line that called it, as `<prelude>:N` and a function's
 // own name are nowhere a user can look.
 @(test)

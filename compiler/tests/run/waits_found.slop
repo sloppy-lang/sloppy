@@ -1,0 +1,64 @@
+// What gives way in a function handed to `update`, `modify` or `change`, however it's reached, and what looks like it might and doesn't. Each held call
+// panics here if it gives way, and `what_gives_way_is_found_out` in check_test.odin has `sloppy check` say the same of each without running it.
+
+import std/tasks { Atom, catchPanic }
+
+fn leaf(n: int): int { return n + 1 }
+
+interface Step {
+  fn step(self, n: int): int { yield(); return n }
+  fn told(self, f: fn(int): int, n: int): int
+}
+type Slow: Step = { x: int }
+type Fast: Step = { x: int }
+fn Slow.told(self, f: fn(int): int, n: int): int { return f(n) }
+fn Fast.told(self, f: fn(int): int, n: int): int { return f(n) + self.x }
+fn Fast.step(self, n: int): int { return n + self.x }
+fn apply<T: Step>(x: T, n: int): int { return x.step(n) }
+
+type Loud = { n: int }
+fn Loud.toString(self): string { yield(); return "loud" }
+type Late(int) where late(self)
+fn late(n: int): bool { yield(); return n >= 0 }
+type Ranked = { n: int }
+fn Ranked.compare(self, other: Ranked): int { yield(); return self.n - other.n }
+
+fn later(f: fn()) { defer f() }
+fn waitHere() { yield() }
+fn run(f: fn(int): int, n: int): int {
+  if n == 0 { return f(n) }
+  return run(f, n - 1)
+}
+fn begin(): int { yield(); return 7 }
+fn plus(n: int, x: int = begin()): int { return n + x }
+type Settings = { size: int = begin() }
+fn keep(f: fn()): fn() { return f }
+// The `yield` runs before the hold, and what's returned doesn't.
+fn supply(): fn(int): int { yield(); return n => n + 1 }
+
+fn held(what: string, f: fn(int): int) {
+  let a = Atom.new(0)
+  let gone = catchPanic(() => a.update(f))
+  print("${what}: ${if gone is Ok(_) { "fine" } else { "gave way" }}")
+}
+
+fn main() {
+  held("a bound's method", n => apply(Fast { x: 1 }, n)) // expect: a bound's method: fine
+  held("a default of an interface", n => apply(Slow { x: 1 }, n)) // expect: a default of an interface: gave way
+  held("a function handed on", n => { later(waitHere); n }) // expect: a function handed on: gave way
+  held("one handed on that doesn't", n => run(leaf, n)) // expect: one handed on that doesn't: fine
+  held("through a call of itself", n => run(i => { yield(); i }, n)) // expect: through a call of itself: gave way
+  held("an argument that's given", n => plus(n, x: 2)) // expect: an argument that's given: fine
+  held("one left out", n => plus(n)) // expect: one left out: gave way
+  held("a field left out", n => Settings { }.size + n) // expect: a field left out: gave way
+  held("only kept", n => { let _ = keep(waitHere); n }) // expect: only kept: fine
+  held("kept and called", n => { let f = keep(waitHere); f(); n }) // expect: kept and called: gave way
+  held("made before", supply()) // expect: made before: fine
+  held("shown", n => "${Loud { n: n }}".length) // expect: shown: gave way
+  held("a rule", n => { let _ = Late(n); n }) // expect: a rule: gave way
+  held("put in order", n => if (Ranked { n }) < (Ranked { n: 2 }) { 1 } else { 2 }) // expect: put in order: gave way
+  let either: List<Step> = [Fast { x: 1 }, Slow { x: 1 }]
+  held("through an interface", n => either[1].step(n)) // expect: through an interface: gave way
+  held("handed through one", n => either[0].told(i => { yield(); i }, n)) // expect: handed through one: gave way
+  held("handed through one, and fine", n => either[0].told(leaf, n)) // expect: handed through one, and fine: fine
+}
