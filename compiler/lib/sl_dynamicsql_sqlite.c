@@ -72,9 +72,13 @@ static void fail_with(DynamicHandle *q, const char *state, const char *message, 
     q->position++;
 }
 
+/* Where in the text a query is wrong, which SQLite says from 3.38. A release's kit is made with Ubuntu 22.04's 3.37 and links with whatever a machine has,
+ * so it's declared here, and is NULL where there's none. */
+extern int sqlite3_error_offset(sqlite3 *) __attribute__((weak));
+
 /* What SQLite said, in the codes a program's own queries get. */
 static void fail_from_sqlite(DynamicHandle *q) {
-    const int offset = sqlite3_error_offset(q->db->conn);
+    const int offset = sqlite3_error_offset ? sqlite3_error_offset(q->db->conn) : -1;
     sl_sqlite_note_error(q->db);
     fail_with(q, q->db->state, q->db->message, offset >= 0 ? q->began_at + offset : -1);
     if (q->db->constraint && q->db->constraint[0]) q->failed = must(strdup(q->db->constraint));
