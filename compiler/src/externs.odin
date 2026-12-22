@@ -1,7 +1,6 @@
 package sloppy
 
-// Calls to C that a program declares with `extern`: what they close and lend, and how a declaration is checked against its header. Apart
-// from codegen.odin so they outlive the C generator.
+// Calls to C that a program declares with `extern`: what they close and lend, and how a declaration is checked against its header.
 
 import "core:os"
 import "core:path/filepath"
@@ -11,26 +10,6 @@ closes_handle :: proc(f: ^Fn_Info) -> bool {
 	return len(f.params) == 1 && is_handle(f.params[0].type) && canon(f.params[0].type).info.drops == f
 }
 
-// What a call to this C function needs linked and started, and its library, if it's one of ours.
-note_extern :: proc(f: ^Fn_Info) -> ^Library {
-	lib := find_library(f.library)
-	if lib != nil do g.libraries_reached[lib.name] = true
-	if d := f.decl; d != nil && d.c_sig != nil && d.c_sig.checked && f.pkg != nil && is_compilers_own(f.pkg) && !g.checks_noted[d] {
-		g.checks_noted[d] = true
-		append(&g.checks_reached, f)
-	}
-	if lib != nil && lib.on_tasks do g.needs_tasks = true
-	if f.name == TLS_ENTRY do g.needs_tls = true
-	if f.name == FETCH_TLS_ENTRY do g.needs_fetch_tls = true
-	if f.name == NET_TLS_ENTRY do g.needs_net_tls = true
-	if f.name == HTTP_H2_ENTRY || f.name == HTTP_H2_TRAIL do g.needs_http_h2 = true
-	if f.name == FETCH_H2_ENTRY do g.needs_fetch_h2 = true
-	if f.library == CRYPTO_ARGON2_LIB.name && strings.has_prefix(c_fn_name(f), CRYPTO_ARGON2_PREFIX) do g.needs_argon2 = true
-	else if f.library == CRYPTO_OPENSSL_LIB.name && strings.has_prefix(c_fn_name(f), CRYPTO_OPENSSL_PREFIX) do g.needs_openssl_crypto = true
-	if f.library == ZSTD_ENC_LIB.name && strings.has_prefix(c_fn_name(f), ZSTD_ENC_PREFIX) do g.needs_zstd_encoder = true
-	return lib
-}
-
 // `Bytes` or `Bytes?`, which C that isn't the runtime's own is given and gives back as an `SlBytes`.
 is_c_bytes :: proc(t: ^Type) -> bool {
 	t := canon(t)
@@ -38,8 +17,7 @@ is_c_bytes :: proc(t: ^Type) -> bool {
 	return t.kind == .Named && t.info == bytes_info
 }
 
-// Where a check's error is reported: the declaration's own line. Not `line_directive`, which keeps what it works out for the whole run of a
-// debug build, and a check is written in any build.
+// Where a check's error is reported: the declaration's own line.
 check_line :: proc(pkg: ^Package, pos: Pos) -> string {
 	whole := path_at(pkg.file, pos.offset)
 	// One of the compiler's own is named by its file alone, as the error names the function, and a line there moves when anything above it does.
@@ -51,7 +29,7 @@ check_line :: proc(pkg: ^Package, pos: Pos) -> string {
 	return tprintf("#line %d %s\n", pos.line, c_string(whole))
 }
 
-// The same, for a strict build's macro entries: see kit_macro_entries.
+// The same, for a build's macro entries: see kit_macro_entries.
 extern_check_line :: proc(pkg: ^Package, pos: Pos) -> string {return check_line(pkg, pos)}
 
 // A package the compiler has in it: the prelude, SQL's, or a library's.
@@ -88,7 +66,7 @@ QUIET_CALL :: `#pragma GCC diagnostic ignored "-Wconversion"
 #endif
 `
 
-// A `checked` constant's check: its value's type, compared exactly with one of `returns`. As a strict build writes it too, for a constant it
+// A `checked` constant's check: its value's type, compared exactly with one of `returns`, for a constant a build
 // reads through an entry of its own: see kit_macro_entries.
 extern_const_check :: proc(out: ^strings.Builder, line: string, id: int, name, header: string, returns: []string) {
 	generic := strings.builder_make(context.temp_allocator)
@@ -99,8 +77,7 @@ extern_const_check :: proc(out: ^strings.Builder, line: string, id: int, name, h
 	sbprintf(out, "_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", strings.to_string(generic), c_string(why), id, strings.to_string(generic))
 }
 
-// A `checked` function's call, as `extern_check` writes it under `STRICT_CALL`, and as a strict build writes it for a macro it calls through an
-// entry of its own: see kit_macro_entries.
+// A `checked` function's call, as a build writes it for a macro it calls through an entry of its own: see kit_macro_entries.
 extern_call_check :: proc(out: ^strings.Builder, line: string, id: int, takes, call: string, frees: []string) {
 	sbprintf(out, "%sstatic inline void sl_extern_check_%d(%s) {{\n", line, id, takes)
 	sbprintf(out, "%s(void)%s;\n", line, call)

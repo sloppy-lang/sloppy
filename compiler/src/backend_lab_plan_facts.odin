@@ -1,38 +1,17 @@
 package sloppy
 
-// What the strict lowering asks of a function or a type before it plans a body: whether it's ordinary enough to lower as written, and what the
+// What the lowering asks of a function or a type before it plans a body: whether it's ordinary enough to lower as written, and what the
 // body returns, updates and tries.
 
 lab_ordinary_fn :: proc(f: ^Fn_Info) -> bool {
 	return f.library == "" && f.owner == nil && !f.has_self && lab_ordinary_body(f)
 }
 
-// Early discovery needs a monomorphic function with no parameter folding.
-// Its checked signature already says exactly what finish_call will ask for.
+// A monomorphic function with no defaults.
 lab_plain_fn :: proc(f: ^Fn_Info) -> bool {
 	if len(f.tparams) != 0 || !lab_ordinary_fn(f) do return false
 	for arg in f.decl.args do if arg.default != nil do return false
 	return true
-}
-
-lab_plan_ret :: proc() -> ^Type {return gf.fc.ret}
-
-lab_plan_update :: proc(t: ^Type) -> bool {
-	return lab_heap_record(t) && !t.info.is_prelude && !t.info.is_mutable && len(t.args) == 0 &&
-	       c_struct_of(t) == nil && rule_of(t.info) == nil
-}
-
-lab_plan_try :: proc(t: ^Type) -> bool {
-	ret := gf.fc.ret
-	return t.info == result_info && ret.info == result_info && types_equal(t.args[1], ret.args[1])
-}
-
-lab_plan_field_target :: proc(v: Assign_Stmt, field: Field_Expr) -> ^Type {
-	if field_optional(field) || replaces_receiver(v) do return nil
-	base := canon(mono(field.base.type))
-	if base.kind != .Named || base.info.kind != .Record do return nil
-	f, found := find_field(base, field.name)
-	return found ? mono(f.type) : nil
 }
 
 lab_plan_type :: proc(t: ^Type) -> ^Type {return mono(t)}
@@ -42,30 +21,29 @@ lab_plan_same :: proc(t, want: ^Type) -> bool {
 	return types_equal(t, want) || t.kind == .Variant && parent_of(t) == want
 }
 
-// Restrict the plan to calls for which gen_fn_call goes straight to
-// finish_call, and finish_call uses the checked function and all its slots.
+// Only calls that go straight to the checked function, with all its slots.
 lab_plan_named :: proc(res: Res_Call, caller_site := false) -> bool {
 	f := res.f
 	if f == nil || f.decl == nil || f.decl.is_extern || f.decl.reads_types || f.default_of != nil ||
-	   f.has_self != (res.receiver != nil) || g.ir_only == nil && (f.taken != nil || res.asks != 0) || len(res.slots) != len(f.params) ||
+	   f.has_self != (res.receiver != nil) || len(res.slots) != len(f.params) ||
 	   f.owner != nil && f.owner.kind == .Interface || goes_to_another_core(f, res.slots) ||
-	   builtin_panics(f) && !(caller_site && about_caller(f)) || zstd_level_param(f) >= 0 && g.ir_only == nil || len(res.from) != len(res.to) {
+	   builtin_panics(f) && !(caller_site && about_caller(f)) || len(res.from) != len(res.to) {
 		return false
 	}
 	if f.library == "prelude" || f.pkg == c.prelude || f.owner != nil && f.owner.is_prelude {
 		if f.owner == nil {
-			// Ordinary checked prelude functions use finish_call too. Keep
+			// Ordinary checked prelude functions are called the same way. Keep
 			// test hooks and compiler intrinsics on their own paths.
 			if f.name == "any" || f.name == "snapshot" do return false
 			if f.decl.body == nil && f.name != "print" && f.name != "yield" do return false
-		} else if !(g.ir_only != nil && f.library == "json" && f.owner.name == "Value") &&
+		} else if !(f.library == "json" && f.owner.name == "Value") &&
 		          !is_list(f.owner) && f.owner != option_info && f.owner != result_info &&
 		          f.owner.kind != .Prim {return false}
 	}
 	if f.decl.body == nil && f.library != "prelude" do return false
 	for arg, i in f.decl.args {
 		if arg.default == nil do continue
-		if g.ir_only == nil || i >= len(res.slots) do return false
+		if i >= len(res.slots) do return false
 		if res.slots[i] != nil || lab_default_anywhere(f) do continue
 		// lab_literal_default checks the concrete type in the caller.
 		if _, unit := arg.default.res.(Res_Unit); unit do continue

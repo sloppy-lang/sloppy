@@ -7,7 +7,7 @@ import "core:strings"
 // build at one: a declaration that disagrees with its header, as a `string` where C returns an `int` (backend_lab_ir_said.odin). It's the
 // comparison a build makes (lab_ir_imports), with the facts a build prepares from the headers and keeps in the same cache, so a build after a
 // check prepares nothing again, nor a check after a build. What isn't a mistake of the program's, as C that can't be prepared or what a
-// strict build can't call yet, is left for `build` to say.
+// build can't call yet, is left for `build` to say.
 check_externs :: proc(file: ^Source_File) {
 	if program_has_errors(file) || !program_has_c() do return
 	if os.get_env("SLOPPY_BACKEND", context.temp_allocator) == "c" do return

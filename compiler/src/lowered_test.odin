@@ -1,14 +1,14 @@
 #+build !wasi
 package sloppy
 
-// What a test reads of a checked program in place of its C, where it can't be built as a user's is, as the test gives the compiler libraries or a
-// prelude of its own: what a strict build lowers it to, as text.
+// What a test reads of a checked program where it can't be built as a user's is, as the test gives the compiler libraries or a
+// prelude of its own: what a build lowers it to, as text.
 
 import "core:os"
 import "core:strings"
 import "core:testing"
 
-// Lowers a checked program as a strict build does, and gives every function it reaches and its data. Not `ok` where that can't be: `why` says, and what a
+// Lowers a checked program as a build does, and gives every function it reaches and its data. Not `ok` where that can't be: `why` says, and what a
 // build would say of the program is with its files. Where in the source each part came from is left out, and names that end in a number or a hash are
 // numbered as they come, as both follow the place of things: two programs that do the same in the same order have the same text. With `library_errors`, a
 // mistake in a library is let through, for a test that cuts something out of the prelude which a library the program doesn't reach has a use for.
@@ -67,7 +67,7 @@ lowered_names :: proc(text: string) -> string {
 	return strings.to_string(b)
 }
 
-// Builds a checked program strictly in this process, where only it knows the program's libraries, runs it and gives what it printed. What's wrong
+// Builds a checked program in this process, where only it knows the program's libraries, runs it and gives what it printed. What's wrong
 // otherwise is the test's failure, and gives nothing.
 built_and_run :: proc(t: ^testing.T, file: ^Source_File, output: string) -> string {
 	strict := ir_only_build

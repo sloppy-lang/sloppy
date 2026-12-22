@@ -1,0 +1,18 @@
+// A library whose C names start as the runtime's do is called through functions of other names, which its header can hold.
+import std/tasks { catchPanic }
+
+link "extern_reserved_names.c"
+extern "extern_reserved_names.h" checked {
+  fn shelf_count(n: cint): cint
+  fn other_shelf_count(n: cint): cint
+  fn shelf_name(): string frees release_name
+  fn release_name(name: string?)
+}
+
+fn number(n: int): int { return shelf_count(n) + other_shelf_count(n) }
+fn text(): string { return shelf_name() }
+
+fn main() {
+  print(debug(catchPanic(() => number(4)))) // expect: Ok(17)
+  print(debug(catchPanic(() => text()))) // expect: Ok("ok")
+}

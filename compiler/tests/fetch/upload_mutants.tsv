@@ -1,7 +1,7 @@
 # For tests/mutate.sh, with what tests/fetch/test.sh checks of request bodies that are sent as they're read or made: what a body in pieces has to come to, what
 # a file has to be, a server that answers before it has a body, HTTP/2's windows, and what's sent again. Building the compiler each time is most of what each one
 # takes, and FETCH_ONLY=upload leaves out the rest of fetch's tests, which none of these would change:
-#   tests/mutate.sh --timeout 900 tests/fetch/upload_mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && FETCH_ONLY=upload FETCH_BIG=0 SLOPPY_FETCH_ONE_RUN=1 FETCH_FAIL_FAST=1 tests/fetch/test.sh'
+#   tests/mutate.sh --timeout 900 tests/fetch/upload_mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && FETCH_ONLY=upload FETCH_BIG=0 SLOPPY_FETCH_ONE_RUN=1 FETCH_FAIL_FAST=1 tests/fetch/test.sh'
 # A few are caught by a request that waits out its 30 seconds, as what they break is how one ends, and FETCH_FAIL_FAST ends upload.slop at the first of those.
 # Two more aren't here, as nothing could catch them: letting go of an answer cancelling what makes its body, which the stream's reset does too, and a body
 # that fails after its answer ended not failing the request, which can't fail then, as the answer ending stops it at its next wait.

@@ -96,18 +96,15 @@ says() { # the text, then the program's words
 }
 get() { curl -sk -m 10 "https://127.0.0.1:$port$1"; }
 
-plain_cache=$PWD/$work/plain-cache
 plain_out=$work/plain
-XDG_CACHE_HOME=$plain_cache build/sloppy build -o "$plain_out" tests/run/split_http || exit 1
+build/sloppy build -o "$plain_out" tests/run/split_http || exit 1
 linked_to_ssl() {
     if command -v ldd >/dev/null; then ldd "$1" | grep -q libssl; else otool -L "$1" | grep -q libssl; fi
 }
 check "a program that doesn't call tlsFiles isn't linked to OpenSSL" bash -c "! $(declare -f linked_to_ssl); ! linked_to_ssl $plain_out"
-# goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
-if find "$plain_cache" -name 'http_tls*' | grep -q .; then fail "a program that doesn't call tlsFiles doesn't build http_tls.c"; else pass "a program that doesn't call tlsFiles doesn't build http_tls.c"; fi
 carried build/sloppy tests/run/split_http "$work/split_http.carries"
 if [ -s "$work/split_http.carries" ] && ! grep -q sl_http_tls_load "$work/split_http.carries"; then pass "it has nothing that loads a certificate"; else fail "it has nothing that loads a certificate"; fi
-if linked_to_ssl "$server"; then pass "a program that does is, which is what those two searches need to mean anything"; else fail "a program that calls tlsFiles is linked to OpenSSL"; fi
+if linked_to_ssl "$server"; then pass "a program that does is, which is what that search needs to mean anything"; else fail "a program that calls tlsFiles is linked to OpenSSL"; fi
 
 refused() { # what to call it, what it has to say, cert, key
     local said

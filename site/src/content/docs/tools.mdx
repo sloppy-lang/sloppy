@@ -16,7 +16,7 @@ sloppy run books.slop a b
 sloppy test books.slop
 ```
 
-`check` does everything but run the C compiler, and prints nothing when all's well. An error has a `help` line under it that usually says what to write. Errors are in colour on a terminal, and plain through a pipe or under `NO_COLOR`, unless `FORCE_COLOR` is set to something but `0` or `false`. `sloppy fix` makes the changes those lines suggest, and says what's left: in the whole project with no path or with the project's own directory, and in one file or package otherwise. `sloppy fix --only CODE` applies only the fixes for errors with that code.
+`check` does everything but build the program, and prints nothing when all's well. An error has a `help` line under it that usually says what to write. Errors are in colour on a terminal, and plain through a pipe or under `NO_COLOR`, unless `FORCE_COLOR` is set to something but `0` or `false`. `sloppy fix` makes the changes those lines suggest, and says what's left: in the whole project with no path or with the project's own directory, and in one file or package otherwise. `sloppy fix --only CODE` applies only the fixes for errors with that code.
 
 Code can nest at most 256 levels deep, and a chain of operators, `.`, calls and `else if` can be at most 1,000 links long. Past that the compiler reports one error and stops reading the file.
 
@@ -55,39 +55,31 @@ sloppy build --release -o shelf books.slop
 
 `build` only compiles, to `./books` here, or to `-o` if given. `--release` is `-O2`, stripped, with unreachable code left out. Built with glibc 2.36 or newer, its relocations are packed, so it needs 2.36 to start, and `--no-packed-relocs` leaves them as they were, for an older glibc: [On an older Linux](/docs/install#on-an-older-linux) says more. Without `--release` a build is `-O0`, like `run`. `--release -g` keeps symbols and full debug information.
 
-`--sanitize` on `build`, `run` and `test` builds with AddressSanitizer and UBSan, and doesn't work on musl. `sloppy run --tsan` builds with ThreadSanitizer, for code on several cores. `sloppy emit-c FILE` prints the C that `--backend c` compiles, and `sloppy emit-c --tests FILE` the C of the test program.
+`--sanitize` on `build`, `run` and `test` builds with AddressSanitizer and UBSan, and doesn't work on musl. `sloppy run --tsan` builds with ThreadSanitizer, for code on several cores.
 
-`sloppy loops books.slop` builds as `--release` does, and reports which loops the optimizer vectorized, and why it didn't vectorize the others: LLVM, in the kit's writer, as a build given no backend is strict, and clang with `--backend c`. It takes as long as a cold `--release` build. `--std` adds the standard library's own loops, `--machine` gives one tab-separated line per finding, and `SLOPPY_LOOPS_KEEP=1` keeps the remarks and the program, with the generated C or, strictly, what each line does as the report read it, and says where they are.
+`sloppy loops books.slop` builds as `--release` does, and reports which loops the optimizer vectorized, and why it didn't vectorize the others, as LLVM says. It takes as long as a cold `--release` build. `--std` adds the standard library's own loops, `--machine` gives one tab-separated line per finding, and `SLOPPY_LOOPS_KEEP=1` keeps the remarks, the program and what each line does as the report read it, and says where they are.
 
-### Backends
+### The kit
 
-```sh
-sloppy run --backend c books.slop
-sloppy build --backend llvm -o shelf books.slop
-```
+A build writes the program's machine code itself, from the checked program. The runtime and the standard library's C are compiled already, in the *kit*, which also holds the two writers:
 
-`--backend` says what writes the program's machine code, on `build`, `run`, `test` and `debug`:
+- `native` writes a debug build on x86-64, and is the quickest to build with.
+- `llvm` writes the rest through LLVM: optimized for `--release` and `sloppy test --bench`, and unoptimized for `-g`, `debug`, `--sanitize`, `--tsan` and any debug build for ARM64.
 
-- `native` writes the machine code itself, for a debug build. It's the quickest to build, and needs no C compiler.
-- `llvm` writes it through LLVM: optimized with `--release`, and unoptimized without it.
-- `c` writes C and compiles it with clang, or `SLOPPY_CC`.
+`--backend llvm` has LLVM write a plain debug build too, on `build`, `run`, `test` and `debug`, and `SLOPPY_BACKEND` says the same for every build. What `test` and `--watch` start gets the same one. `check` takes `--backend` and checks the same whatever it says.
 
-Without `--backend`, `SLOPPY_BACKEND` chooses, and without that a build on Linux is `native` on x86-64, and `llvm` with `--release` or on ARM64. So is `--static`, with a kit that has its link recipe, which it has where the C library has a `libc.a`, and `--target T` for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`, where `compiler/kit/build.sh --target T` prepared the runtime for it: an AArch64 build is `llvm`'s, unoptimized without `--release`. Otherwise `--target` and `--static` are `c`'s, as are `emit-c` and a build anywhere else, so they take it without being asked. `loops` is `llvm`'s.
+`install.sh` builds the kit and installs it, and in a checkout `compiler/kit/build.sh` builds it into `compiler/build/kit`. The compiler finds it in `kit` beside itself, or in `../lib/sloppy/kit` from where it is, and `SLOPPY_KIT` names another. With no kit there, or one that lacks what a build needs, the build stops with exit code 2 and says what to run. So it does with a kit built for another version of the compiler.
 
-`native` and `llvm` build from the kit: the runtime and the libraries compiled for this machine, and the two writers. `compiler/kit/build.sh` builds it into `compiler/build/kit`, and `install.sh` installs it. The compiler finds it in `kit` beside itself, or in `../lib/sloppy/kit` from where it is, and `SLOPPY_KIT` names another. With no kit there, or one built without what a build needs (`llvm.so`, without `llvm-config`, or the sanitizers' runtimes, with `--no-sanitizers`), a build given no backend takes `c` and says so, with what to run; `SLOPPY_BACKEND=c` takes it without a word. A release's kit has no sanitizers' runtimes, so `--sanitize` and `--tsan` say so and go through C with clang's, or, with no clang on the `PATH`, stop and say what to install. A kit built for another version of the compiler is refused, with what to run, as is any kit `--backend native` or `--backend llvm` was asked for by name and can't use. `-g`, `debug`, `--sanitize`, `--tsan` and `sloppy test --bench` write through LLVM whichever of the two was asked for. What `test` and `--watch` start gets the same backend.
+- `llvm.so` isn't in a kit built where there was no `llvm-config`, and what `llvm` writes needs it.
+- `--sanitize` and `--tsan` need the sanitizers' runtimes, which a kit built with `--no-sanitizers` hasn't got.
+- `--static` needs the C library's `libc.a` on the machine the kit was built on.
+- `--target T` needs the runtime for that target, which `compiler/kit/build.sh --target T` prepares, for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`.
 
-A build links with `ld.lld`: the system's, or the kit's own when it was built with `KIT_LLVM`. Either way the program links against the machine's C library, with its startup files and GCC's, so it needs their development files, as `libc6-dev` and `gcc` on Debian and Ubuntu, or `musl-dev` and `gcc` on Alpine. A kit with its own linker looks for them where the build runs, and says which are missing. On a machine that keeps its C library elsewhere, as NixOS does, `SLOPPY_LIBC_DIRS` names the directories that have it, separated by colons, and they're looked in first.
+There are kits for Linux only, on x86-64 and ARM64. Building isn't supported on a Mac, nor for one: the compiler checks programs there, and stops when asked to build.
 
-A package's own C, `link "x.c"`, is compiled with clang the first time a build links it, and again when it or a header it reads changes. What its headers declare and lay out is read then, and each `extern` is checked against it. A program with no C of its own and no `extern` needs no C compiler at all.
+A build links with `ld.lld` or `ld`, whichever the kit was built with, or with the kit's own when it was built with `KIT_LLVM`. Either way the program links against the machine's C library, with its startup files and GCC's, so it needs their development files, as `libc6-dev` and `gcc` on Debian and Ubuntu, or `musl-dev` and `gcc` on Alpine. A kit with its own linker looks for them where the build runs, and says which are missing. On a machine that keeps its C library elsewhere, as NixOS does, `SLOPPY_LIBC_DIRS` names the directories that have it, separated by colons, and they're looked in first.
 
-What `native` and `llvm` don't build yet, they refuse, saying what, and `--backend c` builds it:
-
-- `--release` with `native`: that's `--backend llvm --release`.
-- `--target` for a target the kit has no runtime for, `--static` with a kit that can't link it, and AArch64 with `native`, when `native` or `llvm` is asked for by name.
-- `emit-c`, which prints C, likewise, and `loops` with `native`, which optimizes nothing.
-- A few kinds of `extern`, each named in what's refused.
-
-`check` takes `--backend` too, and checks the same whatever it says.
+A program needs `clang` only for C that isn't the standard library's: a file it `link`s, as `link "x.c"`, and a header an `extern` block names. The compiler has clang compile the file and read what the header declares and lays out the first time a build or a check needs it, and again when the file or a header it reads changes. `SLOPPY_CC` names another clang than the one on the `PATH`, with flags if it needs any.
 
 ## Format and lint
 
@@ -189,7 +181,7 @@ $1 = { title: string, year: int? } { title: "Emma", year: Some(1815) }
 $2 = <moved, or not set yet>
 ```
 
-The function's name there is its name in the generated C. lldb gets the lines and the names, but shows values as C has them.
+The function's name there is its symbol in the program. lldb gets the lines and the names, but shows values as C has them.
 
 The libraries and the runtime have no debugging information, so `step` goes over them. There's no list of waiting tasks.
 
@@ -197,7 +189,7 @@ The libraries and the runtime have no debugging information, so `step` goes over
 - To debug on another machine, run the `-g` build there under `gdbserver :2345 ./app`, or `gdbserver --attach :2345 PID`. Then run `sloppy debug --remote host:2345 ./app` here, with the same build. If the source is in another place there, use gdb's `set substitute-path`. Anyone who can reach the port can connect, so bind it to localhost and use an SSH tunnel.
 - The value printers come from a script inside the program, which gdb only runs for a trusted file. `sloppy debug` handles that. When starting gdb by hand, add `add-auto-load-safe-path` for the program to `~/.config/gdb/gdbinit`, or pass it with `gdb -iex "add-auto-load-safe-path ./app" ./app`.
 - `SLOPPY_DEBUGGER` sets the debugger `sloppy debug` starts, or gdb with extra arguments, as `SLOPPY_DEBUGGER="gdb -tui"`.
-- `SLOPPY_BACKTRACE=1` prints the chain of callers by name after a panic. It needs symbols (`-g`, or `--release -g`), glibc and `addr2line`, and doesn't give the line of each call. It isn't there on macOS.
+- `SLOPPY_BACKTRACE=1` prints the chain of callers by name after a panic. It needs symbols (`-g`, or `--release -g`), glibc and `addr2line`, and doesn't give the line of each call.
 
 ## Questions about a place
 

@@ -177,7 +177,7 @@ fixture shared(lifetime: .Run): container.Container {
   provide c
 }
 
-// This program is big enough for a debug build to split its C into files, which what a timeout needs has to survive.
+// This program is big enough for a debug build to be written in several parts, which what a timeout needs has to survive.
 test "with a timeout, in a program this size" (timeout: "20s") {
   assert (try use(shared)).id == "fakeid"
 }

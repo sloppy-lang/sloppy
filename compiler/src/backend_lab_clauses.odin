@@ -15,7 +15,6 @@ lab_clause_test :: proc(l: ^Lab_Lowering, base, test: int, positive: bool) {
 }
 
 lab_clause :: proc(l: ^Lab_Lowering, clause: If_Clause, base: int) -> bool {
-	if l.early do return false
 	e := clause.value
 	t := lab_body_type(l, e)
 	if clause.pattern == nil {

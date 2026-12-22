@@ -1,14 +1,11 @@
 package sloppy
 
-import "core:fmt"
-import "core:os"
-import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
-// `import std/zstd` is sl_zstd.c, the decoder, with zstd 1.5.7's own decoder under it. Its encoder is sl_zstd_enc.c with zstd's, built only in a program that
-// calls something named `sl_zstd_enc_`, as `CRYPTO_OPENSSL_LIB` is. zstd's match finders for levels above 4 are most of the encoder's size and compile time, so
-// they're built only when a program might ask for one of those levels: see `note_zstd_level`.
+// `import std/zstd` is sl_zstd.c, the decoder, with zstd 1.5.7's own decoder under it. Its encoder is sl_zstd_enc.c with zstd's, linked only into a program that
+// calls something named `sl_zstd_enc_`. zstd's match finders for levels above 4 are most of the encoder's size, so
+// they're linked only when a program might ask for one of those levels: see `lab_ir_zstd_all_levels`.
 //
 // zstd is from its release tarball, whose SHA-256 is eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3. Only the files a build compiles are
 // here, unchanged: not the threads, the dictionary builder, the legacy formats or the assembly. Its licence is lib/zstd/LICENSE.
@@ -17,87 +14,6 @@ ZSTD_ENC_LIB := Library {
 	c_name = "sl_zstd_enc",
 	c = #load("../lib/sl_zstd_enc.c", string),
 	on_tasks = true,
-	extra = build_zstd_encoder,
-}
-ZSTD_ENC_PREFIX :: "sl_zstd_enc_"
-
-// What every part of zstd is built with: no assembly, no BMI2 copies, one Huffman decoder and one sequence decoder, and no error strings, which make the decoder
-// 49 KB rather than 125, and 3 to 10% slower. Nothing in it is visible outside the program, so a shared library with a zstd of its own keeps its own. Small pieces
-// are worked on a task's stack, which has a guard page, as `ON_TASKS_FLAGS` says.
-@(private = "file")
-ZSTD_FLAGS := []string {
-	"-fvisibility=hidden", "-fstack-clash-protection", "-DZSTDLIB_VISIBLE=", "-DZSTDERRORLIB_VISIBLE=", "-DZSTD_DISABLE_ASM", "-DDYNAMIC_BMI2=0", "-DHUF_FORCE_DECOMPRESS_X1",
-	"-DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT", "-DZSTD_STRIP_ERROR_STRINGS", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE",
-}
-
-// Levels 1 to 4 need only the fast and double-fast match finders. Without the rest, the encoder is 204 KB rather than 505, and compiles in a third of the time.
-@(private = "file")
-ZSTD_LOW_LEVELS := []string {
-	"-DZSTD_EXCLUDE_GREEDY_BLOCK_COMPRESSOR", "-DZSTD_EXCLUDE_LAZY_BLOCK_COMPRESSOR", "-DZSTD_EXCLUDE_LAZY2_BLOCK_COMPRESSOR", "-DZSTD_EXCLUDE_BTLAZY2_BLOCK_COMPRESSOR",
-	"-DZSTD_EXCLUDE_BTOPT_BLOCK_COMPRESSOR", "-DZSTD_EXCLUDE_BTULTRA_BLOCK_COMPRESSOR",
-}
-
-// The encoder's files those flags change, which are built once for each way. The rest are the same either way.
-@(private = "file")
-ZSTD_BY_LEVELS := []string{"compress/zstd_compress", "compress/zstd_lazy", "compress/zstd_opt", "compress/zstd_ldm"}
-
-// zstd's headers, written under `zstd/` in the cache, where the files above include them.
-@(private = "file")
-write_zstd_headers :: proc(cc: C_Compiler) {
-	for header in ZSTD_HEADERS {
-		path := fmt.aprintf("%s/zstd/%s", cc.cache, header[0])
-		if path_exists(path) do continue
-		_ = make_directories(filepath.dir(path))
-		write_atomic(path, header[1])
-	}
-}
-
-// Writes and queues zstd's files, and returns their objects. `flags` go after `ZSTD_FLAGS`, and `tag` names objects built with them.
-@(private = "file")
-build_zstd_files :: proc(cc: C_Compiler, files: [][2]string, flags: []string, tag: string, out: ^[dynamic]string) {
-	all := make([dynamic]string)
-	append(&all, ..ZSTD_FLAGS)
-	append(&all, ..flags)
-	for file in files {
-		source := fmt.aprintf("%s/zstd/%s.c", cc.cache, file[0])
-		if !path_exists(source) {
-			_ = make_directories(filepath.dir(source))
-			write_atomic(source, file[1])
-		}
-		object := fmt.aprintf("%s/zstd/%s%s.o", cc.cache, file[0], tag)
-		compile_once(cc, source, object, all[:])
-		append(out, object)
-	}
-}
-
-// `import std/zstd`'s decoder, and what the encoder shares with it.
-build_zstd_decoder :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_zstd_headers(cc)
-	out := make([dynamic]string)
-	build_zstd_files(cc, ZSTD_DECODER_C, nil, "", &out)
-	return out[:]
-}
-
-@(private = "file")
-build_zstd_encoder :: proc(cc: C_Compiler, flags: []string) -> []string {
-	write_zstd_headers(cc)
-	out := make([dynamic]string)
-	same := make([dynamic][2]string)
-	by_levels := make([dynamic][2]string)
-	for file in ZSTD_ENCODER_C {
-		if slice_has(ZSTD_BY_LEVELS, file[0]) do append(&by_levels, file)
-		else do append(&same, file)
-	}
-	build_zstd_files(cc, same[:], nil, "", &out)
-	if program_zstd_all_levels() do build_zstd_files(cc, by_levels[:], nil, "-all", &out)
-	else do build_zstd_files(cc, by_levels[:], ZSTD_LOW_LEVELS, "-low", &out)
-	return out[:]
-}
-
-@(private = "file")
-slice_has :: proc(list: []string, s: string) -> bool {
-	for each in list do if each == s do return true
-	return false
 }
 
 // The index of `level` among this function's parameters if it's one of those that pass a level on to zstd's encoder, or -1.
@@ -244,7 +160,7 @@ ZSTD_HASHES :: [?]u64 {
 	#load_hash("../lib/zstd/compress/zstd_preSplit.c", "fnv64a"),
 }
 
-// A digest of all the vendored codec sources a prepared strict runtime carries,
+// A digest of all the vendored codec sources a prepared runtime carries,
 // in the same order prepare29.py concatenates them.
 zstd_sources_digest :: proc() -> string {
 	b := strings.builder_make()

@@ -1,6 +1,6 @@
 package sloppy
 
-// What a strict pass does for a function before lowering it, when it's taken from the worklist: what lowering it asks of the checker's
+// What a pass does for a function before lowering it, when it's taken from the worklist: what lowering it asks of the checker's
 // tree that has to be worked out and written into the tree first. Lowering then only reads the tree, so functions can be lowered side by
 // side, two instances of one generic function from one tree. The state check (SLOPPY_LAB_STATE_CHECK=1) fails on a write it finds while
 // a function is lowered: see `lab_tree_write`.

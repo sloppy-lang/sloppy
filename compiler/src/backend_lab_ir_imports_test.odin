@@ -112,7 +112,7 @@ fn main() {}
 	}
 }
 
-// A package other than the root links what's built already as the root does, as stock does: a missing one is the package's mistake.
+// A package other than the root links what's built already as the root does: a missing one is the package's mistake.
 @(test)
 lab_ir_imports_take_dependency_links :: proc(t: ^testing.T) {
 	dir :: "build/lab_ir_import_package"

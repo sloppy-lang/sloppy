@@ -5,7 +5,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 
-// What lowering one function in a strict pass would add to what every function shares, kept aside until the function is published. The
+// What lowering one function in a pass would add to what every function shares, kept aside until the function is published. The
 // pass lowers a function (`gf.lowering`), then publishes its log (`lab_log_publish`), in the order functions are taken from the worklist,
 // so the program's tables, the worklist and the order of bodies and literals are as when each was added at once. A function's lowering
 // then writes nothing the next one reads, apart from:
@@ -199,11 +199,11 @@ lab_lower_ahead :: proc(g: ^Gen, inst: ^Instance, gap: ^Lab_Gap, lowered: ^bool)
 			gf.abandon = nil
 			return false
 		}
-		_, lowered^ = lab_lower(g, inst, "", gap = gap)
+		lowered^ = lab_lower(g, inst, gap)
 		gf.abandon = nil
 		return true
 	} else {
-		_, lowered^ = lab_lower(g, inst, "", gap = gap)
+		lowered^ = lab_lower(g, inst, gap)
 		return true
 	}
 }

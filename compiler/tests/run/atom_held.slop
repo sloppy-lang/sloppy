@@ -1,0 +1,42 @@
+// An atom of an option that isn't of an `int`, a `bool` or a reference, and of a `Char`: set, read, updated from what's there and exchanged.
+import std/tasks { Atom }
+
+type UserId(int)
+type Ratio(float)
+
+fn main() {
+  let ratio: Atom<float?> = Atom.new(None)
+  ratio.set(Some(0.5))
+  ratio.update(v => Some((v ?? 0.0) + 1.0))
+  print(debug(ratio.get()))
+  let tiny: Atom<u8?> = Atom.new(Some(3))
+  tiny.update(v => if v == Some(3) { Some(200) } else { None })
+  print(debug(tiny.get()))
+  tiny.update(v => if v == Some(3) { Some(200) } else { None })
+  print(debug(tiny.get()))
+  let user: Atom<UserId?> = Atom.new(None)
+  user.set(Some(UserId(7)))
+  print(debug(user.get()))
+  let letter = Atom.new('a')
+  letter.update(c => if c == 'a' { 'é' } else { c })
+  print("${letter.get()}")
+  let outcome: Atom<Result<int, string>> = Atom.new(Err("none"))
+  let before = outcome.modify(v => (Ok(4), v))
+  print("${debug(before)} ${debug(outcome.get())}")
+  let share = Atom.new(Ratio(0.25))
+  let half = share.modify(v => (Ratio(0.5), v))
+  print("${half} ${share.get()}")
+  scope s {
+    for _ in 0..4 { s.spawn(() => ratio.update(v => Some((v ?? 0.0) + 1.0))) }
+  }
+  print(debug(ratio.get()))
+}
+
+// expect: Some(1.5)
+// expect: Some(200)
+// expect: None
+// expect: Some(7)
+// expect: é
+// expect: Err("none") Ok(4)
+// expect: 0.25 0.5
+// expect: Some(5.5)

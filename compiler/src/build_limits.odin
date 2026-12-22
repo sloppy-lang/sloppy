@@ -1,7 +1,6 @@
 package sloppy
 
-// What a program that a build asks a rule of, or `run --limited`, is kept from, and the C that keeps it. Apart from codegen.odin so it
-// outlives the C generator.
+// What a program that a build asks a rule of, or `run --limited`, is kept from.
 
 RULES_LIMITS := #load("../runtime/sl_rules_limits.h", string)
 

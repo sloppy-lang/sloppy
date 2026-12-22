@@ -165,7 +165,7 @@ function types(tool: Tool, code: string, as: string, beside: Files): Types | und
 
 // A check, and whether the program is one that can be run: no mistakes. A warning doesn't stop it. The only one `check --machine` gives
 // is of what `build` can't make yet, and then it's the build that refuses, in its own words, which are what Run shows. With `sigs`, what
-// `emit-ll` reads, the compiler writes a program of rules as LLVM IR, as `emit-ll` does, and not as C.
+// `emit-ll` reads, the compiler writes a program of rules as LLVM IR, as `emit-ll` does.
 function checked(tool: Tool, code: string, file: string, beside: Files, sigs?: string) {
   const said =
     sigs === undefined

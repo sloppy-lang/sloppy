@@ -1,4 +1,4 @@
-/* A test's `snapshot`, which only a test program has: codegen.odin writes this into it, so no other program pays for it. */
+/* A test's `snapshot`, which only a test program has: it's compiled with sl_tests.c, so no other program pays for it. */
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>

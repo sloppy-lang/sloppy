@@ -5,7 +5,7 @@ import "core:mem"
 import "core:os"
 import "core:reflect"
 
-// SLOPPY_LAB_STATE_CHECK=1 checks, in a strict pass, that lowering one function leaves nothing of its own behind for the next (see
+// SLOPPY_LAB_STATE_CHECK=1 checks, in a pass, that lowering one function leaves nothing of its own behind for the next (see
 // `lab_state_after`), and writes nothing into the checker's tree (see `lab_tree_write`) or into an instance or a layout other than
 // through a door (`Lab_Door`). It's for finding what still has to change before functions can be lowered side by side.
 // SLOPPY_LAB_STATE_CHECK=2 checks the same and then says, for each of the program's tables and each door, how many functions' lowering
@@ -18,20 +18,20 @@ lab_state_check: bool
 LAB_SHARED_FIELDS :: []string{
 	// what the program is made of, added to as it's reached
 	"lab", "lab_data", "lab_ids", "lab_dispatches", "lab_externs", "lab_handle_owners", "lab_same_panics", "lab_lists", "lab_list_layouts",
-	"lab_table_rooms", "lab_mem_unions", "lab_mem_layouts", "lab_mem_shapes", "lab_math", "lab_sums", "lab_shown", "lab_fixtures", "lab_unions",
+	"lab_table_rooms", "lab_mem_unions", "lab_mem_layouts", "lab_mem_shapes", "lab_sums", "lab_shown", "lab_fixtures", "lab_unions",
 	"lab_closures", "lab_boxes", "lab_units", "lab_results", "lab_cover", "lab_cover_lambdas", "constants_laid_out", "refusals", "marks",
 	// instances, and the work still to do
 	"instances", "plain_instances", "instance_of", "made_of", "work", "let_work", "lets", "let_of", "lets_reached", "needs", "node_names",
-	"dispatches", "dispatch_of", "protos", "specializations_said",
+	"specializations_said",
 	// types, their numbers and names
-	"interned", "intern_slots", "interned_keys", "ctype_of", "lab_ir_ids",
-	"ids_taken", "instance_ids", "shifted_ids",
+	"interned", "intern_slots", "interned_keys", "lab_ir_ids",
+	"ids_taken", "instance_ids",
 	// what's been worked out once, by function or type
-	"changes_nothing_of", "sees_of", "droppable_of", "drop_facts", "called_ways", "as_it_was", "made_without", "on_cycle", "reachable",
+	"changes_nothing_of", "sees_of", "droppable_of", "drop_facts", "on_cycle", "reachable",
 	"both_said",
 	// what something reached needs, which only ever goes one way
-	"needs_tasks", "needs_shares", "cut_used", "uses_decimal", "shown_declared", "locals_declared", "absent_declared", "retry_known", "grew_said",
-	"lab_ref_runtime", "has_roots",
+	"needs_tasks", "needs_shares", "cut_used", "uses_decimal", "shown_declared", "locals_declared", "absent_declared", "grew_said",
+	"has_roots",
 	// the main thread's storage kept for the next function to reuse, which `gf.worker` points at, and empty between functions: see
 	// `lab_recycle`
 	"worker",
@@ -41,7 +41,7 @@ LAB_SHARED_FIELDS :: []string{
 // publishes the log so far (`lab_log_taint`). Then the program's fields `LAB_PUBLISHED_PROGRAM` names.
 LAB_PUBLISHED_FIELDS :: []string{
 	"lab", "lab_data", "lab_ids", "lab_dispatches", "lab_externs", "lab_same_panics", "lab_lists", "lab_sums", "lab_shown", "lab_unions",
-	"lab_closures", "lab_results", "lab_math", "instances", "plain_instances", "instance_of", "work", "needs", "node_names", "instance_ids", "specializations_said",
+	"lab_closures", "lab_results", "instances", "plain_instances", "instance_of", "work", "needs", "node_names", "instance_ids", "specializations_said",
 }
 LAB_PUBLISHED_PROGRAM :: []string{"shapes", "globals", "decimals", "lambdas", "lambdas_in"}
 
@@ -105,7 +105,7 @@ lab_state_start :: proc(check: ^Lab_State_Check) {
 
 lab_state_before :: proc(check: ^Lab_State_Check, g: ^Gen) {
 	mem.copy(check.before, g, size_of(Gen))
-	if g.ir_only != nil do mem.copy(check.program_before, g.ir_only, size_of(Lab_IR_Program))
+	mem.copy(check.program_before, g.ir_only, size_of(Lab_IR_Program))
 	check.door_now = {}
 }
 
@@ -123,12 +123,10 @@ lab_state_after :: proc(check: ^Lab_State_Check, g: ^Gen, state: ^Gen_Fn, inst: 
 		check.door_entries[kind] += check.door_now[kind]
 		check.door_most[kind] = max(check.door_most[kind], check.door_now[kind])
 	}
-	if g.ir_only != nil {
-		for field, i in check.program_fields {
-			a := rawptr(uintptr(check.program_before) + field.offset)
-			b := rawptr(uintptr(g.ir_only) + field.offset)
-			if mem.compare_ptrs(a, b, field.type.size) != 0 do check.program_written[i] += 1
-		}
+	for field, i in check.program_fields {
+		a := rawptr(uintptr(check.program_before) + field.offset)
+		b := rawptr(uintptr(g.ir_only) + field.offset)
+		if mem.compare_ptrs(a, b, field.type.size) != 0 do check.program_written[i] += 1
 	}
 	for field, i in check.fields {
 		a := rawptr(uintptr(check.before) + field.offset)
@@ -147,7 +145,7 @@ lab_state_after :: proc(check: ^Lab_State_Check, g: ^Gen, state: ^Gen_Fn, inst: 
 // As a function's lowering starts, and again after a taint publishes its log so far.
 lab_state_republished :: proc(check: ^Lab_State_Check, g: ^Gen) {
 	mem.copy(check.lowering, g, size_of(Gen))
-	if g.ir_only != nil do mem.copy(check.program_lowering, g.ir_only, size_of(Lab_IR_Program))
+	mem.copy(check.program_lowering, g.ir_only, size_of(Lab_IR_Program))
 }
 
 // Before a function's log is published: what only publishing may write is as it was when its lowering started, and what only a taint may
@@ -170,7 +168,6 @@ lab_state_published :: proc(check: ^Lab_State_Check, g: ^Gen, inst: ^Instance) {
 		b := rawptr(uintptr(g) + field.offset)
 		if mem.compare_ptrs(a, b, field.type.size) != 0 do say(check, inst, "Gen", field.name, check.tainted[i])
 	}
-	if g.ir_only == nil do return
 	for field, i in check.program_fields {
 		if !check.program_published[i] && !(check.program_tainted[i] && log.taint == {}) do continue
 		a := rawptr(uintptr(check.program_lowering) + field.offset)
@@ -199,7 +196,7 @@ lab_state_end :: proc(check: ^Lab_State_Check) {
 }
 
 // What a function's lowering may not write: the checker's tree. Lowering reads it, and two functions can be lowered from one tree, as
-// two instances of one generic function are. What's written into it is analysis (`analyze_fn`, `infer_borrows`), which a strict pass
+// two instances of one generic function are. What's written into it is analysis (`analyze_fn`, `infer_borrows`), which a pass
 // does for each function before lowering it, when the function is taken from the worklist (`lab_ir_analyze_ahead`), or behind a door
 // (`lab_door`), as when an instance is made.
 //
@@ -237,7 +234,7 @@ Lab_Tree_Check :: struct {
 	in_door:       map[^Fn_Info]bool, // analyzed behind a door while this function was lowered
 }
 
-// Each write into the checker's tree that a strict pass can come to goes through here, with the function whose tree it is.
+// Each write into the checker's tree that a pass can come to goes through here, with the function whose tree it is.
 lab_tree_write :: #force_inline proc(what: string, f: ^Fn_Info) {
 	if gf == nil || gf.check == nil do return
 	// Publishing a log is done in order, by the pass's own thread, which may write anything: see `lab_log_publish`.
@@ -379,7 +376,6 @@ lab_memo_mark :: proc(m: ^Lab_Memo_Check, g: ^Gen) {
 		append(&m.instances, inst)
 		append(&m.instance_was, inst^)
 	}
-	if g.ir_only == nil do return
 	for _, ct in g.ir_only.layouts {
 		append(&m.layouts, ct)
 		append(&m.layout_was, ct^)

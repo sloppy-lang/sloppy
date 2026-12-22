@@ -10,7 +10,7 @@ lab_lend_slots :: proc(l: ^Lab_Lowering) {
 	code := l.fn.code[:]
 	reads := l.slot_reads[:]
 	clear(&l.slot_reads)
-	// Keep frame-limit fallback independent of this pass, even if every
+	// Keep the frame limit independent of this pass, even if every
 	// exit needed its own cleanup. A defer may also retain its arguments.
 	bound := len(code) + len(l.fn.params)
 	for e in l.exits {

@@ -13,6 +13,7 @@ mkdir -p build
 if [ -z "${SLOPPY_UNDER_FIXTURE:-}" ]; then
     sql/deps.sh || exit 1
     odin build src -out:build/sloppy -debug || exit 1
+    kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
 fi
 export XDG_CACHE_HOME=${XDG_CACHE_HOME:-$PWD/build/xdg}
 export SLOPPY_CHECK_LEAKS=1
@@ -71,7 +72,7 @@ stat_of() { sed -nE "s/.*Stats \{.*$2: ([0-9]+).*/\1/p" "$1"; }
 is "basics: it exits as usual" 0 "$?"
 is "basics: nothing's lost" 0 "$(stat_of "$work/basics" dropped)"
 is "basics: nothing failed" 0 "$(stat_of "$work/basics" failures)"
-is "basics: all of it went" 9 "$(stat_of "$work/basics" exported)"
+is "basics: all of it went" 14 "$(stat_of "$work/basics" exported)"
 
 "$work/app" not-numbers >"$work/nan" 2>"$work/nan.err"
 is "NaN: it exits as usual" 0 "$?"

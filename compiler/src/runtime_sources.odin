@@ -1,7 +1,6 @@
 package sloppy
 
-// The runtime's C that the compiler carries in itself, for the kit's stamps and for a program that's built with it: moved out of codegen.odin,
-// which goes with the C generator, ahead of it.
+// The runtime's C that the compiler carries in itself, for the kit's stamps and for a program that's built with it.
 
 COUNTERS_H :: #load("../runtime/counters.h", string)
 

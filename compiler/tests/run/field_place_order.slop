@@ -1,0 +1,92 @@
+// Where `a.x = value` puts it: `a` is read once the value is worked out, which may give `a` another record, or the list or field on the way to it
+// another. What the path starts from, a call or an index, is worked out before.
+import std/decimal { Decimal }
+
+mutable type Inner = { var n: int, var t: string? }
+mutable type Rec = { var x: int, var s: string, var o: int?, var f: float, var u: u8, var d: Decimal, var q: Inner, var r: Result<int, string>, var e: int | string }
+
+fn inner(n: int): Inner { return Inner { n, t: None } }
+fn rec(n: int): Rec {
+  return Rec { x: n, s: "s${n}", o: None, f: 1.5, u: 3, d: Decimal(3), q: inner(n), r: Ok(n), e: n }
+}
+fn same(r: Rec): Rec {
+  print("same")
+  return r
+}
+fn say(s: string, n: int): int {
+  print(s)
+  return n
+}
+
+fn main() {
+  var a = rec(1)
+  let first = a
+  a.x = { a = rec(2)
+    5 }
+  a.s = { a = rec(3)
+    "t" }
+  a.o = { a = rec(4)
+    Some(4) }
+  a.f += { a = rec(5)
+    2.5 }
+  a.u += { a = rec(6)
+    9 }
+  a.d += { a = rec(7)
+    Decimal(4) }
+  a.r = { a = rec(8)
+    Err("no") }
+  a.e = { a = rec(9)
+    "text" }
+  print(debug(first))
+  print(debug(a))
+
+  // A closure that sets the variable, which is then in a box of its own.
+  var b = rec(1)
+  let kept = b
+  let swap = () => { b = rec(b.x + 10) }
+  b.x = { swap()
+    7 }
+  b.x += { swap()
+    100 }
+  b.s = { swap()
+    "new" }
+  b.q.n += { swap()
+    1000 }
+  print("${kept.x} ${kept.s} ${b.x} ${b.s} ${b.q.n}")
+
+  // A field on the way.
+  let c = rec(1)
+  let was = c.q
+  c.q.n = { c.q = inner(20)
+    5 }
+  c.q.n += { c.q = inner(30)
+    5 }
+  c.q.t = { c.q = inner(c.q.n)
+    Some("z") }
+  print("${debug(was)} ${debug(c.q)}")
+
+  // What the path starts from is worked out first, and once.
+  let rows = [rec(1), rec(2)].toMut()
+  let row = rows[0]
+  rows[say("index", 0)].x = { rows[0] = rec(8)
+    say("value", 5) }
+  rows[0].q.n += { rows[0] = rec(9)
+    4 }
+  print("${row.x} ${rows[0].x} ${rows[0].q.n}")
+  same(row).q.n += say("more", 2)
+  same(row).x = say("set", 77)
+  print("${row.x} ${row.q.n}")
+}
+
+// expect: Rec { x: 1, s: "s1", o: None, f: 1.5, u: 3, d: 3, q: Inner { n: 1, t: None }, r: Ok(1), e: 1 }
+// expect: Rec { x: 9, s: "s9", o: None, f: 1.5, u: 3, d: 3, q: Inner { n: 9, t: None }, r: Ok(9), e: "text" }
+// expect: 1 s1 137 s137 1137
+// expect: Inner { n: 1, t: None } Inner { n: 35, t: Some("z") }
+// expect: index
+// expect: value
+// expect: 5 9 9
+// expect: same
+// expect: more
+// expect: same
+// expect: set
+// expect: 77 3

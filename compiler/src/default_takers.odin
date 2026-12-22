@@ -3,7 +3,7 @@ package sloppy
 import "core:fmt"
 
 // Where in the program's own code what's being made was asked for, and where a type took an interface's default: what a diagnostic found while code
-// is made points at, as the C generator and the strict lowering both make it.
+// is made points at.
 
 // What's wrong in code made for one type is said where the code is written, which for an interface's default is the interface's file: the
 // same for every type that takes it, and possibly a library's. So an error found while a default is made for a type, or in what that asked

@@ -239,7 +239,7 @@ end_host :: proc(host: ^Host) -> (failed: bool) {
 	return false
 }
 
-// What a host's process exits with when what it provided failed while in use, from `sl_host_finished` in codegen.odin.
+// What a host's process exits with when what it provided failed while in use, from `sl_host_finished` in the runtime.
 HOST_FAILED :: 3
 
 // Whether a host kept from an earlier run will do for this one. One whose setup failed gets another try, as the cause may have been outside the code.

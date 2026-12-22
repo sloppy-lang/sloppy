@@ -2,7 +2,7 @@
 # that gets shorter, going the other way when sendfile is refused, how long a send may wait, the way to a static file, and TLS offering the kernel its keys.
 # What's done once the kernel has them isn't here, as it can't be run without its tls module. Building the compiler is most of what
 # each takes, and SENDFILE_QUICK=1 runs only the release builds:
-#   tests/mutate.sh --timeout 900 tests/sendfile/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SENDFILE_QUICK=1 SENDFILE_FAIL_FAST=1 tests/sendfile/test.sh'
+#   tests/mutate.sh --timeout 900 tests/sendfile/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && SENDFILE_QUICK=1 SENDFILE_FAIL_FAST=1 tests/sendfile/test.sh'
 shorter file carries on	compiler/lib/http.c	        if (sent == 0) return false; /* the file ends before its size said, so it got shorter */	        if (sent == 0) return true; /* the file ends before its size said, so it got shorter */
 no wait for room	compiler/lib/http.c	        if (errno == EAGAIN) { /* the socket is full: wait for room, as a write does */	        if (errno == EAGAIN && false) { /* the socket is full: wait for room, as a write does */
 short send counted as whole	compiler/lib/http.c	            len -= sent;	            len -= (int64_t)run;

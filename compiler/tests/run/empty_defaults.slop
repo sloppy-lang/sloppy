@@ -1,5 +1,5 @@
-// A parameter whose default is `[]` or `""` is that constant to the C compiler, as an immortal object it can read, when no call gives it
-// anything else (`emit_unasked`), and so is one that every call passes a parameter like that on to. So every way one can be given has to count,
+// A parameter whose default is `[]` or `""` is that constant, an immortal object a build can read as it optimizes, when no call gives it
+// anything else, and so is one that every call passes a parameter like that on to. So every way one can be given has to count,
 // and one never given has to behave as the list or text left out would: kept, added to, handed back, captured, passed on, in a closure, a
 // task, a method and a generic. Each says what it was given.
 

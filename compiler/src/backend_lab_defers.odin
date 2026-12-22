@@ -19,7 +19,7 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 	case .Str: name, cells = "fn_defer_ref", &l.defer_refs
 	case .Obj:
 		t := lab_binding_type(l, b)
-		if l.gen.ir_only == nil || !lab_ref_option(t) && !lab_deferred_ref(l, t) do return false
+		if !lab_nullable(t) && !lab_deferred_ref(t) do return false
 		name, cells, key = "fn_defer_ref", &l.defer_refs, lab_record_key(t)
 	case: return false
 	}
@@ -32,12 +32,12 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 	return true
 }
 
-// A `var` that a defer reads and that's an object here, as a list, a record or a decimal in its box, which its cell has a reference to. A
+// A `var` that a defer reads and that's an object here, as a list, a record, or a decimal or a `Result` in its box, which its cell has a reference to. A
 // connection and the like moves from one owner to the next and is never in two places.
-lab_deferred_ref :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
-	if lab_program_handle(l, t) do return true
-	if lab_db_handle(t) || lab_movable_owner(t) || lab_closure_type(t) do return false
-	return lab_kind(t) == .Obj || lab_decimal_type(t) || lab_result_type(t) || lab_reply_set(t)
+lab_deferred_ref :: proc(t: ^Type) -> bool {
+	if lab_program_handle(t) do return true
+	if lab_db_handle(t) || lab_movable_owner(t) do return false
+	return lab_kind(t) == .Obj || lab_result_inner(t) || lab_interface_option(t)
 }
 
 // A nullable reference has a layout key even when its cell is empty.
@@ -54,7 +54,7 @@ lab_defer_ref_base :: proc(name: string) -> string {
 
 lab_defer_ref_layout :: proc(l: ^Lab_Lowering, b: ^Binding) -> (kind: Lab_Kind, key: string) {
 	t := lab_binding_type(l, b)
-	if l.gen.ir_only != nil && lab_kind(t) == .Str do return .Str, ""
+	if lab_kind(t) == .Str do return .Str, ""
 	return .Obj, lab_record_key(t)
 }
 

@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/tar/test.sh checks: a tar's checksums, its end, what goes over a header, and gzip a piece at a time. From compiler/:
-#   tests/mutate.sh --timeout 300 tests/tar/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && SLOPPY_TAR_FLAVOURS=sanitize TAR_BIG=0 TAR_FUZZ=40 tests/tar/test.sh'
+#   tests/mutate.sh --timeout 300 tests/tar/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_TAR_FLAVOURS=sanitize TAR_BIG=0 TAR_FUZZ=40 tests/tar/test.sh'
 # tests/zip/mutants.tsv has what unpacking refuses, which is the same code for both.
 no_checksum_check	compiler/lib/tar.slop	if stored != found[0] && stored != found[1] {	if stored < 0 && stored != found[0] && stored != found[1] {
 no_signed_checksum	compiler/lib/tar.slop	if stored != found[0] && stored != found[1] {	if stored != found[0] {

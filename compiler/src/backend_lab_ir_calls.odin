@@ -3,27 +3,27 @@ package sloppy
 import "core:slice"
 import "core:strings"
 
-// Set before loading any packages, including cached generators.
+// Whether this run builds a program, and doesn't only check one. Set before loading any packages, including cached generators.
 ir_only_build: bool
 ir_only_release: bool
-// A strict `-g` build: unoptimized through the LLVM writer's debug parts, with lines (see lab_ir_symbols_writer).
+// A `-g` build: unoptimized through the LLVM writer's debug parts, with lines (see lab_ir_symbols_writer).
 ir_only_symbols: bool
 
-// Whether a build gives the writer lines: every strict debug build, as stock's has line tables, and a release build with `-g`. Without them
+// Whether a build gives the writer lines: every debug build, and a release build with `-g`. Without them
 // a release part's IR, and so its key and object, is what it was before there were lines.
 lab_line_tables: bool
 // Whether a function without lines still has a subprogram, by the name lab_frame_name gives it, and the entry as `main`: in a build with
 // line tables a debugger or a sanitizer is asked to read, `-g` or `--release` with `-g` or a sanitizer. Code inlined into one then keeps
 // its own frames. A plain debug build's are as they were.
 lab_frame_names: bool
-// `--no-packed-relocs`: a release build's relative relocations as they were, as stock's has them then. See packs_relocations.
+// `--no-packed-relocs`: a release build's relative relocations as they were.
 lab_unpacked: bool
 
 Lab_IR_Runner :: struct {
 	runtime, plugin, binary, problem: string,
 	release: bool,
 	// For a check, which builds nothing: an answer that can't be given leaves that value for when the program runs, and that loop a loop,
-	// as the C rule runner's does, and the rest are taken. A build refuses them all.
+	// and the rest are taken. A build refuses them all.
 	checking: bool,
 }
 
@@ -106,15 +106,7 @@ lab_ir_may_write :: #force_inline proc() -> bool {
 	return false
 }
 
-// What's left of a body once it's lowered, published into the program's tables: `lab_ir_publish_ready`, which can still refuse it, and
-// then `lab_ir_publish_commit`, which only adds to them.
-lab_ir_publish :: proc(l: ^Lab_Lowering) -> bool {
-	if !lab_ir_publish_ready(l) do return false
-	lab_ir_publish_commit(l)
-	return true
-}
-
-// A body lowered while a strict pass lowers a function: published now, or, while the function's log is kept, ready now and published with
+// A body lowered while a pass lowers a function: published now, or, while the function's log is kept, ready now and published with
 // the rest of the function's log, in the order it was lowered in (`Lab_Fn_Log`). Its storage is given back then.
 lab_ir_lowered :: proc(l: ^Lab_Lowering) -> bool {
 	if !lab_ir_publish_ready(l) do return false
@@ -127,6 +119,14 @@ lab_ir_lowered :: proc(l: ^Lab_Lowering) -> bool {
 	append(&log.published, Lab_Logged_Publish{body = l})
 	lab_redo_body_done()
 	return true
+}
+
+// Sorted, for what's done in the order of a map's names and has to come out the same each time.
+lab_site_names :: proc(sites: map[string]$T) -> []string {
+	if len(sites) == 0 do return nil
+	names, _ := slice.map_keys(sites, context.temp_allocator)
+	slice.sort(names)
+	return names
 }
 
 // What can still refuse a body: the layouts its sites need, and whether what it reads is there. It writes only what's worked out once and
@@ -210,7 +210,7 @@ lab_ir_result :: proc(g: ^Gen, t: ^Type, main: bool) -> bool {
 
 // Some result kinds have their own expression walk, bypassing lab_expr.
 lab_ir_expecting :: proc(l: ^Lab_Lowering, res: Res_Call) -> bool {
-	return l.gen.ir_only != nil && lab_expect(res.f) && (res.f.owner == result_info ||
+	return lab_expect(res.f) && (res.f.owner == result_info ||
 	       res.receiver != nil && lab_result_option(lab_body_type(l, res.receiver)))
 }
 
@@ -344,13 +344,13 @@ lab_ir_template_body :: proc(f: ^Fn_Info) -> bool {
 // The same last read can be a direct argument, an indirect argument
 // or the payload of a constructor. Assertions keep values for diagnostics.
 lab_ir_move_argument :: proc(l: ^Lab_Lowering, arg: ^Expr) {
-	if l.gen.ir_only == nil || l.assert_values != nil || arg == nil || !lab_moves(l, arg) do return
+	if l.assert_values != nil || arg == nil || !lab_moves(l, arg) do return
 	if local, ok := arg.res.(Res_Local); ok && local.binding in l.move_bindings do gf.fc.lab_moves[arg] = true
 }
 
 // What's lent in place is read at the call, after what's beside it, so the checker's last read can be one that's worked out first here, as
 // `d` is in `d.slice(d.length - 3)`. Moved then, what's beside it would read an empty slot, so it stays where it is when something beside it
-// names it. Alone, it's moved, and the call ends what owned it, as `Weak.new(item)` does in stock.
+// names it. Alone, it's moved, and the call ends what owned it.
 @(private = "file")
 lab_ir_move_lent :: proc(l: ^Lab_Lowering, e: ^Expr, res, lending: Res_Call, arg: ^Expr, index: int) {
 	if arg == nil do return
@@ -473,7 +473,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 			if f.name == "spawn" && len(res.slots) > 1 && res.slots[1] != nil do l.gen.needs_shares = true
 			l.gen.needs_tasks = true
 			if !l.gen.tasks do return
-		// Once, or runtime/counters.c's loop: a test program that measures has no tasks for it, as the C backend's hasn't (lab_con_bench).
+		// Once, or runtime/counters.c's loop: a test program that measures has no tasks for it (lab_con_bench).
 		case ".bench":
 		case ".$isShared", ".$markShared":
 			if !l.gen.tasks && !lab_atom(l.private_owner) && !lab_shared_map(l.private_owner) do return
@@ -636,7 +636,7 @@ lab_ir_sql_driver :: proc() -> string {
 	return pg && sqlite ? "pg-sqlite" : pg ? "pg" : sqlite ? "sqlite" : ""
 }
 
-// The engine whose part of dynamicsql a strict build links, or "".
+// The engine whose part of dynamicsql a build links, or "".
 lab_ir_dynamic_engine :: proc() -> string {
 	if lab_ir_sql_driver() == "" || c.sql_engines[c.sql_engine] == nil do return ""
 	return c.sql_engine
@@ -647,7 +647,7 @@ lab_ir_dynamic_engine :: proc() -> string {
 lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 	if f == nil || f.pkg == nil || f.decl == nil || !f.decl.is_extern do return false
 	if f.library == "dynamicsql" {
-		// Its engine part is the program's first engine's, as in build_library.
+		// Its engine part is the program's first engine's.
 		engine := lab_ir_dynamic_engine()
 		primary := c.sql_engines[engine]
 		if primary == nil ||
@@ -885,7 +885,7 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 		for p in f.params do if lab_extern_handle(p.type) && !lab_ir_require(l.gen, p.type) do return 0, false
 		// Only int64_t throughout can go straight to the archive. The shared
 		// adapter range-checks cint arguments and sign-extends cint results,
-		// and hands a `blocking` one to the pool, as stock's call does.
+		// and hands a `blocking` one to the pool.
 		sig := f.decl.c_sig
 		adapt := sig.ret_c_type != "" || sig.ret_resolved != t_int || f.decl.is_blocking
 		for p in sig.params do adapt ||= p.kind != .Plain || p.c_type != "" || p.resolved != t_int
@@ -909,9 +909,9 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	return lab_text_call(l, e, call), true
 }
 
-// A strict build's call into the program's own C, checked against the
-// header: it holds and closes its own handles and NULL checks results as
-// stock's extern_call does, with the actual C signature in c_sig.
+// A build's call into the program's own C, checked against the
+// header: it holds and closes its own handles and NULL checks results,
+// with the actual C signature in c_sig.
 lab_ir_own_import :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
-	return g.ir_only != nil && f.library == "" && f.decl != nil && (f.decl.c_sig != nil || f.decl.drops_only) && g.ir_only.imports[f.decl] != ""
+	return f.library == "" && f.decl != nil && (f.decl.c_sig != nil || f.decl.drops_only) && g.ir_only.imports[f.decl] != ""
 }

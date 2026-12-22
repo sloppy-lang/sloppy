@@ -1,7 +1,6 @@
 package sloppy
 
 import "core:fmt"
-import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"

@@ -1,6 +1,7 @@
 #+build !wasi
 package sloppy
 
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -56,7 +57,8 @@ preparing_reads_symbols_and_archives_as_binutils_do :: proc(t: ^testing.T) {
 	testing.expect_value(t, why, "")
 	testing.expectf(t, slice.equal(got_d[:], want_d[:]) && slice.equal(got_u[:], want_u[:]), "an object: read %v %v, nm says %v %v", got_d, got_u, want_d, want_u)
 	// A shared library's dynamic symbols, as preparing a system header reads the C library's.
-	libc := strings.trim_space(string(run_child({"clang", "-print-file-name=libc.so.6"}, capture = true).stdout))
+	libc_name := path_exists("/etc/alpine-release") ? "libc.so" : "libc.so.6"
+	libc := strings.trim_space(string(run_child({"clang", fmt.tprintf("-print-file-name=%s", libc_name)}, capture = true).stdout))
 	want_d, _ = nm_says({"nm", "-D", "-P", "--defined-only", libc})
 	got_d, _, why = read_back(libc, true)
 	testing.expect_value(t, why, "")

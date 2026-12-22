@@ -1,14 +1,7 @@
 package sloppy
 
-import "core:encoding/json"
-import "core:fmt"
 import "core:reflect"
 import "core:strings"
-
-// Only the final attempt counts. A failed speculative early walk can
-// still succeed after discovery. The first rejection explains this walk,
-// not all the features that would be needed to replace the body.
-lab_gaps: bool
 
 Lab_Gap :: struct {
 	reason, detail: string,
@@ -20,7 +13,7 @@ Lab_Gap :: struct {
 lab_gap_expr :: proc(gap: ^Lab_Gap, e: ^Expr) {
 	if gap.reason != "" do return
 	gap.pos, gap.end = e.pos, e.end
-	// What has no strict layout at all is said by its type, wherever it's first met: in what failed, or in a part of it, as a number's
+	// What has no layout at all is said by its type, wherever it's first met: in what failed, or in a part of it, as a number's
 	// lowering doesn't say where it stopped.
 	found: ^Type
 	visit := Tree_Visit{data = &found, expr = proc(v: ^Tree_Visit, e: ^Expr) {
@@ -78,12 +71,6 @@ lab_fallback :: proc(file: ^Source_File, inst: ^Instance, size: int, gap: Lab_Ga
 	if gap.pos.line == 0 do gap.pos = inst.f.decl.pos
 	// type_name can point into the temporary allocator.
 	return {inst.name, path_at(file, gap.pos.offset), int(gap.pos.line), size, gap.reason, strings.clone(gap.detail)}
-}
-
-lab_report_gap :: proc(row: Lab_Fallback) {
-	data, err := json.marshal(row)
-	if err != nil do fmt.panicf("backend gap: %v", err)
-	fmt.eprintfln("backend gap: %s", string(data))
 }
 
 // A one-value type over `f32`, as `type Band(f32)`, with a rule or not. Strict lowering takes `f32` itself and one-value types over `float`

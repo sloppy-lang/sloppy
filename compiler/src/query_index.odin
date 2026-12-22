@@ -1,7 +1,6 @@
 package sloppy
 
 import "core:fmt"
-import "core:os"
 import "core:strings"
 
 // What each name in a program means, for an editor's questions. The checker has already worked that out and left it on the tree, so this walks the tree afterwards

@@ -12,9 +12,9 @@ inputs:
     default: "false"
   kit:
     description: >
-      Also LLVM 22 for the kit, so a build given no backend is strict, as a user's is: the part of LLVM's own release compiler/kit/llvm.sh
-      keeps (about 140 MB packed), first on the PATH, with its clang, and as KIT_LLVM, so kit/build.sh links it into llvm.so; and the kit
-      test.sh builds, kept between runs, since kit/build.sh builds again only what changed. Without it, test.sh takes the C path, and says so.
+      Also LLVM 22 for the kit, which any build of a program needs: the part of LLVM's own release compiler/kit/llvm.sh keeps (about 140 MB
+      packed), first on the PATH, with its clang, and as KIT_LLVM, so kit/build.sh links it into llvm.so; and the kit test.sh builds, kept
+      between runs, since kit/build.sh builds again only what changed. Without it the compiler can check, and not build.
     default: "false"
 
 runs:
@@ -27,7 +27,7 @@ runs:
         sudo apt-get install -y -qq --no-install-recommends \
           clang-18 lld-18 llvm-18 libclang-rt-18-dev pkg-config \
           libpq-dev libssl-dev libsqlite3-dev tzdata
-        # `sloppy` runs plain `clang`.
+        # Odin links with plain `clang`, and `sloppy` compiles a program's own C with it.
         sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
         clang --version | head -1
 

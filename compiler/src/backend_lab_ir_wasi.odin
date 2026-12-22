@@ -25,7 +25,7 @@ lab_break_release :: proc(f: ^Lab_Function, code: []Lab_ABI_Inst, lines: [^]u32,
 
 lab_con_cover_enter :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {return nil}
 
-// What a strict build's imports (backend_lab_ir_imports.odin) reach of the kit and its preparation, which the compiler for WebAssembly hasn't
+// What a build's imports (backend_lab_ir_imports.odin) reach of the kit and its preparation, which the compiler for WebAssembly hasn't
 // got: it prepares nothing, has no kit and builds no sanitized or simulated program. `emit-ll` checks a program's own `extern`s of system
 // headers against the facts its table has for wasm32 (lab_ll_system_prepared), and refuses the program's own C.
 Lab_Kit :: struct {}

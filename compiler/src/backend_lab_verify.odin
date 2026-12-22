@@ -6,7 +6,7 @@ import "core:unicode/utf8"
 
 LAB_PARTS :: 4
 
-// Verify the complete module after lab_bridges has resolved direct calls.
+// Verify the complete module after its calls are resolved.
 // This checks the compiler's in-memory IR, before a writer changes its shape.
 // `cuts` are where to divide the functions between threads, in order.
 lab_verify :: proc(module: Lab_Module, cuts: ..int) -> string {

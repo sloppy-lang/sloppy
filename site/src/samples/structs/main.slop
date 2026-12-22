@@ -13,7 +13,7 @@ extern "sys/stat.h" checked {
   type Stat = struct "struct stat" {
     st_size: Size
     st_mode: Mode
-    st_mtim: Timespec // Linux's name for it, which macOS calls `st_mtimespec`
+    st_mtim: Timespec
   }
   fn stat(path: string, into: out Stat): cint
 }

@@ -104,7 +104,7 @@ params     = ('self' ','?)? param,*
 param      = 'comptime'? NAME (':' type)? ('=' expr)?    // the type can be left out where an interface gives it; `comptime` is only a word here
 component  = 'pub'? 'component' NAME type_params? '(' params ')' (':' type)? block   // Gooey
 
-extern     = 'extern' STRING 'checked'? '{' ('pub'? (c_fn | c_type | c_const))* '}'   // `checked`: the C compiler compares each line with the header
+extern     = 'extern' STRING 'checked'? '{' ('pub'? (c_fn | c_type | c_const))* '}'   // `checked`: each line is compared with the header
 c_fn       = 'blocking'? 'fn' NAME '(' c_param,* ')' (':' type ('frees' NAME)?)?   // no body. `blocking` runs it on the pool of threads
 c_param    = NAME ':' ('out' | 'inout' | 'pointer')? type ('frees' NAME)? ('=' 'lengthOf' NAME)?   // `out` and `lengthOf` parameters aren't passed, and an `out` comes back. `frees` is for an `out string`
 c_type     = 'type' NAME ('=' STRING)? ('drops' NAME)?   // the string is what C calls it. `drops` names a function of the block's, or C's own, as `free`

@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/oidc_library/test.sh checks, in `import std/oidc` and in what it needs of `jwt`. A check that's gone still reads what it read, or it wouldn't compile:
-#   tests/mutate.sh --timeout 400 tests/oidc_library/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_OIDC_FLAVOURS=sanitize OIDC_FUZZ=1000 tests/oidc_library/test.sh'
+#   tests/mutate.sh --timeout 400 tests/oidc_library/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_OIDC_FLAVOURS=sanitize OIDC_FUZZ=1000 tests/oidc_library/test.sh'
 no state check	compiler/lib/oidc.slop	if !crypto.equal(state, login[0]) {	if !crypto.equal(state, state) {
 no nonce check	compiler/lib/oidc.slop	if !crypto.equal(own.nonce ?? "", login[1]) {	if !crypto.equal(login[1], login[1]) {
 no PKCE verifier	compiler/lib/oidc.slop	("code_verifier", login[2]),	("code_verifier", "not-the-one"),

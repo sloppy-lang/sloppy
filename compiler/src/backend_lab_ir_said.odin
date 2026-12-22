@@ -2,10 +2,10 @@ package sloppy
 
 import "core:strings"
 
-// What a strict build says of a C import the program gets wrong: a declaration in an `extern` block that disagrees with its header in a way
+// What a build says of a C import the program gets wrong: a declaration in an `extern` block that disagrees with its header in a way
 // no backend could build, as a `string` where C returns an `int`, or a field the header's struct hasn't got. Each is an error at the
 // declaration, said as the checker's errors are, with what was declared, what the header has and where, and the build stops once every one
-// is said. What the program declares that's right, but that a strict build can't call yet, isn't one of these: that's said as a refusal.
+// is said. What the program declares that's right, but that a build can't call yet, isn't one of these: that's said as a refusal.
 // lab_ir_imports gives back this when it said any, and its callers show the program's errors: see stop_on_errors.
 LAB_IR_REPORTED :: LAB_IR_WRONG + "the program's C imports have errors"
 
@@ -152,8 +152,8 @@ lab_ir_pointee :: proc(canon: string) -> (pointee: string, constant: bool) {
 	return strings.trim_prefix(pointee, "const "), constant
 }
 
-// Whether a declaration that says `ours` where the header says `theirs`, both C types with their typedefs resolved, is one that stock's C
-// compiler refuses, and so the program's mistake rather than a strict build's gap: as a result or a constant, which a `checked` block compares
+// Whether a declaration that says `ours` where the header says `theirs`, both C types with their typedefs resolved, is one that a C
+// compiler refuses, and so the program's mistake rather than a build's gap: as a result or a constant, which a `checked` block compares
 // exactly; as a parameter, which takes what's passed where nothing's lost, in a `checked` block, and as C converts it in any other; and as a
 // field, which has to be exactly that type in a `checked` block, and of its size and kind of number in any. A pointer where C has a number,
 // or the other way round, or a pointer to another thing, is refused in any block, as by default C compilers refuse them.
@@ -252,7 +252,7 @@ lab_ir_macro_spelled :: proc(t: ^Type, c_type: string, typedefs: map[string]stri
 
 // What's said of a buffer lent to a parameter that isn't what it takes, from what lab_ir_lent_agrees found: C's own error in any block for one
 // that isn't a pointer to bytes, and in a `checked` block for a `Bytes` lent where C may write. A `MutBytes` lent where C only reads is right,
-// and is left to be refused as what a strict build doesn't do yet.
+// and is left to be refused as what a build doesn't do yet.
 lab_ir_lent_mistake :: proc(problem, takes_what, written: string) -> (mistake, help: string) {
 	switch {
 	case strings.contains(problem, "which isn't a pointer to bytes"):

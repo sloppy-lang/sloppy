@@ -1,9 +1,9 @@
 # Sloppy on one page
 
-Sloppy compiles to C through this one binary. It needs `clang`, or `SLOPPY_CC=gcc`, and no runtime. SQLite, PostgreSQL, TLS and Gooey also need `pkg-config` and their development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment. `sloppy help run` lists a command's flags.
+This binary builds programs on Linux, with the kit beside it. Only a program's own C needs `clang`. SQLite, PostgreSQL, TLS and Gooey also need `pkg-config` and their development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment. `sloppy help run` lists a command's flags.
 
 ```sh
-sloppy check app.slop     # everything but running the C compiler: the fastest way to find out
+sloppy check app.slop     # everything but building it: the fastest way to find out
 sloppy run app.slop a b   # compile and run, with arguments
 sloppy test app.slop      # its `test` blocks
 sloppy run --watch app.slop   # again on each change, like `test --watch`: a server keeps its port, and clients only wait

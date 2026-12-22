@@ -71,7 +71,7 @@ lab_pattern_part :: proc(l: ^Lab_Lowering, owner: int, t: ^Type, i: int, pos: Po
 		ok: bool
 		id, ok = lab_variant_load(l, owner, t, i, item, pos)
 		if !ok do return false
-	} else if lab_option_type(item) || lab_ref_option(item) || lab_result_inner(item) {
+	} else if lab_option_type(item) || lab_nullable(item) || lab_result_inner(item) {
 		id = lab_option_projection(l, pos, owner, t, i, item)
 	} else if !variant && (lab_double_type(item) || lab_f32_type(item)) && lab_heap_record(t) && c_struct_of(t) == nil {
 		key := lab_record_key(t)
@@ -80,11 +80,10 @@ lab_pattern_part :: proc(l: ^Lab_Lowering, owner: int, t: ^Type, i: int, pos: Po
 		                 records = slice.clone([]string{"", key}), args = slice.clone([]int{owner})}
 		id = lab_shape_call(l, {.FloatField, t, i, 0, "", nil}, call, int(pos.line))
 	} else if t.info == c.prelude.types["MapEntry"] && (lab_interface(item) || lab_json_box(item) || lab_double_type(item) || lab_f32_type(item)) {
-		if lab_interface(item) || lab_json_box(item) do append(&l.held_types, item)
 		id = lab_option_projection(l, pos, owner, t, i, item)
 	} else {
 		kind := lab_kind(item)
-		if lab_char_type(item) || lab_nominal_int(item) || lab_narrow_int(item) || l.gen.ir_only != nil && lab_number_type(item) do kind = .I64
+		if lab_char_type(item) || lab_nominal_int(item) || lab_narrow_int(item) || lab_number_type(item) do kind = .I64
 		if t.info == c.prelude.types["MapEntry"] {
 			if lab_json_opaque(item) do kind = .Obj
 			if lab_number_prim(item) do kind = .I64
@@ -111,7 +110,7 @@ lab_pattern_test :: proc(l: ^Lab_Lowering, t: ^Type, id, tag: int, p: ^Pattern) 
 	if lit, literal := p.v.(Pat_Lit); literal {
 		if lab_float_type(t) {
 			other := lab_pattern_float(l, lit.value) or_return
-			return lab_float_call(l, p.pos, "fn_f64_eq", "x0 == x1", .Bool, {id, other}), true
+			return lab_float_call(l, p.pos, "fn_f64_eq", .Bool, {id, other}), true
 		}
 		if lab_enum(t) {
 			named, ok := lit.value.res.(Res_Const)
@@ -141,10 +140,10 @@ lab_pattern :: proc(l: ^Lab_Lowering, t: ^Type, id: int, p: ^Pattern, base: int,
 	#partial switch v in p.v {
 	case Pat_Wild: return !v.failed
 	case Pat_Bind:
-		return lab_pattern_bind(l, c.bindings[p], t, id, tag)
+		return lab_pattern_bind(l, p in l.made_bindings ? l.made_bindings[p] : c.bindings[p], t, id, tag)
 	case Pat_Typed:
 		// A typed clause or nested pattern has no top-level match walk.
-		if l.gen.ir_only != nil && p not_in gf.fc.lab_matches && lab_ir_pattern_miss(p, t) do return false
+		if p not_in gf.fc.lab_matches && lab_ir_pattern_miss(p, t) do return false
 		if p in gf.fc.lab_matches do return lab_interface_pattern(l, t, p, id, base, final)
 		if t.kind == .Set do return lab_set_pattern(l, t, id, tag, p, base, final)
 		inst := gf.emitting
@@ -296,7 +295,7 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 }
 
 lab_pattern_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join, tag_only := -1) -> bool {
-	if l.early || len(v.arms) == 0 do return false
+	if len(v.arms) == 0 do return false
 	t := lab_body_type(l, v.subject)
 	id, tag := -1, tag_only
 	if tag_only < 0 {
@@ -313,7 +312,7 @@ lab_pattern_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join
 	// even for never: a defaulted Marshal type uses the void decoder,
 	// which can succeed with a unit payload.
 	arms := v.arms
-	if l.gen.ir_only != nil && lab_result_type(t) && t.args[1].kind == .Never {
+	if lab_result_type(t) && t.args[1].kind == .Never {
 		reachable := make([dynamic]Match_Arm, context.temp_allocator)
 		for arm in arms {
 			if ctor, ok := arm.pattern.v.(Pat_Ctor); ok && ctor.info == result_info && len(ctor.parts) > 0 {
@@ -327,8 +326,7 @@ lab_pattern_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join
 	for arm, i in arms {
 		start := len(l.fn.code)
 		final := i == len(arms)-1
-		if l.gen.ir_only != nil && lab_ir_pattern_miss(arm.pattern, t) do continue
-		if gf.fc.lab_misses[arm.pattern] do continue
+		if lab_ir_pattern_miss(arm.pattern, t) do continue
 		if _, typed := arm.pattern.v.(Pat_Typed); typed && !final && arm.guard == nil {
 			// Sibling variants can share an instance. Even an exact match
 			// on its first specialization still needs a runtime tag test.
@@ -354,7 +352,7 @@ lab_pattern_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join
 }
 
 lab_pattern_let :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
-	if l.early || v.is_var || let_err_name(v) != "" do return false
+	if v.is_var || let_err_name(v) != "" do return false
 	inst := gf.emitting
 	t := subst(c.pattern_types[s], inst.from, inst.to)
 	if !lab_result_closed(t) || !types_equal(t, lab_body_type(l, v.value)) do return false

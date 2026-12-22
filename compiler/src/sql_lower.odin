@@ -2,7 +2,7 @@ package sloppy
 
 // Turns `db.sql { ... }` into ordinary Sloppy. The analyzer in ../sql works out what a query takes and returns,
 // and each query becomes a generated function with that signature. Everything after this, including the type
-// checker, ownership and C generation, sees plain code, and `${...}` values are checked as plain arguments.
+// checker, ownership and lowering, sees plain code, and `${...}` values are checked as plain arguments.
 
 import "core:fmt"
 import "core:os"

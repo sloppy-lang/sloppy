@@ -884,7 +884,7 @@ import_dir :: proc(from: ^Project, path: string) -> (dir: string, project: ^Proj
 }
 
 // What a package of this project is known by in this program: what an import inside it writes or, when the project is a dependency of the program's, that
-// after the project's own name. So what a project calls its dependency reaches neither the C nor `sloppy_migrations`, and a program's own packages keep
+// after the project's own name. So what a project calls its dependency reaches neither its symbols nor `sloppy_migrations`, and a program's own packages keep
 // their short paths when the project gets dependents of its own.
 @(private = "file")
 package_path :: proc(project: ^Project, inner: string) -> string {
@@ -1130,7 +1130,7 @@ std_library :: proc(path: string) -> ^Library {
 // What every standard library's import path starts with, so that no package of a project's is ever one, and a library added later can't take a name a project uses.
 STD :: "std/"
 
-// What keeps a package apart from every other in the C and in `sloppy_migrations`: a standard library's is its import path, which no package of a project's can have.
+// What keeps a package apart from every other in the symbols and in `sloppy_migrations`: a standard library's is its import path, which no package of a project's can have.
 package_key :: proc(pkg: ^Package) -> string {
 	if pkg.lib != nil do return strings.concatenate({STD, pkg.path}, context.temp_allocator)
 	return pkg.path
@@ -2066,7 +2066,7 @@ import_fix :: proc(d: ^Diagnostic, name: string, offset: int, types_only := fals
 	}
 }
 
-// A directory's `.slop` files, sorted, because the order decides what `emit-c` writes and which of two duplicates gets the error. As with
+// A directory's `.slop` files, sorted, because the order decides what a build writes and which of two duplicates gets the error. As with
 // a shell's `*.slop`, that leaves out hidden files, which are mostly editors' temporary ones.
 slop_files_in :: proc(path: string) -> []string {
 	note_input(.Dir, path)

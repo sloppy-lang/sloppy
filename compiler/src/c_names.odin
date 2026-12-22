@@ -5,17 +5,15 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
-// The C names an `extern` can't give, because the C a program is compiled as has them already: what the generator calls its own, and what the
-// runtime's headers declare. C has one space of names for functions, variables, types and macros, so a C function of the same name as either
-// is never reached from a program, and its header fails to compile beside the generated C. Each one is refused at the declaration.
+// The C names an `extern` can't give, because the compiler keeps them for itself: the forms of name a program's own symbols and locals have, and
+// what the runtime's headers declare. C has one space of names for functions, variables, types and macros, so a C function of the same name as
+// one of the runtime's is never reached from a program. Each one is refused at the declaration.
 
-// What the generator calls a local or a parameter in a function a program wrote, where an `extern` is called, and its types: each `sl_`, a
-// prefix and a number and nothing more, as `sl_t12`, `sl_a0` and `sl_T12`, from `local_name`, the parameters' `sl_a%d` and the `sl_T%d` of a
-// type. The `sl_` is so they never meet a C library's own, as `u32`, `p256` or `T1`: no C name but `sl_` and one of these and a number is
-// refused. `c_names_follow_the_generator` in c_names_test.odin finds each prefix in codegen.odin.
+// Kept for locals, parameters and types: each `sl_`, a prefix and a number and nothing more, as `sl_t12`, `sl_a0` and `sl_T12`. The `sl_` is so
+// they never meet a C library's own, as `u32`, `p256` or `T1`: no C name but `sl_` and one of these and a number is refused.
 GENERATED_NUMBERED :: []string{"sl_a", "sl_b", "sl_c", "sl_e", "sl_h", "sl_i", "sl_it", "sl_m", "sl_n", "sl_o", "sl_p", "sl_r", "sl_s", "sl_t", "sl_u", "sl_v", "sl_T", "sl_D", "sl_E", "sl_Box", "sl_Held"}
 
-// And what it calls its own functions and data: a prefix, a number and maybe more, as `fn_12_f_main` and `show_12`, or a prefix and another
+// And for functions and data: a prefix, a number and maybe more, as `fn_12_f_main` and `show_12`, or a prefix and another
 // of them, as `lambda_fn_12_f_main_3`.
 GENERATED_GLOBALS :: []string{
 	"Env_", "env_", "fn_", "let_", "start_let_", "thunk_", "test_", "lambda_", "closure_", "closure_obj_", "rel_", "ret_", "lit_", "drop_", "match_",
@@ -26,9 +24,7 @@ GENERATED_GLOBALS :: []string{
 	"sl_extern_whole_", "SlBlockingCall", "SlDecLit",
 }
 
-// And the names it gives that have no number in them: its functions', variables' and macros', and the locals it gives a name of its own, as
-// `sl_shown`, which a header's macro of that name would break as surely. `generated_c_is_all_listed` in c_names_test.odin finds every one in
-// the C of programs and test builds of each kind, and in what codegen.odin writes, so a new one can't be added and forgotten here.
+// And the names kept that have no number in them.
 GENERATED_NAMES :: []string{
 	"main", "out", "env", "self", "sl_where", "sl_freed", "sl_start_lets", "sl_test_chosen", "sl_test_tagged", "sl_test_source", "sl_snapshot_checked",
 	"sl_gdb_script", "SL_LIBRARY_ENDS", "frames_for_core", "frames_for_core_offered", "sl_absent", "sl_answer_text", "sl_asked", "SlAsked", "sl_at",
@@ -38,7 +34,7 @@ GENERATED_NAMES :: []string{
 	"sl_shown_depth", "SL_SQLITE_DECIMAL", "sl_tag_skipped", "sl_test_failed", "sl_write_all",
 }
 
-// And the families of names a test build gives, each a prefix and anything after it, so one more of a family is already its own. A name the
+// And the families of names a test build has, each a prefix and anything after it, so one more of a family is already its own. A name the
 // runtime's headers declare isn't one of these, as `sl_any_called_as`: a block of its header can still declare it.
 GENERATED_FAMILIES :: []string{
 	"sl_cover_", "sl_embed_", "sl_fixture_", "sl_fixtures_", "sl_host_", "sl_js_", "sl_limited_", "sl_machine_", "sl_repeat_", "sl_skip_",
@@ -56,8 +52,8 @@ lasting_allocator :: proc() -> runtime.Allocator {
 	}
 }
 
-// What the runtime's C files that the generator writes into a program's own C declare, as a test build's snapshots and `test.any`: they're no
-// header a block could name, so each of their names is as much the generator's as `out` is.
+// What the runtime's C files that aren't in every program declare, as a test build's snapshots and `test.any`: they're no
+// header a block could name, so each of their names is kept as `out` is.
 pasted_c_names :: proc() -> map[string]bool {
 	@(static) names: map[string]bool
 	@(static) made: bool
@@ -69,7 +65,7 @@ pasted_c_names :: proc() -> map[string]bool {
 	return names
 }
 
-// Whether the generator could call something of its own `name`.
+// Whether the compiler could call something of its own `name`.
 is_generated_c_name :: proc(name: string) -> bool {
 	for each in GENERATED_NAMES do if name == each do return true
 	for each in GENERATED_FAMILIES do if strings.has_prefix(name, each) && !(name in runtime_c_names()) do return true
@@ -378,7 +374,7 @@ extern_c_names :: proc(ast: ^File_AST) -> []Extern_C_Name {
 	return out[:]
 }
 
-// What the headers of the standard libraries a program imports declare, which its C includes as it does the runtime's: one of those names in
+// What the headers of the standard libraries a program imports declare: one of those names in
 // a block of another header is refused in every package, as the runtime's are, once every package is checked and it's known which are
 // imported. A block of the library's own header, as `extern "http.h" checked { ... }`, binds to what it declares. A file of the program's C
 // includes a library's header only where it uses something of the library's, so this refuses more than clang would see today: whether the

@@ -37,7 +37,7 @@ kit_prepared_root :: proc() -> string {
 	return aprintf("%s/prepared-c/%s", base, variant)
 }
 
-// What the generated C has in scope before a user header, so a header that uses int64_t, size_t or bool reads the same as in the C backend's build.
+// What's in scope before a user header, so one can use int64_t, size_t or bool without including what declares them.
 @(private = "file")
 KIT_PRELUDE :: "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n"
 
@@ -1265,7 +1265,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	key := lab_ir_prepared_key(source, package_dir, root, defines, cflags)
 	work := k.work
 	fail :: proc(k: ^Kit_Prep) -> string {return k.problem != "" ? k.problem : "preparation failed"}
-	// A header on its own is compiled as the generated C has it, included, so its `#pragma once` holds against a header that includes it back.
+	// A header on its own is compiled included in a file, so its `#pragma once` holds against a header that includes it back.
 	compiled := source
 	if strings.has_suffix(source, ".h") {
 		compiled = fmt.tprintf("%s/source.c", work)
@@ -1293,7 +1293,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		for name in defined do if name not_in more do delete_key(&defined, name)
 		for name in needs do undefined[name] = true
 	}
-	// The headers alone, after what the generated C includes first.
+	// The headers alone, after what's in scope before them.
 	unit := fmt.tprintf("%s/facts.c", work)
 	prelude := on_runtime ? KIT_PRELUDE + "#include \"sloppy.h\"\n" : KIT_PRELUDE
 	unit_text := strings.builder_make()
@@ -1621,7 +1621,7 @@ kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string
 	if os.write_entire_file(unit, transmute([]u8)unit_text) != nil do return fmt.tprintf("can't write %s", unit)
 	bare := fmt.tprintf("%s/bare.c", work)
 	if os.write_entire_file(bare, transmute([]u8)string(KIT_PRELUDE)) != nil do return fmt.tprintf("can't write %s", bare)
-	// After the sysroot's, the compiler's own headers, as stock's C finds `"gooey.h"`.
+	// After the sysroot's, the compiler's own headers, for `"gooey.h"`.
 	flags := slice.concatenate([][]string{k.flags[:], {"-idirafter", k.headers}})
 	tu, tu_ok := kit_translation_unit(k, flags, unit, fmt.tprintf("%s/facts.d", work), system = true)
 	if !tu_ok do return fail(k)
@@ -1767,12 +1767,12 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, r
 	return ""
 }
 
-// A function-like macro the program declares, `fn shout(a: int): int` for `#define shout(a) ...`, has no symbol to call. As stock's C calls it
-// by its name, a strict build calls an entry of the program's own that does: a C function with the parameters and result the declaration
+// A function-like macro the program declares, `fn shout(a: int): int` for `#define shout(a) ...`, has no symbol to call.
+// A build calls an entry of the program's own that does: a C function with the parameters and result the declaration
 // gives, `int64_t sloppy_macro_0_shout(int64_t a0) { return shout(a0); }`, after the headers its preparation read, compiled as preparation
 // compiles a package's C (LAB_IR_PREPARED_FLAGS, a sanitizer's, the package's directory, root and defines, and `-g` for `-g`) into an archive
-// for the program. A `checked` block's has the checks stock's C has for it (see extern_check) before it, so what stock's C compiler refuses
-// this one does, in the same words. The archive is in the cache's `macros`, named for a hash of all it's made from: the entries' text, each
+// for the program. A `checked` block's has the checks for it before it, whose words are what's said when it's
+// refused. The archive is in the cache's `macros`, named for a hash of all it's made from: the entries' text, each
 // preparation's manifest, which names every file its headers read, and the flags. Which clang made it is written beside it, as KEY.clang:
 // where there's a clang, another one makes it again, and where there's none, what's there is used, as a package's prepared C is. A build
 // whose macros haven't changed runs no C compiler, and needs none. One that declares no macro makes nothing here. Preparation itself doesn't
@@ -1830,7 +1830,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 		line := extern_check_line(m.pkg, d.pos)
 		call := fmt.tprintf("%s(%s)", name, strings.join(actual[:], ", ", context.temp_allocator))
 		if sig.is_const {
-			// A constant, read as stock's C reads it, converted to what's declared; and in a checked block, its type held to that.
+			// A constant, converted to what's declared; and in a checked block, its type held to that.
 			call = fmt.tprintf("(%s)", name)
 			if sig.checked {
 				returns := make([dynamic]string, context.temp_allocator)
@@ -1839,7 +1839,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 				extern_const_check(&u.text, line, i, name, sig.header, returns[:])
 			}
 		} else if sig.checked && !m.agreed {
-			// As stock's: each argument held to taking what's passed with nothing lost, and the result to being what's declared.
+			// Each argument held to taking what's passed with nothing lost, and the result to being what's declared.
 			takes := make([dynamic]string, context.temp_allocator)
 			append(&takes, ..formal[:])
 			append(&takes, "void *sl_freed")
@@ -1924,13 +1924,12 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 			defer os.remove(source)
 			object := fmt.tprintf("%s/macros-%d-%d.o", k.work, j, n)
 			extra: []string = n == 1 && u.p.runtime ? {"-DSLOPPY_USES_TASKS"} : {}
-			// Run here rather than by kit_compile, which keeps only the first lines of what clang says: each declaration that's wrong is said,
-			// as stock's C compiler said them all.
+			// Run here rather than by kit_compile, which keeps only the first lines of what clang says: each declaration that's wrong is said.
 			command := slice.concatenate([][]string{{k.clang}, k.flags[:], u.flags[:], extra, {fmt.tprintf("-I%s", k.headers), "-c", source, "-o", object}}, context.temp_allocator)
 			run := run_child(command, capture = true)
 			if run.cant_start != "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, fmt.tprintf("can't compile the program's macro entries: can't run %s: %s", k.clang, run.cant_start))
 			if run.code != 0 {
-				// What stock's C compiler says of the same call: the declaration is wrong for every backend.
+				// The declaration is wrong for every backend.
 				said := strings.trim_space(string(run.stderr))
 				if kit_macro_said(macros, results, said) do return made, LAB_IR_REPORTED
 				lines := strings.split_lines(said, context.temp_allocator)

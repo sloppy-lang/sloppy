@@ -35,33 +35,30 @@ lab_held_wrapper :: proc(t: ^Type) -> bool {
 	base := lab_wrapper_base(t)
 	if base == nil || base.kind == .Param do return false
 	if lab_interface(base) do return true
-	if lab_interface_option(base) do return false
 	if lab_reply_set(base) || base.kind == .Set || lab_held_wrapper(base) do return true
-	if lab_result_type(base) || lab_field_option(base) || lab_held_option(base) || lab_option_type(base) || lab_ref_option(base) do return true
+	if lab_result_type(base) || lab_field_option(base) || lab_held_option(base) || lab_option_type(base) || lab_nullable(base) do return true
 	return false
 }
 
 // A wrapper constructor is its base value in memory; convert the argument
 // to the base representation first when needed.
 lab_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, t: ^Type) -> (result: int, success: bool) {
-	if l.early || call_made(v) != nil || len(v.args) != 1 || v.args[0].value == nil do return 0, false
+	if call_made(v) != nil || len(v.args) != 1 || v.args[0].value == nil do return 0, false
 	arg := v.args[0].value
 	base := lab_wrapper_base(t)
 	actual := lab_body_type(l, arg)
 	if base == nil do return 0, false
-	if lab_ref_option(base) && types_equal(actual, base) {
+	if lab_nullable(base) && types_equal(actual, base) {
 		id := lab_expr(l, arg) or_return
 		if l.fn.code[id].kind != .Obj do return 0, false
-		append(&l.held_types, t)
 		key := lab_record_key(t)
 		call := Lab_Call{instance = aprintf("fn_wrapper_wrap_%s_%s", key, gf.fc.name), result = .Obj,
-		                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
+		                 params = slice.clone([]Lab_Kind{.Obj}), takes = slice.clone([]bool{lab_interface_option(base)}),
 		                 args = slice.clone([]int{id}), records = slice.clone([]string{key, lab_record_key(base)})}
 		return lab_shape_call(l, {.JsonWrap, t, 0, 0, "", nil}, call, int(e.pos.line)), true
 	}
 	if lab_option_type(base) && types_equal(actual, base) {
 		opt := lab_option(l, arg) or_return
-		append(&l.held_types, t)
 		key := lab_record_key(t)
 		call := Lab_Call{instance = aprintf("fn_wrapper_wrap_%s_%s", key, gf.fc.name), result = .Obj,
 		                 params = slice.clone([]Lab_Kind{.Bool, .I64}), takes = make([]bool, 2),
@@ -80,17 +77,18 @@ lab_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, t: ^Type) -> (res
 		id = lab_set_coerce(l, arg, id, base) or_return
 	} else do return 0, false
 	if l.fn.code[id].kind != .Obj do return 0, false
-	append(&l.held_types, t)
 	return id, true
 }
 
 lab_held_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
+	if made := lab_made(l, e); made != nil do return lab_held_wrapper_value(l, made)
 	t := lab_body_type(l, e)
 	#partial switch v in e.v {
 	case If_Expr: return lab_if_value(l, e, v, .Obj, result_type = t)
 	case Match_Expr: return lab_match_value(l, v, .Obj, result_type = t)
 	case Field_Expr: return lab_option_field(l, e, v)
 	case Try_Expr: return lab_result_try(l, v.value)
+	case Index_Expr: if !v.optional do return lab_list_read(l, e, v.base, v.index)
 	case Call:
 		if conv, ok := e.res.(Res_Conversion); ok && conv.info == t.info {
 			return lab_wrapper_value(l, e, v, t)
@@ -98,27 +96,16 @@ lab_held_wrapper_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, succ
 		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
 	}
 	if local, ok := e.res.(Res_Local); ok {
+		if id, boxed := lab_box_read(l, e); boxed do return id, true
 		b := local.binding
+		if slot, found := l.list_slots[b]; found && types_equal(lab_binding_type(l, b), t) {
+			return lab_list_index(l, slot.key, .Obj, t, slot.holder, slot.index, e.pos), true
+		}
 		id, found := l.locals[b]
+		if found && b.is_var && !b.boxed && l.fn.code[id].op == .Slot && types_equal(lab_binding_type(l, b), t) do return lab_local_read(l, id, .Obj), true
 		return id, found && !b.is_var && !b.boxed && types_equal(lab_binding_type(l, b), t) && l.fn.code[id].kind == .Obj
 	}
-	if res, ok := e.res.(Res_Const); ok {
-		b := res.binding
-		if b.at_start != nil {
-			name := l.gen.lets[b]
-			if name == "" do return 0, false
-			append(&l.held_types, t)
-			key := lab_record_key(t)
-			inst := aprintf("fn_static_box_%s_%d", key, len(l.fn.calls))
-			l.static_loads[inst] = {t, name}
-			call := Lab_Call{instance = inst, result = .Obj, records = slice.clone([]string{key})}
-			return lab_text_call(l, e, call), true
-		}
-		if b.const_value != nil && b.const_value != e && lab_held_wrapper(lab_body_type(l, b.const_value)) {
-			return lab_held_wrapper_value(l, b.const_value)
-		}
-		return 0, false
-	}
+	if id, named, made := lab_held_const(l, e); named do return id, made
 	res, ok := e.res.(Res_Call)
 	if ok && e in gf.fc.lab_calls {
 		if res.receiver != nil && chain_is_optional(res.receiver) do return {}, false

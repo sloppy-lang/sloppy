@@ -15,7 +15,8 @@ mkdir -p "$work"
 export SLOPPY_CHECK_LEAKS=1 SLOPPY_BENCH_MS=100
 here=tests/counters
 
-# On musl, tests/image/musl_cc.sh makes the sanitizers what musl can do, and is gcc, whose warnings aren't clang's, so they don't stop it there.
+# A clang that SLOPPY_CC names, as on musl (tests/image/musl_cc.sh, which makes the sanitizers what musl can do), can warn of something else, which
+# doesn't stop it.
 cc=${SLOPPY_CC:-clang}
 strict=-Werror
 [ -n "${SLOPPY_CC:-}" ] && strict=
@@ -151,15 +152,10 @@ is "and with --bench" 0 "$?"
 
 # Nothing of it anywhere else, by what each program links. A test runner refers to the counters weakly, which nm lists too, so only what's defined
 # counts.
-# goes with the C path: `c`, which links the same.
-for backend in default $(has_c_path && echo c); do
-    tests=$(built_test_program build/sloppy $backend "$here/sums.slop" "$work/symbols-$backend")
-    check "a test program built without either has none of it ($backend)" sh -c "[ -n '$tests' ] && nm --defined-only '$tests' | grep -q ' T main\$' && ! nm --defined-only '$tests' | grep -q 'perf_event\|sl_bench_start\|sl_counters'"
-    flag=(--backend "$backend")
-    [ "$backend" = default ] && flag=()
-    build/sloppy build "${flag[@]}" -o "$work/plain-$backend" tests/image/plain.slop >"$work/plain-$backend.log" 2>&1
-    check "and neither has a program ($backend)" sh -c "nm --defined-only '$work/plain-$backend' | grep -q ' T main\$' && ! nm --defined-only '$work/plain-$backend' | grep -q 'perf_event\|sl_bench\|sl_counters'"
-done
+tests=$(built_test_program build/sloppy "$here/sums.slop" "$work/symbols")
+check "a test program built without either has none of it" sh -c "[ -n '$tests' ] && nm --defined-only '$tests' | grep -q ' T main\$' && ! nm --defined-only '$tests' | grep -q 'perf_event\|sl_bench_start\|sl_counters'"
+build/sloppy build -o "$work/plain" tests/image/plain.slop >"$work/plain.log" 2>&1
+check "and neither has a program" sh -c "nm --defined-only '$work/plain' | grep -q ' T main\$' && ! nm --defined-only '$work/plain' | grep -q 'perf_event\|sl_bench\|sl_counters'"
 build/sloppy test --bench --jobs 2 "$here/sums.slop" >"$work/jobs" 2>&1
 is "--bench refuses --jobs" 2 "$?"
 check "and says why" grep -q 'one benchmark at a time' "$work/jobs"

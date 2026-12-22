@@ -4,9 +4,9 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 
-// What a strict `-g` build tells a debugger its values are (lab ABI 10): a table of types, as C would declare them, made from lowering's own
-// layouts, named as the source names them, and what the gdb script it carries needs to know of each. Stock's C has the same shapes, with the
-// same member names (`f_sku`, `tag`, `as`, `v_f_Draft`, `items`, `entries`), so the one script (runtime/sloppy_gdb.py) shows both. The table is
+// What a `-g` build tells a debugger its values are (lab ABI 10): a table of types, as C would declare them, made from lowering's own
+// layouts, named as the source names them, and what the gdb script it carries needs to know of each. The member names (`f_sku`, `tag`,
+// `as`, `v_f_Draft`, `items`, `entries`) are what the script (runtime/sloppy_gdb.py) goes by. The table is
 // made once, on the main thread, after lowering and before packing: each named local's type, and what that reaches.
 Lab_Debug_Kind :: enum u8 {Base, Pointer, Struct, Union, Typedef}
 
@@ -332,7 +332,7 @@ arms :: proc(d: ^Lab_Debug_Types, t: ^Type, arms: [][]Lab_Mem_Slot, key: string)
 }
 
 // An Option, a Result or a union of types, as a struct where it's held by value: a tag, a byte or for a union of types an int32_t, then
-// what its variant holds, as stock's C lays it out (`lab_mem_layout`).
+// what its variant holds (`lab_mem_layout`).
 @(private = "file")
 union_value :: proc(d: ^Lab_Debug_Types, t: ^Type, ct: ^C_Type, u: Lab_Mem_Union) -> int {
 	g := d.g
@@ -371,7 +371,7 @@ union_value :: proc(d: ^Lab_Debug_Types, t: ^Type, ct: ^C_Type, u: Lab_Mem_Union
 }
 
 // An option of a word, as lowering holds it in two: whether it's there, 1 for Some, and what it holds. As a struct of those two words, with
-// the variants the other way round from stock's tag.
+// the variants the other way round from a tag in memory.
 lab_debug_pair :: proc(d: ^Lab_Debug_Types, raw: ^Type) -> int {
 	t := lab_canon(raw)
 	key := fmt.tprintf("pair %s", type_key(t))
@@ -390,7 +390,7 @@ lab_debug_pair :: proc(d: ^Lab_Debug_Types, raw: ^Type) -> int {
 	return at
 }
 
-// A closure's environment, as the words its captures are in, each `sl_c` and its number as stock's C has it, and with their names for the
+// A closure's environment, as the words its captures are in, each `sl_c` and its number, and with their names for the
 // script. A `var` it shares is the address of its box, whose value is `v`.
 lab_debug_env :: proc(d: ^Lab_Debug_Types, parts: []Lab_Env_Part) -> int {
 	g := d.g

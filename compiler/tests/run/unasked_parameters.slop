@@ -1,4 +1,4 @@
-// A generic function's parameter that's `None` unless it's given is `None` to the C compiler when no call gives it (`emit_unasked`), so every way
+// A generic function's parameter that's `None` unless it's given is `None` to what optimizes it when no call gives it, so every way
 // one can be given has to count: by name, out of order, through a function's value or an interface, from a default, a `let` at the top, a task,
 // a `defer`, an `inline for`, a closure and a method. Each prints what it was given.
 

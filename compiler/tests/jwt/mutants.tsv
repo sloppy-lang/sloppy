@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/jwt/test.sh checks. A check that's gone still reads what it read, or it wouldn't compile. Building the compiler each time is most of what each one takes:
-#   tests/mutate.sh --timeout 400 tests/jwt/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_JWT_FLAVOURS=sanitize SLOPPY_JWT_FUZZ=2000 tests/jwt/test.sh'
+#   tests/mutate.sh --timeout 400 tests/jwt/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_JWT_FLAVOURS=sanitize SLOPPY_JWT_FUZZ=2000 tests/jwt/test.sh'
 no_signature_check	compiler/lib/jwt.slop	if crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature).isErr() { return Err(Failure.BadSignature) }	let _ = crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature)
 trusts_the_alg_over_the_key	compiler/lib/jwt.slop	let fits = named.filter(key => key.suits.contains(algorithm))	let fits = named.filter(key => key.suits.contains(algorithm) || true)
 allowlist_ignored	compiler/lib/jwt.slop	if !allowed.contains(algorithm) {	if !allowed.contains(algorithm) && false {

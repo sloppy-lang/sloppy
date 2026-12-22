@@ -1,6 +1,6 @@
 package sloppy
 
-// Which function encodes or decodes a type, for `Marshal` and the wire. Apart from codegen.odin so they outlive the C generator.
+// Which function encodes or decodes a type, for `Marshal` and the wire.
 
 import "core:fmt"
 

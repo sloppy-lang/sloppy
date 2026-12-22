@@ -54,7 +54,7 @@ runs() { # what it shows, `with` or `without`, the path, then what has to be amo
 runs "a file nothing knows runs everything" with no/such/place.txt all
 runs "a new file in compiler/lib that nothing loads runs everything" with compiler/lib/no_such_library.slop all
 runs "test.sh itself runs everything" with compiler/test.sh all
-runs "the compiler's core runs everything" with compiler/src/codegen.odin all
+runs "the compiler's core runs everything" with compiler/src/check.odin all
 runs "the runtime runs everything" with compiler/runtime/tasks.c all
 runs "fetch runs fetch, h2 and gRPC" with compiler/lib/fetch.c fetch h2 gRPC compiler
 runs "fetch doesn't run an app that doesn't fetch" without compiler/lib/fetch.c window all

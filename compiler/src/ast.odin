@@ -751,17 +751,6 @@ res_call_clone :: proc(v: Res_Call) -> Res_Call {
 	return x
 }
 
-res_call_generics :: proc(v: Res_Call, from, to: []^Type) {
-	if len(from) == 0 && len(to) == 0 {
-		v.extra = &res_call_no_extra
-		return
-	}
-	// A fresh extra: a copy of a call (as code generation makes) mustn't change the one the tree keeps.
-	x := new(Res_Call_Extra)
-	x.from, x.to = from, to
-	v.extra = x
-}
-
 Res_Variant_Call_Data :: struct {
 	info:  ^Named_Info,
 	index: int,
@@ -1058,7 +1047,7 @@ Record_Lit :: struct {
 	on_stack: bool, // passed to a `StringTemplate` parameter, so it can't outlive the call
 	undotted: bool, // `{ a: 1 }`, which is refused, and read as `.{ a: 1 }` so that what's said about it can depend on whether its type is known
 	asks:     bool, // `Span { from: a, to: b }` with what the rule reads not known in a build: the rule is asked when it runs, and gives a `Result`
-	constant: bool, // made by the checker for a value that's a constant wherever it's written, as an `@` path is: when every part of it is known when the program is built, it's laid out once, as a top-level `let`'s is (see `gen_record`)
+	constant: bool, // made by the checker for a value that's a constant wherever it's written, as an `@` path is: when every part of it is known when the program is built, it's laid out once, as a top-level `let`'s is
 	rest:     bool, // the braces end with `..`, which only `into`'s may: the fields nothing gives take their defaults
 	extra:    ^Record_Lit_Extra,
 }

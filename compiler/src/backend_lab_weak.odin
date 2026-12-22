@@ -1,7 +1,6 @@
 package sloppy
 
 import "core:slice"
-import "core:strings"
 
 // `Weak<T>` is an opaque one-value wrapper around `$Erased`, so its C type is
 // the counted `$Erased` object. The runtime's slot is shared and counted; the
@@ -11,10 +10,9 @@ lab_weak :: proc(t: ^Type) -> bool {
 	return t != nil && t.kind == .Named && t.info.is_prelude && t.info.name == "Weak" && len(t.args) == 1
 }
 
-// Keep Weak in the late pass only: its calls use the runtime directly, and
-// the C walk records last-use moves that the IR mirrors for exact timing.
+// Weak's calls use the runtime directly, and mirror last-use moves for exact timing.
 lab_weak_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
-	if l.early || res.f.library != "prelude" || res.f.owner == nil || !res.f.owner.is_prelude ||
+	if res.f.library != "prelude" || res.f.owner == nil || !res.f.owner.is_prelude ||
 	   res.f.owner.name != "Weak" {
 		return 0, false
 	}
@@ -108,7 +106,7 @@ lab_move_slot_type :: proc(t: ^Type) -> bool {
 }
 
 // A last-use read moves the owned reference out of its local slot and leaves
-// an empty owner behind, matching the C walk's zeroed local.
+// an empty owner behind.
 lab_move_slot_local :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, kind: Lab_Kind) -> int {
 	empty: int
 	if kind == .Str {
@@ -120,20 +118,6 @@ lab_move_slot_local :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, kind: Lab_Kin
 	value := lab_join_value(l, slot, kind)
 	lab_add(l, {op = .Store, a = slot, b = empty})
 	return value
-}
-
-lab_weak_bridge :: proc(out: ^strings.Builder, call: Lab_Call) -> bool {
-	switch {
-	case strings.has_prefix(call.instance, "fn_weak_new_"):
-		strings.write_string(out, "return sl_weak_new((SlObj *)sl_a0); }\n")
-	case strings.has_prefix(call.instance, "fn_weak_get_"):
-		strings.write_string(out, "return sl_weak_get(sl_a0); }\n")
-	case call.instance == "fn_str_none":
-		strings.write_string(out, "return NULL; }\n")
-	case:
-		return false
-	}
-	return true
 }
 
 lab_weak_get :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, t, weak: ^Type) -> int {

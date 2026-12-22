@@ -1,7 +1,5 @@
 package sloppy
 
-import "core:strings"
-
 // Duration is a signed count of nanoseconds, including min(int). Keep it
 // out of lab_kind's plain integers: e.g. interpolation needs its toString.
 lab_duration :: proc(t: ^Type) -> bool {
@@ -37,15 +35,6 @@ lab_duration_scale :: proc(inst: ^Instance) -> bool {
 	n, local := product.left.res.(Res_Local)
 	_, literal := product.right.v.(Int_Lit)
 	return local && n.binding == f.bindings[0] && literal
-}
-
-lab_duration_bridge :: proc(out: ^strings.Builder, name: string) -> bool {
-	switch name {
-	case "fn_duration_scale":
-		strings.write_string(out, "return SL_MUL(int64_t, sl_a0, sl_a1, sl_where); }\n")
-	case: return false
-	}
-	return true
 }
 
 lab_duration_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {

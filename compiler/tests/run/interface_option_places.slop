@@ -1,0 +1,45 @@
+// An option of an interface wherever a value goes: through functions that take and give one, a channel, a case of a union and a record's field,
+// and a record and a parameter whose default is a conforming type.
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Kennel = { n: int, pet: Named = Dog { name: "rex" } }
+type Stall = | Empty | Held { pet: Named?, n: int }
+mutable type Cage = { var pet: Named, var next: Named? }
+
+fn mk(i: int): Named? { return if i == 0 { None } else { Some(Dog { name: "d${i}" }) } }
+fn sh(p: Named?): string { return p.map(d => d.called()) ?? "none" }
+fn apply(p: Named?, f: fn(Named?, int): Named?): Named? { return f(p, 2) }
+fn stall(i: int): Stall { return if i == 0 { .Empty } else { .Held { pet: mk(i - 1), n: i } } }
+
+fn main() {
+  print("${sh(apply(mk(1), (p, n) => if n == 2 { p } else { None }))} ${sh(apply(None, (_, n) => mk(n)))}")
+  let makers: List<fn(): Named?> = [() => mk(0), () => mk(4)]
+  print(makers.map(m => sh(m())).join(" "))
+  print(sh([mk(1), mk(0), mk(3)].fold(None, (a, p) => p ?? a)))
+  let queue: Channel<Named?> = Channel.bounded(2)
+  queue.send(mk(5))
+  queue.send(None)
+  print("${sh(queue.recv() ?? None)} ${sh(queue.recv() ?? mk(1))}")
+  for i in 0..3 {
+    print(match stall(i) { .Empty => "empty", .Held { pet, n } => "${sh(pet)} ${n}" })
+  }
+  let k = Kennel { n: 1 }
+  print("${k.pet.called()} ${Kennel { n: 2, pet: Dog { name: "ada" } }.pet.called()}")
+  let cage = Cage { pet: k.pet, next: mk(6) }
+  cage.pet = Dog { name: "bo" }
+  cage.next = None
+  print("${cage.pet.called()} ${sh(cage.next)}")
+  print("${mk(1) == mk(1)} ${mk(1) == mk(0)} ${[mk(1), mk(0)].contains(None)}")
+}
+
+// expect: d1 d2
+// expect: none d4
+// expect: d3
+// expect: d5 none
+// expect: empty
+// expect: none 1
+// expect: d1 2
+// expect: rex ada
+// expect: bo none
+// expect: false false true

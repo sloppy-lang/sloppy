@@ -8,10 +8,9 @@
 #     skip_all "what, and why"   none of it can, which is exit code 77, and not a pass
 #     finish_tests               exit, with 1 if anything failed
 #     run_under_fixture SLOPPY FILE "$@"   for a script that's bash around something real: see below
-#     built_test_program SLOPPY BACKEND FILE DIR [FLAG...]   where the test program for FILE is, built: see below
+#     built_test_program SLOPPY FILE DIR [FLAG...]   where the test program for FILE is, built: see below
 #     carried SLOPPY FILE OUT [FLAG...]   the names and text a release build of FILE carries, in OUT: see below
 #     carried_by_tests SLOPPY FILE OUT    the names FILE's test program has, in OUT, in the same form
-#     has_c_path                 whether there's a C path, for the part of a script that's marked as going with it
 #
 # With SLOPPY_TEST_EVENTS set, as test.sh does, each of those also adds a line to that file in the form of `sloppy test --machine`, which is how one check gets into a report.
 failures=0
@@ -58,19 +57,14 @@ finish_tests() {
     exit $((failures > 0 ? 1 : 0))
 }
 
-# goes with the C path: whether there is one. What it guards is marked the same way.
-has_c_path() { [ "${SLOPPY_NO_C:-}" != 1 ]; }
-
-# The test program `SLOPPY test` builds for FILE, with `--backend BACKEND` unless that's `default`, built and run in a cache of its own in DIR,
-# which is where it's found: `NAME` on the C path and `NAME-tests` on a strict one. Prints its path, or nothing if there's none. What its run said
-# and how it ended aren't kept: this is for what the program is made of, which `nm` says the same way whichever backend wrote it.
-built_test_program() { # SLOPPY BACKEND FILE DIR [FLAG...]
-    local name sloppy=$1 file=$3 dir=$4
-    name=$(basename "$3" .slop)
-    [ "$2" = default ] || set -- "$@" --backend "$2"
-    shift 4
+# The test program `SLOPPY test` builds for FILE, built and run in a cache of its own in DIR, which is where it's found, as `NAME-tests`. Prints
+# its path, or nothing if there's none. What its run said and how it ended aren't kept: this is for what the program is made of, as `nm` says it.
+built_test_program() { # SLOPPY FILE DIR [FLAG...]
+    local name sloppy=$1 file=$2 dir=$3
+    name=$(basename "$2" .slop)
+    shift 3
     XDG_CACHE_HOME="$dir" "$sloppy" test "$@" "$file" >/dev/null 2>&1
-    find "$dir" -path "*/programs/$name-*" -type f -executable \( -name "$name" -o -name "$name-tests" \) | head -1
+    find "$dir" -path "*/programs/$name-*" -type f -executable -name "$name-tests" | head -1
 }
 
 # What a program carries, for a test that something is left out of it, or is in it. Written to OUT, a line each: `sym NAME` for each symbol
@@ -105,7 +99,7 @@ names_in() { # the program
 carried_by_tests() { # SLOPPY FILE OUT
     local program
     rm -rf "$3" "$3.cache"
-    program=$(built_test_program "$1" default "$2" "$3.cache" -g)
+    program=$(built_test_program "$1" "$2" "$3.cache" -g)
     : >"$3"
     [ -n "$program" ] && names_in "$program" >"$3" 2>/dev/null
     rm -rf "$3.cache"

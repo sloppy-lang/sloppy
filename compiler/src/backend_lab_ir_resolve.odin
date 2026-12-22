@@ -137,7 +137,7 @@ lab_ir_main_finish :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
 }
 
 lab_ir_global_ref :: proc(t: ^Type) -> bool {
-	return lab_reference(lab_kind(t)) || is_decimal(t) || lab_interface(t) || lab_nullable(t)
+	return lab_reference(lab_kind(t)) || lab_result_inner(t) || lab_nullable(t) || lab_option_type(t) // the last in the box `lab_started_type` says
 }
 
 lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> string {
@@ -315,7 +315,7 @@ lab_ir_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, entries: ^[dyna
 		return fn
 	case .Equal:
 		of := shape.type
-		if lab_ref_option(of) do of = of.args[0]
+		if lab_nullable(of) do of = of.args[0]
 		if !lab_ir_equality(g, lab_ir_layout(g, of), entries) do return nil
 	case .ClosureConvert:
 		return lab_ir_closure_convert(g, call, shape.other, shape.type, entries)
@@ -607,7 +607,8 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		if p.const_objects[global] {
 			value = lab_entry_symbol(&c.b, global)
 		} else {
-			value = lab_mem_op(&c.b, .Read, .I64, start_static(&c, global), width = 8)
+			// A `bool`'s function says it in the lowest byte alone, and the start stored the whole word.
+			value = lab_mem_op(&c.b, .Read, .I64, start_static(&c, global), width = call.result == .Bool ? 1 : 8)
 			if lab_reference(call.result) do lab_entry_call(&c.b, "lab_retain", {value}, .Void)
 		}
 		helper = new(Lab_Function)
@@ -649,7 +650,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		if f := ext.f; f.decl.is_blocking && p.gen.tasks && f not_in p.gen.lab_blocking {
 			own := lab_ir_own_import(p.gen, f)
 			if !lab_ir_bundled(f) && !own do return "unsupported blocking import"
-			// As blocking_extern_call: text C gives back is copied on the thread that called it.
+			// Text C gives back is copied on the thread that called it.
 			runtime := !own && f.pkg.lib.lends_strings
 			ret := canon(f.ret)
 			// What `frees` names frees C's own, so that's what comes back, and it's copied and freed on the task's thread: see lab_con_extern.
@@ -701,7 +702,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 			made[target] = true
 		}
 		if first do append(entries, lab_con_helper(p.gen, target)^)
-		lab_entries(entries, nil, nil, nil, nil, {{call.symbol, lab_ir_job_site(job), at, sub}}, nil)
+		append(entries, lab_store_entry({call.symbol, lab_ir_job_site(job), at, sub}))
 		return ""
 	} else if strings.has_prefix(name, "fn_panic_string_") {
 		helper = lab_con_panic_string(p.gen, call, lab_ir_job_site(job))
@@ -731,7 +732,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 	          strings.has_prefix(name, "fn_caller_") || name == "fn_str_none" ||
 	          name == "fn_scope_new" || name == "fn_scope_wait" || name == "fn_fixture_scope_end" || name == "fn_atom_panic_held" ||
 	          name == "fn_bytes_wrap" || name == "fn_bytes_equal" || strings.has_prefix(name, "fn_bytes_byte_") ||
-	          name == "fn_bytes_raw" || name == "fn_option_recast" || name == "fn_duration_scale" ||
+	          name == "fn_bytes_raw" || name == "fn_duration_scale" ||
 	          name == "fn_peek_char" || name == "fn_char_width" || name == "fn_grapheme_end" || strings.has_prefix(name, "fn_box_") ||
 	          name == "fn_bool_equal" || name == "fn_option_equal" ||
 	          name == "fn_defer_i64" || name == "fn_defer_i64_get" || name == "fn_defer_i64_set" ||

@@ -2,7 +2,7 @@ package sloppy
 
 import "core:strings"
 
-// `debug` with limits, as IR. Each does what the C does that cut_call and emit_cut write for the same type, where `k` is the limits' address.
+// `debug` with limits, as IR, for one type each, where `k` is the limits' address.
 
 @(private = "file")
 word :: proc(at: int) -> Lab_Con_Value {return {ct = &lab_con_pointer, count = 1, room = -1, words = {at, 0}}}
@@ -27,16 +27,14 @@ run :: proc(c: ^Lab_Con, symbol: string, args: []Lab_Con_Value) {
 // Shows a value, which is only lent. `top` is for the one `debug` was given, which shows a string or a character as itself.
 @(private = "file")
 show :: proc(c: ^Lab_Con, b, k: int, t: ^Type, v: Lab_Con_Value, top := false) {
-	t := shown_as(t, true)
+	t := lab_shown_as(t, true)
 	if !c.ok do return
 	if shows_what_it_holds(t) {
 		if v.count != 2 || v.room >= 0 {
 			c.ok = false
 			return
 		}
-		name := c.g.ir_only != nil ? aprintf("lab_held_cut_%d", lab_box_ctype(t).id) : held_show(t, true)
-		if c.g.ir_only == nil do lab_con_words(c, aprintf("%s_made", name), {})
-		lab_con_words(c, strings.clone(name), {b, k, v.words[0], v.words[1], lab_mem_const(&c.b, top ? 1 : 0)})
+		lab_con_words(c, aprintf("lab_held_cut_%d", lab_box_ctype(t).id), {b, k, v.words[0], v.words[1], lab_mem_const(&c.b, top ? 1 : 0)})
 		return
 	}
 	ct := lab_box_ctype(t)
@@ -50,22 +48,21 @@ show :: proc(c: ^Lab_Con, b, k: int, t: ^Type, v: Lab_Con_Value, top := false) {
 		lab_con_show(c, b, t, v)
 		over(c, b, k)
 		lab_mem_land(&c.b, full)
-	case c.g.ir_only != nil && (is_string_ct(ct) || lab_string_wrapper(t) || t.info == error_info):
+	case is_string_ct(ct) || lab_string_wrapper(t) || t.info == error_info:
 		run(c, top ? "sl_out_cut_string" : "sl_out_cut_quoted", {word(b), word(k), v})
 	case top && is_string_ct(ct): run(c, "sl_out_cut_string", {word(b), word(k), v})
 	case top && t.kind == .Prim && t.prim == .Char:
 		run(c, "sl_b_char", {word(b), v})
 		over(c, b, k)
 	case hides_its_insides(t): lab_con_cut_say(c, b, k, t.info.name)
-	case c.g.ir_only != nil:
-		// Discover recursive formatters by layout, without need_cut's C walk.
+	case:
+		// Discover recursive formatters by layout.
 		p := c.g.ir_only
 		if !p.cut_needed[ct] && lab_ir_may_write() {
 			p.cut_needed[ct] = true
 			append(&p.cuts, ct)
 		}
 		run(c, aprintf("lab_cut_%d", ct.id), {word(b), word(k), v})
-	case: run(c, strings.clone(need_cut(t)), {word(b), word(k), v})
 	}
 }
 
@@ -104,9 +101,8 @@ comma :: proc(c: ^Lab_Con, i: int) -> int {
 	return lab_con_pick(c, first, none, text(c, ", "))
 }
 
-// cut_N. See emit_cut.
+// cut_N.
 lab_con_cut_fn :: proc(g: ^Gen, t: ^Type, name, prim: string) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	ct := lab_box_ctype(t)
 	c: Lab_Con
 	if !lab_con_begin(&c, g, strings.clone(name), {&lab_con_pointer, &lab_con_pointer, ct}, nil) do return nil
@@ -116,8 +112,8 @@ lab_con_cut_fn :: proc(g: ^Gen, t: ^Type, name, prim: string) -> ^Lab_Function {
 		self = v.words[0]
 		c.fn.params[self], c.fn.code[self].kind = .Obj, .Obj
 	}
-	// A type of one number, which a strict build lays out as its own and C as the number's, mutable or not: written as `show` writes it.
-	if g.ir_only != nil && t.kind == .Named && !ct.heap && (lab_float_word(t) || lab_f32_type(t) || lab_nominal_int(t) && t.info.kind != .Prim) {
+	// A type of one number, which a build lays out as its own and C as the number's, mutable or not: written as `show` writes it.
+	if t.kind == .Named && !ct.heap && (lab_float_word(t) || lab_f32_type(t) || lab_nominal_int(t) && t.info.kind != .Prim) {
 		leaf := lab_float_word(t) ? t_float : lab_f32_type(t) ? lab_wrapper_leaf(t) : lab_nominal_int_base(t)
 		lab_con_show_prim(&c, b, leaf != nil ? prim_shown(ct, leaf) : "sl_b_int", v)
 		over(&c, b, k)
@@ -135,8 +131,7 @@ lab_con_cut_fn :: proc(g: ^Gen, t: ^Type, name, prim: string) -> ^Lab_Function {
 	case .Fn: lab_con_cut_say(&c, b, k, "<fn>")
 	case .Prim:
 		if prim == "sl_b_dec" {
-			// It's in a header, and only there. A strict build's runtime has it as a function, which takes the decimal's address.
-			if g.ir_only == nil do return nil
+			// The runtime has it as a function, which takes the decimal's address.
 			lab_con_words(&c, "sl_ir_dec_show", {b, lab_con_room(&c, v)})
 			over(&c, b, k)
 		} else if is_string_ct(ct) {
@@ -243,7 +238,6 @@ lab_con_cut_fn :: proc(g: ^Gen, t: ^Type, name, prim: string) -> ^Lab_Function {
 
 // Writes a value of `t` that's somewhere in memory, which is how cut.c calls for the value `debug` was given, and a record's table for a field.
 lab_con_cut_at :: proc(g: ^Gen, t: ^Type, name: string, top: bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	// A union's case, as `Told.Missing`, is held as its union is, and shown as it is.
 	t := t
 	if p := prune(t); p != nil && p.kind == .Variant && lab_union(p) do t = named_type(p.info, p.args)
@@ -259,7 +253,7 @@ lab_con_cut_at :: proc(g: ^Gen, t: ^Type, name: string, top: bool) -> ^Lab_Funct
 	return lab_con_end(&c)
 }
 
-// `debug` given limits. See debug_cut_body.
+// `debug` given limits.
 lab_con_cut_debug :: proc(c: ^Lab_Con, inst: ^Instance) -> (out: int, ok: bool) {
 	if len(c.params) != 5 do return 0, false
 	args: [6]int
@@ -281,9 +275,8 @@ Lab_Con_Held :: struct {
 	type:  ^Type,
 }
 
-// Shows what a value of an interface holds, by whichever table it has. See held_show.
+// Shows what a value of an interface holds, by whichever table it has.
 lab_con_held_show :: proc(g: ^Gen, name: string, cases: []Lab_Con_Held, limits: bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	truth := lab_box_ctype(t_bool)
 	params := limits ? []^C_Type{&lab_con_pointer, &lab_con_pointer, &lab_con_pointer, &lab_con_pointer, truth} : []^C_Type{&lab_con_pointer, &lab_con_pointer, &lab_con_pointer, truth}
 	c: Lab_Con
@@ -301,7 +294,7 @@ lab_con_held_show :: proc(g: ^Gen, name: string, cases: []Lab_Con_Held, limits: 
 			if limits do show(c, b, k, t, v, top)
 			else do lab_con_show(c, b, t, v, inside = true, plain = top)
 		}
-		shown := shown_as(t, true)
+		shown := lab_shown_as(t, true)
 		// Only these are shown as themselves when they're all there is.
 		if show_method(shown, true) == nil && (is_string_ct(lab_box_ctype(shown)) || shown.kind == .Prim && shown.prim == .Char) {
 			inside := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, top, 0))

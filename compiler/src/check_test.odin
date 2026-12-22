@@ -3,7 +3,6 @@ package sloppy
 
 import "core:fmt"
 import "core:hash"
-import "core:log"
 import "core:mem"
 import "core:mem/virtual"
 import "core:os"
@@ -147,38 +146,29 @@ Found :: struct {
 // that the error underline exactly `x`. `// related: text` is the same for the other places errors point at. Whatever the line says, every
 // error's line and column have to be where its offset is, and its span has to end in the same file, after it starts, on the same line.
 // A migration or a settings file with a mistake in it is held to the same, from its own comments: `-- // error: text` in SQL.
+// Every mistake in tests/err is said where its line asks for it: by the checker, by its walk of what `main` and the tests reach
+// (`walk_concrete`), or as what `main` reaches is lowered and thrown away, as `check` does it.
+//
+// What a rule says of a value written out is asked by the evaluator, as a build asks it, where there's a writer and a runtime for it
+// (`strict_kit`). Without them it's left out: see `NOT_WITHOUT_A_KIT`.
 @(test)
 mistakes_get_the_right_errors :: proc(t: ^testing.T) {
-	total := held_to_their_errors(t, false)
+	total := held_to_their_errors(t)
 	testing.expect(t, total > 80, "there should be plenty of checked mistakes")
 	fmt.printfln("checked %d deliberate mistakes", total)
 }
 
-// The same with no C written: the checker and its walk of what `main` and the tests reach (`walk_concrete`), and what `main` reaches lowered by
-// the strict lowering and thrown away, as `check` is with no C generator. A mistake the checker leaves to code generation has to be said by
-// that walk, not by C written for it, or it's said only where there's C.
-//
-// What a rule says of a value written out is asked by the strict evaluator, as a strict build asks it, where there's a writer and a runtime for it
-// (`strict_kit`). Without them it's left out: see `NOT_WITHOUT_C`.
-@(test)
-mistakes_get_the_right_errors_without_c :: proc(t: ^testing.T) {
-	total := held_to_their_errors(t, true)
-	testing.expect(t, total > 80, "there should be plenty of checked mistakes")
-	fmt.printfln("checked %d deliberate mistakes with no C", total)
-}
-
-// What `mistakes_get_the_right_errors_without_c` doesn't hold to its errors with no writer and runtime to make a program of the rules, by name,
+// What `mistakes_get_the_right_errors` doesn't hold to its errors with no writer and runtime to make a program of the rules, by name,
 // and why. With them, it's every program.
 @(private = "file")
-NOT_WITHOUT_C := [][2]string{
+NOT_WITHOUT_A_KIT := [][2]string{
 	// Its value breaks its rule only as a build asks it, which takes a program of the rules.
 	{"build_in_a_build.slop", "a rule asked in a build"},
 }
 
-// Holds each program in `tests/err` to the errors its lines ask for, after the checker and code generation, or with `without_c`, the strict
-// lowering instead. Gives how many were asked for.
+// Holds each program in `tests/err` to the errors its lines ask for, after the checker and the lowering. Gives how many were asked for.
 @(private = "file")
-held_to_their_errors :: proc(t: ^testing.T, without_c: bool) -> int {
+held_to_their_errors :: proc(t: ^testing.T) -> int {
 	paths := list_slop(TESTS_DIR + "/err")
 	testing.expect(t, len(paths) >= 8, "the mistakes should be there")
 	total := 0
@@ -188,8 +178,8 @@ held_to_their_errors :: proc(t: ^testing.T, without_c: bool) -> int {
 	defer virtual.arena_destroy(&arena)
 	_, _, kit := strict_kit()
 	next: for path in paths {
-		if without_c && !kit {
-			for left in NOT_WITHOUT_C do if filepath.base(path) == left[0] do continue next
+		if !kit {
+			for left in NOT_WITHOUT_A_KIT do if filepath.base(path) == left[0] do continue next
 		}
 		context.allocator = virtual.arena_allocator(&arena)
 		defer free_all(context.allocator)
@@ -197,15 +187,11 @@ held_to_their_errors :: proc(t: ^testing.T, without_c: bool) -> int {
 		check_program(file)
 		// Mistakes that only show once a generic function or a template is made for a type, as `sloppy check` reports them.
 		if !program_has_errors(file) {
-			if without_c {
-				// The rules of what's written out, then what the walk comes to, and then the rules of what's in the instances it made, as `check`
-				// asks them. With nothing to make a program of the rules, they wait for when the program runs, as they do where nothing can be built.
-				ask_strictly(t, file, kit)
-				if !program_has_errors(file) do lower_to_check(file)
-				ask_strictly(t, file, kit)
-			} else {
-				check_generated_code(file)
-			}
+			// The rules of what's written out, then what the walk comes to, and then the rules of what's in the instances it made, as `check`
+			// asks them. With nothing to make a program of the rules, they wait for when the program runs, as they do where nothing can be built.
+			ask_strictly(t, file, kit)
+			if !program_has_errors(file) do lower_to_check(file)
+			ask_strictly(t, file, kit)
 		}
 		// Errors in code made from a query are shown at the query, as they are to a person.
 		move_to_queries(file)
@@ -1151,29 +1137,6 @@ deep_loops_finish :: proc(t: ^testing.T) {
 	testing.expectf(t, time.tick_since(started) < 20 * time.Second, "took %v", time.tick_since(started))
 }
 
-// With no `--backend`, a build is strict where the kit is there, as `test.sh` makes it. A test of what only the C path does, or of what a strict
-// build can't do yet, says so with this as its first line: what it starts is built with `--backend c`, through SLOPPY_BACKEND, until it ends.
-// `why` says which, so a gap that's closed can be found and the test let go to the default. A test that gives what it starts an environment of
-// its own passes `--backend c` itself. Each process runs one test at a time (ODIN_TEST_THREADS=1), so the variable is the test's alone.
-C_PATH_ITSELF :: "what's tested is the C path's own"
-
-// goes with the C path: whether there is one, for the part of a test that's marked so, where the rest is of a strict build.
-has_c_path :: proc() -> bool {return os.get_env("SLOPPY_NO_C", context.temp_allocator) != "1"}
-
-// goes with the C path: what only its tests call.
-@(deferred_out = c_path_done)
-on_the_c_path :: proc(why: string) -> bool {
-	posix.setenv("SLOPPY_BACKEND", "c", true)
-	return true
-}
-
-c_path_done :: proc(_: bool) {
-	posix.unsetenv("SLOPPY_BACKEND")
-}
-
-// goes with the C path: what tests/run has that only it builds, by name. `sl_ws_text` in extern_symbols is a name a strict build keeps for the runtime.
-C_PATH_PROGRAMS :: []string{"extern_symbols"}
-
 // A program to build and run, what it should do, and what it did. The expectations are read before it runs and compared after, both on the test's
 // own thread, so only building and running happen elsewhere.
 @(private = "file")
@@ -1265,7 +1228,6 @@ build_and_run :: proc(r: ^Program_Run) {
 	if r.sanitize do append(&command, "--sanitize")
 	else if r.release do append(&command, "--release")
 	if r.backend != "" do append(&command, "--backend", r.backend)
-	else if slice.contains(C_PATH_PROGRAMS, strings.trim_suffix(filepath.base(r.path), ".slop")) do append(&command, "--backend", "c")
 	append(&command, "-o", r.binary, r.path)
 	build_command := command[:]
 	build_state, _, build_err, _ := exec_through_signals(os.Process_Desc{command = build_command})
@@ -1370,17 +1332,8 @@ is_slow_on_purpose :: proc(path: string) -> bool {
 // compares plain builds under the same expectations and runtime leak checks.
 @(test)
 programs_produce_the_right_output :: proc(t: ^testing.T) {
-	listed := list_slop(TESTS_DIR + "/run")
-	testing.expect(t, len(listed) >= 8, "the programs should be there")
-	paths := make([dynamic]string)
-	for path in listed {
-		// goes with the C path: the one program only it builds.
-		if slice.contains(C_PATH_PROGRAMS, strings.trim_suffix(filepath.base(path), ".slop")) && !has_c_path() {
-			fmt.printfln("%s isn't run, as only the C path builds it", path)
-			continue
-		}
-		append(&paths, path)
-	}
+	paths := list_slop(TESTS_DIR + "/run")
+	testing.expect(t, len(paths) >= 8, "the programs should be there")
 	// What waits on purpose goes first, so it isn't what's left running at the end.
 	runs := make([dynamic]Program_Run)
 	sanitize := !#config(SLOPPY_RUN_PLAIN, false)
@@ -1430,8 +1383,6 @@ debug_with_limits_shows_what_debug_does :: proc(t: ^testing.T) {
 		} else {
 			testing.expect(t, os.write_entire_file(copied, debug_both_ways(string(text))) == nil, copied)
 		}
-		// goes with the C path: the one program only it builds.
-		if slice.contains(C_PATH_PROGRAMS, name) && !has_c_path() do continue
 		append(&runs, program_run(copied, sanitize = false, named = "debug_both"))
 	}
 	testing.expect(t, len(runs) >= 100, "the programs that call `debug` should be there")
@@ -1637,43 +1588,6 @@ libraries_that_need_each_other_link :: proc(t: ^testing.T) {
 		testing.expectf(t, state.exit_code == 0 && string(stdout) == "31\n", "%s: exit %d: %s%s", mode, state.exit_code, string(stdout), string(stderr))
 	}
 	_ = os.remove_all(dir)
-}
-
-// Closures, drops, `share_`s and `trace_`s whose C is the same are merged by a name made from a hash of that C, as types and functions are named
-// by one of what they are. Two with the same hash and different text have to stay apart: with a hash of four bits, nearly everything has the same
-// hash as something else, and the C still has each definition the whole hash gives it, numbered differently.
-// goes with the C path: it reads the names in the C.
-@(test)
-what_has_the_same_hash_is_told_apart_by_its_text :: proc(t: ^testing.T) {
-	definitions :: proc(c: string) -> []string {
-		out := make([dynamic]string)
-		for line in strings.split_lines(c) {
-			if !(strings.has_prefix(line, "static ") && strings.has_suffix(line, "{") || strings.has_prefix(line, "} ") || strings.has_prefix(line, "typedef ")) do continue
-			b := strings.builder_make()
-			for ch in line do if ch < '0' || ch > '9' do strings.write_rune(&b, ch)
-			append(&out, strings.to_string(b))
-		}
-		slice.sort(out[:])
-		return out[:]
-	}
-	saved := merge_closures
-	defer merge_closures, stable_id_hash_bits = saved, 64
-	merge_closures = true
-	for name in ([]string{"closures", "kinds"}) {
-		whole, few: []string
-		for bits in ([]uint{64, 4}) {
-			stable_id_hash_bits = bits
-			text, _ := os.read_entire_file(fmt.tprintf("%s/drops/%s.slop", TESTS_DIR, name), context.allocator)
-			file := in_memory(string(text))
-			check_program(file)
-			testing.expectf(t, len(file.diagnostics) == 0, "%s should check:\n%s", name, format_diagnostics(file))
-			c := generate_c(file, .Program)
-			testing.expectf(t, len(file.diagnostics) == 0, "%s, %d bits:\n%s", name, bits, format_diagnostics(file))
-			if bits == 64 do whole = definitions(c)
-			else do few = definitions(c)
-		}
-		testing.expectf(t, len(whole) > 50 && slice.equal(whole, few), "%s: %d definitions with the whole hash, and %d with four bits of it", name, len(whole), len(few))
-	}
 }
 
 // Every string is valid UTF-8, so each way in has to make it so, or say that it can't.
@@ -2060,93 +1974,6 @@ a_records_json_writer_is_its_fields_written_out :: proc(t: ^testing.T) {
 	testing.expectf(t, built_calls(made, "fn") == 9 && !built_branches(made) && !built_makes(made), "a `$jsonRaw` and a `$writeJson` for each of 4 fields, and the `}`:\n%s", made)
 	// `Nothing`'s, which has no passes, and the `{}` decided before it runs.
 	testing.expectf(t, empty != "" && !built_branches(empty), "a record with no fields should write `{}` at once:\n%s", empty)
-}
-
-// A `[]` or `""` that no call gives anything else is, to the C compiler, an immortal `static const` object as the function's first line, under a
-// constant that says no call gives it, so what the function asks of it is a constant too, whatever's inlined. One that every call passes on from such a
-// parameter is the same, and so is one a closure captures. One that a call gives, or that's only passed on, or that a function's value is, has none of it.
-// goes with the C path: it reads the C. strict_builds_test.odin has an_empty_list_no_call_gives_costs_a_release_build_nothing.
-@(test)
-an_empty_default_no_call_gives_is_a_constant_object_in_the_c :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/empty_defaults.slop")
-	testing.expectf(t, code == 0, "empty_defaults.slop didn't compile:\n%s", c)
-	// The C of the function of this name that has its body, which is its `_lent` one if it has one.
-	function :: proc(c, name: string) -> string {
-		plain := ""
-		for chunk in strings.split(c, "\n\n") {
-			first, _, _ := strings.partition(chunk, "\n")
-			if !strings.has_prefix(first, "static ") || !strings.has_suffix(first, "{") do continue
-			if strings.contains(first, fmt.tprintf("_f_%s_lent(", name)) do return chunk
-			if strings.contains(first, fmt.tprintf("_f_%s(", name)) do plain = chunk
-		}
-		return plain
-	}
-	// What the empty list or text is set to, laid out once, which nothing counts or frees.
-	object :: proc(c, line: string) -> string {
-		_, _, rest := strings.partition(line, "&unasked_")
-		number, _, _ := strings.partition(rest, ")")
-		for l in strings.split_lines(c) do if strings.has_prefix(l, "static const ") && strings.contains(l, fmt.tprintf(" unasked_%s = ", number)) do return l
-		return ""
-	}
-	// Never given; never given and text; passed on, as it is, from one never given; and passed back and forth with another, from one never given.
-	for case_ in ([][2]string{{"neverGiven", "sl_a0"}, {"neverGiven", "sl_a1"}, {"counted", "sl_a0"}, {"tick", "sl_a1"}}) {
-		text := function(c, case_[0])
-		first := ""
-		for line in strings.split_lines(text) do if strings.has_prefix(line, "if (!") && strings.contains(line, fmt.tprintf("%s = ((", case_[1])) do first = line
-		testing.expectf(t, first != "" && strings.contains(first, "&unasked_"), "`%s`'s %s should be set to the constant when nothing gives it:\n%s", case_[0], case_[1], text)
-		given, _, _ := strings.partition(strings.trim_prefix(first, "if (!"), ")")
-		testing.expectf(t, strings.contains(c, fmt.tprintf("enum {{ %s = 0 }};", given)), "`%s` should say no call gives it", given)
-		immortal := object(c, first)
-		testing.expectf(t, strings.contains(immortal, "SL_IMMORTAL") || strings.contains(immortal, "SL_LITERAL(\"\")"), "what `%s` is set to should be an immortal constant: %q", case_[0], immortal)
-	}
-	// A closure that asks of what it captured is told too, though the function that made it only captures it.
-	alone := function(c, "laterAlone")
-	testing.expectf(t, alone != "" && !strings.contains(alone, "_given"), "`laterAlone` only captures its list, so it isn't set there:\n%s", alone)
-	closure := ""
-	for chunk in strings.split(c, "\n\n") do if strings.has_prefix(chunk, "static ") && strings.contains(chunk, "_f_laterAlone_given0) sl_v") && strings.contains(chunk, "= env->sl_c0;") do closure = chunk
-	testing.expectf(t, closure != "", "the closure `laterAlone` makes should be told that what it captured is the constant")
-	// Given by a call, passed on from one that is, only passed on, reached through a function's value, or given by itself: nothing.
-	for name in ([]string{"sum", "alsoCounted", "passesOn", "viaValue", "grown", "ping"}) {
-		text := function(c, name)
-		testing.expectf(t, text != "" && !strings.contains(text, "_given"), "`%s` has a call that gives it, or only passes it on, so it shouldn't be set:\n%s", name, text)
-	}
-}
-
-// A `Marshal` union's JSON writer is the prelude's `$writeJsonUnion`, which asks which variant the value is and hands it to
-// `$writeJsonVariant`, made for that variant. What that makes for `Kind.Box` is what the compiler used to write in that arm of its
-// `match`, as `boxJson` does by hand. The union's own writer is a tag test for each variant, with nothing made to hold the answer and no
-// reference taken to it. `$writeJsonNames` is a test and a `$jsonRaw` for each.
-// goes with the C path: it reads the C. strict_builds_test.odin has a_unions_json_writer_asks_each_variant_once.
-@(test)
-a_unions_json_writer_is_its_variants_written_out :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/json_union_writer.slop")
-	testing.expectf(t, code == 0, "json_union_writer.slop didn't compile:\n%s", c)
-	// Each function's body whose header has this in it, without the braces of the blocks a pass is in.
-	bodies :: proc(c, header_has: string) -> []string {
-		out := make([dynamic]string, context.temp_allocator)
-		for chunk in strings.split(c, "\n\n") {
-			first, _, rest := strings.partition(chunk, "\n")
-			if !strings.has_suffix(first, "{") || !strings.contains(first, header_has) do continue
-			lines := make([dynamic]string, context.temp_allocator)
-			for line in strings.split_lines(rest) do if line != "{" && line != "}" do append(&lines, line)
-			append(&out, strings.join(lines[:], "\n", context.temp_allocator))
-		}
-		return out[:]
-	}
-	written := bodies(c, "_f_boxJson_lent(")
-	testing.expectf(t, len(written) == 1, "there should be one `boxJson`:\n%v", written)
-	found := false
-	for made in bodies(c, "_f___writeJsonVariant_lent(") do found = found || len(written) == 1 && made == written[0]
-	testing.expectf(t, found, "one `__writeJsonVariant` should be what `boxJson` is:\n%s", len(written) == 1 ? written[0] : "")
-	unions := bodies(c, "_f___writeJsonUnion_lent(")
-	testing.expectf(t, len(unions) == 3, "there should be a writer for `Kind`, `Page<Kind>` and `Page<int>`, and there are %d", len(unions))
-	for made in unions {
-		for k in 0 ..< 3 do testing.expectf(t, strings.count(made, fmt.tprintf("->tag == %d)", k)) == 1, "each variant should be asked about once:\n%s", made)
-		testing.expectf(t, strings.count(made, "___writeJsonVariant_lent(") == 3, "each variant should be handed to its own writer, which only reads it:\n%s", made)
-		testing.expectf(t, !strings.contains(made, "v_f_Some") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "sl_retain(sl_v1)") && !strings.contains(made, "sl_panic"), "nothing should be made to hold the answer, and the value isn't held again:\n%s", made)
-	}
-	names := bodies(c, "_f___writeJsonNames_lent(")
-	testing.expectf(t, len(names) == 1 && strings.count(names[0], "->tag == ") == 2 && strings.count(names[0], "___jsonRaw_lent(") == 2 && !strings.contains(names[0], "sl_retain"), "a union of names should be a test and a `__jsonRaw` for each:\n%v", names)
 }
 
 // A record's readers are the prelude's `$readJsonRecord` and `$unmarshalRecord`, made for it only where it's read, so a program that only
@@ -2691,28 +2518,6 @@ write_program :: proc(t: ^testing.T, dir: string, files: [][2]string) {
 	}
 }
 
-// goes with the C path: which headers the C includes.
-@(test)
-single_debug_keeps_math_for_remainder_and_local_headers :: proc(t: ^testing.T) {
-	dir :: "build/single_debug_math"
-	emit :: proc(t: ^testing.T, source: string) -> string {
-		write_program(t, dir, {{"main.slop", source}})
-		file := load_file(dir + "/main.slop")
-		check_program(file)
-		testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-		return generate_c(file, .Program)
-	}
-	rem := emit(t, "fn main() { print(debug(5.5 % 3.0)) }\n")
-	testing.expect(t, strings.contains(rem, "fmod("))
-	testing.expect(t, single_debug_source(rem, dir) == rem)
-	plain := emit(t, "fn main() { print(\"hello\") }\n")
-	if os.get_env("CPATH", context.temp_allocator) == "" && os.get_env("C_INCLUDE_PATH", context.temp_allocator) == "" {
-		testing.expect(t, single_debug_source(plain, dir) == plain[len("#include <math.h>"):])
-	}
-	testing.expect(t, os.write_entire_file(dir + "/strings.h", "#include_next <strings.h>\n") == nil)
-	testing.expect(t, single_debug_source(plain, dir) == plain)
-}
-
 // What's in a directory, whichever order the system lists it in, and however the directory is written on the command line.
 @(test)
 a_directory_is_its_sorted_slop_files :: proc(t: ^testing.T) {
@@ -2995,7 +2800,7 @@ imports_start_in_src_unless_the_manifest_says :: proc(t: ^testing.T) {
 
 // What `build` can't make yet is a warning from `check`, where the program asks for it, and not an error, as there's nothing wrong with the
 // program: `check` exits as it would without it, `--machine` gives it as a `warning` line, which a page and an editor show as one, `lint` says
-// it too, and `build` refuses the same place. A function with more words of arguments than the strict lowering takes is one, for now.
+// it too, and `build` refuses the same place. A function with more words of arguments than the lowering takes is one, for now.
 @(test)
 what_cant_be_built_yet_is_a_warning :: proc(t: ^testing.T) {
 	dir := "build/not_built_yet"
@@ -3392,33 +3197,6 @@ cache_files :: proc(cache: string) -> []string {
 	return found[:]
 }
 
-// goes with the C path: the libraries' objects the C path compiles. strict_builds_test.odin has only_imported_libraries_are_linked.
-@(test)
-only_imported_libraries_are_built :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	build :: proc(t: ^testing.T, env: []string, cache, source_name: string) -> []string {
-		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out", cache), source_name}, env = env})
-		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", source_name, string(stderr))
-		return cache_files(cache)
-	}
-	env, cache := fresh_cache("imports")
-	files := build(t, env, cache, TESTS_DIR + "/run/basics.slop")
-	testing.expectf(t, slice.contains(files, "sloppy.o"), "the runtime should be built: %v", files)
-	testing.expectf(t, !slice.contains(files, "sl_time.o") && !slice.contains(files, "gooey.o"), "nothing was imported: %v", files)
-
-	// `math` has no C of its own.
-	files = build(t, env, cache, TESTS_DIR + "/run/math.slop")
-	testing.expectf(t, !slice.contains(files, "sl_time.o") && !slice.contains(files, "gooey.o"), "only math was imported: %v", files)
-	data, _ := os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
-	testing.expect(t, len(data) > 0 && !strings.contains(string(data), "sl_tz_offset_seconds"), "time's C shouldn't be linked into a program that doesn't import it")
-
-	files = build(t, env, cache, TESTS_DIR + "/run/time_clock.slop")
-	testing.expectf(t, slice.contains(files, "sl_time.o") && !slice.contains(files, "gooey.o"), "only time was imported: %v", files)
-	data, _ = os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
-	testing.expect(t, strings.contains(string(data), "sl_tz_offset_seconds"), "the search above has to be able to find it")
-	_ = os.remove_all(cache)
-}
-
 @(private = "file")
 no_bigger_binary :: proc(path: string) -> string {
 	return fmt.aprintf("build/no_bigger-%016x", hash.fnv64a(transmute([]u8)path))
@@ -3690,7 +3468,8 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 		if built_symbols_starting(built, "sl_http_") > 0 do append(&found, "sl_http_")
 		return
 	}
-	without := []string {
+	without := make([dynamic]string)
+	append(&without,
 		TESTS_DIR + "/run/break_continue.slop",
 		TESTS_DIR + "/run/to_string.slop",
 		TESTS_DIR + "/run/math.slop",
@@ -3698,8 +3477,9 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 		TESTS_DIR + "/run/time_zones.slop",
 		TESTS_DIR + "/run/split_program",
 		TESTS_DIR + "/run/http_plain.slop",
-		"../examples/gallery/gallery.slop",
-	}
+	)
+	// A kit made where there's no SDL3 has no Gooey, as Alpine's.
+	if path_exists("build/kit/runtime/gooey.o") do append(&without, "../examples/gallery/gallery.slop")
 	for path in without {
 		built := built_program(t, path)
 		found := tasks(built)
@@ -3725,41 +3505,6 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// Split across files, a function that's called lent has its owned entry left out if nothing names that, and kept if something does, as passing the function does.
-// goes with the C path: what the C path keeps of the objects it links.
-@(test)
-owned_entries_are_kept_only_if_something_names_them :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	env, cache := fresh_cache("owned_entries")
-	split := make([dynamic]string)
-	append(&split, ..env)
-	append(&split, "SLOPPY_SPLIT_BYTES=1000")
-	path := fmt.aprintf("%s/shape.slop", cache)
-	out := fmt.aprintf("%s/out", cache)
-	_ = os.write_entire_file(path, `fn shout(s: string): int { return s.length + 1 }
-fn whisper(s: string): int { return s.length + 2 }
-fn main() {
-  print("${shout("a")}")
-  print("${["bc"].map(whisper).get(0) ?? 0}")
-}
-`)
-	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", out, path}, env = split[:]})
-	testing.expectf(t, state.exit_code == 0, "didn't build:\n%s", string(stderr))
-	_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
-	testing.expect_value(t, string(stdout), "2\n4\n")
-	c := strings.builder_make()
-	for file in cache_entries(cache) {
-		if !strings.has_prefix(file.name, "shape-") || !strings.has_suffix(file.name, ".c") do continue
-		data, _ := os.read_entire_file(file.fullpath, context.allocator)
-		strings.write_bytes(&c, data)
-	}
-	text := strings.to_string(c)
-	testing.expect(t, strings.contains(text, "_f_whisper(SlString * sl_a0) {"), "passing `whisper` needs its owned entry")
-	testing.expect(t, strings.contains(text, "_f_shout_lent(SlString * sl_a0) {"), "the search below has to be able to find something")
-	testing.expect(t, !strings.contains(text, "_f_shout(SlString * sl_a0) {"), "nothing names `shout`'s owned entry, so it shouldn't be compiled")
-	_ = os.remove_all(cache)
-}
-
 // `sloppy_in`, with exactly this environment, as `fresh_cache` makes one.
 @(private = "file")
 sloppy_in_env :: proc(dir: string, env: []string, args: ..string) -> (exit_code: int, output: string) {
@@ -3776,37 +3521,26 @@ sloppy_in_env :: proc(dir: string, env: []string, args: ..string) -> (exit_code:
 @(test)
 what_an_extern_header_includes_is_compiled_again_when_it_changes :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("nested_headers")
-	for backend in ([]string{"SLOPPY_BACKEND=c", "SLOPPY_BACKEND="}) {
-		// goes with the C path: a split build's files keep their objects by the same rule. What's left is the loop's second turn.
-		if backend == "SLOPPY_BACKEND=c" && !has_c_path() do continue
-		both := make([dynamic]string)
-		append(&both, ..env)
-		append(&both, "SLOPPY_SPLIT_BYTES=100", backend)
-		dir := fmt.aprintf("%s/program-%s", cache, backend == "SLOPPY_BACKEND=c" ? "c" : "default")
-		write_program(t, dir, {
-			{"main.slop", "extern \"api.h\" {\n  fn answer(): int\n  fn deeper(): int\n}\n\nfn main() {\n  print(\"header: ${answer()} ${deeper()}\")\n}\n"},
-			{"api.h", "#pragma once\n#include <stdint.h>\n#include \"value.h\"\n#include \"defs/deep.h\"\nstatic int64_t answer(void) { return VALUE; }\nstatic int64_t deeper(void) { return DEEP; }\n"},
-			{"defs/deep.h", "#include \"base.h\"\n#define DEEP (BASE + 1)\n"},
-			{"base.h", "#define BASE 10\n"}, // not beside deep.h, so it's found through the program's directory, which a build names with `-I`
-			{"value.h", "#define VALUE 1\n"},
-		})
-		steps := [][3]string {
-			{"", "", "header: 1 11"},
-			{"value.h", "#define VALUE 2\n", "header: 2 11"},
-			{"base.h", "#define BASE 20\n", "header: 2 21"},
-			{"defs/base.h", "#define BASE 30\n", "header: 2 31"},
-			{"value.h", "#pragma once\n#include \"value.h\"\n#include \"api.h\"\n#define VALUE 3\n", "header: 3 31"},
-		}
-		for step in steps {
-			if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
-			code, output := sloppy_in_env(dir, both[:], "run", "main.slop")
-			testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step[2]), "%s, after %q: exit %d, wanted %q:\n%s", backend, step[0], code, step[2], output)
-		}
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "extern \"api.h\" {\n  fn answer(): int\n  fn deeper(): int\n}\n\nfn main() {\n  print(\"header: ${answer()} ${deeper()}\")\n}\n"},
+		{"api.h", "#pragma once\n#include <stdint.h>\n#include \"value.h\"\n#include \"defs/deep.h\"\nstatic int64_t answer(void) { return VALUE; }\nstatic int64_t deeper(void) { return DEEP; }\n"},
+		{"defs/deep.h", "#include \"base.h\"\n#define DEEP (BASE + 1)\n"},
+		{"base.h", "#define BASE 10\n"}, // not beside deep.h, so it's found through the program's directory, which a build names with `-I`
+		{"value.h", "#define VALUE 1\n"},
+	})
+	steps := [][3]string {
+		{"", "", "header: 1 11"},
+		{"value.h", "#define VALUE 2\n", "header: 2 11"},
+		{"base.h", "#define BASE 20\n", "header: 2 21"},
+		{"defs/base.h", "#define BASE 30\n", "header: 2 31"},
+		{"value.h", "#pragma once\n#include \"value.h\"\n#include \"api.h\"\n#define VALUE 3\n", "header: 3 31"},
 	}
-	// goes with the C path: that it was cut into files above.
-	parts := 0
-	for file in cache_entries(cache) do if strings.has_prefix(file.name, "main-") && strings.has_suffix(file.name, ".o") do parts += 1
-	testing.expectf(t, parts > 1 || !has_c_path(), "the C path's program should be split into files, and it's %d: %v", parts, cache_files(cache))
+	for step in steps {
+		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
+		code, output := sloppy_in_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step[2]), "after %q: exit %d, wanted %q:\n%s", step[0], code, step[2], output)
+	}
 	_ = os.remove_all(cache)
 }
 
@@ -3825,11 +3559,6 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/tasks.h", dir), "#include <stdint.h>\nstatic int64_t mine(void) { return 7; }\n") == nil)
 	code, output = sloppy_in_env(dir, env, "run", "main.slop")
 	testing.expectf(t, code == 0 && output == "mine: 7\n", "after a change: exit %d:\n%s", code, output)
-	// goes with the C path: the header without its whole path in the C, which would then be another C wherever the program is, as a package's is not.
-	if has_c_path() {
-		code, output = sloppy_in_env(dir, env, "emit-c", "main.slop")
-		testing.expectf(t, code == 0 && strings.contains(output, "#include \"tasks.h\"\n") && !strings.contains(output, dir[len("build/"):]), "the C names the header by its path:\n%s", output[:min(len(output), 600)])
-	}
 	// A linked C file's `#include "tasks.h"` is the program's too.
 	write_program(t, dir, {
 		{"main.slop", "link \"third_party/lib.c\"\n\nextern \"third_party/lib.h\" {\n  fn theirs(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"theirs: ${theirs()}\"))\n  }\n}\n"},
@@ -3887,7 +3616,7 @@ a_packages_defines_are_its_own :: proc(t: ^testing.T) {
 	code, output := sloppy_in_env(dir, env, "run", "main.slop")
 	testing.expectf(t, code == 1 && strings.has_prefix(output, "main.slop:1:6: error: `shapes/one.c` is linked here with other defines than at shapes/shapes.slop:1\n"), "exit %d:\n%s", code, output)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", dir), "link \"shapes/one.c\" defines [\"LEVEL=1\"]\nimport shapes\n\nfn main() {\n  print(\"level: ${shapes.level()}\")\n}\n") == nil)
-	// A strict build prepares it once, with the package's header, and links it once.
+	// A build prepares it once, with the package's header, and links it once.
 	code, output = sloppy_in_env(dir, env, "run", "main.slop")
 	testing.expectf(t, code == 0 && output == "level: 1\n", "exit %d:\n%s", code, output)
 	prepared := 0
@@ -3901,17 +3630,11 @@ a_packages_defines_are_its_own :: proc(t: ^testing.T) {
 	}
 	walk_prepared(cache, &prepared)
 	testing.expectf(t, prepared == 1, "prepared once, and it's %d", prepared)
-	// goes with the C path: its own count of what it compiled.
-	if has_c_path() {
-		code, output = sloppy_in_env(dir, slice.concatenate([][]string{env, {"SLOPPY_BACKEND=c"}}), "run", "--time", "main.slop")
-		testing.expectf(t, code == 0 && strings.contains(output, "level: 1\n"), "exit %d:\n%s", code, output)
-		testing.expectf(t, strings.contains(output, "1 of 1 linked C files compiled"), "linked once:\n%s", output)
-	}
 	_ = os.remove_all(cache)
 }
 
-// A C file that includes a library's headers is compiled with what pkg-config says they need, `-I` and `-D`, and a strict build prepares it
-// with the same. A library whose headers aren't where the C compiler looks anyway used to be refused by the strict build, for want of them.
+// A C file that includes a library's headers is compiled with what pkg-config says they need, `-I` and `-D`, and a build prepares it
+// with the same. A library whose headers aren't where the C compiler looks anyway used to be refused, for want of them.
 @(test)
 a_linked_c_file_gets_its_librarys_header_flags :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("package_cflags")
@@ -3927,77 +3650,6 @@ a_linked_c_file_gets_its_librarys_header_flags :: proc(t: ^testing.T) {
 	with := slice.concatenate([][]string{env, {fmt.tprintf("PKG_CONFIG_PATH=%s/%s/pc", cwd, dir)}})
 	code, output := sloppy_in_env(dir, with, "run", "main.slop")
 	testing.expectf(t, code == 0 && output == "level: 42\n", "exit %d:\n%s", code, output)
-	// goes with the C path: its own flags for the same file.
-	if has_c_path() {
-		code, output = sloppy_in_env(dir, slice.concatenate([][]string{with, {"SLOPPY_BACKEND=c"}}), "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "level: 42\n", "C path: exit %d:\n%s", code, output)
-	}
-	_ = os.remove_all(cache)
-}
-
-// A C file that `link` names is compiled on its own and kept, so a build compiles it again only when it, or a header it reaches, has changed. What's
-// kept for its older text goes.
-// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_linked_c_file_is_prepared_again_only_when_it_changes.
-@(test)
-a_linked_c_file_is_compiled_again_only_when_it_changes :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	env, cache := fresh_cache("linked_c")
-	dir := fmt.aprintf("%s/program", cache)
-	write_program(t, dir, {
-		{"main.slop", "link \"impl.c\"\n\nextern \"impl.h\" {\n  fn level(): int\n}\n\nfn main() {\n  print(\"level: ${level()}\")\n}\n"},
-		{"impl.h", "#include <stdint.h>\nint64_t level(void);\n"},
-		{"impl.c", "#include \"impl.h\"\n#include \"inner/conf.h\"\nint64_t level(void) { return LEVEL; }\n"},
-		{"inner/conf.h", "#include \"base.h\"\n#define LEVEL (BASE + 1)\n"},
-		{"base.h", "#define BASE 10\n"}, // found through the program's directory, which the build names with `-I`
-	})
-	steps := [][4]string {
-		{"", "", "level: 11", "1 of 1"},
-		{"", "", "level: 11", "0 of 1"},
-		{"main.slop", "link \"impl.c\"\n\nextern \"impl.h\" {\n  fn level(): int\n}\n\nfn main() {\n  print(\"level then: ${level()}\")\n}\n", "level then: 11", "0 of 1"},
-		{"base.h", "#define BASE 20\n", "level then: 21", "1 of 1"},
-		{"inner/base.h", "#define BASE 30\n", "level then: 31", "1 of 1"}, // beside the header that includes it, which comes first
-		{"impl.c", "#include \"impl.h\"\n#include \"inner/conf.h\"\nint64_t level(void) { return LEVEL * 2; }\n", "level then: 62", "1 of 1"},
-	}
-	for step in steps {
-		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
-		code, output := sloppy_in_env(dir, env, "run", "--time", "main.slop")
-		said := fmt.tprintf("%s linked C files compiled", step[3])
-		testing.expectf(t, code == 0 && strings.contains(output, fmt.tprintf("%s\n", step[2])) && strings.contains(output, said), "after %q: exit %d, wanted %q and %q:\n%s", step[0], code, step[2], said, output)
-	}
-	// Sanitized, it's compiled with the same checks as the program.
-	code, output := sloppy_in_env(dir, env, "run", "--sanitize", "main.slop")
-	testing.expectf(t, code == 0 && output == "level then: 62\n", "--sanitize: exit %d:\n%s", code, output)
-	_ = os.remove_all(cache)
-}
-
-// What the C compiler read counts, not only what `#include "..."` names: a header found through `-I` by `#include <...>`, and one that a macro names.
-// A change to either used to keep the old object.
-// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_linked_c_file_is_prepared_again_only_when_it_changes.
-@(test)
-a_linked_c_file_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	env, cache := fresh_cache("linked_c_deps")
-	dir := fmt.aprintf("%s/program", cache)
-	write_program(t, dir, {
-		{"main.slop", "link \"impl.c\"\n\nextern \"impl.h\" {\n  fn level(): int\n}\n\nfn main() {\n  print(\"level: ${level()}\")\n}\n"},
-		{"impl.h", "#include <stdint.h>\nint64_t level(void);\n"},
-		{"impl.c", "#include \"impl.h\"\n#include <angle.h>\n#define CONF \"conf/macro.h\"\n#include CONF\nint64_t level(void) { return ANGLE + MACRO; }\n"},
-		{"angle.h", "#define ANGLE 10\n"}, // through the program's directory, which the build names with `-I`
-		{"conf/macro.h", "#define MACRO 1\n"},
-	})
-	steps := [][4]string {
-		{"", "", "level: 11", "1 of 1"},
-		{"", "", "level: 11", "0 of 1"},
-		{"angle.h", "#define ANGLE 20\n", "level: 21", "1 of 1"},
-		{"", "", "level: 21", "0 of 1"},
-		{"conf/macro.h", "#define MACRO 2\n", "level: 22", "1 of 1"},
-	}
-	for step in steps {
-		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
-		code, output := sloppy_in_env(dir, env, "run", "--time", "main.slop")
-		said := fmt.tprintf("%s linked C files compiled", step[3])
-		testing.expectf(t, code == 0 && strings.contains(output, fmt.tprintf("%s\n", step[2])) && strings.contains(output, said), "after %q: exit %d, wanted %q and %q:\n%s", step[0], code, step[2], said, output)
-	}
 	_ = os.remove_all(cache)
 }
 
@@ -4023,34 +3675,6 @@ a_build_follows_what_a_header_includes_through_a_macro :: proc(t: ^testing.T) {
 		code, output := sloppy_in_env(dir, env, "run", "main.slop")
 		testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step[2]), "after %q: exit %d, wanted %q:\n%s", step[0], code, step[2], output)
 	}
-	_ = os.remove_all(cache)
-}
-
-// A file saved while the C compiler reads it leaves no object named for what it was before: here the C compiler is a script that saves the header
-// first. Set back as it was, the next build compiles it again, and doesn't take what was compiled from the other text.
-// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_header_saved_while_its_prepared_is_prepared_again.
-@(test)
-a_file_saved_while_it_compiles_leaves_no_object :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	env, cache := fresh_cache("saved_mid_compile")
-	cwd, _ := os.get_working_directory(context.allocator)
-	dir := fmt.aprintf("%s/%s/program", cwd, cache) // whole, as the script runs where the C compiler does
-	one := "#include <stdint.h>\n#ifdef ONE_IMPL\nint64_t one_value(void) { return 1; }\n#endif\n"
-	write_program(t, dir, {
-		{"main.slop", "link \"one.h\" defines [\"ONE_IMPL\"]\n\nextern \"decl.h\" {\n  fn one_value(): int\n}\n\nfn main() {\n  print(\"${one_value()}\")\n}\n"},
-		{"decl.h", "#include <stdint.h>\nint64_t one_value(void);\n"},
-		{"one.h", one},
-		{"save", ""},
-		{"cc.sh", fmt.tprintf("#!/bin/sh\nif [ -f %s/save ]; then case \"$*\" in *linked-one*) printf '#include <stdint.h>\\n#ifdef ONE_IMPL\\nint64_t one_value(void) {{ return 2; }}\\n#endif\\n' > %s/one.h; rm %s/save;; esac; fi\nexec clang \"$@\"\n", dir, dir, dir)},
-	})
-	_ = os.chmod(fmt.tprintf("%s/cc.sh", dir), {.Read_User, .Write_User, .Execute_User})
-	with_cc := overriding(env, {fmt.tprintf("SLOPPY_CC=%s/cc.sh", dir)})
-	code, output := sloppy_in_env(dir, with_cc, "run", "main.slop")
-	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
-	testing.expect(t, !path_exists(fmt.tprintf("%s/save", dir)), "the script should have saved the header")
-	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/one.h", dir), one) == nil)
-	code, output = sloppy_in_env(dir, with_cc, "run", "main.slop")
-	testing.expectf(t, code == 0 && output == "1\n", "set back: exit %d:\n%s", code, output)
 	_ = os.remove_all(cache)
 }
 
@@ -4189,38 +3813,6 @@ c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// The compiler's word on a C error is only said where it's true: a function an `extern` block declares that a linked file calls without its header is that
-// file's error, not the block's; a header's `static` function isn't what two linked files both define; and a header that does define what's twice
-// is still said, by lld in a debug build and by GNU ld in a release one.
-// goes with the C path: it explains what the C compiler says. strict_links_test.odin has what_is_said_of_linked_c_is_true.
-@(test)
-what_c_errors_are_explained_is_true :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	env, cache := fresh_cache("true_explanations")
-	dir := fmt.aprintf("%s/program", cache)
-	cases := [][5]string {
-		{"a linked file without the header", "link \"lib.c\"\nlink \"other.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n",
-			"#include <stdint.h>\nint64_t helper(void);\n", "#include \"lib.h\"\nint64_t helper(void) { return 1; }\n", "#include <stdint.h>\nint64_t other(void) { return helper() + 1; }\n"},
-		{"a static function and two linked ones", "link \"lib.c\"\nlink \"other.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n",
-			"#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void);\n", "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void) { return twice(1); }\n", "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 3; }\n"},
-		{"a header that defines", "link \"lib.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n",
-			"#include <stdint.h>\nint64_t helper(void) { return 4; }\n", "#include \"lib.h\"\nint64_t used(void) { return helper(); }\n", ""},
-	}
-	for one in cases {
-		write_program(t, dir, {{"main.slop", one[1]}, {"lib.h", one[2]}, {"lib.c", one[3]}, {"other.c", one[4]}})
-		for mode in ([]string{"debug", "--release"}) {
-			args := make([dynamic]string)
-			append(&args, "build", "-o", "out")
-			if mode != "debug" do append(&args, mode)
-			append(&args, "main.slop")
-			code, output := sloppy_in_env(dir, env, ..args[:])
-			said := strings.contains(output, "is in an `extern` block") || strings.contains(output, "is defined in lib.h")
-			testing.expectf(t, code == 1 && said == (one[0] == "a header that defines"), "%s, %s: exit %d:\n%s", one[0], mode, code, output)
-		}
-	}
-	_ = os.remove_all(cache)
-}
-
 // An object or an archive that `link` names is given to the linker as it is, from beside the file that names it.
 @(test)
 link_takes_an_object_and_an_archive :: proc(t: ^testing.T) {
@@ -4248,332 +3840,8 @@ link_takes_an_object_and_an_archive :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// The second build of a program in a fresh cache compiles nothing: what the first wrote to the cache, as a library's header, isn't a change to the C.
-// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_second_build_in_a_fresh_cache_starts_no_c_compiler.
-@(test)
-a_second_build_in_a_fresh_cache_compiles_nothing :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	env, cache := fresh_cache("second_build")
-	dir := fmt.aprintf("%s/program", cache)
-	write_program(t, dir, {
-		{"main.slop", "link \"k.c\"\nimport std/crypto\n\nextern \"k.h\" {\n  fn k(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${k()} ${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n"},
-		{"k.h", "#include <stdint.h>\nint64_t k(void);\n"},
-		{"k.c", "#include \"k.h\"\nint64_t k(void) { return 3; }\n"},
-	})
-	split := slice.concatenate([][]string{env, {"SLOPPY_SPLIT_BYTES=100"}})
-	code, output := sloppy_in_env(dir, split, "build", "--time", "-o", "out", "main.slop")
-	testing.expectf(t, code == 0, "the first: exit %d:\n%s", code, output)
-	code, output = sloppy_in_env(dir, split, "build", "--time", "-o", "out", "main.slop")
-	testing.expectf(t, code == 0 && strings.count(output, "  0 of ") == 2, "the second compiles nothing:\n%s", output)
-	_ = os.remove_all(cache)
-}
-
-// What a program's builds kept of its linked C and no build has used for a day goes: an object for older text, for other defines, or of a file no longer
-// linked. What a debug build uses and what a release build uses are both kept while either kind is built now and then, as they share the directory.
-// goes with the C path: the objects the C path keeps.
-@(test)
-linked_objects_no_build_uses_go :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	env, cache := fresh_cache("linked_cleanup")
-	dir := fmt.aprintf("%s/program", cache)
-	program :: proc(define: string, other: bool) -> string {
-		return strings.concatenate({"link \"k.c\" defines [\"", define, "\"]\n", other ? "link \"other.c\"\n" : "", "\nextern \"k.h\" {\n  fn k(): int\n}\n\nfn main() {\n  print(\"${k()}\")\n}\n"})
-	}
-	write_program(t, dir, {{"main.slop", program("V=1", true)}, {"k.h", "#include <stdint.h>\nint64_t k(void);\n"}, {"k.c", "#include \"k.h\"\nint64_t k(void) { return V; }\n"}, {"other.c", "int other_one(void) { return 1; }\n"}})
-	linked :: proc(cache: string) -> (objects: int, names: [dynamic]string) {
-		for file in cache_entries(cache) {
-			if !strings.has_prefix(file.name, "linked-") do continue
-			append(&names, file.name)
-			if strings.has_suffix(file.name, ".o") do objects += 1
-		}
-		return
-	}
-	run :: proc(t: ^testing.T, dir: string, env: []string, want: string, release := false) {
-		args := make([dynamic]string)
-		append(&args, "run")
-		if release do append(&args, "--release")
-		append(&args, "main.slop")
-		code, output := sloppy_in_env(dir, env, ..args[:])
-		testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
-	}
-	older :: proc(cache: string, by: time.Duration) {
-		for file in cache_entries(cache) do if strings.has_prefix(file.name, "linked-") do _ = os.change_times(file.fullpath, time.time_add(time.now(), -by), time.time_add(file.modification_time, -by))
-	}
-	run(t, dir, env, "1\n")
-	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", dir), program("V=2", false)) == nil)
-	run(t, dir, env, "2\n")
-	run(t, dir, env, "2\n", release = true)
-	objects, names := linked(cache)
-	testing.expectf(t, objects == 4, "what's new stays: %v", names)
-	// An hour on, a debug build doesn't take what the release build uses.
-	older(cache, time.Hour)
-	run(t, dir, env, "2\n")
-	objects, names = linked(cache)
-	testing.expectf(t, objects == 4, "an hour on, all stay: %v", names)
-	// A release build a day after the debug build took what it used too.
-	older(cache, 25 * time.Hour)
-	run(t, dir, env, "2\n", release = true)
-	run(t, dir, env, "2\n")
-	objects, names = linked(cache)
-	testing.expectf(t, objects == 2, "a day on, only the objects the builds used are left: %v", names)
-	_ = os.remove_all(cache)
-}
-
-// A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
-// a release build, which refuses to be given one file twice.
-// goes with the C path: a program cut into C files.
-@(test)
-a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
-	env, cache := fresh_cache("empty_parts")
-	split := make([dynamic]string)
-	append(&split, ..env)
-	append(&split, "SLOPPY_SPLIT_BYTES=100")
-	path := fmt.aprintf("%s/few.slop", cache)
-	out := fmt.aprintf("%s/out", cache)
-	_ = os.write_entire_file(path, "fn main() {\n  print(\"${[1, 2].map(n => n + 1)}\")\n}\n")
-	for mode in ([]string{"a debug build", "--release"}) {
-		command := make([dynamic]string)
-		append(&command, "build/sloppy", "build", "-o", out)
-		if mode == "--release" do append(&command, mode)
-		append(&command, path)
-		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], env = split[:]})
-		testing.expectf(t, state.exit_code == 0, "%s: didn't build:\n%s", mode, string(stderr))
-		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
-		testing.expectf(t, string(stdout) == "[2, 3]\n", "%s: %q", mode, string(stdout))
-	}
-	_ = os.remove_all(cache)
-}
-
-// goes with the C path: what only its tests call.
-// Whether a big release build is cut into files here, which takes clang and lld, as `links_thin` says. Where it isn't, a test of those files says so in the log
-// and checks nothing, except on GitHub's runners, where the setup action installs both, so not finding them is a failure.
-release_builds_split :: proc(t: ^testing.T) -> bool {
-	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
-	if cc == "" do cc = "clang"
-	words := strings.fields(cc, context.temp_allocator)
-	if filepath.base(words[0]) == "clang" && finds_lld(words) do return true
-	why := fmt.tprintf("a release build is only cut into files by clang with lld, and here the C compiler is `%s`, %s lld", cc, filepath.base(words[0]) == "clang" ? "which finds no" : "with or without")
-	if os.get_env("GITHUB_ACTIONS", context.temp_allocator) == "true" do testing.expectf(t, false, "%s", why)
-	else do log.warnf("skipped: %s", why)
-	return false
-}
-
-// A release build cut into files for ThinLTO puts each function in the same file whatever it, its types, their fields, a variant, a union's
-// members or an interface's methods are called, so a rename doesn't change what's inlined, and the machine code is the same size. Not the same
-// bytes: ThinLTO orders some of what it makes by the files' names, which a hash of their C, names and all, gives them, so where some data goes
-// can move. A line added to the source doesn't move anything either, with `-g`, whose C says each statement's line. And many functions of
-// one shape, one generic function's instances for records of the same field types, aren't all in one file.
-// goes with the C path: a release build cut into C files. strict_builds_test.odin has a_rename_leaves_a_release_build_as_it_was.
-@(test)
-a_rename_leaves_a_split_release_build_as_it_was :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	if !release_builds_split(t) do return
-	program := `type Point = { x: int, y: int }
-type Shape =
-  | Dot
-  | Circle { radius: int }
-  | Square { side: int }
-type Cat = { lives: int }
-type Dog = { barks: int }
-type Bird = { wings: int }
-alias Pet = Cat | Dog | Bird
-interface Sized {
-  fn alpha(self): int
-  fn beta(self): int
-}
-type Box: Sized = { w: int }
-fn Box.alpha(self): int { return self.w }
-fn Box.beta(self): int { return self.w * 2 }
-
-fn shift<T>(items: List<T>, by: fn(T): T): List<T> {
-  return items.map(by)
-}
-
-fn area(p: Point): int {
-  return p.x * p.y
-}
-
-fn grow(p: Point): Point {
-  return Point { x: p.x + 1, y: p.y * 2 }
-}
-
-fn total(points: List<Point>): int {
-  var sum = 0
-  for p in points { sum += area(p) }
-  return sum
-}
-
-fn sizeOf(s: Shape): int {
-  return match s {
-    .Circle { radius } => radius * 3
-    .Square { side } => side * side
-    .Dot => 0
-  }
-}
-
-fn legs(p: Pet): int {
-  return match p {
-    c: Cat => c.lives
-    d: Dog => d.barks * 4
-    b: Bird => b.wings
-  }
-}
-
-fn measure(s: Sized): int {
-  return s.alpha() + s.beta()
-}
-
-fn main() {
-  let points = shift([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }], grow)
-  let shapes = [Shape.Dot, Shape.Circle { radius: 2 }, Shape.Square { side: 3 }]
-  let pets: List<Pet> = [Cat { lives: 9 }, Dog { barks: 2 }, Bird { wings: 2 }]
-  print("${total(points)} ${shift([1, 2, 3], n => n * 7).map(n => "${n}").join(",")} ${shapes.map(sizeOf).join(",")} ${pets.map(legs).join(",")} ${measure(Box { w: 5 })}")
-  print(debug(points[0]))
-}
-`
-	said := "40 7,14,21 0,6,9 9,8,2 15\nPoint { x: 2, y: 4 }\n"
-	// What's renamed, with what the program then prints.
-	Rename :: struct {
-		what: string,
-		from: []string,
-		to:   []string,
-	}
-	// The type's new name is as long as the old one, as it's text the program writes, and how a constant is copied changes with its length: with clang 22,
-	// "SomewhereOnAPlane { x: " is loaded from where the constants are, and "Point { x: " is written out in the instructions, which made the code
-	// 16 bytes longer with four cores, though every file was the same but for names.
-	renames := []Rename {
-		{"functions and a type, whose name `debug` prints", {"Point", "area", "grow"}, {"Plane", "surfaceOf", "g"}},
-		{"a variant", {"Circle"}, {"Ring"}},
-		{"fields", {"radius", "lives", "w:", "self.w"}, {"span", "souls", "width:", "self.width"}},
-		{"a union's member, which puts it last", {"Cat"}, {"Zcat"}},
-		{"an interface's method, which puts it last", {"alpha"}, {"zeta"}},
-	}
-	renamed :: proc(text: string, from, to: []string) -> string {
-		out := text
-		for each, i in from do out, _ = strings.replace_all(out, each, to[i])
-		return out
-	}
-	// The size of a 64-bit ELF file's `.text`, from its section headers.
-	text_size :: proc(elf: []byte) -> int {
-		if len(elf) < 64 || string(elf[:4]) != "\x7fELF" do return -1
-		read :: proc(b: []byte, at, size: int) -> int {
-			n := 0
-			for i := size - 1; i >= 0; i -= 1 do n = n << 8 | int(b[at + i])
-			return n
-		}
-		headers, size, count := read(elf, 0x28, 8), read(elf, 0x3A, 2), read(elf, 0x3C, 2)
-		names := read(elf, headers + read(elf, 0x3E, 2) * size + 0x18, 8)
-		for i in 0 ..< count {
-			at := headers + i * size
-			name := names + read(elf, at, 4)
-			if name + 6 <= len(elf) && string(elf[name:name + 6]) == ".text\x00" do return read(elf, at + 0x20, 8)
-		}
-		return -1
-	}
-	// The functions that are defined, in the C of the forty records below, as `..._f_make12(void) {`, `..._f_show(sl_T... * sl_a0) {` and
-	// `..._f_debug(sl_T... * sl_a0) {`: the forty `makeN`s, `show`'s instances and `debug`'s, forty of each, each forty of one shape.
-	ALIKE :: [3]string{"_f_make", "_f_show(", "_f_debug("}
-	// A build, in a cache of its own, of `text`: its `.text`'s size, what it printed, and how many lines each file it was cut into has, smallest
-	// first, which no name changes. And of each of `ALIKE`, how many are defined in all, and in the file that has the most.
-	Built :: struct {
-		text:       int,
-		said:       string,
-		files:      []int,
-		alike:      [len(ALIKE)]int,
-		most_alike: [len(ALIKE)]int,
-	}
-	build :: proc(t: ^testing.T, name, text: string, flags: ..string) -> Built {
-		env, cache := fresh_cache(name)
-		split := make([dynamic]string)
-		append(&split, ..env)
-		append(&split, "SLOPPY_SPLIT_BYTES=2000")
-		path, out := fmt.aprintf("%s/main.slop", cache), fmt.aprintf("%s/out", cache)
-		_ = os.write_entire_file(path, text)
-		command := make([dynamic]string)
-		append(&command, "build/sloppy", "build", "--release")
-		append(&command, ..flags)
-		append(&command, "-o", out, path)
-		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], env = split[:]})
-		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", name, string(stderr))
-		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
-		binary, _ := os.read_entire_file(out, context.allocator)
-		built := Built{text = text_size(binary), said = string(stdout)}
-		files := make([dynamic]int)
-		seen := make(map[string]bool) // what's in the files, each once, as the same file can be there under two names
-		for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") {
-			c, _ := os.read_entire_file(file.fullpath, context.allocator)
-			if seen[string(c)] do continue
-			seen[string(c)] = true
-			append(&files, strings.count(string(c), "\n"))
-			here: [len(ALIKE)]int
-			rest := string(c)
-			for line in strings.split_lines_iterator(&rest) {
-				if line == "" || line[0] == ' ' || !strings.has_suffix(line, ") {") do continue
-				for kind, k in ALIKE do if strings.contains(line, kind) do here[k] += 1
-			}
-			for k in 0 ..< len(ALIKE) {
-				built.alike[k] += here[k]
-				built.most_alike[k] = max(built.most_alike[k], here[k])
-			}
-		}
-		slice.sort(files[:])
-		built.files = files[:]
-		_ = os.remove_all(cache)
-		return built
-	}
-
-	// Files are capped at two per core, and the positions have one of their own, so with one core there's one file of functions, and nothing to move.
-	if os.get_processor_core_count() < 2 {
-		why := "with one core, a release build has one file of functions, so a rename can't move anything from one to another"
-		if os.get_env("GITHUB_ACTIONS", context.temp_allocator) == "true" do testing.expectf(t, false, "%s", why)
-		else do log.warnf("not checked: %s", why)
-		return
-	}
-	before := build(t, "release_rename_0", program)
-	testing.expectf(t, before.said == said, "%q", before.said)
-	testing.expectf(t, len(before.files) > 3, "it wasn't cut into files: %v", before.files)
-	testing.expect(t, before.text > 0)
-	for each, i in renames {
-		after := build(t, fmt.aprintf("release_rename_%d", i + 1), renamed(program, each.from, each.to))
-		testing.expectf(t, after.said == renamed(said, each.from, each.to), "renamed %s, it printed %q", each.what, after.said)
-		testing.expectf(t, slice.equal(after.files, before.files), "renamed %s, its files have %v lines, and %v before", each.what, after.files, before.files)
-		testing.expectf(t, after.text == before.text, "renamed %s, its code is %d bytes, and %d before", each.what, after.text, before.text)
-	}
-
-	lines := build(t, "release_rename_g", program, "-g")
-	shifted := build(t, "release_rename_h", strings.concatenate({"// A line more.\n", program}), "-g")
-	testing.expectf(t, slice.equal(shifted.files, lines.files), "with a line more, its files have %v lines, and %v before", shifted.files, lines.files)
-	testing.expectf(t, shifted.text == lines.text, "with a line more, its code is %d bytes, and %d before", shifted.text, lines.text)
-
-	// Forty records of the same field types, each through the same generic function. The function's instances are the same but for names.
-	same := strings.builder_make()
-	for i in 0 ..< 40 do fmt.sbprintf(&same, "type R%d = {{ a%d: int, b%d: string, c%d: List<int>, d%d: bool, e%d: string? }}\n", i, i, i, i, i, i)
-	strings.write_string(&same, "fn show<T>(x: T): string { return debug(x) }\n")
-	for i in 0 ..< 40 do fmt.sbprintf(&same, "fn make%d(): int {{ return show(R%d {{ a%d: %d, b%d: \"x\", c%d: [%d], d%d: true, e%d: None }}).length }}\n", i, i, i, i, i, i, i, i, i)
-	strings.write_string(&same, "fn main() {\n  print(\"${0")
-	for i in 0 ..< 40 do fmt.sbprintf(&same, " + make%d()", i)
-	strings.write_string(&same, "}\")\n}\n")
-	shapes := build(t, "release_rename_s", strings.to_string(same))
-	testing.expectf(t, shapes.said == "2240\n", "%q", shapes.said)
-	for kind, k in ALIKE do testing.expectf(t, shapes.alike[k] == 40, "the forty records' C defines %d `%s` functions, not 40", shapes.alike[k], kind)
-	// How many files there are is capped at two per core (`c_file_count`), so it's the machine's, and so is the share of the lines the biggest
-	// has: of eight, with GitHub's four cores, the one with `main` and the runtime's helpers had a fifth of them with nothing wrong. All of
-	// one shape in one file is what went wrong, and that's the same on any machine: those forty were then thirty-nine or forty in one file of
-	// four or more, and are otherwise no more than eighteen, which they are with two cores. With one, there are two files, and only one has
-	// functions.
-	if len(shapes.files) < 4 {
-		why := fmt.tprintf("with %d cores, the forty records' release build is cut into %d files, too few to see that functions of one shape are spread among them", os.get_processor_core_count(), len(shapes.files))
-		if os.get_env("GITHUB_ACTIONS", context.temp_allocator) == "true" do testing.expectf(t, false, "%s", why)
-		else do log.warnf("not checked: %s", why)
-		return
-	}
-	for kind, k in ALIKE do testing.expectf(t, shapes.most_alike[k] * 2 <= shapes.alike[k], "one file has %d of the %d `%s` functions, which are of one shape, of files of %v lines", shapes.most_alike[k], shapes.alike[k], kind, shapes.files)
-}
-
 // A type's methods, as a value of an interface holds them, are made in the order the interface declares them, and not in the order of their names,
-// which is the order of the table. A split release build counts what's of one shape in the order it was made (see `release_files`), so in the order of
-// the names, a method renamed to come last moved its type's methods from file to file: `a_rename_leaves_a_split_release_build_as_it_was` saw it with
-// two cores, as one file of 394 lines that had 395.
+// which is the order of the table. So a rename doesn't move a type's other methods.
 @(test)
 an_interfaces_methods_are_made_in_the_order_it_declares_them :: proc(t: ^testing.T) {
 	dir := "build/methods_in_order"
@@ -4597,82 +3865,6 @@ an_interfaces_methods_are_made_in_the_order_it_declares_them :: proc(t: ^testing
 	_ = os.remove_all(dir)
 }
 
-// `env.all()` declares the C library's `environ` where it reads it. A release build cut into files says what they declare is hidden, which
-// isn't so of `environ`, and it didn't link.
-// goes with the C path: a release build cut into C files. strict_builds_test.odin has every_variable_is_read_in_any_build.
-@(test)
-a_split_release_build_reads_every_variable :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	if !release_builds_split(t) do return
-	env, cache := fresh_cache("release_environ")
-	split := make([dynamic]string)
-	append(&split, ..env)
-	append(&split, "SLOPPY_SPLIT_BYTES=2000", "SLOPPY_SEEN=yes")
-	path, out := fmt.aprintf("%s/main.slop", cache), fmt.aprintf("%s/out", cache)
-	_ = os.write_entire_file(path, `import std/env
-
-fn main() {
-  print("${env.all().get("SLOPPY_SEEN") == Some("yes")}")
-}
-`)
-	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "--release", "-o", out, path}, env = split[:]})
-	testing.expectf(t, state.exit_code == 0, "didn't build:\n%s", string(stderr))
-	parts := 0
-	for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") do parts += 1
-	testing.expectf(t, parts > 2, "it wasn't cut into files: %d", parts)
-	_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}, env = split[:]})
-	testing.expectf(t, string(stdout) == "true\n", "%q", string(stdout))
-	_ = os.remove_all(cache)
-}
-
-// Ubuntu's `lld-18` puts `ld.lld` beside `clang-18`, in /usr/lib/llvm-18/bin, and only `ld.lld-18` on the `PATH`, and clang finds it there. A release build there is
-// still cut into files and linked as ThinLTO, and a debug build by lld. A `PATH` with nothing on it but clang stands for that here.
-// goes with the C path: how the C compiler finds its linker. A strict build is linked by the kit's.
-@(test)
-lld_that_only_clang_finds_still_links :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	if !release_builds_split(t) do return
-	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
-	if cc == "" do cc = "clang"
-	_, beside, _, _ := exec_through_signals(os.Process_Desc{command = slice.concatenate([][]string{strings.fields(cc), {"-print-prog-name=ld.lld"}})})
-	if !filepath.is_abs(strings.trim_space(string(beside))) {
-		log.warnf("skipped: `%s` doesn't find lld where it looks for its own tools, only on the PATH", cc)
-		return
-	}
-	env, cache := fresh_cache("lld_off_the_path")
-	only_clang := fmt.aprintf("%s/bin", cache)
-	_ = os.make_directory_all(only_clang)
-	clang := ""
-	for dir in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) do if clang == "" && dir != "" && path_exists(fmt.tprintf("%s/%s", dir, strings.fields(cc)[0])) do clang = fmt.aprintf("%s/%s", dir, strings.fields(cc)[0])
-	testing.expectf(t, os.symlink(clang, fmt.tprintf("%s/%s", only_clang, filepath.base(clang))) == nil, "can't put %s in %s", clang, only_clang)
-	cwd, _ := os.get_working_directory(context.allocator)
-	off := make([dynamic]string)
-	for entry in env do if !strings.has_prefix(entry, "PATH=") do append(&off, entry)
-	append(&off, fmt.aprintf("PATH=%s/%s", cwd, only_clang), "SLOPPY_SPLIT_BYTES=2000")
-	path, out := fmt.aprintf("%s/main.slop", cache), fmt.aprintf("%s/out", cache)
-	_ = os.write_entire_file(path, "fn main() {\n  print(\"${[1, 2, 3].map(n => n * 2)}\")\n}\n")
-	for flags in ([][]string{{"--release"}, {}}) {
-		command := slice.concatenate([][]string{{"build/sloppy", "build"}, flags, {"-o", out, path}})
-		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command, env = off[:]})
-		testing.expectf(t, state.exit_code == 0, "%v didn't build:\n%s", flags, string(stderr))
-		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
-		testing.expectf(t, string(stdout) == "[2, 4, 6]\n", "%v: %q", flags, string(stdout))
-		binary, _ := os.read_entire_file(out, context.allocator)
-		// lld says so in what it links, in `.comment`, and GNU ld doesn't: "Linker: LLD 22.1.8", or with the vendor first where it's set, as
-		// Ubuntu's lld-18 has "Linker: Ubuntu LLD 18.1.3".
-		linker := ""
-		if at := strings.index(string(binary), "Linker: "); at >= 0 {
-			linker = string(binary[at:])
-			if end := strings.index_byte(linker, 0); end >= 0 do linker = linker[:end]
-		}
-		testing.expectf(t, strings.contains(linker, "LLD "), "%v wasn't linked by lld: its .comment says %q", flags, linker)
-	}
-	thin := 0
-	for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") do thin += 1
-	testing.expectf(t, thin > 2, "the release build wasn't cut into files: %d", thin)
-	_ = os.remove_all(cache)
-}
-
 // A health route with no checks has none of the code that runs them, documented or not. The code that runs checks is some 45 KB, and the rest of the
 // route is under 20. `checks` is `[]` in every call there is, passed on to `healthHandler`: a build reads it from a word of constant data
 // (backend_lab_unasked.odin), and its parts leave out at the link what only the folded branch reached.
@@ -4692,7 +3884,9 @@ a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) 
 	env, cache := fresh_cache("health_cost")
 	without := size_of(t, env, cache, "without", program(""))
 	with := size_of(t, env, cache, "with", program(".health(\"/health\")"))
-	testing.expectf(t, with - without < 32 * 1024, "a health route with no checks adds %d bytes to a documented server", with - without)
+	// GNU ld fills its segments' last pages differently, which is 33,120 bytes of the same code.
+	limit := links_with_lld() ? 32 * 1024 : 36 * 1024
+	testing.expectf(t, with - without < limit, "a health route with no checks adds %d bytes to a documented server", with - without)
 	_ = os.remove_all(cache)
 }
 
@@ -4734,35 +3928,6 @@ programs_that_describe_nothing_pay_nothing_for_it :: proc(t: ^testing.T) {
 	// The other way around, so that the search above can find something.
 	found := described(built_program(t, TESTS_DIR + "/openapi/shop.slop"))
 	for name in ([]string{"describe", "described", "rules", "ownSchema", "Notes.described"}) do testing.expectf(t, slice.contains(found[:], name), "a program that asks should have `%s`: %v", name, found)
-}
-
-// Every `Marshal` type with keys has a writer and a reader for a `json.Format` beside its plain ones. A program that never uses a format has none of them in
-// its C, so its JSON is what it was before formats existed. A typed server can be given one, so it has them, and uses them only if it is.
-// goes with the C path: it reads the C. strict_builds_test.odin has a_program_without_json_has_nothing_of_its_formats.
-@(test)
-programs_without_formats_pay_nothing_for_them :: proc(t: ^testing.T) {
-	emit := proc(t: ^testing.T, path: string) -> string {
-		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
-		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
-		return string(stdout)
-	}
-	words := []string{"Spelled", "sl_json_spell", "sl_json_key", "sl_json_tag"}
-	for path in ([]string{TESTS_DIR + "/run/json_direct.slop", TESTS_DIR + "/run/json_read.slop", TESTS_DIR + "/run/marshal.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/image/plain.slop"}) {
-		text := emit(t, path)
-		for word in words do testing.expectf(t, !strings.contains(text, word), "%s uses no format, but its C has %s", path, word)
-	}
-	// The other way around, so that the search above can find something.
-	text := emit(t, TESTS_DIR + "/run/json_format_data.slop")
-	for word in words do testing.expectf(t, strings.contains(text, word), "the C of a program with a format should have %s", word)
-}
-
-// The C of the function whose name ends like this, as its number doesn't stay the same.
-c_of_function :: proc(text, name: string) -> string {
-	for chunk in strings.split(text, "\n\n") {
-		header, _, _ := strings.partition(chunk, "\n")
-		if strings.has_suffix(header, "{") && strings.contains(header, fmt.tprintf("%s(", name)) do return chunk
-	}
-	return ""
 }
 
 // Declaring something again in a `with` replaces it, and `previous` there is what it replaced: another `with`'s, an `extern`, a method or a generic. A
@@ -4901,12 +4066,21 @@ a_library_with_errors_is_reported :: proc(t: ^testing.T) {
 	testing.expectf(t, errors == "", "a program that doesn't import it:\n%s", errors)
 }
 
+// Whether build/kit links with lld, its own or this machine's, and not GNU ld.
+links_with_lld :: proc() -> bool {
+	recipe, _ := os.read_entire_file("build/kit/runtime/link.txt", context.temp_allocator)
+	linker, _, _ := strings.partition(string(recipe), "\n")
+	return strings.has_suffix(linker, "/ld.lld") || linker == "@LLD@" || linker == "@LD@" && path_exists(KIT_LINKERS[0])
+}
+
 // What a program with nothing in it costs, which every other program starts from. Binaries grow a page at a time, so the limit is the next page. Other kinds
 // of machine lay their files out differently, so they don't count, and neither does a `SLOPPY_CC` someone chose.
 @(test)
 hello_world_stays_small :: proc(t: ^testing.T) {
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
-		LIMIT :: 16384
+		// The runtime's texts are one section, of which lld keeps the ones something names and GNU ld all: 2.4 KB here and 3.4 KB in a server. And GNU ld
+		// starts each segment's page in the file anew. So hello world is 9,944 bytes with lld, and 18,952 with GNU ld (18,336 on Alpine).
+		LIMIT := links_with_lld() ? 16384 : 20480
 		dir := "build/small_test"
 		write_program(t, dir, {
 			{"hello.slop", "fn main() {\n  print(\"hello\")\n}\n"},
@@ -4945,7 +4119,8 @@ hello_world_stays_small :: proc(t: ^testing.T) {
 		// reason for, a `Host` that's missing or twice, `Content-Length` with `Transfer-Encoding`, `Transfer-Encoding` in HTTP/1.0, a bare LF and a folded
 		// header (about 300 bytes of code and 450 of text). The code had 311 bytes before its page ended, and the text none, so each crossed one: 122,608
 		// after, and the limit is a page above that.
-		SERVER_LIMIT := path_exists("/etc/alpine-release") ? 130976 : 126976
+		// With GNU ld it's 130,112 bytes, and 137,160 on Alpine: see LIMIT.
+		SERVER_LIMIT := links_with_lld() ? 126976 : 139264
 		server := fmt.aprintf("%s/server", dir)
 		code, output := sloppy_in(".", "build", "--release", "-o", server, TESTS_DIR + "/image/plain.slop")
 		testing.expectf(t, code == 0, "the server didn't build:\n%s", output)
@@ -4999,15 +4174,6 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 		testing.expect(t, !packed, "a debug build is packed")
 		packed, _ = built(t, env, cache, source, "--release", "-g")
 		testing.expect(t, !packed, "a build for a debugger is packed")
-		// goes with the C path: a release build cut into C files, which lld links.
-		if has_c_path() && release_builds_split(t) {
-			split := slice.concatenate([][]string{env, {"SLOPPY_SPLIT_BYTES=2000", "SLOPPY_BACKEND=c"}})
-			packed, needs = built(t, split, cache, source, "--release")
-			thin := false
-			for file in cache_entries(cache) do thin = thin || strings.contains(file.name, "-thin-")
-			testing.expect(t, thin, "the release build wasn't cut into files")
-			testing.expectf(t, packed == packs && needs == packs, "a split release build is packed: %v, and needs GLIBC_ABI_DT_RELR: %v, where the libc has it: %v", packed, needs, packs)
-		}
 		// A static build needs the C library's archive, which this machine may not have. glibc's sets its pointers with `_dl_relocate_static_pie`.
 		if libc_has(cc, "libc.a") {
 			// Its libc's loader code names the version, to look for it in a library that's opened, so the name in the file says nothing here.
@@ -5015,18 +4181,6 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 			testing.expectf(t, packed == packs, "a static release build is packed: %v, where the libc has it: %v", packed, packs)
 			packed, _ = built(t, env, cache, source, "--release", "--static", "--no-packed-relocs")
 			testing.expect(t, !packed, "a static build with --no-packed-relocs is packed")
-		}
-		// goes with the C path: where a program linked that way doesn't start, or doesn't link, as here, a release build is as it was. That's for a build the C compiler
-		// links: a strict one is linked by the kit's ld.lld, which packs where the libc it links with has the version.
-		if has_c_path() {
-			cwd, _ := os.get_working_directory(context.allocator)
-			refusing := fmt.aprintf("%s/%s/refusing_cc.sh", cwd, cache)
-			_ = os.write_entire_file(refusing, fmt.tprintf("for a in \"$@\"; do [ \"$a\" = -Wl,-z,pack-relative-relocs ] && exit 1; done\nexec %s \"$@\"\n", cc))
-			refused := make([dynamic]string)
-			for entry in env do if !strings.has_prefix(entry, "SLOPPY_CC=") do append(&refused, entry)
-			append(&refused, fmt.tprintf("SLOPPY_CC=sh %s", refusing), "SLOPPY_BACKEND=c")
-			packed, needs = built(t, refused[:], cache, source, "--release")
-			testing.expectf(t, !packed && !needs, "a release build where packing fails is packed: %v, and needs GLIBC_ABI_DT_RELR: %v", packed, needs)
 		}
 		// It's for a file to copy elsewhere, and a program `run` builds runs here.
 		code, output := sloppy_in(".", "run", "--release", "--no-packed-relocs", source)
@@ -5084,654 +4238,24 @@ the_system_zone_follows_tz :: proc(t: ^testing.T) {
 	testing.expectf(t, state.exit_code == 0 && strings.has_suffix(strings.trim_space(string(stdout)), "TZ=unset"), "with no TZ: %q", string(stdout))
 }
 
-// C leaves these undefined, so what a missing check does depends on the optimizer: -O0 and -O2 gave different garbage.
-// A `checked` block's declarations are compared with the header by the C compiler, clang or gcc. One that differs fails the build at its own
-// line, with what the header has, and one that agrees adds nothing to the program.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_checked_extern_is_compared_with_its_header :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_extern_test"
-	header := "#define LIMIT 10\n#define MASK 0x80000000u\ntypedef void *box_t;\nstatic inline unsigned long box_size(const char *name, long *room) { *room = 4; return 2; }\nstatic inline box_t box_open(int n) { return 0; }\n"
-	right := "extern \"box.h\" checked {\n  const LIMIT: cint\n  const MASK: cuint\n  type Box = \"box_t\"\n  fn box_size(name: string, room: out clong): culong\n  fn box_open(n: cint): Box?\n}\nfn main() {\n  let (size, room) = box_size(\"a\")\n  print(\"${LIMIT} ${MASK} ${size} ${room} ${box_open(1).isNone()}\")\n}\n"
-	wrong := "extern \"box.h\" checked {\n  const LIMIT: int\n  type Box = \"char *\"\n  fn box_size(name: string, room: out i32): int\n  fn box_open(n: cint): Box?\n}\nfn main() {\n  let (size, room) = box_size(\"a\")\n  print(\"${LIMIT} ${size} ${room} ${box_open(1).isNone()}\")\n}\n"
-	unchecked, _ := strings.replace_all(wrong, " checked {", " {")
-	// An `out` of the wrong size is refused whether or not anything is checked, as C would write past the end of it.
-	wrong_out := strings.clone(unchecked)
-	unchecked, _ = strings.replace_all(unchecked, "room: out i32", "room: out clong")
-	compilers := make([dynamic]string)
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err == nil && state.exit_code == 0 do append(&compilers, cc)
-	}
-	testing.expect(t, len(compilers) > 0, "there should be a C compiler to ask")
-	for cc in compilers {
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-		write_program(t, dir, {{"main.slop", right}, {"box.h", header}})
-		code, output := sloppy_with_env(dir, env, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "10 2147483648 2 4 true\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
-		c_code, c_source := sloppy_with_env(dir, env, "emit-c", "main.slop")
-		testing.expectf(t, c_code == 0 && strings.count(c_source, "sl_extern_check_") == 4, "%s: a check for each of the four declarations, exit %d", cc, c_code)
-
-		write_program(t, dir, {{"main.slop", wrong}, {"box.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
-		// Each is at the declaration's line, says what the declaration makes it, and then has the C compiler say what the header does.
-		// gcc and clang write a type their own way.
-		for wants in ([][]string {
-			{"main.slop:2:"},
-			{"declared as box.h has it. This `extern` makes it `int64_t`"},
-			{"main.slop:4:"},
-			{"return what box.h has it return. This `extern` makes it return `int64_t`"},
-			{"(aka 'unsigned long')", "selector of type 'long unsigned int'", "selector of type ‘long unsigned int’"},
-			{"to parameter of type 'long *'", "expected 'long int *' but argument is of type 'int32_t *'", "expected ‘long int *’ but argument is of type ‘int32_t *’"},
-			{"main.slop:5:"},
-			{"return what box.h has it return. This `extern` makes it return `char *`"},
-			{"box_t", "void *"},
-			{"own types where they differ, as `csize` for a `size_t`."},
-		}) {
-			said := false
-			for want in wants do said = said || strings.contains(output, want)
-			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
-		}
-		// Nothing asks when the block doesn't, and the same declarations build.
-		write_program(t, dir, {{"main.slop", unchecked}, {"box.h", header}})
-		code, output = sloppy_with_env(dir, env, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "10 2 4 true\n", "%s, unchecked: exit %d:\n%s", cc, code, output)
-		write_program(t, dir, {{"main.slop", wrong_out}, {"box.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1 && strings.contains(output, "incompatible pointer type") && strings.contains(output, "int32_t *"), "%s, an `out` of the wrong size: exit %d:\n%s", cc, code, output)
-	}
-	_ = os.remove_all(dir)
-}
-
-// What the C compiler makes an error by default stays one in any block, though sloppy.h turns its warnings off. A function the header doesn't
-// declare would otherwise be taken to return an `int`, and a string returned that way crashed the program. The compiler says which declaration
-// it is first, and the C compiler's lines follow. That's so as one file, and split into files, where each file is compiled on its own.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-what_c_refuses_by_default_stays_an_error :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/c_default_errors_test"
-	header := "static inline int answer(void) { return 42; }\n"
-	undeclared := "extern \"answer.h\" {\n  fn answer(): cint\n  fn nowhere(): string\n}\nfn main() {\n  print(\"${answer()} ${nowhere()}\")\n}\n"
-	wrong_return := "extern \"answer.h\" {\n  fn answer(): string\n}\nfn main() {\n  print(answer())\n}\n"
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		for split in ([]string{"SLOPPY_SPLIT_BYTES=", "SLOPPY_SPLIT_BYTES=100"}) {
-			env := []string{fmt.tprintf("SLOPPY_CC=%s", cc), split}
-			write_program(t, dir, {{"main.slop", undeclared}, {"answer.h", header}})
-			code, output := sloppy_with_env(dir, env, "build", "main.slop")
-			testing.expectf(t, code == 1, "%s %s, a function the header doesn't declare: exit %d:\n%s", cc, split, code, output)
-			explained := strings.index(output, "main.slop:3: `nowhere` is in an `extern` block for answer.h, and C finds no declaration of it there")
-			from_c := strings.index(output, fmt.tprintf("%s failed:", cc))
-			testing.expectf(t, explained >= 0 && from_c > explained, "%s %s: the compiler's word, then the C compiler's:\n%s", cc, split, output)
-			said := false
-			for want in ([]string{"call to undeclared function 'nowhere'", "implicit declaration of function 'nowhere'", "implicit declaration of function ‘nowhere’"}) do said = said || strings.contains(output, want)
-			testing.expectf(t, said, "%s %s: the C compiler's own error should be there:\n%s", cc, split, output)
-			testing.expectf(t, !strings.contains(output, "`answer` is in an `extern` block"), "%s %s: only the one it's about:\n%s", cc, split, output)
-
-			write_program(t, dir, {{"main.slop", wrong_return}, {"answer.h", header}})
-			code, output = sloppy_with_env(dir, env, "build", "main.slop")
-			testing.expectf(t, code == 1 && (strings.contains(output, "incompatible integer to pointer conversion") || strings.contains(output, "makes pointer from integer")), "%s %s, an `int` declared to return a string: exit %d:\n%s", cc, split, code, output)
-			testing.expectf(t, !strings.contains(output, "is in an `extern` block"), "%s %s: that one is declared, so there's nothing to say of it:\n%s", cc, split, output)
-		}
-	}
-	_ = os.remove_all(dir)
-}
-
-// A header that defines something, included by an `extern` block, defines it in every file of a split build, and in a linked file that includes it
-// too. The link fails, and the compiler says why first, for what the header can be seen to define, and the linker's lines follow. lld links a
-// debug build where the C compiler finds it, and the system's GNU ld a release build. Something two linked files define, which a header only declares, gets
-// nothing more.
-// goes with the C path: a header in every file of a split build, and what GNU ld and macOS's linker say. strict_links_test.odin has a_header_that_defines_is_explained_in_a_strict_build.
-@(test)
-a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/header_defines_test"
-	lib := "#include <stdint.h>\nint64_t lib_twice(int64_t x);\n#ifdef LIB_IMPLEMENTATION\nconst char lib_error_bad[] = \"#bad\";\nint64_t lib_twice(int64_t x) { return 2 * x; }\n#endif\n"
-	api := "#define LIB_IMPLEMENTATION\n#include \"lib.h\"\n"
-	impl := "#define LIB_IMPLEMENTATION\n#include \"lib.h\"\n"
-	main := "extern \"api.h\" {\n  fn lib_twice(x: int): int\n}\n\nfn other(n: int): int {\n  return n + 1\n}\n\nfn main() {\n  print(\"twice: ${lib_twice(other(20))}\")\n}\n"
-	explained :: proc(t: ^testing.T, how, output, linker_says: string) {
-		testing.expectf(t, strings.contains(output, linker_says), "%s: the linker's own lines should be there:\n%s", how, output)
-		at := strings.index(output, "main.slop:2: `lib_twice` and `lib_error_bad` are defined in lib.h, which api.h includes, and `extern \"api.h\"` puts that in every file of the program's C.")
-		if at < 0 do at = strings.index(output, "main.slop:2: `lib_error_bad` and `lib_twice` are defined in lib.h, which api.h includes")
-		testing.expectf(t, at >= 0 && at < strings.index(output, linker_says), "%s: what the compiler says of them comes first:\n%s", how, output)
-		testing.expectf(t, strings.count(output, "A header should only declare.") == 1, "%s: what to do, once:\n%s", how, output)
-	}
-	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
-	if cc == "" do cc = "clang"
-	lld := !strings.contains(cc, "zig") && finds_lld(strings.fields(cc, context.temp_allocator))
-	twice := lld ? "duplicate symbol" : "multiple definition of"
-	write_program(t, dir, {{"main.slop", main}, {"api.h", api}, {"lib.h", lib}})
-	code, output := sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "build", "main.slop")
-	testing.expectf(t, code == 1, "split into files: exit %d:\n%s", code, output)
-	explained(t, "split into files", output, lld ? "duplicate symbol: lib_twice" : "multiple definition of `lib_twice'")
-	// As one file, with a linked file that defines the same, which is how the plan's codec first failed.
-	with_link := strings.concatenate({"link \"impl.c\"\n", main})
-	with_link, _ = strings.replace_all(with_link, "main.slop:2:", "main.slop:3:")
-	write_program(t, dir, {{"main.slop", with_link}, {"api.h", api}, {"lib.h", lib}, {"impl.c", impl}})
-	code, output = sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES="}, "build", "--release", "main.slop")
-	testing.expectf(t, code == 1, "a release build: exit %d:\n%s", code, output)
-	if strings.contains(output, "multiple definition of") {
-		fixed, _ := strings.replace_all(output, "main.slop:3:", "main.slop:2:")
-		explained(t, "GNU ld", fixed, "multiple definition of")
-	}
-	// The way that works: the header declares, and a linked file defines.
-	fixed_main, _ := strings.replace_all(main, "extern \"api.h\"", "link \"impl.c\"\nextern \"lib.h\"")
-	write_program(t, dir, {{"main.slop", fixed_main}, {"lib.h", lib}, {"impl.c", impl}})
-	code, output = sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "run", "main.slop")
-	testing.expectf(t, code == 0 && output == "twice: 42\n", "a header that declares and a linked file that defines: exit %d:\n%s", code, output)
-
-	// Two linked files that define the same: the header only declares it, so there's nothing to say.
-	write_program(t, dir, {{"main.slop", strings.concatenate({"link \"again.c\"\n", fixed_main})}, {"lib.h", lib}, {"impl.c", impl}, {"again.c", impl}})
-	code, output = sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "build", "main.slop")
-	testing.expectf(t, code == 1 && strings.contains(output, twice) && !strings.contains(output, "is defined in"), "two linked files: exit %d:\n%s", code, output)
-
-	// What each linker says, as macOS's can't be run here.
-	for said in ([]string{"ld.lld: error: duplicate symbol: lib_twice\n>>> defined at lib.h:5", "/usr/bin/ld: a.o: in function `lib_twice':\nimpl.c:(.text+0x0): multiple definition of `lib_twice'; b.o: first defined here", "ld: multiple definition of ‘lib_twice’; b.o: first defined here", "duplicate symbol '_lib_twice' in:\n    a.o\n    b.o\nld: 1 duplicate symbols"}) {
-		names := duplicate_symbols(said)
-		testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%q: %v", said, names)
-	}
-	for said in ([]string{"ld.lld: error: duplicate symbol: f\n>>> defined at a.c:2 (/p/a.c:2)\n>>>            /c/linked-a-1.o.12.tmp:(f)\n>>> defined at b.c:2\n>>>            /tmp/main-9f.o:(.text.f+0x0)", "/usr/bin/ld: /c/linked-a-1.o.12.tmp: in function `f':\nb.c:(.text.f+0x0): multiple definition of `f'; /tmp/main-9f.o:a.c:(.text.f+0x0): first defined here", "duplicate symbol '_f' in:\n    /c/linked-a-1.o.12.tmp\n    /tmp/main-9f.o\nld: 1 duplicate symbols"}) {
-		objects := objects_named(said)
-		testing.expectf(t, slice.equal(objects, []string{"/c/linked-a-1.o.12.tmp", "/tmp/main-9f.o"}), "%q: %v", said, objects)
-	}
-	_ = os.remove_all(dir)
-}
-
-// What explains a symbol defined twice, and C that asks whether its call was given up, is read from the C and from what lld says of the link. Every
+// What explains a symbol defined twice is read from the C and from what lld says of the link. Every
 // link is explained in strict_links_test.odin.
 @(test)
-what_c_defines_and_mentions_is_read :: proc(t: ^testing.T) {
+what_c_defines_is_read :: proc(t: ^testing.T) {
 	names := duplicate_symbols("ld.lld: error: duplicate symbol: lib_twice\n>>> defined at lib.h:5")
 	testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%v", names)
+	// GNU ld names what's undefined at each place, in quotes of its own.
+	for said in ([]string{"ld.lld: error: undefined symbol: sl_cancelled\n>>> referenced by impl.c", "impl.c:(.text+0x2c): undefined reference to `sl_cancelled'\nimpl.c:(.text+0x40): undefined reference to `sl_cancelled'\n",
+	                      "impl.c:(.text+0x2c): undefined reference to ‘sl_cancelled’"}) {
+		names = undefined_symbols(said)
+		testing.expectf(t, len(names) == 1 && names[0] == "sl_cancelled", "%v of %s", names, said)
+	}
+	names = undefined_symbols("a.c:(.text+0x1): undefined reference to `one'\na.c:(.text+0x9): undefined reference to `sl_cancelled'\n")
+	testing.expectf(t, len(names) == 2, "%v", names)
 	lib := "#include <stdint.h>\nint64_t lib_twice(int64_t x);\n#ifdef LIB_IMPLEMENTATION\nconst char lib_error_bad[] = \"#bad\";\nint64_t lib_twice(int64_t x) { return 2 * x; }\n#endif\n"
 	testing.expect(t, c_defines(lib, "lib_twice") && c_defines(lib, "lib_error_bad"), "what lib.h defines")
-	testing.expect(t, c_mentions("bool sl_cancelled(void);", "sl_cancelled") && c_mentions("#define ASK() sl_cancelled()\n", "sl_cancelled"), "a declaration and a macro ask")
-	testing.expect(t, !c_mentions("// sl_cancelled\n/* sl_cancelled */ const char *s = \"sl_cancelled \\\" sl_cancelled\"; int my_sl_cancelled;\n", "sl_cancelled"), "a comment, a string and a longer name don't")
 	testing.expect(t, !c_defines("#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nstatic const int table[] = {1};\n", "twice") && !c_defines("static\nconst int table[] = {1};\n", "table"), "a static one is the file's own")
 	testing.expect(t, !c_defines("int64_t lib_twice(int64_t x);\nint f(void) { return lib_twice(2); }\nint g(void) { int y; y = lib_twice(1); return y; }\n", "lib_twice"), "a declaration, a call and an assignment aren't definitions")
-}
-
-// A `checked` function is compared through a call of it, a parameter at a time: each has to take what a call here passes, with nothing lost.
-// So it can be a macro or take `...`, and it doesn't matter how many of its parameters C could write more than one way. What it returns is
-// compared exactly.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_checked_extern_holds_each_parameter :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_params_test"
-	header := "enum shade { DARK, LIGHT };\ntypedef unsigned short narrow_t;\n#define TWICE(x) ((x) * 2)\nstatic inline void writes(char *room) { room[0] = 'w'; }\nstatic inline int reads(const char *data) { return data[0]; }\nstatic inline void ufill(unsigned int *x) { *x = 7; }\nstatic inline long narrow(int n) { return n; }\nstatic inline int vsum(int n, ...) { return n; }\nstatic inline enum shade other(enum shade s) { return s == DARK ? LIGHT : DARK; }\nstatic inline narrow_t narrowed(narrow_t n) { return n; }\nstatic inline int many(const char *a, char *b, const char *c, const char *d, const char *e, const char *f, const char *g, const void *h, const unsigned char *i, const signed char *j) { return a[0] + b[0] + c[0] + d[0] + e[0] + f[0] + g[0] + *(const char *)h + i[0] + j[0]; }\n"
-	right := "extern \"calls.h\" checked {\n  type Shade = int \"enum shade\"\n  type Narrow = int \"narrow_t\"\n  fn writes(room: pointer MutBytes)\n  fn reads(data: pointer Bytes): cint\n  fn ufill(x: out cuint)\n  fn narrow(n: cint): clong\n  fn vsum(n: cint): cint\n  fn TWICE(x: cint): cint\n  fn other(s: Shade): Shade\n  fn narrowed(n: Narrow): Narrow\n  fn many(a: string, b: string, c: string, d: string, e: string, f: string, g: string, h: pointer Bytes, i: pointer Bytes, j: pointer Bytes): cint\n}\nfn main() {\n  let room = MutBytes.zeroed(1)\n  writes(room)\n  let one = Bytes.new([1])\n  print(\"${room.at(0)} ${reads(one)} ${ufill()} ${narrow(4)} ${vsum(5)} ${TWICE(3)} ${other(0)} ${narrowed(65535)} ${many(\"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\", one, one, one)}\")\n}\n"
-	wrong := "extern \"calls.h\" checked {\n  fn writes(room: pointer Bytes)\n  fn ufill(x: out cint)\n  fn narrow(n: clong): clong\n  fn vsum(n: string): cint\n  fn TWICE(x: cint): clong\n  fn missing(x: cint)\n  fn reads(data: string): cint\n  type Wide = int \"double\"\n}\nfn main() {\n  writes(Bytes.new([1]))\n  print(\"${ufill()} ${narrow(4)} ${vsum(\"a\")} ${TWICE(3)} ${reads(\"a\")}\")\n  missing(1)\n}\n"
-	// An `out` is held to its type in any block, as C writes through it: a string's, and a number's sign.
-	unchecked := "extern \"calls.h\" {\n  fn ufill(x: out TYPE)\n}\nfn main() {\n  print(debug(ufill()))\n}\n"
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-		write_program(t, dir, {{"main.slop", right}, {"calls.h", header}})
-		code, output := sloppy_with_env(dir, env, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "119 1 7 4 5 6 1 65535 682\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
-
-		write_program(t, dir, {{"main.slop", wrong}, {"calls.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
-		for wants in ([][]string {
-			{"main.slop:2:"},
-			{"to parameter of type 'char *' discards qualifiers", "discards 'const' qualifier", "discards ‘const’ qualifier"},
-			{"main.slop:3:"},
-			{"different sign", "differ in signedness"},
-			{"main.slop:4:"},
-			{"loses integer precision: 'long' to 'int'", "from 'long int' to 'int' may change value", "from ‘long int’ to ‘int’ may change value"},
-			{"main.slop:5:"},
-			{"pointer to integer conversion", "makes integer from pointer"},
-			{"main.slop:6:"},
-			{"return what calls.h has it return. This `extern` makes it return `long`"},
-			{"main.slop:7:"},
-			{"undeclared function 'missing'", "implicit declaration of function 'missing'", "implicit declaration of function ‘missing’"},
-			{"main.slop:9:"},
-			{"a whole number in calls.h, and `Wide` is declared as one"},
-		}) {
-			said := false
-			for want in wants do said = said || strings.contains(output, want)
-			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
-		}
-		// A string is lent to a `const char *`, so nothing is said of line 8.
-		testing.expectf(t, !strings.contains(output, "main.slop:8:"), "%s: a `string` passes for a `const char *`:\n%s", cc, output)
-
-		for type in ([]string{"cint", "string"}) {
-			as_type, _ := strings.replace_all(unchecked, "TYPE", type)
-			write_program(t, dir, {{"main.slop", as_type}, {"calls.h", header}})
-			code, output = sloppy_with_env(dir, env, "build", "main.slop")
-			testing.expectf(t, code == 1 && strings.contains(output, "unsigned int *"), "%s, an `out %s` for an `unsigned int *`: exit %d:\n%s", cc, type, code, output)
-		}
-		as_cuint, _ := strings.replace_all(unchecked, "TYPE", "cuint")
-		write_program(t, dir, {{"main.slop", as_cuint}, {"calls.h", header}})
-		code, output = sloppy_with_env(dir, env, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "7\n", "%s, an `out cuint` unchecked: exit %d:\n%s", cc, code, output)
-	}
-	_ = os.remove_all(dir)
-}
-
-// The checks of a program's declarations are written a kind at a time, each kind under one `#pragma` of its own: see `extern_checks`. So
-// declarations that are wrong are said in that order, each at its own line: what a drop is in this compiler's words, then the C compiler's
-// at the drop's call, each function's call, each `out`'s sign, and then what each returns. And a check more is no `#pragma` more.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-the_checks_of_wrong_externs_are_said_a_kind_at_a_time :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_order_test"
-	header := "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline long first(int n) { return n; }\nstatic inline unsigned second(unsigned *x) { *x = 1; return 2; }\n"
-	wrong := "extern \"two.h\" checked {\n  type Thing = \"thing_t *\" drops takes_number\n  fn first(n: clong): cint\n  fn thing_new(): Thing?\n  fn second(x: out cint): clong\n}\nfn main() {\n  let (a, b) = second()\n  print(\"${first(1)} ${a} ${b} ${thing_new().isSome()}\")\n}\n"
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-		write_program(t, dir, {{"main.slop", wrong}, {"two.h", header}})
-		code, output := sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
-		// What the C compiler says of the checks, in order. The program's own C, which says some of the same of its calls, comes before.
-		said := make([dynamic]string, context.temp_allocator)
-		for line in strings.split_lines(output, context.temp_allocator) do if strings.contains(line, "main.slop:") && strings.contains(line, "error") do append(&said, line)
-		at := 0
-		for wants in ([][]string {
-			{"main.slop:2:", "`takes_number` can"},
-			{"main.slop:2:", "to parameter of type 'int'", "makes integer from pointer"},
-			{"main.slop:3:", "loses integer precision: 'long' to 'int'", "from 'long int' to 'int' may change value", "from ‘long int’ to ‘int’ may change value"},
-			{"main.slop:5:", "different sign", "differ in signedness"},
-			{"main.slop:3:", "`first` doesn"},
-			{"main.slop:3:", "(aka 'long')", "selector of type 'long int'", "selector of type ‘long int’"},
-			{"main.slop:5:", "`second` doesn"},
-			{"main.slop:5:", "(aka 'unsigned int')", "selector of type 'unsigned int'", "selector of type ‘unsigned int’"},
-		}) {
-			found := -1
-			for line, i in said[at:] {
-				if !strings.contains(line, wants[0]) do continue
-				for want in wants[1:] do if strings.contains(line, want) do found = at + i
-				if found >= 0 do break
-			}
-			testing.expectf(t, found >= 0, "%s should say %q at %s after what's before it:\n%s", cc, wants[1], wants[0], output)
-			if found < 0 do break
-			at = found + 1
-		}
-		testing.expectf(t, at == len(said), "%s: nothing more of the checks after what each returns:\n%s", cc, output)
-	}
-	// Two more functions to check, of each kind there is, set no warning more.
-	settings :: proc(c_source: string) -> int {
-		return strings.count(c_source, "#pragma GCC diagnostic error") + strings.count(c_source, "#pragma GCC diagnostic ignored")
-	}
-	write_program(t, dir, {{"main.slop", wrong}, {"two.h", header}})
-	code, c_source := sloppy_in(dir, "emit-c", "main.slop")
-	more, _ := strings.replace_all(wrong, "  fn thing_new", "  fn first_again(n: clong): cint\n  fn second_again(x: out cint): clong\n  fn thing_new")
-	write_program(t, dir, {{"main.slop", more}, {"two.h", header}})
-	more_code, more_source := sloppy_in(dir, "emit-c", "main.slop")
-	testing.expectf(t, code == 0 && more_code == 0 && strings.count(more_source, "sl_extern_check_") == strings.count(c_source, "sl_extern_check_") + 2, "two more checks: exit %d and %d", code, more_code)
-	testing.expectf(t, settings(c_source) > 0 && settings(more_source) == settings(c_source), "as many settings with two more checks: %d, then %d", settings(c_source), settings(more_source))
-	_ = os.remove_all(dir)
-}
-
-// A struct's fields are held to the header too: each one's type, and that it's there. Whatever the block, a field is held to what copying it
-// relies on: its size and kind of number, how many an array has, and that C lets it be assigned.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_checked_struct_is_compared_with_its_header :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_struct_test"
-	header := "typedef struct { float x; long n; int grid[3]; char *note; const int fixed; } Cell;\nstatic inline Cell cell_make(float x) { return (Cell){x, 7, {1, 2, 3}, 0}; }\nstatic inline long cell_sum(const Cell *c) { return c->n + c->grid[0] + c->grid[1] + c->grid[2]; }\n"
-	right := "extern \"cell.h\" checked {\n  type Cell = struct {\n    x: f32\n    n: clong\n    grid: cint[3]\n  }\n  fn cell_make(x: f32): Cell\n  fn cell_sum(c: pointer Cell): clong\n}\nfn main() {\n  let cell = cell_make(1.5)\n  print(\"${cell.x} ${cell.n} ${cell.grid} ${cell_sum(cell)}\")\n}\n"
-	wrong, _ := strings.replace_all(right, "x: f32\n", "x: float\n")
-	wrong, _ = strings.replace_all(wrong, "n: clong\n", "n: cint\n    gone: cint\n")
-	wrong, _ = strings.replace_all(wrong, "cint[3]", "cint[4]")
-	// Unchecked, a field can be another type of the same size and kind, as it's assigned by name. One of another size would be cut short
-	// with nothing said, and an array that's longer here would be copied past the end of C's, so neither compiles.
-	unchecked, _ := strings.replace_all(right, " checked {", " {")
-	unchecked, _ = strings.replace_all(unchecked, "n: clong\n", "n: int\n")
-	unchecked_wrong, _ := strings.replace_all(unchecked, "x: f32\n", "x: float\n")
-	unchecked_wrong, _ = strings.replace_all(unchecked_wrong, "n: int\n", "n: cint\n    fixed: cint\n")
-	unchecked_wrong, _ = strings.replace_all(unchecked_wrong, "cint[3]", "cint[4]")
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-		write_program(t, dir, {{"main.slop", right}, {"cell.h", header}})
-		code, output := sloppy_with_env(dir, env, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "1.5 7 [1, 2, 3] 13\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
-		c_code, c_source := sloppy_with_env(dir, env, "emit-c", "main.slop")
-		testing.expectf(t, c_code == 0 && strings.count(c_source, "sl_extern_check_") == 5, "%s: a check for each of three fields and two functions, exit %d", cc, c_code)
-
-		write_program(t, dir, {{"main.slop", wrong}, {"cell.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
-		for wants in ([][]string {
-			{"main.slop:3:"},
-			{"declared as cell.h has it. This `extern` makes it `double`"},
-			{"(aka 'float')", "selector of type 'float'", "selector of type ‘float’"},
-			{"main.slop:4:"},
-			{"declared as cell.h has it. This `extern` makes it `int`,"},
-			{"main.slop:5:"},
-			{"no member named 'gone'", "has no member named 'gone'", "has no member named ‘gone’"},
-			{"main.slop:6:"},
-			{"declared as cell.h has it. This `extern` makes it `int[4]`"},
-			{"int (*)[3]"},
-		}) {
-			said := false
-			for want in wants do said = said || strings.contains(output, want)
-			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
-		}
-		write_program(t, dir, {{"main.slop", unchecked}, {"cell.h", header}})
-		code, output = sloppy_with_env(dir, env, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "1.5 7 [1, 2, 3] 13\n", "%s, unchecked: exit %d:\n%s", cc, code, output)
-		write_program(t, dir, {{"main.slop", unchecked_wrong}, {"cell.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1, "%s, unchecked and not as the header has it: exit %d:\n%s", cc, code, output)
-		for want in ([]string {
-			"main.slop:3:",
-			"the size or the kind of number in cell.h that `double` is",
-			"main.slop:4:",
-			"the size or the kind of number in cell.h that `int` is",
-			"main.slop:5:",
-			"`fixed` of `Cell` is `const` in cell.h, so nothing can be copied into it",
-			"main.slop:6:",
-			"an array of 4 in cell.h",
-		}) {
-			testing.expectf(t, strings.contains(output, want), "%s, unchecked, should say %q:\n%s", cc, want, output)
-		}
-	}
-	_ = os.remove_all(dir)
-}
-
-// `drops` can name a C function no block declares: C's own, as `free`. A `checked` block asks C whether it takes one of the type, and says so
-// at the `drops` in this compiler's words, with the C compiler's after. A name C doesn't have fails in any block, and the compiler says which
-// `drops` it is first. One that's declared, as a function here or as taking something else, is still held to its declaration.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_drop_no_block_declares_is_held_to_the_header :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_drops_test"
-	header := "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"
-	program := "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops DROP\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n"
-	with :: proc(program, drop: string) -> string {
-		made, _ := strings.replace_all(program, "DROP", drop)
-		return made
-	}
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc), "SLOPPY_CHECK_LEAKS=1"}
-		// `free` for both, and one that takes a pointer to `const` and returns a number.
-		for drop in ([]string{"free", "thing_close"}) {
-			write_program(t, dir, {{"main.slop", with(program, drop)}, {"thing.h", header}})
-			code, output := sloppy_with_env(dir, env, "run", "--sanitize", "main.slop")
-			testing.expectf(t, code == 0 && output == "true true\n", "%s, dropped with `%s`: exit %d:\n%s", cc, drop, code, output)
-		}
-		c_code, c_source := sloppy_with_env(dir, env, "emit-c", "main.slop")
-		testing.expectf(t, c_code == 0 && strings.count(c_source, "static inline void sl_extern_check_") == 4, "%s: a check for each of two drops and two functions, exit %d", cc, c_code)
-		unchecked, _ := strings.replace_all(with(program, "free"), " checked {", " {")
-		write_program(t, dir, {{"main.slop", unchecked}, {"thing.h", header}})
-		c_code, c_source = sloppy_with_env(dir, env, "emit-c", "main.slop")
-		testing.expectf(t, c_code == 0 && !strings.contains(c_source, "sl_extern_check_"), "%s: nothing is asked when the block doesn't, exit %d", cc, c_code)
-
-		// gcc writes a `'` in a message as `\'`, so what's looked for has none.
-		for wrong in ([][]string {
-			{"takes_number", "drop a `Thing`: in thing.h it", "to parameter of type 'int'", "makes integer from pointer"},
-			{"takes_other", "drop a `Thing`: in thing.h it", "to parameter of type 'other_t *'", "incompatible pointer type"},
-			{"takes_two", "drop a `Thing`: in thing.h it", "too few arguments"},
-		}) {
-			write_program(t, dir, {{"main.slop", with(program, wrong[0])}, {"thing.h", header}})
-			code, output := sloppy_with_env(dir, env, "build", "main.slop")
-			ours := strings.index(output, wrong[1])
-			theirs := -1
-			for want in wrong[2:] do theirs = max(theirs, strings.last_index(output, want))
-			// One that takes more can't be called to ask what it returns, so what it is can't be compared, and the C compiler's count is all that's said.
-			in_order := theirs > ours && ours >= 0 || wrong[0] == "takes_two" && theirs >= 0
-			testing.expectf(t, code == 1 && strings.contains(output, "main.slop:2:") && in_order, "%s, `drops %s`: this compiler's words at the `drops`, then the C compiler's. exit %d:\n%s", cc, wrong[0], code, output)
-		}
-		// A name C doesn't have, whether or not the block is checked.
-		for checked in ([]bool{true, false}) {
-			source := with(program, "thing_gone")
-			if !checked do source, _ = strings.replace_all(source, " checked {", " {")
-			write_program(t, dir, {{"main.slop", source}, {"thing.h", header}})
-			code, output := sloppy_with_env(dir, env, "build", "main.slop")
-			explained := strings.index(output, "main.slop:2: `Thing` drops with `thing_gone`, which no `extern` block here declares, and C finds no declaration of it in thing.h either.")
-			from_c := strings.index(output, fmt.tprintf("%s failed:", cc))
-			testing.expectf(t, code == 1 && explained >= 0 && from_c > explained, "%s, a drop C doesn't have, checked %v: the compiler's word, then the C compiler's. exit %d:\n%s", cc, checked, code, output)
-		}
-		// A macro has no type to ask about, so it's declared, where a call is what's compared.
-		declared, _ := strings.replace_all(with(program, "THING_FREE"), "  fn thing_new", "  fn THING_FREE(thing: Thing)\n  fn thing_new")
-		write_program(t, dir, {{"main.slop", declared}, {"thing.h", header}})
-		code, output := sloppy_with_env(dir, env, "run", "--sanitize", "main.slop")
-		testing.expectf(t, code == 0 && output == "true true\n", "%s, a macro that's declared: exit %d:\n%s", cc, code, output)
-		write_program(t, dir, {{"main.slop", with(program, "THING_FREE")}, {"thing.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1 && strings.contains(output, "main.slop:2:"), "%s, a macro that isn't: exit %d:\n%s", cc, code, output)
-	}
-	_ = os.remove_all(dir)
-}
-
-// A struct with `..` keeps C's own struct in its record, so C has to complete the type: one it only names, as a library's decoder is, gets this
-// compiler's word first, which says to make it opaque. The fields such a struct does name are held to the header as any struct's are, and a
-// build split into files has C's type wherever the record is.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_rest_test"
-	header := "#include <stdint.h>\ntypedef struct { struct { uint32_t width; } private_impl; long seen; } cfg_t;\ntypedef struct dec_s dec_t;\nstatic inline void cfg_set(cfg_t *c, uint32_t width) { c->private_impl.width = width; c->seen += 1; }\nstatic inline uint32_t cfg_width(const cfg_t *c) { return c->private_impl.width; }\nstatic inline void dec_reset(dec_t *d) { (void)d; }\n"
-	right := "extern \"cfg.h\" checked {\n  type Config = struct \"cfg_t\" { seen: clong, .. }\n  fn cfg_set(c: inout Config, width: u32)\n  fn cfg_width(c: pointer Config): u32\n}\n\nfn other(n: int): int {\n  return n + 1\n}\n\nfn main() {\n  let c = cfg_set(Config { seen: other(1) }, 640)\n  print(\"width after set: ${cfg_width(c)}, seen ${c.seen}\")\n}\n"
-	wrong, _ := strings.replace_all(right, "seen: clong, ..", "seen: cint, gone: cint, ..")
-	wrong, _ = strings.replace_all(wrong, "Config { seen: other(1) }", "Config { seen: other(1), gone: 0 }")
-	incomplete := "extern \"cfg.h\" checked {\n  type Decoder = struct \"dec_t\" { .. }\n  fn dec_reset(d: inout Decoder)\n}\nfn main() {\n  let d = dec_reset(Decoder {})\n  print(debug(d))\n}\n"
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		for split in ([]string{"SLOPPY_SPLIT_BYTES=", "SLOPPY_SPLIT_BYTES=100"}) {
-			env := []string{fmt.tprintf("SLOPPY_CC=%s", cc), split}
-			write_program(t, dir, {{"main.slop", right}, {"cfg.h", header}})
-			code, output := sloppy_with_env(dir, env, "run", "main.slop")
-			testing.expectf(t, code == 0 && output == "width after set: 640, seen 3\n", "%s %s, as the header has it: exit %d:\n%s", cc, split, code, output)
-
-			write_program(t, dir, {{"main.slop", wrong}, {"cfg.h", header}})
-			code, output = sloppy_with_env(dir, env, "build", "main.slop")
-			testing.expectf(t, code == 1, "%s %s, not as the header has it: exit %d:\n%s", cc, split, code, output)
-			// Split into files, the one that fails first may be one that uses the field and not the one with the checks.
-			for wants in ([][]string {
-				{split == "SLOPPY_SPLIT_BYTES=" ? "main.slop:2:" : "gone"},
-				{split == "SLOPPY_SPLIT_BYTES=" ? "declared as cfg.h has it. This `extern` makes it `int`," : "gone"},
-				{"no member named 'gone'", "has no member named 'gone'", "has no member named ‘gone’"},
-			}) {
-				said := false
-				for want in wants do said = said || strings.contains(output, want)
-				testing.expectf(t, said, "%s %s should say %q:\n%s", cc, split, wants[0], output)
-			}
-
-			write_program(t, dir, {{"main.slop", incomplete}, {"cfg.h", header}})
-			code, output = sloppy_with_env(dir, env, "build", "main.slop")
-			explained := strings.index(output, "main.slop:2: `Decoder` keeps C's `dec_t` whole, with `..`, and cfg.h only names that type")
-			from_c := strings.index(output, fmt.tprintf("%s failed:", cc))
-			testing.expectf(t, code == 1 && explained >= 0 && from_c > explained && strings.contains(output, "Make it an opaque type, `type Decoder = \"dec_t *\"`") && strings.contains(output, "incomplete type"), "%s %s, a type C only names: the compiler's word, then the C compiler's. exit %d:\n%s", cc, split, code, output)
-			testing.expectf(t, strings.count(output, "keeps C's `dec_t` whole") == 1, "%s %s: said once:\n%s", cc, split, output)
-		}
-	}
-	_ = os.remove_all(dir)
-}
-
-// What a `drops` that no block declares gets wrong, each said by this compiler before the C compiler's words, which don't say a drop is
-// what they're about: a function that takes more than the value, in any block; a macro, which a `checked` block can't ask the type of;
-// and a function the header declares that nothing defines. And in a `checked` block one that returns a pointer is refused, as a declared
-// one is: what a drop returns is thrown away.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_drop_no_block_declares_says_what_is_wrong :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_drops_said_test"
-	header := "#include <stdlib.h>\ntypedef struct thing { int n; } thing;\nstatic inline thing *thing_new(void) { return calloc(1, sizeof(thing)); }\nstatic inline int thing_n(const thing *t) { return t->n; }\nstatic inline void thing_free2(thing *t, int flags) { (void)flags; free(t); }\nstatic inline thing *thing_free_ret(thing *t) { free(t); return NULL; }\nstatic inline int thing_free_int(thing *t) { free(t); return 0; }\nvoid thing_free_missing(thing *t);\n#define thing_free_macro(t) free(t)\n"
-	Case :: struct { drops, checked: string, wants: []string }
-	cases := []Case {
-		{"thing_free_int", " checked", nil},
-		{"thing_free_macro", "", nil},
-		{"thing_free2", "", {"sloppy: main.slop:2: `T` drops with `thing_free2`, and in d.h that takes more than the one `T`", "Write a small C helper that takes one and calls `thing_free2` with the rest"}},
-		{"thing_free2", " checked", {"sloppy: main.slop:2: `T` drops with `thing_free2`, and in d.h that takes more than the one `T`"}},
-		{"thing_free_macro", " checked", {"sloppy: main.slop:2: `T` drops with `thing_free_macro`, which isn't a function in d.h: it's a macro", "Declare it in the block, as `fn thing_free_macro(value: T)`"}},
-		{"thing_free_missing", "", {"sloppy: main.slop:2: `T` drops with `thing_free_missing`, which d.h declares and nothing that's linked defines", "`link` the C file or the library that has it"}},
-		{"thing_free_ret", " checked", {"main.slop:2:", "in d.h it returns something that isn", "what a drop returns is thrown away"}},
-	}
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-		for c in cases {
-			source := fmt.tprintf("extern \"d.h\"%s {{\n  type T = \"thing *\" drops %s\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}}\nfn main() {{\n  let t = thing_new() else {{ return }}\n  print(\"${{thing_n(t)}}\")\n}}\n", c.checked, c.drops)
-			write_program(t, dir, {{"main.slop", source}, {"d.h", header}})
-			code, output := sloppy_with_env(dir, env, "run", "main.slop")
-			if c.wants == nil {
-				testing.expectf(t, code == 0 && output == "0\n", "%s%s, %s: exit %d:\n%s", cc, c.checked, c.drops, code, output)
-				continue
-			}
-			testing.expectf(t, code == 1, "%s%s, %s: exit %d:\n%s", cc, c.checked, c.drops, code, output)
-			for want in c.wants do testing.expectf(t, strings.contains(output, want), "%s%s, %s should say %q:\n%s", cc, c.checked, c.drops, want, output)
-			if strings.has_prefix(c.wants[0], "sloppy:") {
-				testing.expectf(t, strings.index(output, c.wants[0]) < strings.index(output, fmt.tprintf("%s failed:", cc)) && strings.count(output, c.wants[0]) == 1, "%s%s, %s: said first, and once:\n%s", cc, c.checked, c.drops, output)
-			}
-		}
-	}
-	_ = os.remove_all(dir)
-}
-
-// The struct a `..` keeps is a member of a record, which is aligned to 16 bytes and no more. One that C aligns to more, as for AVX or a
-// cache line, would reach C at an address it can't be at, so it's refused in any block, and told to be an opaque type. One aligned to 16,
-// as with an SSE vector in it, is kept.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_struct_kept_whole_is_aligned_as_a_record_is :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_align_test"
-	header := "#include <stdint.h>\n#include <stdalign.h>\ntypedef struct { alignas(64) int32_t x; int32_t hidden; } line_t;\ntypedef struct { alignas(16) int32_t x; int32_t hidden; } vec_t;\nstatic inline void line_fill(line_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int line_hidden(const line_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(line_t)); }\nstatic inline void vec_fill(vec_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int vec_hidden(const vec_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(vec_t)); }\n"
-	fits := "extern \"al.h\" {\n  type Vec = struct \"vec_t\" { x: i32, .. }\n  fn vec_fill(a: out Vec, v: cint)\n  fn vec_hidden(a: pointer Vec): cint\n}\nfn main() {\n  let kept: MutList<Vec> = MutList.empty()\n  for i in 0..9 { kept.push(vec_fill(i)) }\n  var sum = 0\n  for v in kept { sum += vec_hidden(v) + int(v.x) }\n  print(\"${sum}\")\n}\n"
-	over, _ := strings.replace_all(fits, "vec_", "line_")
-	over, _ = strings.replace_all(over, "Vec", "Line")
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		for checked in ([]string{"", " checked"}) {
-			env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-			block := fmt.tprintf("extern \"al.h\"%s {{", checked)
-			source, _ := strings.replace_all(fits, "extern \"al.h\" {", block)
-			write_program(t, dir, {{"main.slop", source}, {"al.h", header}})
-			code, output := sloppy_with_env(dir, env, "run", "--release", "main.slop")
-			testing.expectf(t, code == 0 && output == "108\n", "%s%s, aligned to 16: exit %d:\n%s", cc, checked, code, output)
-
-			source, _ = strings.replace_all(over, "extern \"al.h\" {", block)
-			write_program(t, dir, {{"main.slop", source}, {"al.h", header}})
-			code, output = sloppy_with_env(dir, env, "build", "main.slop")
-			testing.expectf(t, code == 1 && strings.contains(output, "main.slop:2:") && strings.contains(output, "al.h aligns `line_t`, which `Line` keeps whole with `..`, to more bytes than a record here is aligned to") && strings.contains(output, "Make it an opaque type, `type Line = \\\"line_t *\\\"`") , "%s%s, aligned to 64: exit %d:\n%s", cc, checked, code, output)
-		}
-	}
-	_ = os.remove_all(dir)
-}
-
-// What `..` keeps is copied by value, so it has to be a struct in C, or a union that no field is named of. A number, an enum or a pointer
-// isn't one, and says what it is here. A type that's an array, as GMP's `mpz_t`, gets this compiler's word before the C compiler's
-// "incompatible pointer types", which is what its calls fail with.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-what_a_struct_keeps_whole_is_a_struct :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_kind_test"
-	header := "typedef struct thing { int n; } thing;\ntypedef int arr_t[4];\nstatic inline void arr_set(arr_t a) { a[0] = 5; }\ntypedef union { int i; float f; } un_t;\ntypedef enum { EA, EB } en_t;\nstatic inline void un_set(un_t *u, int i) { u->i = i; }\nstatic inline int un_get(const un_t *u) { return u->i; }\nstatic inline int en_get(en_t e) { return (int)e; }\nstatic inline int thing_get(thing *t) { return t ? t->n : -1; }\nstatic inline int int_get(int i) { return i; }\n"
-	Case :: struct { type, calls, use: string, wants: []string }
-	cases := []Case {
-		{"type U = struct \"un_t\" { .. }", "fn un_set(u: inout U, i: cint)\n  fn un_get(u: pointer U): cint", "un_get(un_set(U {}, 7))", nil},
-		{"type U = struct \"un_t\" { i: cint, .. }", "fn un_get(u: pointer U): cint", "un_get(U { i: 7 })", {"main.slop:2:", "`un_t` is a union in k.h, whose members share their bytes, so the fields `U` names would be written over each other", "Name none and keep it whole"}},
-		{"type I = struct \"int\" { .. }", "fn int_get(i: I): cint", "int_get(I {})", {"main.slop:2:", "a struct in k.h, so `I` can", "A number has a type of its own here"}},
-		{"type E = struct \"en_t\" { .. }", "fn en_get(e: E): cint", "en_get(E {})", {"main.slop:2:", "a struct in k.h, so `E` can"}},
-		{"type P = struct \"thing *\" { .. }", "fn thing_get(t: P): cint", "thing_get(P {})", {"main.slop:2:", "a struct in k.h, so `P` can", "a pointer is an opaque type"}},
-		{"type A = struct \"arr_t\" { .. }", "fn arr_set(a: inout A)", "debug(arr_set(A {}))", {"sloppy: main.slop:2: `A` keeps C's `arr_t` whole, with `..`, and k.h makes that type an array: C passes one as a pointer to its first item, never by value.", "Declare the struct it's an array of", "k.h makes `arr_t` an array, so `A` can"}},
-	}
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-		for checked in ([]string{"", " checked"}) {
-			for c in cases {
-				source := fmt.tprintf("extern \"k.h\"%s {{\n  %s\n  %s\n}}\nfn main() {{\n  print(\"${{%s}}\")\n}}\n", checked, c.type, c.calls, c.use)
-				write_program(t, dir, {{"main.slop", source}, {"k.h", header}})
-				code, output := sloppy_with_env(dir, env, "run", "main.slop")
-				if c.wants == nil {
-					testing.expectf(t, code == 0 && output == "7\n", "%s%s, %s: exit %d:\n%s", cc, checked, c.type, code, output)
-					continue
-				}
-				testing.expectf(t, code == 1, "%s%s, %s: exit %d:\n%s", cc, checked, c.type, code, output)
-				for want in c.wants do testing.expectf(t, strings.contains(output, want), "%s%s, %s should say %q:\n%s", cc, checked, c.type, want, output)
-				// The compiler's own word for an array comes before the C compiler's.
-				if strings.has_prefix(c.wants[0], "sloppy:") do testing.expectf(t, strings.index(output, c.wants[0]) < strings.index(output, fmt.tprintf("%s failed:", cc)), "%s%s: said first:\n%s", cc, checked, output)
-			}
-		}
-	}
-	_ = os.remove_all(dir)
-}
-
-// A buffer lent in a struct's field is held to the header as a lent parameter is. In any block, C's field has to be a pointer to bytes and
-// its length a number of the size it says, as both are copied in. In a `checked` block a `pointer Bytes` has to be a pointer to `const`
-// there, as C that may write is lent a `MutBytes`, and the length is exactly the type it says.
-// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
-@(test)
-a_lent_field_is_held_to_the_header :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
-	dir := "build/checked_lent_test"
-	header := "#include <stddef.h>\n#include <stdint.h>\ntypedef struct { uint8_t *ptr; size_t len; long at; } span_t;\ntypedef struct { const void *ptr; unsigned long long len; } view_t;\nstatic inline int span_first(span_t s) { return s.len > 0 ? s.ptr[0] : -1; }\nstatic inline void span_fill(span_t *s) { for (size_t i = 0; i < s->len; i++) s->ptr[i] = 9; s->at = (long)s->len; }\nstatic inline int view_first(view_t v) { return v.len > 0 ? *(const unsigned char *)v.ptr : -1; }\n"
-	right := "extern \"span.h\" checked {\n  type Span = struct \"span_t\" {\n    ptr: pointer MutBytes\n    len: csize = lengthOf ptr\n    at: clong\n  }\n  type View = struct \"view_t\" {\n    ptr: pointer Bytes\n    len: culonglong = lengthOf ptr\n  }\n  fn span_first(s: Span): cint\n  fn span_fill(s: inout Span)\n  fn view_first(v: View): cint\n}\nfn main() {\n  let room = MutBytes.zeroed(3)\n  let filled = span_fill(Span { ptr: room, at: 0 })\n  print(\"${span_first(filled)} ${filled.at} ${room.at(2)} ${view_first(View { ptr: room.freeze() })}\")\n}\n"
-	// Each on a line of its own, so what's said can be told apart: a `Bytes` where C may write, and lengths that aren't C's types.
-	wrong, _ := strings.replace_all(right, "    ptr: pointer MutBytes\n", "    ptr: pointer Bytes\n")
-	wrong, _ = strings.replace_all(wrong, "    len: csize = lengthOf ptr\n", "    len: culonglong = lengthOf ptr\n")
-	wrong, _ = strings.replace_all(wrong, "Span { ptr: room, at: 0 }", "Span { ptr: room.freeze(), at: 0 }")
-	wrong, _ = strings.replace_all(wrong, "room.at(2)", "filled.ptr.at(2)")
-	// Unchecked, what's of the same size passes, and what copying relies on still doesn't: a length that's shorter, and a field that isn't a pointer.
-	unchecked, _ := strings.replace_all(wrong, " checked {", " {")
-	unchecked_wrong, _ := strings.replace_all(unchecked, "    len: culonglong = lengthOf ptr\n", "    len: cint = lengthOf ptr\n")
-	unchecked_wrong, _ = strings.replace_all(unchecked_wrong, "    at: clong\n", "    at: clong\n    gone: cint = lengthOf ptr\n")
-	not_pointer := "extern \"span.h\" {\n  type Span = struct \"span_t\" {\n    at: pointer MutBytes\n  }\n  fn span_first(s: Span): cint\n}\nfn main() {\n  print(\"${span_first(Span { at: MutBytes.zeroed(1) })}\")\n}\n"
-	for cc in ([]string{"clang", "gcc"}) {
-		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
-		write_program(t, dir, {{"main.slop", right}, {"span.h", header}})
-		code, output := sloppy_with_env(dir, env, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "9 3 9 9\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
-
-		write_program(t, dir, {{"main.slop", wrong}, {"span.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
-		for wants in ([][]string {
-			{"main.slop:3:"},
-			{"a pointer to `const` in span.h, so C may write through it, and a `Bytes` can"},
-			{"Write `pointer MutBytes` for it, and lend a `MutBytes`"},
-			{"main.slop:4:"},
-			{"`len` of `span_t` isn", "declared as span.h has it. This `extern` makes it `unsigned long long`"},
-			{"declared as span.h has it. This `extern` makes it `unsigned long long`"},
-		}) {
-			said := false
-			for want in wants do said = said || strings.contains(output, want)
-			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
-		}
-		// C's `const void *` takes a `Bytes`, so nothing is said of the other struct.
-		testing.expectf(t, !strings.contains(output, "main.slop:8:") && !strings.contains(output, "main.slop:9:"), "%s: a `Bytes` passes for a pointer to `const`:\n%s", cc, output)
-
-		write_program(t, dir, {{"main.slop", unchecked}, {"span.h", header}})
-		code, output = sloppy_with_env(dir, env, "run", "main.slop")
-		// Unchecked, C is trusted not to write through what's lent as `Bytes`, as it is for a parameter. This C does, into the frozen copy, and the buffer it was frozen from is as it was.
-		testing.expectf(t, code == 0 && output == "9 3 9 0\n", "%s, unchecked: exit %d:\n%s", cc, code, output)
-
-		write_program(t, dir, {{"main.slop", unchecked_wrong}, {"span.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1, "%s, unchecked and not as the header has it: exit %d:\n%s", cc, code, output)
-		for wants in ([][]string {
-			{"main.slop:4:"},
-			{"the size or the kind of number in span.h that `int` is"},
-			{"main.slop:6:"},
-			{"no member named 'gone'", "has no member named 'gone'", "has no member named ‘gone’"},
-		}) {
-			said := false
-			for want in wants do said = said || strings.contains(output, want)
-			testing.expectf(t, said, "%s, unchecked, should say %q:\n%s", cc, wants[0], output)
-		}
-		write_program(t, dir, {{"main.slop", not_pointer}, {"span.h", header}})
-		code, output = sloppy_with_env(dir, env, "build", "main.slop")
-		testing.expectf(t, code == 1 && strings.contains(output, "main.slop:3:") && strings.contains(output, "a pointer to bytes in span.h, so a buffer can"), "%s, a field that isn't a pointer: exit %d:\n%s", cc, code, output)
-	}
-	_ = os.remove_all(dir)
 }
 
 @(test)
@@ -6190,54 +4714,6 @@ measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, has_tasks(t, env, cache, dir, ""), "a test program that doesn't measure has tasks")
 	_ = os.remove_all(cache)
-	_ = os.remove_all(dir)
-}
-
-// A generic function's parameter that's `None` unless it's given, which no call gives, and that a `let ... else` is on, isn't in the C at all:
-// the function is made without it (`without_params`), and the `let ... else` is its `else`. One a call gives, or a function's value could, is
-// a parameter, which is `None` to the C compiler only where nothing gives it (`emit_unasked`). That they're given the right values is
-// `tests/run/unasked_parameters.slop` and `tests/run/left_out_parameters.slop`.
-// goes with the C path: it reads the C. strict_builds_test.odin has a_parameter_no_call_gives_costs_a_release_build_nothing.
-@(test)
-a_parameter_no_call_gives_is_a_constant :: proc(t: ^testing.T) {
-	dir := "build/unasked_fold_test"
-	write_program(t, dir, {{"a.slop", `import std/json
-
-type Order: Marshal = { orderId: int }
-
-fn first<T>(x: T, extra: T? = None): T {
-  let e = extra else { return x }
-  return e
-}
-
-fn second<T>(x: T, extra: T? = None): T {
-  let e = extra else { return x }
-  return e
-}
-
-fn third<T>(x: T, extra: T? = None): T {
-  let e = extra else { return x }
-  return e
-}
-
-fn main() {
-  print(json.write(json.Value.of(Order { orderId: 1 })))
-  let f: fn(int, int?): int = third
-  print("${first(1)} ${second(2, extra: Some(3))} ${f(4, None)}")
-}
-`}})
-	code, output := sloppy_in(dir, "emit-c", "a.slop")
-	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
-	for name in ([]string{"of", "first"}) {
-		made := ""
-		for line in strings.split_lines(output) do if strings.has_prefix(line, "static ") && strings.contains(line, fmt.tprintf("_f_%s(", name)) && strings.has_suffix(line, ";") do made = line
-		testing.expectf(t, made != "" && strings.count(made, " sl_a") == 1 && !strings.contains(output, fmt.tprintf("_f_%s_given1", name)), "`%s` should be made without the `None` no call gives: %q", name, made)
-	}
-	for name in ([]string{"second", "third"}) {
-		testing.expectf(t, strings.contains(output, fmt.tprintf("_f_%s_given1 = 1 }};", name)), "`%s` is given its parameter, by a call or as a function's value", name)
-	}
-	code, output = sloppy_in(dir, "run", "a.slop")
-	testing.expectf(t, code == 0 && output == "{\"orderId\":1}\n1 3 4\n", "exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 }
 
@@ -6796,24 +5272,6 @@ the_spa_example_checks :: proc(t: ^testing.T) {
 	}
 }
 
-// The C of the first loop in a function's C, from its `for (` to the brace that closes it.
-@(private = "file")
-c_of_loop :: proc(function: string) -> string {
-	start := strings.index(function, "for (")
-	if start < 0 do return ""
-	depth := 0
-	for i in start ..< len(function) {
-		switch function[i] {
-		case '{':
-			depth += 1
-		case '}':
-			depth -= 1
-			if depth == 0 do return function[start:i + 1]
-		}
-	}
-	return ""
-}
-
 @(test)
 deferred_assertions_after_a_byte_range :: proc(t: ^testing.T) {
 	dir := "build/deferred_byte_range_test"
@@ -6849,76 +5307,6 @@ test "on the first bad byte" {
 	testing.expectf(t, code == 1 && strings.contains(output, "2 passed, 1 failed") && strings.contains(output, "byte 3 is out of range for 3 bytes") && !strings.contains(output, "assertion failed"), "exit %d:\n%s", code, output)
 }
 
-// What a loop in tests/run/loop_shapes.slop is made into: that program checks what they do, and this that their C leaves out what they don't need.
-// goes with the C path: it reads the C. strict_builds_test.odin has a_loop_through_positions_checks_none_of_them and what_a_closure_only_holds_isnt_counted_again.
-@(test)
-loops_leave_out_what_they_can :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/loop_shapes.slop")
-	if !testing.expectf(t, code == 0, "loop_shapes.slop didn't compile:\n%s", c) do return
-	for name in ([]string{"_f_reds_lent", "_f_kept_lent"}) {
-		loop := c_of_loop(c_of_function(c, name))
-		// The item's local, from the line after the loop's first, as `T55944902 * v7 = e6[i5];`.
-		item := ""
-		if lines := strings.split_lines(loop); len(lines) > 1 {
-			if before, _, after := strings.partition(lines[1], " = "); strings.contains(after, "[") do item = before[strings.last_index(before, " ") + 1:]
-		}
-		testing.expectf(t, item != "" && !strings.contains(loop, "sl_retain") && !strings.contains(loop, fmt.tprintf("sl_release(%s)", item)), "%s: a union whose variants hold nothing is never counted:\n%s", name, loop)
-	}
-	for name in ([]string{"_f_shouted_lent", "_f_shoutedSet_lent", "_f_spaced_lent"}) {
-		loop := c_of_loop(c_of_function(c, name))
-		header, _, body := strings.partition(loop, "\n")
-		testing.expectf(t, header != "" && !strings.contains(header, "->") && !strings.contains(body, "->items[") && !strings.contains(body, "->entries[") && !strings.contains(body, "->bytes["), "%s: a loop over what never changes reads how many it has, and where, once:\n%s", name, loop)
-	}
-	for name in ([]string{"_f_byPosition_lent", "_f_withPosition_lent"}) {
-		loop := c_of_loop(c_of_function(c, name))
-		testing.expectf(t, strings.contains(loop, "[sl_i") && !strings.contains(loop, "sl_index_unfit"), "%s: `xs[i]` needs no check where the loop only goes through positions of `xs`:\n%s", name, loop)
-	}
-	// A `for i in` a range whose body calls nothing reads the length of each list it indexes, and where its items are, before it starts, and a
-	// `MutList` it goes through needs no check either.
-	by_position := c_of_loop(c_of_function(c, "_f_byPosition_lent"))
-	testing.expectf(t, by_position != "" && !strings.contains(by_position, "->items[") && !strings.contains(by_position, "->f_length"), "a list is read once before a loop that calls nothing:\n%s", by_position)
-	failing := c_of_function(c, "_f_failing")
-	doubling := c_of_loop(failing[min(strings.index(failing, "for (") + 1, len(failing)):])
-	testing.expectf(t, doubling != "" && !strings.contains(doubling, "->") && !strings.contains(doubling, "sl_index_unfit"), "nor is a `MutList`, which a loop that calls nothing can't change:\n%s", doubling)
-	// The program has tasks, so a failed check returns, and the task's way out is in the branch that failed: a closure of `failing`'s that calls
-	// nothing has checks and no look at whether its task is being stopped. `s.byteAt(i)` is written where it's called, as `xs[i]` is.
-	plain := 0
-	for chunk in strings.split(c, "\n\n") {
-		header, _, _ := strings.partition(chunk, "\n")
-		if !strings.has_suffix(header, "{") || !strings.contains(header, "lambda_") || !strings.contains(header, "_f_failing_") || strings.contains(chunk, " = fn_") do continue
-		if !strings.contains(chunk, "_FAILS(") && !strings.contains(chunk, "_unfit(") && !strings.contains(chunk, "sl_string_byte_at(") do continue
-		plain += 1
-		testing.expectf(t, !strings.contains(chunk, "sl_unwinding"), "a check is followed by nothing:\n%s", chunk)
-	}
-	testing.expectf(t, plain >= 5, "`failing` has 5 closures that check and call nothing, and there are %d", plain)
-	for name in ([]string{"_f_wholeBytes_lent", "_f_textWindow_lent", "_f_bytePrefix_lent", "_f_partial_lent"}) {
-		loop := c_of_loop(c_of_function(c, name))
-		checked := strings.contains(loop, "sl_string_byte_at(") || strings.contains(loop, "sl_bytes_index_unfit(")
-		testing.expectf(t, strings.contains(loop, "->bytes[") && checked == (name == "_f_partial_lent"), "%s: keep the byte check unless both bounds hold:\n%s", name, loop)
-	}
-	// Where it might be out of range, it's checked, as tests/run/loop_shapes.slop sees each of these panic.
-	closures := 0
-	for chunk in strings.split(c, "\n\n") {
-		header, _, _ := strings.partition(chunk, "\n")
-		if !strings.has_suffix(header, "{") || !strings.contains(header, "lambda_") || !strings.contains(header, "_f_checked_") do continue
-		closures += 1
-		testing.expectf(t, strings.count(chunk, "sl_index_unfit(") == 1, "`xs[i]` where `i` could be out of range is checked:\n%s", chunk)
-	}
-	testing.expectf(t, closures == 5, "`checked` has 5 closures, and there are %d", closures)
-	// The program has tasks, as it uses `parallelMap`, so a call is followed by a look at whether its task is being stopped, unless it's to
-	// something that can't have started that, as `MutList.push`.
-	kept := c_of_loop(c_of_function(c, "_f_kept_lent"))
-	testing.expectf(t, strings.contains(kept, "_f_push_lent(") && !strings.contains(kept, "sl_unwinding"), "`push` can't panic or wait, so nothing looks after it:\n%s", kept)
-	shouted := c_of_loop(c_of_function(c, "_f_shouted_lent"))
-	testing.expectf(t, strings.contains(shouted, "sl_unwinding"), "after a call of the program's own, it still looks:\n%s", shouted)
-	held := ""
-	for chunk in strings.split(c, "\n\n") {
-		header, _, _ := strings.partition(chunk, "\n")
-		if strings.has_suffix(header, "{") && strings.contains(header, "lambda_") && strings.contains(header, "_f_holding_") do held = chunk
-	}
-	testing.expectf(t, held != "" && !strings.contains(held, "sl_retain") && !strings.contains(held, "sl_release"), "`let _ = item` of what a closure holds keeps nothing:\n%s", held)
-}
-
 // `"${value}"`, all of a string, of a value with a `toString` of its own is that `toString`'s call, as `value.toString()` is, for a value
 // held as an interface too: nothing is built around it.
 @(test)
@@ -6942,7 +5330,7 @@ a_value_shown_alone_is_its_to_string_call :: proc(t: ^testing.T) {
 	testing.expectf(t, why == "" && strings.contains(text, `"file":"shown"`) && !strings.contains(text, "fn_text_format_"), "a list shown alone: %s\n%s", why, text)
 }
 
-// Asks the rules and loops waiting to be, with the strict evaluator as a check does, or with no `kit`, leaves them for when the program runs.
+// Asks the rules and loops waiting to be, with the kit's evaluator as a check does, or with no `kit`, leaves them for when the program runs.
 @(private = "file")
 ask_strictly :: proc(t: ^testing.T, file: ^Source_File, kit: bool) {
 	if kit {

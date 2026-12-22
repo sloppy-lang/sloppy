@@ -11,49 +11,36 @@ import "core:sys/posix"
 
 // `sloppy loops`: which of a program's loops LLVM made work on several items at once, why it didn't for the rest, and how what each reads is laid out.
 //
-// It's a `--release` build. A strict one gives LLVM each function's lines, and the kit's writer saves the remarks of LLVM's loop vectorizer, one file for
-// each part it optimizes. Through C, each function's lines are in its C, as for a debugger, and clang, which has the same vectorizer, saves them as YAML:
-// one file, or one for each of ThinLTO's files, as that's where a big program's loops are optimised. Each remark is at a line of a `.slop` file, so it's
-// matched to the loop the tree has there. The reasons say what the code LLVM was given does, so each is turned into what the Sloppy does by looking at the
-// C of the line it points at, which for a strict build is written from the IR in `loops_text_of_ir`:
-// `sl_index_unfit` is a bounds check, `SL_ADD` a check for overflow, `fn_..._f_name` a call of `name`. Some come from how Sloppy builds a program rather than from
+// It's a `--release` build that gives LLVM each function's lines, and the kit's writer saves the remarks of LLVM's loop vectorizer, one file of YAML for
+// each part it optimizes. Each remark is at a line of a `.slop` file, so it's matched to the loop the tree has there. The reasons say what the code LLVM was
+// given does, so each is turned into what the Sloppy does by looking at what the IR does at the line it points at, which `loops_text_of_ir` writes out:
+// `sl_index_unfit` is a bounds check, `SL_ADD` a check for overflow, `fn_0_f_name` a call of `name`. Some come from how Sloppy builds a program rather than from
 // the program, which are marked so, for whoever works on the compiler.
 //
 // LLVM's own words change between versions, so what's printed comes from the remark's name, which changes less, and a name it doesn't know is passed on
 // as LLVM put it. tests/loops checks the reasons by their codes, which are what `--machine` gives.
 
-// Where the build's remarks go, set by `start_loop_remarks`: see `compile`.
-loop_remarks: string
-
-@(private = "file")
+// Where the build's remarks and program go, set by `start_loop_remarks`.
 loops_dir: string
 
 // Somewhere of its own in the cache for the build's remarks and program, so two at once don't mix. Returns where the program goes.
 start_loop_remarks :: proc() -> string {
-	cc := os.get_env("SLOPPY_CC", context.allocator)
-	words := strings.fields(cc)
-	// A strict build's remarks are LLVM's, from the writer, whatever compiles C.
-	if !ir_only_build && len(words) > 0 && !strings.contains(filepath.base(words[0]), "clang") {
-		fmt.eprintfln("sloppy: `loops` reads what clang says about each loop, and SLOPPY_CC says to use `%s`", words[0])
-		os.exit(1)
-	}
 	base := os.get_env("XDG_CACHE_HOME", context.allocator)
 	if base == "" do base = strings.concatenate({os.get_env("HOME", context.allocator), "/.cache"})
 	loops_dir = fmt.aprintf("%s/sloppy/loops-%d", base, os.get_pid())
-	if err := os.make_directory_all(loops_dir); err != nil && err != .Exist {
+	if err := make_directories(loops_dir); err != nil {
 		fmt.eprintfln("sloppy: can't create %s: %v", loops_dir, err)
 		os.exit(1)
 	}
-	loop_remarks = fmt.aprintf("%s/remarks", loops_dir)
 	// The writer keeps a file of them for each part it optimizes, there.
-	if ir_only_build do posix.setenv("LAB_LLVM_REMARKS", strings.clone_to_cstring(loops_dir), true)
+	posix.setenv("LAB_LLVM_REMARKS", strings.clone_to_cstring(loops_dir), true)
 	return fmt.aprintf("%s/program", loops_dir)
 }
 
 // A loop in the program's own code, or a library's with `--std`, and what the tree says it does each time round.
 @(private = "file")
 Loop :: struct {
-	path:      string, // whole, as its `#line` says
+	path:      string, // whole, as a remark's file is matched to
 	shown:     string, // as the program's errors name the file
 	line, last: int, // the lines it spans
 	text:      string, // its first line, as written
@@ -73,8 +60,8 @@ Loop :: struct {
 	lookups:   int, // maps it looks things up in
 	inner:     bool, // has a loop of its own inside it
 	leaves:    int, // the line of a `return` or `break` that leaves it, or 0
-	copies:    [dynamic]Copy, // one for each place clang compiled it: a function can be copied into each caller, and made once for each type
-	in_program: bool, // its function's C is there, so clang saw it
+	copies:    [dynamic]Copy, // one for each place LLVM compiled it: a function can be copied into each caller, and made once for each type
+	in_program: bool, // its function is in the program, so LLVM saw it
 }
 
 // `xs[i]` in a loop's body.
@@ -84,7 +71,6 @@ Indexed :: struct {
 	line:    int,
 	text:    string,
 	in_range: bool, // known to be in range before the loop starts, as `xs[i]` in `for i in 0..xs.length` with nothing in the loop changing its length
-	checked:  bool, // its C checks it: the generator leaves out what it knows is in range, as `in_range` for a `List`
 	other:    bool, // its index is the loop's counter, which goes through the positions of another list
 }
 
@@ -99,26 +85,26 @@ Outcome :: enum {
 Copy :: struct {
 	outcome:  Outcome,
 	width, interleave: int,
-	function: string, // the C function it ended up in
+	function: string, // the function it ended up in
 	analyses: [dynamic]Remark,
 	headline: Remark, // the remark that said how it went
-	orphan:   bool, // no remark said how it went, only why it couldn't: clang says nothing more about a loop with an early exit
+	orphan:   bool, // no remark said how it went, only why it couldn't: LLVM says nothing more about a loop with an early exit
 }
 
 @(private = "file")
 Remark :: struct {
-	kind, name: string, // `Passed`, `Missed` or `Analysis...`, and what clang calls it
+	kind, name: string, // `Passed`, `Missed` or `Analysis...`, and what LLVM calls it
 	file:       string,
 	line:       int,
 	function:   string,
-	text:       string, // what clang said, in its own words
+	text:       string, // what LLVM said, in its own words
 	width, interleave: int,
 }
 
 @(private = "file")
 Whose :: enum {
 	Code, // the program would have to change
-	Generator, // how Sloppy writes C would
+	Generator, // how Sloppy compiles it would
 }
 
 @(private = "file")
@@ -129,7 +115,7 @@ Reason :: struct {
 	names:  [dynamic]string, // what it's about, such as the functions called, which `<names>` in its text stands for
 	text:   string,
 	joined: string, // what goes between the last two names
-	secondary: bool, // from how Sloppy writes C, beside something in the program that would stop the loop anyway
+	secondary: bool, // from how Sloppy compiles it, beside something in the program that would stop the loop anyway
 }
 
 // A function's lines, for saying which one a remark outside a loop is in.
@@ -145,7 +131,7 @@ State :: struct {
 	loops:   [dynamic]Loop,
 	fns:     [dynamic]Fn_Span,
 	paths:   map[string]bool, // the whole path of each file whose loops are reported
-	chunks:  map[string]string, // the C of each line of those files, by `path\x00line`
+	chunks:  map[string]string, // what the IR does at each line of those files, by `path\x00line`
 	resolved: map[string]string, // what a remark calls a file, to its whole path, or "" for none of those
 	cwd:     string,
 }
@@ -154,19 +140,17 @@ State :: struct {
 st: State
 
 // Prints the report for the program just built, and removes what the build left. Returns the exit code.
-report_loops :: proc(c_source: string) -> int {
+report_loops :: proc(ir_text: string) -> int {
 	defer clean_loops_dir()
-	// What each item is in memory is said in C's terms, as `type_layout` works it out, which a strict build's values are laid out as.
-	if ir_only_build do c_layouts_after_a_strict_build()
-	if os.get_env("SLOPPY_LOOPS_KEEP", context.temp_allocator) != "" do _ = os.write_entire_file(fmt.tprintf("%s/program.c", loops_dir), transmute([]u8)c_source)
+	if os.get_env("SLOPPY_LOOPS_KEEP", context.temp_allocator) != "" do _ = os.write_entire_file(fmt.tprintf("%s/program.txt", loops_dir), transmute([]u8)ir_text)
 	st.cwd, _ = os.get_working_directory(context.allocator)
 	for pkg in c.packages do collect_package(pkg, pkg.lib == nil && pkg != c.prelude && pkg != c.sql_pkg && pkg.file != nil && !strings.has_prefix(pkg.file.path, "<"))
 	if lines_in_libraries && c.prelude != nil do collect_package(c.prelude, false)
-	read_chunks(c_source)
+	read_chunks(ir_text)
 	for &l in st.loops do l.in_program = key_of(l.path, l.line) in st.chunks
 	remarks := read_remarks()
 	if len(remarks) == 0 {
-		fmt.eprintfln("sloppy: LLVM said nothing about any loop, so there's nothing to report.%s", ir_only_build ? "" : " It may be that this clang doesn't save remarks.")
+		fmt.eprintln("sloppy: LLVM said nothing about any loop, so there's nothing to report.")
 		return 1
 	}
 	assign(remarks[:])
@@ -175,7 +159,7 @@ report_loops :: proc(c_source: string) -> int {
 	return 0
 }
 
-// SLOPPY_LOOPS_KEEP keeps clang's remarks and the program, and says where they are.
+// SLOPPY_LOOPS_KEEP keeps LLVM's remarks and the program, and says where they are.
 @(private = "file")
 clean_loops_dir :: proc() {
 	if loops_dir == "" do return
@@ -198,7 +182,7 @@ shown_from_here :: proc(path: string) -> string {
 	return path
 }
 
-// What `#line` names a file by, as `debug_path` makes it.
+// A file's whole path, which is what `loops_text_of_ir` names it by.
 @(private = "file")
 whole_path :: proc(path: string) -> string {
 	if filepath.is_abs(path) do return path
@@ -475,12 +459,12 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 				id, is_id := v.index.v.(Ident)
 				base := src[v.base.pos.offset:min(v.base.end, len(src))]
 				in_range := is_id && l.counter != "" && id.name == l.counter && base == l.spans && !strings.contains(l.body, fmt.tprintf("%s = ", base))
-				// A `MutList`'s length can change in the loop, as far as the C compiler knows, unless nothing in it can change it.
+				// A `MutList`'s length can change in the loop, as far as LLVM knows, unless nothing in it can change it.
 				if t := prune(v.base.type); in_range && t.kind == .Named && t.info.name == "MutList" {
 					for change in ([]string{".push(", ".pop(", ".insert(", ".remove(", ".clear("}) do if strings.contains(l.body, change) do in_range = false
 				}
 				other := is_id && l.counter != "" && id.name == l.counter && l.spans != "" && base != l.spans
-				append(&l.indexed, Indexed{v.base.type, int(e.pos.line), src[e.pos.offset:min(e.end, len(src))], in_range, !(v.base in index_check_left_out), other})
+				append(&l.indexed, Indexed{v.base.type, int(e.pos.line), src[e.pos.offset:min(e.end, len(src))], in_range, other})
 			}
 		}
 		walk_expr(w, v.base)
@@ -490,10 +474,10 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 	}
 }
 
-// The C of each line of the files reported on, from the `#line`s a build for a debugger has. A function's C between two of them is all on one line.
+// What the IR does at each line of the files reported on, from the `#line`s in what `loops_text_of_ir` wrote.
 @(private = "file")
-read_chunks :: proc(c_source: string) {
-	text := c_source
+read_chunks :: proc(ir_text: string) {
+	text := ir_text
 	path := ""
 	line := 0
 	for each in strings.split_lines_iterator(&text) {
@@ -531,16 +515,9 @@ read_remarks :: proc() -> [dynamic]Remark {
 	entries, err := os.read_all_directory_by_path(loops_dir, context.allocator)
 	if err != nil do return out
 	names := make([dynamic]string)
-	for entry in entries do if strings.has_prefix(entry.name, "remarks") || strings.has_suffix(entry.name, ".remarks.yaml") do append(&names, entry.fullpath)
-	// In the order ThinLTO numbered them, so a report comes out the same each time.
-	slice.sort_by(names[:], proc(a, b: string) -> bool {
-		number :: proc(name: string) -> int {
-			n, _ := strconv.parse_int(strings.trim_suffix(name[strings.last_index(name, ".thin.") + 6:], "."))
-			return strings.contains(name, ".thin.") ? n : -1
-		}
-		// A strict build's are by part, `part-00.o.remarks.yaml`, in order of their names.
-		return number(a) < number(b) || number(a) == number(b) && a < b
-	})
+	for entry in entries do if strings.has_suffix(entry.name, ".remarks.yaml") do append(&names, entry.fullpath)
+	// By part, `part-00.o.remarks.yaml`, so a report comes out the same each time.
+	slice.sort(names[:])
 	for name in names {
 		data, read_err := os.read_entire_file(name, context.allocator)
 		if read_err != nil do continue
@@ -549,7 +526,7 @@ read_remarks :: proc() -> [dynamic]Remark {
 	return out
 }
 
-// Clang's YAML, which only ever has this shape: a document for each remark, its fields at the start of a line, and `Args` a list of one-key maps.
+// LLVM's YAML, which only ever has this shape: a document for each remark, its fields at the start of a line, and `Args` a list of one-key maps.
 @(private = "file")
 parse_remarks :: proc(text: string, out: ^[dynamic]Remark) {
 	text := text
@@ -650,7 +627,7 @@ yaml_value :: proc(text: string) -> string {
 	return value
 }
 
-// The whole path of a file a remark names, if it's one reported on. Clang writes one under the directory it ran in from there, so it's matched by its end.
+// The whole path of a file a remark names, if it's one reported on. One under the directory the build ran in is written from there, so it's matched by its end.
 @(private = "file")
 resolve :: proc(file: string) -> string {
 	if file == "" do return ""
@@ -785,7 +762,7 @@ assign :: proc(remarks: []Remark) {
 	for a in pending do orphan(a, &orphans)
 }
 
-// What a line's C calls and checks, which is what clang's reasons are about.
+// What a line calls and checks, which is what LLVM's reasons are about.
 @(private = "file")
 C_Calls :: struct {
 	bounds, overflow, divide, shift, convert, panics, counts, allocates, adds, builds, table, closure, method, unwinding: bool,
@@ -798,21 +775,11 @@ calls_in :: proc(text: string) -> C_Calls {
 	out: C_Calls
 	is_word :: proc(ch: u8) -> bool {return ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9'}
 	if strings.contains(text, "sl_unwinding") do out.unwinding = true
-	text := without_unwinding(text)
 	if strings.contains(text, "->fn))(") do out.closure = true
-	if strings.contains(text, "->vt[") || strings.contains(text, ".vt[") do out.method = true
+	if strings.contains(text, "->vt[") do out.method = true
 	i := 0
 	for i < len(text) {
 		ch := text[i]
-		if ch == '"' {
-			i += 1
-			for i < len(text) && text[i] != '"' {
-				if text[i] == '\\' do i += 1
-				i += 1
-			}
-			i += 1
-			continue
-		}
 		if !is_word(ch) || i > 0 && is_word(text[i - 1]) {
 			i += 1
 			continue
@@ -820,25 +787,25 @@ calls_in :: proc(text: string) -> C_Calls {
 		start := i
 		for i < len(text) && is_word(text[i]) do i += 1
 		if i >= len(text) || text[i] != '(' do continue
-		word := strings.trim_suffix(text[start:i], "_FAILS")
+		word := text[start:i]
 		switch {
 		case word == "sl_index_unfit": out.bounds = true
-		case word == "SL_ADD" || word == "SL_SUB" || word == "SL_MUL" || word == "SL_NEG": out.overflow = true
+		case word == "SL_ADD" || word == "SL_SUB" || word == "SL_MUL": out.overflow = true
 		case word == "SL_DIV" || word == "SL_REM": out.divide = out.divide || !by_constant(text[i:])
 		case word == "SL_SHL" || word == "SL_SHR": out.shift = out.shift || !by_constant(text[i:])
-		case word == "SL_FLOAT_TO_INT" || word == "sl_float_unfit": out.convert = true
+		case word == "SL_FLOAT_TO_INT": out.convert = true
 		case strings.has_prefix(word, "sl_panic"): out.panics = true
-		case strings.has_prefix(word, "sl_retain") || strings.has_prefix(word, "sl_release") || is_numbered(word, "rel_") || is_numbered(word, "ret_"): out.counts = true
-		case strings.has_prefix(word, "sl_alloc") || strings.has_prefix(word, "list_new_") || strings.has_prefix(word, "list_copy_") || strings.has_prefix(word, "sl_string_new") || strings.has_prefix(word, "sl_string_copy"): out.allocates = true
+		case strings.has_prefix(word, "sl_retain") || strings.has_prefix(word, "sl_release"): out.counts = true
+		case strings.has_prefix(word, "sl_alloc") || strings.has_prefix(word, "sl_string_new") || strings.has_prefix(word, "sl_string_copy"): out.allocates = true
 		case strings.has_prefix(word, "list_push_"): out.adds = true
-		case strings.has_prefix(word, "sl_b_") || strings.has_prefix(word, "show_"): out.builds = true
+		case strings.has_prefix(word, "sl_b_"): out.builds = true
 		case strings.has_prefix(word, "table_"): out.table = true
 		case strings.has_prefix(word, "fn_"):
 			at := strings.index(word, "_f_")
 			if at < 0 do continue
-			name := c_field_name(strings.trim_suffix(word[at + 3:], "_lent"))
+			name := c_field_name(word[at + 3:])
 			if !slice.contains(out.fns[:], name) do append(&out.fns, name)
-		case strings.has_prefix(word, "sl_") && word != "sl_where":
+		case strings.has_prefix(word, "sl_"):
 			if !slice.contains(out.runtime[:], word) do append(&out.runtime, word)
 		}
 	}
@@ -874,8 +841,8 @@ c_field_name :: proc(written: string) -> string {
 	return strings.to_string(b)
 }
 
-// Whether the checked `/`, `%` or shift whose arguments start here is by a number written out, other than 0 and -1, which clang folds away: as
-// `(int64_t, a, ((int64_t)2LL), "where")`.
+// Whether the checked `/`, `%` or shift whose arguments start here is by a number written out, other than 0 and -1, which LLVM folds away: as
+// `(int64_t, a, 2, w)`.
 @(private = "file")
 by_constant :: proc(text: string) -> bool {
 	depth := 0
@@ -893,10 +860,8 @@ by_constant :: proc(text: string) -> bool {
 			if commas == 2 do start = i + 1
 			if commas == 3 {
 				arg := strings.trim_space(text[start:i])
-				arg = strings.trim_suffix(strings.trim_suffix(arg, ")"), "LL")
-				if close := strings.last_index_byte(arg, ')'); close >= 0 do arg = arg[close + 1:]
-				if arg == "" || arg == "0" || arg == "-1" || arg == "0U" do return false
-				for c in arg do if (c < '0' || c > '9') && c != 'U' && c != '-' do return false
+				if arg == "0" || arg == "-1" do return false
+				for c in arg do if (c < '0' || c > '9') && c != '-' do return false
 				return true
 			}
 		}
@@ -904,73 +869,12 @@ by_constant :: proc(text: string) -> bool {
 	return false
 }
 
-// The C without what runs when a task is being stopped, after each call in a program with tasks: it lets go of what's held and returns, which is a way
-// out of the loop (`task-check`), and not something done each time round. The same way out is in the branch of a check that failed, after the call
-// that says why, which stays, as the check is the loop's.
-@(private = "file")
-without_unwinding :: proc(text: string) -> string {
-	MARK :: "if (SL_UNLIKELY("
-	if !strings.contains(text, MARK) do return text
-	b := strings.builder_make(context.temp_allocator)
-	rest := text
-	for {
-		at := strings.index(rest, MARK)
-		if at < 0 do break
-		// The condition, to its last bracket, and the block after it.
-		close := at + 3
-		for depth := 0; close < len(rest); close += 1 {
-			if rest[close] == '(' do depth += 1
-			if rest[close] == ')' {
-				depth -= 1
-				if depth == 0 do break
-			}
-		}
-		if !strings.has_prefix(rest[min(close + 1, len(rest)):], " {") {
-			strings.write_string(&b, rest[:at + len(MARK)])
-			rest = rest[at + len(MARK):]
-			continue
-		}
-		open := close + 2
-		end := open
-		for depth := 0; end < len(rest); end += 1 {
-			if rest[end] == '{' do depth += 1
-			if rest[end] == '}' {
-				depth -= 1
-				if depth == 0 do break
-			}
-		}
-		body := rest[open + 1:min(end, len(rest))]
-		switch {
-		case rest[at + len(MARK):close] == "sl_unwinding)":
-			strings.write_string(&b, rest[:at])
-		case strings.contains(body, "return"):
-			strings.write_string(&b, rest[:open + 1])
-			if first := strings.index_byte(body, ';'); first >= 0 && strings.contains(body[:first], "_unfit(") do strings.write_string(&b, body[:first + 1])
-			strings.write_string(&b, " }")
-		case:
-			strings.write_string(&b, rest[:min(end + 1, len(rest))])
-		}
-		rest = rest[min(end + 1, len(rest)):]
-	}
-	strings.write_string(&b, rest)
-	return strings.to_string(b)
-}
-
-@(private = "file")
-is_numbered :: proc(word, prefix: string) -> bool {
-	if !strings.has_prefix(word, prefix) || len(word) == len(prefix) do return false
-	for ch in word[len(prefix):] do if ch < '0' || ch > '9' do return false
-	return true
-}
-
-// The C of a line, and only what's inside the loop on the loop's own first line, which also has what's done before the loop starts.
+// What a line does, and only what's inside the loop on the loop's own first line, which also has what's done before the loop starts.
 @(private = "file")
 chunk_at :: proc(l: ^Loop, path: string, line: int) -> string {
 	text := st.chunks[key_of(path, line)] or_else ""
 	if path != l.path || line != l.line do return text
-	for start in ([]string{"for (", "while ("}) {
-		if at := strings.index(text, start); at >= 0 do return text[at:]
-	}
+	if at := strings.index(text, "for ("); at >= 0 do return text[at:]
 	return text
 }
 
@@ -1040,7 +944,7 @@ names_list :: proc(names: []string, joined := "or") -> string {
 @(private = "file")
 PANICS :: []string{"bounds-check", "bounds-check-known", "overflow-check", "divide-check", "shift-check", "convert-check", "can-panic"}
 
-// What on a line of C stops clang from doing several items at once, in the program's terms. `where_` says where it is, if not in the loop itself.
+// What on a line stops LLVM from doing several items at once, in the program's terms. `where_` says where it is, if not in the loop itself.
 @(private = "file")
 call_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, line: int, calls: C_Calls, where_: string) -> bool {
 	before := len(out)
@@ -1048,9 +952,9 @@ call_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, line: int, calls: C_Calls,
 		known := make([dynamic]string, context.temp_allocator)
 		other := make([dynamic]string, context.temp_allocator)
 		unknown := make([dynamic]string, context.temp_allocator)
-		// Each by whether its own C has the check, as the line's can be another's.
+		// By what's indexed, as the tree has it.
 		for x in l.indexed {
-			if x.line != line || where_ != "" || !x.checked do continue
+			if x.line != line || where_ != "" do continue
 			list := x.in_range ? &known : x.other ? &other : &unknown
 			if !slice.contains(list[:], x.text) do append(list, x.text)
 		}
@@ -1076,10 +980,9 @@ call_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, line: int, calls: C_Calls,
 	return len(out) > before
 }
 
-// Why a loop wasn't vectorized, from what clang said of one copy of it.
+// Why a loop wasn't vectorized, from what LLVM said of one copy of it.
 @(private = "file")
 copy_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, cp: ^Copy) {
-	header := chunk_at(l, l.path, l.line)
 	found_specific := false
 	count_unknown, early, value_after, generic := false, false, false, false
 	for a in cp.analyses {
@@ -1102,7 +1005,7 @@ copy_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, cp: ^Copy) {
 				if call_reasons(out, l, a.line, calls_in(chunk_at(l, path, a.line)), "") do found_specific = true
 				continue
 			}
-			// In a function clang copied into the loop.
+			// In a function LLVM copied into the loop.
 			name := ""
 			for f in st.fns do if f.path == path && a.line >= f.first && a.line <= f.last do name = f.name
 			if call_reasons(out, l, 0, calls_in(chunk_at(l, path, a.line)), name != "" ? fmt.tprintf(" (in `%s`, which is copied into the loop)", name) : "") do found_specific = true
@@ -1130,8 +1033,6 @@ copy_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, cp: ^Copy) {
 		switch {
 		case l.is_while:
 			add_reason(out, "unknown-count", .Code, 0, "it's a `while`, and LLVM can't tell from its condition how many times it goes round")
-		case strings.contains(header, "->f_length; i"):
-			add_reason(out, "length-read-each-time", .Code, 0, "it's over a `MutList`, which the loop could change, so its length is read again each time round, and LLVM can't tell that nothing in the body changes it. A `List` is read once")
 		case:
 			add_reason(out, "unknown-count", .Code, 0, "LLVM can't tell how many times it goes round")
 		}
@@ -1187,7 +1088,7 @@ loop_calls :: proc(l: ^Loop) -> []string {
 	return calls[:]
 }
 
-// The reasons for all of a loop's copies, each once. A reason from how Sloppy writes C is only worth fixing for a loop that would then be left with nothing in
+// The reasons for all of a loop's copies, each once. A reason from how Sloppy compiles is only worth fixing for a loop that would then be left with nothing in
 // its way, so beside a call that stays, it's secondary.
 @(private = "file")
 loop_reasons :: proc(l: ^Loop) -> []Reason {
@@ -1209,7 +1110,7 @@ loop_reasons :: proc(l: ^Loop) -> []Reason {
 	}
 	stays := false
 	for r in out do stays = stays || strings.has_prefix(r.code, "calls")
-	for &r in out do r.secondary = stays && (r.code == "task-check" || r.code == "length-read-each-time")
+	for &r in out do r.secondary = stays && r.code == "task-check"
 	return out[:]
 }
 
@@ -1324,7 +1225,7 @@ print_report :: proc() {
 	vectorized := 0
 	types := make([dynamic]^Type)
 	type_keys := make(map[string]bool)
-	generator := make(map[string][dynamic]string) // a reason that's the generator's, and the loops it's in
+	generator := make(map[string][dynamic]string) // a reason that's the compiler's, and the loops it's in
 	often := make(map[string]int) // how many loops have each reason
 	order := make([dynamic]^Loop)
 	for &l in st.loops do if reported(&l) do append(&order, &l)
@@ -1473,10 +1374,9 @@ pad_right :: proc(text: string, width: int) -> string {
 	return strings.concatenate({text, strings.repeat(" ", max(width - len(text), 0), context.temp_allocator)}, context.temp_allocator)
 }
 
-// A strict build's program, as the C of each line that `read_chunks` reads: a `#line` before each line of the program's own functions, and
-// for each what the IR the writer was given does there, written as the C that `calls_in` and the reasons above look for: a checked `+` is
-// `SL_ADD(`, a call of the program's `total` is `fn_0_f_total(`, a checked index is `sl_index_unfit(`. Set by `lab_ir_build` for `loops`, from
-// the program's functions and the helpers they call, which say what a call does.
+// What the program's IR does at each line, which `read_chunks` reads: a `#line` before each line of the program's own functions, and for each what
+// `calls_in` and the reasons above look for: a checked `+` is `SL_ADD(`, a call of the program's `total` is `fn_0_f_total(`, a checked index is
+// `sl_index_unfit(`. Set by `lab_ir_build` for `loops`, from the program's functions and the helpers they call, which say what a call does.
 loops_ir_text: string
 
 loops_text_of_ir :: proc(program: []Lab_Function, helpers: []Lab_Function) -> string {
@@ -1537,7 +1437,7 @@ loops_op_text :: proc(b: ^strings.Builder, f: ^Lab_Function, pc: int, by_name: m
 		if pc > 0 && f.code[pc-1].op == .Call && lab_check_call(f.calls[f.code[pc-1].a].instance) do break
 		strings.write_string(b, "sl_unwinding; ")
 	case .Add, .Sub, .Mul:
-		// The step of a loop's counter, on its first line, which C's `i++` doesn't check.
+		// The step of a loop's counter, on its first line, which can't overflow.
 		if op.target == 0 || step do break
 		checked(b, f, op.op, op.b)
 	case .Div, .Rem: checked(b, f, op.op, op.b)
@@ -1548,7 +1448,7 @@ loops_op_text :: proc(b: ^strings.Builder, f: ^Lab_Function, pc: int, by_name: m
 	callee := by_name[fmt.tprintf("lab_%s", name)] or_else by_name[fmt.tprintf("lab_call_%s", name)]
 	switch {
 	case callee != nil && (callee.display != "" || callee.frame != "") && !strings.has_prefix(callee.display, "closure in"):
-		// As C names a function of the program's or the prelude's: `fn_N_f_` and its name, which `c_field_name` reads back.
+		// A function of the program's or the prelude's is `fn_0_f_` and its name, which `c_field_name` reads back.
 		shown := callee.display != "" ? callee.display : callee.frame
 		shown = shown[strings.last_index_byte(shown, '.') + 1:]
 		strings.write_string(b, "fn_0_f_")

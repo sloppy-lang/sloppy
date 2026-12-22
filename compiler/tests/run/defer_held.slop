@@ -1,0 +1,48 @@
+// A `defer` that reads what's kept in a box: a value that can't change, a `var` as it is when the function is left, and a function's own closure.
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+
+fn parsed(i: int): Result<int, string> { return if i % 2 == 0 { Ok(i) } else { Err("odd ${i}") } }
+fn say<T>(what: string, v: T) { print("${what} ${debug(v)}") }
+
+fn run(i: int): Result<int, string> {
+  let first = parsed(i)
+  defer say("first", first)
+  var last = parsed(i)
+  defer say("last", last)
+  let count: int? = if i == 0 { None } else { Some(i) }
+  defer say("count", count)
+  var either: int | string = i
+  defer say("either", either)
+  var pet: Named? = None
+  defer print("pet ${pet?.called() ?? "none"}")
+  var done = () => print("not done")
+  defer done()
+  last = parsed(i + 1)
+  let n = try last
+  either = "ran"
+  pet = Some(Dog { name: "rex" })
+  done = () => print("done ${n}")
+  return Ok(n)
+}
+
+fn main() {
+  print("= ${debug(run(0))}")
+  print("= ${debug(run(1))}")
+}
+
+// expect: not done
+// expect: pet none
+// expect: either 0
+// expect: count None
+// expect: last Err("odd 1")
+// expect: first Ok(0)
+// expect: = Err("odd 1")
+// expect: done 2
+// expect: pet rex
+// expect: either "ran"
+// expect: count Some(1)
+// expect: last Ok(2)
+// expect: first Err("odd 1")
+// expect: = Ok(2)

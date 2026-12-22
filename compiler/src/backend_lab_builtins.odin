@@ -1,7 +1,6 @@
 package sloppy
 
-// These builtins have ordinary, concrete entry points. Let finish_call
-// choose their instantiation, including which arguments it can borrow.
+// These builtins have ordinary, concrete entry points.
 lab_builtin_call :: proc(f: ^Fn_Info) -> bool {
 	if f.library != "prelude" do return false
 	if f.decl.body != nil {
@@ -48,7 +47,7 @@ lab_builtin_call :: proc(f: ^Fn_Info) -> bool {
 	if !f.owner.is_prelude do return false
 	switch f.owner.name {
 	case "fs":
-		// Keep fs_runner's blocking pool and $run's yield and unwind
+		// Keep the blocking pool and $run's yield and unwind
 		// checks in the concrete builtin, including its job release.
 		switch f.name {
 		case "readText", "readBytes", "readAt", "writeText", "create", "append", "sync",
@@ -104,7 +103,7 @@ lab_collection_item :: proc(t: ^Type) -> Lab_Kind {
 	if lab_ref_option(t) do return .Obj
 	// Strict IR passes an optional interface as its nullable box. The
 	// collection keeps it inline, which only an adapter that knows that reads.
-	if ir_only_build && lab_interface_option(t) do return .Obj
+	if lab_interface_option(t) do return .Obj
 	if lab_option_type(t) do return .Optional
 	if lab_boxed_number(t) || lab_json_wrapper(t) || lab_json_box(t) || lab_result_inner(t) do return .Obj
 	if lab_closure_type(t) && lab_result_closed(t) do return .Obj
@@ -118,7 +117,7 @@ lab_direct_item :: proc(t: ^Type) -> Lab_Kind {
 	if lab_char_type(item) do return .I64
 	if lab_nominal_int(item) do return .I64
 	// An `f32`, and a one-value type over one, is its bits in a word, as a float word is. Mixed with C, a plain one's collections are C's.
-	if lab_f32_type(item) && (ir_only_build || !lab_f32_prim(item)) do return .I64
+	if lab_f32_type(item) do return .I64
 	if item.kind == .Prim && is_int_prim(item.prim) do return .I64
 	if item.kind == .Never || item.kind == .Void do return .I64
 	if lab_string_wrapper(item) do return .Str
@@ -128,8 +127,14 @@ lab_direct_item :: proc(t: ^Type) -> Lab_Kind {
 	return .Void
 }
 
-// Map.put and MutMap.put take a held value, as a Result, in its box, as MutList's builtins do.
-lab_map_put_builtin :: proc(f: ^Fn_Info) -> bool {
-	return f.library == "prelude" && f.decl.body == nil && f.owner != nil && f.owner.is_prelude && f.has_self &&
-	       (f.owner.name == "Map" || f.owner.name == "MutMap") && f.name == "put"
+// A collection's own call that takes an item or a key as it's kept: one in a box of its own, as a `Result`, is lent in the box and copied
+// by the call where it keeps it.
+lab_keeping_builtin :: proc(f: ^Fn_Info) -> bool {
+	if f.library != "prelude" || f.decl.body != nil || f.owner == nil || !f.owner.is_prelude || !f.has_self do return false
+	switch f.owner.name {
+	case "Map", "MutMap": return f.name == "put" || f.name == "get" || f.name == "has" || f.name == "remove"
+	case "Set", "MutSet": return f.name == "add" || f.name == "has" || f.name == "remove"
+	case "List": return f.name == "add"
+	}
+	return lab_mutlist_builtin(f)
 }

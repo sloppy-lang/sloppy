@@ -1,10 +1,8 @@
 package sloppy
 
-import "core:strings"
-
 // Shifts, narrow arithmetic and conversions between numbers, as IR, and calls through a closure.
 
-// What a body asked for, apart from the C that's written for it.
+// What a body asked for.
 Lab_Sum :: struct {
 	convert:  bool,
 	op:       Binary_Op,
@@ -14,10 +12,8 @@ Lab_Sum :: struct {
 	caller:   bool, // takes a third word, its caller's place, which it names in place of `at`: see lab_checked_sum
 }
 
-lab_sum_at :: proc(gen: ^Gen, pos: Pos) -> string {
-	if gen.ir_only != nil do return aprintf("%s:%d", path_at(gf.file, pos.offset), pos.line)
-	if gen.no_text || gf.fc != nil && gf.fc.callers_place do return ""
-	return strings.clone(source_location(gf.file, gf.written_at != nil ? gf.written_at^ : pos))
+lab_sum_at :: proc(pos: Pos) -> string {
+	return aprintf("%s:%d", path_at(gf.file, pos.offset), pos.line)
 }
 
 // How many bytes a whole number takes, and whether it has a sign.
@@ -52,9 +48,9 @@ lab_con_panic :: proc(c: ^Lab_Con, at, message: string, quiet := false) {
 
 lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	if call.result != .I64 || sum.at == "" do return nil
-	if sum.convert && sum.from == .Decimal && g.ir_only != nil {
-		// `int(d)` or `float(d)`, of the decimal the box lends: as stock's bridge, which reads the box's value.
-		// A narrower whole type is reached through `int`, and checked as stock's SL_CONVERT checks it.
+	if sum.convert && sum.from == .Decimal {
+		// `int(d)` or `float(d)`, of the decimal the box lends.
+		// A narrower whole type is reached through `int`, and checked.
 		_, _, whole := lab_con_int(sum.to)
 		if len(call.params) != 1 || call.params[0] != .Obj || !whole && sum.to != .Float do return nil
 		c: Lab_Con
@@ -93,11 +89,10 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	case .Div, .Rem:
 		// The signed helpers check zero and min(i64)/-1. A narrow
 		// quotient can still overflow its own type after that check.
-		if g.ir_only == nil do return nil
 		b := lab_con_cast(&c, 1, sum.to)
 		if sum.to == .U64 {
 			// Unsigned, so by 0 is the only check: no quotient is too big. lab_mem_narrow's 8-byte unsigned DIV or REM is the writers'
-			// UDIV or UREM. Stock's SL_DIV also takes a divisor of u64.max as its `MIN / -1`, which is wrong for an unsigned type.
+			// UDIV or UREM.
 			by_zero := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, b, 0))
 			lab_con_panic(&c, sum.at, sum.op == .Div ? "division by zero" : "remainder by zero")
 			lab_con_zero(&c)
@@ -107,8 +102,8 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 		}
 		made: int
 		if ir_only_release {
-			// In a release build the checks of lab_div and lab_rem are made here, where the call is, as stock's SL_DIV and SL_REM are
-			// in its C: LLVM then sees what it divides by, and a constant divisor becomes a multiplication, as it does for stock.
+			// In a release build the checks of lab_div and lab_rem are made here, where the call is:
+			// LLVM then sees what it divides by, and a constant divisor becomes a multiplication.
 			// lab_div and lab_rem are written once, in one part, and every other part has to call them.
 			by_zero := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, b, 0))
 			lab_con_panic(&c, sum.at, sum.op == .Div ? "division by zero" : "remainder by zero")
@@ -170,7 +165,7 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	sub := sum.op == .Sub || sum.op == .Sub_Wrap
 	checked := sum.op == .Add || sum.op == .Sub || sum.op == .Mul
 	if checked && size == 4 && ir_only_release {
-		// As stock's __builtin_add_overflow and the others are for a 32-bit number: made in 32 bits, with what overflows taken.
+		// Of a 32-bit number, made in 32 bits, with what overflows taken.
 		made := lab_mem_op(&c.b, sum.op == .Add ? .Add : sub ? .Sub : .Mul, .I64, a, b, sign ? 1 : 0, 4)
 		lab_mem_op(&c.b, .Return, a = made)
 		lab_mem_land(&c.b, made)
@@ -335,13 +330,10 @@ lab_con_conversion :: proc(c: ^Lab_Con, sum: Lab_Sum) -> bool {
 	return true
 }
 
-// Calls a closure the body has: see lab_callback_bridge. Its arguments are the closure's, so what's in a box gets an owner of its own.
+// Calls a closure the body has. Its arguments are the closure's, so what's in a box gets an owner of its own.
 lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", boxed: ^C_Type = nil) -> ^Lab_Function {
 	t := lab_canon(signature)
 	if t.kind != .Fn || len(call.params) == 0 || call.params[0] != .Obj do return nil
-	if g.ir_only == nil {
-		for by_pointer in closure_takes_pointer(t.params) do if by_pointer do return nil
-	}
 	ret := lab_box_ctype(t.ret)
 	nothing := prune(t.ret).kind == .Void
 	back := nothing ? Lab_Con_Rep.Word : lab_con_result_rep(g, t.ret, ret, call.result)
@@ -388,21 +380,5 @@ lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", 
 	if !ok do return nil
 	if nothing do lab_con_zero(&c)
 	else do lab_con_give_ir(&c, v, back)
-	return lab_con_end(&c)
-}
-
-// What a function that's used as a value is entered through: the same without the closure.
-lab_con_value_thunk :: proc(g: ^Gen, inst: ^Instance, id: int, by_pointer: []bool) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
-	for by in by_pointer do if by do return nil
-	params := make([]^C_Type, len(inst.params) + 1, context.temp_allocator)
-	params[0] = &lab_con_pointer
-	for t, i in inst.params do params[i+1] = lab_box_ctype(t)
-	ret := lab_box_ctype(inst.ret)
-	c: Lab_Con
-	if !lab_con_begin(&c, g, aprintf("closure_%d", id), params, ret) do return nil
-	out, ok := lab_con_call(&c, inst.name, c.params[1:], ret)
-	if !ok do return nil
-	lab_con_return(&c, out)
 	return lab_con_end(&c)
 }

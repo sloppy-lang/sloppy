@@ -1,12 +1,12 @@
 package sloppy
 
 // What's known of a call before it's made: its method and type arguments, whether it can panic or names its caller's place, and its
-// arithmetic. Apart from codegen.odin so they outlive the C generator.
+// arithmetic.
 
 import "core:slice"
 import "core:strings"
 
-// What `callerName()` says where it's written: the named function around the C being written, as a person calls it, or the test.
+// What `callerName()` says where it's written: the named function around it, as a person calls it, or the test.
 callers_name :: proc() -> string {
 	for fc := gf.fc; fc != nil; fc = fc.parent {
 		if fc.test_name != "" do return fc.test_name
@@ -145,64 +145,4 @@ names_callers_place :: proc(f: ^Fn_Info) -> bool {
 	case "Duration": return f.name == "millis" || f.name == "seconds" || f.name == "minutes" || f.name == "hours"
 	}
 	return false
-}
-
-// Which of a function value's parameters its C function takes as a pointer to the caller's copy. x86-64 has six registers for `self` and the
-// first arguments, and a `Decimal` that doesn't fit what's left goes on the stack, which the caller writes twice to retain it and the callee
-// reads back: through a function value, `fn(Decimal, Decimal, Decimal)` took 5.5 ns a call that way, and 4.6 with the last by pointer. Both ends
-// work it out from the parameters' types alone, so they agree. It's the same on every target, though others have more registers, as the C a
-// program becomes doesn't depend on where it's compiled or for what, and a pointer costs them next to nothing. Every program without such a
-// function value has the C it had.
-closure_takes_pointer :: proc(params: []^Type) -> []bool {
-	out := make([]bool, len(params), context.temp_allocator)
-	used := 1
-	for p, i in params {
-		switch ctype(p).name {
-		case "SlDecimal":
-			if used + 2 <= 6 {
-				used += 2
-			} else {
-				out[i] = true
-				used += 1
-			}
-		case "double", "float":
-		case:
-			used += 1
-		}
-	}
-	return out
-}
-
-arithmetic :: proc(op: Binary_Op, a, b: string, t: ^Type, pos: Pos, own := 0) -> string {
-	ct := ctype(t)
-	n := held_number(t)
-	is_float := n.kind == .Prim && is_float_prim(n.prim)
-	where_at := where_text(pos)
-	if n.kind == .Prim && n.prim == .Decimal {
-		// The checker made `/` a multiplication by the reciprocal of what it divides by, which it wrote out. `own` says which sides the
-		// operation lets go of itself: see `take_operand`.
-		#partial switch op {
-		case .Add: return aprintf("SL_DEC_ADD(%s, %s, %d, %s)", a, b, own, where_at)
-		case .Sub: return aprintf("SL_DEC_SUB(%s, %s, %d, %s)", a, b, own, where_at)
-		case .Mul, .Div: return aprintf("SL_DEC_MUL(%s, %s, %d, %s)", a, b, own, where_at)
-		case .Rem: return aprintf("SL_DEC_REM(%s, %s, %d, %s)", a, b, own, where_at)
-		}
-	}
-	#partial switch op {
-	case .Add: return is_float ? aprintf("(%s + %s)", a, b) : aprintf("SL_ADD(%s, %s, %s, %s)", ct.name, a, b, where_at)
-	case .Sub: return is_float ? aprintf("(%s - %s)", a, b) : aprintf("SL_SUB(%s, %s, %s, %s)", ct.name, a, b, where_at)
-	case .Mul: return is_float ? aprintf("(%s * %s)", a, b) : aprintf("SL_MUL(%s, %s, %s, %s)", ct.name, a, b, where_at)
-	case .Div: return is_float ? aprintf("(%s / %s)", a, b) : aprintf("SL_DIV(%s, %s, %s, %s)", ct.name, a, b, where_at)
-	case .Rem: return is_float ? aprintf("fmod(%s, %s)", a, b) : aprintf("SL_REM(%s, %s, %s, %s)", ct.name, a, b, where_at)
-	case .Add_Wrap, .Sub_Wrap, .Mul_Wrap:
-		// Unsigned arithmetic wraps by definition, and casting back to the signed type does what's wanted.
-		symbol := op == .Add_Wrap ? "+" : (op == .Sub_Wrap ? "-" : "*")
-		return aprintf("((%s)((uint64_t)%s %s (uint64_t)%s))", ct.name, a, symbol, b)
-	case .Bit_And: return aprintf("((%s)(%s & %s))", ct.name, a, b)
-	case .Bit_Or: return aprintf("((%s)(%s | %s))", ct.name, a, b)
-	case .Bit_Xor: return aprintf("((%s)(%s ^ %s))", ct.name, a, b)
-	case .Shl: return aprintf("SL_SHL(%s, %s, %s, %s)", ct.name, a, b, where_at)
-	case .Shr: return aprintf("SL_SHR(%s, %s, %s, %s)", ct.name, a, b, where_at)
-	}
-	return "0"
 }

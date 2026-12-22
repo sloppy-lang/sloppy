@@ -51,8 +51,7 @@ build client build/sloppy build --sanitize -o "$work/client" tests/h2/client.slo
 build trailers build/sloppy build --sanitize -o "$work/trailers" tests/h2/trailers.slop
 build plain-client build/sloppy build --sanitize -o "$work/plain-client" tests/h2/plain.slop
 # What a server that doesn't ask for HTTP/2 carries: none of it. Built with a cache of its own, so that cache can be looked into.
-plain_cache=$work/plain-cache
-build plain env XDG_CACHE_HOME=$plain_cache build/sloppy build --release -o "$work/plain" tests/image/plain.slop
+build plain build/sloppy build --release -o "$work/plain" tests/image/plain.slop
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" -days 2 -subj /CN=localhost \
     -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" 2>/dev/null || exit 1
 head -c 3000000 /dev/urandom >"$work/file.bin"
@@ -63,8 +62,6 @@ for i in "${!builds[@]}"; do
     fail "${builds[$i]} doesn't build:"$'\n'"$(head -30 "$work/build-${builds[$i]}.log")"
     finish_tests
 done
-# goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
-if find "$plain_cache" -name 'http_h2*' -o -name 'hpack*' -o -name 'h2.*' | grep -q .; then fail "a plain server builds HTTP/2"; else pass "a plain server doesn't build HTTP/2, or HPACK"; fi
 carried build/sloppy tests/image/plain.slop "$work/plain.carries"
 if [ -s "$work/plain.carries" ] && ! grep -q -E 'sl_http_h2|serveStreams' "$work/plain.carries"; then pass "a plain server has nothing of HTTP/2"; else fail "a plain server has something of HTTP/2"; fi
 if LC_ALL=C grep -qaP 'Date: %s\r\nTransfer-Encoding' "$work/plain"; then fail "a plain server has trailers in it"; else pass "nor does it have trailers"; fi

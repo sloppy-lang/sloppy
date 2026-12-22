@@ -1,0 +1,55 @@
+// What an interface's methods can give and take besides references: narrow numbers, chars and types around them, options, an option of the
+// interface, and one of several types from a value of one of them.
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type UserId(int)
+type Low = { n: int }
+type High = { s: string }
+interface Source {
+  fn id(self): UserId
+  fn letter(self): Char
+  fn byte(self): u8
+  fn half(self): f32
+  fn big(self): u64
+  fn friend(self): Named?
+  fn pass(self, v: Named?): Named?
+  fn only(self, v: Named): Named
+  fn either(self, v: int | string): int | string
+  fn read(self, v: Result<int, Low | High>): Result<int, Low | High>
+}
+type File: Source = { n: int }
+fn File.id(self): UserId { return UserId(self.n) }
+fn File.letter(self): Char { return 'x' }
+fn File.byte(self): u8 { return 200 }
+fn File.half(self): f32 { return 1.5 }
+fn File.big(self): u64 { return 9000000000 }
+fn File.friend(self): Named? { return if self.n > 0 { Some(Dog { name: "f${self.n}" }) } else { None } }
+fn File.pass(self, v: Named?): Named? { return v }
+fn File.only(self, v: Named): Named { return v }
+fn File.either(self, v: int | string): int | string { return v }
+fn File.read(self, v: Result<int, Low | High>): Result<int, Low | High> { return v }
+
+fn source(i: int): Source { return File { n: i } }
+fn read(i: int): Result<int, Low> { return if i > 0 { Ok(i) } else { Err(Low { n: 9 }) } }
+
+fn main() {
+  for i in 0..2 {
+    let s = source(i)
+    print("${s.id()} ${s.id() == UserId(1)} ${s.letter()} ${s.letter() == 'x'} ${s.byte()} ${[s.byte(), 3]} ${s.half()} ${s.big()}")
+    let passed = s.pass(s.friend())
+    print("${s.friend()?.called() ?? "-"} ${passed.isSome()} ${s.pass(Some(Dog { name: "e" }))?.called() ?? "-"} ${s.pass(None).isSome()}")
+    print("${s.only(Dog { name: "o" }).called()} ${debug(s.either(4))} ${debug(s.either("four"))} ${debug(s.read(read(i)))}")
+    let maybe: Source? = if i > 0 { Some(s) } else { None }
+    print("${debug(maybe?.id())} ${debug(maybe?.letter())} ${maybe?.byte() ?? 7} ${debug(maybe?.half())} ${maybe?.friend()?.called() ?? "q"}")
+  }
+}
+
+// expect: 0 false x true 200 [200, 3] 1.5 9000000000
+// expect: - false e false
+// expect: o 4 "four" Err(Low { n: 9 })
+// expect: None None 7 None q
+// expect: 1 true x true 200 [200, 3] 1.5 9000000000
+// expect: f1 true e false
+// expect: o 4 "four" Ok(1)
+// expect: Some(1) Some('x') 200 Some(1.5) f1

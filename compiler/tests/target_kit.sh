@@ -2,13 +2,11 @@
 #
 #     target_kit TRIPLE   prepares it in build/kit, or brings it up to date, with kit/build.sh. Fails where it can't, with why in $target_kit_why
 #
-# It takes a zig, for the target's C library: KIT_ZIG, or the `zig` on the PATH, which outside a project can need its version given, as
-# src/libraries.odin's zig_cc has it. It takes some 25 seconds the first time and a second after. Where a run takes the C path (goes with the C path),
-# which asks zig itself, there's nothing to prepare.
+# It takes a zig, for the target's C library: KIT_ZIG, or the `zig` on the PATH, which can be a version manager that needs its version given.
+# It takes some 25 seconds the first time and a second after.
 target_kit() {
-    local zig=${KIT_ZIG:-} log=$PWD/build/kit-$1.log
+    local zig=${KIT_ZIG:-} log=$PWD/build/kit-$1.log without=()
     target_kit_why=""
-    [ "${SLOPPY_BACKEND:-}" = c ] && return 0
     if [ ! -d build/kit/runtime ]; then
         target_kit_why="there's no kit in build/kit: kit/build.sh builds it"
         return 1
@@ -23,8 +21,10 @@ target_kit() {
         target_kit_why="there's no zig to prepare the kit's runtime for it with"
         return 1
     fi
+    # Built without the sanitizers' runtimes, as on musl, it stays so.
+    [ -d build/kit/runtime/asan ] || without=(--no-sanitizers)
     # Two steps can want one at once.
-    if ! KIT_ZIG=$zig flock build/kit.lock kit/build.sh --target "$1" >"$log" 2>&1; then
+    if ! KIT_ZIG=$zig flock build/kit.lock kit/build.sh "${without[@]}" --target "$1" >"$log" 2>&1; then
         target_kit_why="kit/build.sh --target $1 failed: $(tail -3 "$log")"
         return 1
     fi

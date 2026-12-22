@@ -19,16 +19,6 @@ lab_heap_wrapper :: proc(t: ^Type) -> bool {
 	return base != nil && lab_kind(base) == .Obj
 }
 
-// Only Marshal conformance leaves the representation a plain string.
-// Other interfaces can still have their own methods and dispatch.
-lab_marshal_only :: proc(info: ^Named_Info) -> bool {
-	for c in info.conforms {
-		t := prune(c)
-		if t.kind != .Named || t.info != marshal_info do return false
-	}
-	return true
-}
-
 // A single string has the same representation even behind an opaque type.
 // Its printed representation needn't be its contents.
 lab_string_wrapper :: proc(t: ^Type) -> bool {
@@ -226,7 +216,7 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 		call.args = slice.clone([]int{opt.present, opt.value})
 	} else {
 		if lab_ref_option(t) || lab_result_type(t) || lab_sql_errors(t) || lab_reply_set(t) || lab_float_array(t) || lab_boxed_number(t) || lab_interface(t) || lab_nested_option(t) || lab_held_wrapper(t) do kind = .Obj
-		if l.gen.ir_only != nil && (lab_held_option(t) || lab_interface_option(t)) do kind = .Obj
+		if lab_held_option(t) || lab_interface_option(t) do kind = .Obj
 		if lab_number_type(t) || lab_unit_param(t) do kind = .I64
 		if kind != .Obj && kind != .Str && kind != .I64 do return 0, false
 		id: int
@@ -250,8 +240,7 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 // later failure uses ordinary IR cleanup, including for earlier projections.
 // `adopt`, when it's given, is the text the first part names, already moved out of its `var` and owned here: see `lab_adopt_text`.
 lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := false, adopt := -1) -> (result: int, success: bool) {
-	if l.early || lab_kind(e.type) != .Str || len(v.segments) != len(v.parts) + 1 do return 0, false
-	if call := gf.fc.lab_shown[e]; adopt < 0 && call != nil && call in gf.fc.lab_calls do return lab_expr(l, call)
+	if lab_kind(e.type) != .Str || len(v.segments) != len(v.parts) + 1 do return 0, false
 	n := len(v.parts)
 	for segment in v.segments do if segment != "" do n += 1
 	if n > LAB_VERIFY_LIMIT do return 0, false
@@ -271,42 +260,47 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 		}
 		part := v.parts[i]
 		t := lab_body_type(l, part)
-		if l.gen.ir_only != nil {
-			if !lab_result_closed(t) do return 0, false
-			t = lab_canon(t)
-			if t.kind == .Variant do t = lab_ir_layout(l.gen, t).type
-			if lab_unit_param(t) {
-				// Keep the effects of a void expression. A generic option
-				// specialized to never can also have a dead payload arm.
-				_ = lab_expr(l, part) or_return
-				args[at] = lab_literal(l, "()")
+		if !lab_result_closed(t) do return 0, false
+		t = lab_canon(t)
+		if t.kind == .Variant do t = lab_ir_layout(l.gen, t).type
+		if lab_unit_param(t) {
+			// Keep the effects of a void expression. A generic option
+			// specialized to never can also have a dead payload arm.
+			_ = lab_expr(l, part) or_return
+			args[at] = lab_literal(l, "()")
+			at += 1
+			continue
+		}
+		if t.kind == .Fn {
+			// A function has no text of its own, so what's shown is that it's one.
+			_ = lab_expr(l, part) or_return
+			args[at] = lab_literal(l, "<fn>")
+			at += 1
+			continue
+		}
+		if is_decimal(t) || t.kind == .Set || t.kind == .Named && t.info != error_info {
+			if t.kind == .Named && !(debug && lab_interface(t)) && show_method(shown_as(t, debug), debug) != nil {
+				// Run the actual method here, before evaluating any later part.
+				shown := shown_by_call(e, String_Lit{segments = {"", ""}, parts = {part}}, debug, true) or_return
+				args[at] = lab_expr(l, shown) or_return
+				made := l.fn.code[args[at]]
+				fresh = n == 1 && made.op == .Call && made.kind == .Str && !l.fn.calls[made.a].lent
 				at += 1
 				continue
 			}
-			if is_decimal(t) || t.kind == .Set || t.kind == .Named && t.info != error_info {
-				if t.kind == .Named && !(debug && lab_interface(t)) && show_method(shown_as(t, debug), debug) != nil {
-					// Run the actual method here, before evaluating any later part.
-					shown := shown_by_call(e, String_Lit{segments = {"", ""}, parts = {part}}, debug, true) or_return
-					args[at] = lab_expr(l, shown) or_return
-					made := l.fn.code[args[at]]
-					fresh = n == 1 && made.op == .Call && made.kind == .Str && !l.fn.calls[made.a].lent
-					at += 1
-					continue
-				}
-				if !debug && lab_interface(t) {
-					// Plain interpolation without a method shows the interface
-					// name. Still evaluate the value before the next part.
-					_ = lab_expr(l, part) or_return
-					args[at] = lab_literal(l, aprintf("<%s>", t.info.name))
-					at += 1
-					continue
-				}
-				seen := make(map[^Type]bool, context.temp_allocator)
-				if !lab_ir_show(l.gen, t, &seen, debug) do return 0, false
-				// A float type of one's own with no show of its own is shown as its float, below.
-				if !lab_float_word(t) && !lab_f32_type(t) do gf.fc.lab_parts[part] = true
-			} else if t.kind != .Prim && t.info != error_info do return 0, false
-		}
+			if shown := shown_as(t, debug); !debug && lab_interface(shown) {
+				// Plain interpolation without a method shows the interface
+				// name. Still evaluate the value before the next part.
+				_ = lab_expr(l, part) or_return
+				args[at] = lab_literal(l, aprintf("<%s>", shown.info.name))
+				at += 1
+				continue
+			}
+			seen := make(map[^Type]bool, context.temp_allocator)
+			if !lab_ir_show(l.gen, t, &seen, debug) do return 0, false
+			// A float type of one's own with no show of its own is shown as its float, below.
+			if !lab_float_word(t) && !lab_f32_type(t) do gf.fc.lab_parts[part] = true
+		} else if t.kind != .Prim && t.info != error_info do return 0, false
 		kind := lab_kind(t)
 		if kind == .Str && (!lab_string_wrapper(t) || t.info == error_info) || kind == .I64 || kind == .Bool {
 			args[at] = lab_expr(l, part) or_return
@@ -356,13 +350,12 @@ lab_format_parts :: proc(l: ^Lab_Lowering, e: ^Expr, args: []int, adopt := false
 	return lab_text_call(l, e, call)
 }
 
-// Stock's `appends_to_itself` (codegen.odin), the same conditions: `out = "${out}${c}"`, whose first part is the last read of the `var`
+// Appending to itself: `out = "${out}${c}"`, whose first part is the last read of the `var`
 // it replaces, gives that text to the builder (`sl_b_adopt`), so text nothing else holds grows in place instead of being copied whole,
-// and the `var` is neither retained nor released for it. Here the part is moved out of its slot, which is left empty as stock leaves the
-// local NULL, and `fn_text_format_adopt_*` takes it. Returns false, having lowered nothing, where it doesn't apply.
+// and the `var` is neither retained nor released for it. Here the part is moved out of its slot, which is left empty, and `fn_text_format_adopt_*` takes it. Returns false, having lowered nothing, where it doesn't apply.
 lab_adopt_text :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int) -> (result: int, adopted, success: bool) {
 	text, is_text := v.value.v.(String_Lit)
-	if l.early || v.op != .Set || !is_text || len(text.parts) == 0 || len(text.segments) != len(text.parts) + 1 || len(text.segments[0]) > 0 do return
+	if v.op != .Set || !is_text || len(text.parts) == 0 || len(text.segments) != len(text.parts) + 1 || len(text.segments[0]) > 0 do return
 	first := text.parts[0]
 	target, is_local := v.target.res.(Res_Local)
 	part, part_local := first.res.(Res_Local)
@@ -378,7 +371,7 @@ lab_adopt_text :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int) -> (result: 
 // Only for consumers that explicitly test the signed byte index for -1.
 // A missing index is not an ordinary Sloppy integer or a lab optional.
 lab_index_of :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
-	if l.early || e == nil || lab_kind(e.type) != .Optional do return 0, false
+	if e == nil || lab_kind(e.type) != .Optional do return 0, false
 	res, ok := e.res.(Res_Call)
 	if !ok || !lab_text_method(res) || res.f.name != "indexOf" || len(res.slots) != 2 do return 0, false
 	start := lab_text_arg(res, 1)
@@ -389,48 +382,4 @@ lab_index_of :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool)
 	from := lab_expr(l, start) or_return
 	return lab_text_call(l, e, {instance = "fn_text_index_of", result = .I64, params = slice.clone([]Lab_Kind{.Str, .Str, .I64}),
 	                            takes = make([]bool, 3), args = slice.clone([]int{text, part, from})}), true
-}
-
-// Site-specific imports preserve the diagnostic line without passing
-// a C location through the object ABI.
-lab_set_location :: proc(out: ^strings.Builder, fn: Lab_Function, site: int) {
-	for op in fn.code {
-		if op.op == .Call && op.a == site {
-			sbprintf(out, "sl_where = %s; ", lab_location(fn.file, op.line))
-			return
-		}
-	}
-	panic("missing call site")
-}
-
-lab_text_bridge :: proc(out: ^strings.Builder, call: Lab_Call) -> bool {
-	switch {
-	case call.instance == "fn_bool_equal":
-		strings.write_string(out, "return sl_a0 == sl_a1; ")
-	case call.instance == "fn_text_compare":
-		strings.write_string(out, "return sl_string_cmp(sl_a0, sl_a1); ")
-	case call.instance == "fn_text_ne":
-		strings.write_string(out, "return !sl_string_eq(sl_a0, sl_a1); ")
-	case call.instance == "fn_text_char":
-		strings.write_string(out, "SlBuilder b; sl_b_init(&b); sl_b_char(&b, sl_a0); return sl_b_finish(&b); ")
-	case call.instance == "fn_text_uint":
-		strings.write_string(out, "SlBuilder b; sl_b_init(&b); sl_b_uint(&b, (uint64_t)sl_a0); return sl_b_finish(&b); ")
-	case call.instance == "fn_text_f32":
-		strings.write_string(out, "uint32_t bits = (uint32_t)sl_a0; float x; memcpy(&x, &bits, sizeof x); SlBuilder b; sl_b_init(&b); sl_b_f32(&b, x); return sl_b_finish(&b); ")
-	case call.instance == "fn_text_float":
-		strings.write_string(out, "double x; memcpy(&x, &sl_a0, sizeof x); SlBuilder b; sl_b_init(&b); sl_b_float(&b, x); return sl_b_finish(&b); ")
-	case strings.has_prefix(call.instance, "fn_text_format_"):
-		adopt := strings.has_prefix(call.instance, "fn_text_format_adopt_")
-		strings.write_string(out, adopt ? "SlBuilder b; sl_b_adopt(&b, sl_a0); " : "SlBuilder b; sl_b_init(&b); ")
-		for kind, i in call.params do if !adopt || i > 0 do sbprintf(out, "sl_b_%s(&b, sl_a%d); ", kind == .Str ? "string" : kind == .Bool ? "bool" : "int", i)
-		strings.write_string(out, "return sl_b_finish(&b); ")
-	case strings.has_prefix(call.instance, "fn_text_slice_"):
-		strings.write_string(out, "return sl_string_slice(sl_a0, sl_a1, sl_a2 ? sl_a3 : INT64_MAX); ")
-	case strings.has_prefix(call.instance, "fn_text_location_"):
-		strings.write_string(out, "return sl_a0; ")
-	case call.instance == "fn_text_index_of":
-		strings.write_string(out, "return sl_string_index_of(sl_a0, sl_a1, sl_a2); ")
-	case: return false
-	}
-	return true
 }

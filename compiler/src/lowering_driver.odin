@@ -1,7 +1,6 @@
 package sloppy
 
-// The strict build's driver: the passes that lower a program from `main`, its tests or a rule, again until what they reach stops growing.
-// Apart from codegen.odin so it outlives the C generator.
+// The build's driver: the passes that lower a program from `main`, its tests or a rule, again until what they reach stops growing.
 
 import "core:fmt"
 import "core:os"
@@ -27,7 +26,7 @@ lab_ir_wire_method :: proc(t: ^Type, name, node: string) -> ^Instance {
 }
 
 // The wire carries no tag for a closed set. Writers select on the stored
-// tag, readers on the same wire-kind test used by unmarshal_union.
+// tag, readers on the same wire-kind test.
 lab_ir_union_codec :: proc(gen: ^Gen, inst: ^Instance, t: ^Type) -> bool {
 	p := gen.ir_only
 	if inst in p.choices do return true
@@ -81,7 +80,7 @@ lab_ir_method_types :: proc(res: Res_Call) -> (to: []^Type, ok: bool) {
 }
 
 // A default's Self or a bounded type parameter may now be concrete.
-// As in finish_call, preserve the checked call for other specializations.
+// Preserve the checked call for other specializations.
 lab_ir_bound_call :: proc(res: Res_Call, iface: ^Named_Info = nil, said: ^^Type = nil) -> Res_Call {
 	if res.receiver == nil do return nil
 	to, ok := lab_ir_method_types(res)
@@ -134,7 +133,7 @@ lab_ir_dispatch_need :: proc(node: string) {
 }
 
 // A typed arm in a generic body can be impossible in this instance.
-// Use the same conformance queries as pattern_test, without emitting a test.
+// Ask what the pattern's own test would, without lowering one.
 lab_ir_pattern_miss :: proc(p: ^Pattern, subject: ^Type) -> bool {
 	if _, typed := p.v.(Pat_Typed); !typed do return false
 	t, target := canon(subject), canon(mono(c.pattern_types[p]))
@@ -177,7 +176,7 @@ lab_ir_mark :: proc(res: Res_Call) {
 	g.marks[strings.clone(marked_key(res.to))] = true
 }
 
-// `--time` on a strict build: wall time of each stage since the previous one.
+// `--time` on a build: wall time of each stage since the previous one.
 lab_stage_on: bool
 lab_stage_at: time.Tick
 
@@ -188,7 +187,7 @@ lab_stage :: proc(name: string, detail := "") {
 	lab_stage_at = now
 }
 
-// Where a strict build remembers the state its last pass started from: see `lab_ir_build`.
+// Where a build remembers the state its last pass started from: see `lab_ir_build`.
 lab_ir_passes_path: string
 
 // What a pass starts from, the same however it got there.
@@ -253,8 +252,8 @@ lab_ir_program :: proc(file: ^Source_File, program: ^Lab_IR_Program, roots: []Ru
 	}
 }
 
-// Analyzes each function the walk made an instance of that a strict pass would, in the order the walk made them, which starts at `main` as a
-// pass does, or at the tests. A strict build that guesses where discovery ends forks a copy to make sure (see `lab_ir_ahead`), and every page of the tree that
+// Analyzes each function the walk made an instance of that a pass would, in the order the walk made them, which starts at `main` as a
+// pass does, or at the tests. A build that guesses where discovery ends forks a copy to make sure (see `lab_ir_ahead`), and every page of the tree that
 // analysis writes to after that is copied first; done before, it's written once, and the passes find it done.
 lab_ir_analyze_walked :: proc(file: ^Source_File) {
 	kept := keep_gen()
@@ -273,14 +272,13 @@ lab_ir_analyze_walked :: proc(file: ^Source_File) {
 	}
 }
 
-// For `check` without the C generator: what `main` reaches, lowered as a build lowers it and thrown away, for what's only said then. False
+// For `check`: what `main` reaches, lowered as a build lowers it and thrown away, for what's only said then. False
 // with no `main` to start from. A body that can't be lowered is passed over, so what comes after it is still come to, and noted in
 // `c.not_built`. What only the tests reach isn't lowered: that's a `test` build's, and would cost a check on a large program a third again.
 lower_to_check :: proc(file: ^Source_File) -> bool {
 	f, ok := c.root.fns["main"]
 	if !ok || f.decl.body == nil || f.owner != nil do return false
 	walk_concrete(file)
-	// As a strict build lowers it, and not as a build that mixes lowered functions with C's does.
 	strict := ir_only_build
 	lowering_to_check, ir_only_build = true, true
 	defer lowering_to_check, ir_only_build = false, strict
@@ -302,23 +300,23 @@ lower_to_check :: proc(file: ^Source_File) -> bool {
 }
 
 // What `build` and `test` would say, for `check`, `lint`, `fix` and an editor's questions, short of making anything: what `main` and the tests reach
-// (`walk_concrete`), what `main` reaches lowered as a strict build lowers it and thrown away (`lower_to_check`), and then the rules of the instances
-// the walk made. A file with no `main` is fine, as it isn't a program yet, and its tests are walked. What the strict lowering can't lower yet is a
+// (`walk_concrete`), what `main` reaches lowered as a build lowers it and thrown away (`lower_to_check`), and then the rules of the instances
+// the walk made. A file with no `main` is fine, as it isn't a program yet, and its tests are walked. What the lowering can't lower yet is a
 // gap of the compiler's, and not a mistake of the program's, so it's a warning (`say_not_built`) and `build` is what refuses it.
 check_as_built :: proc(file: ^Source_File) {
 	if !lower_to_check(file) do walk_concrete(file)
 	ask_instance_rules(file, checking = true)
 }
 
-// What a template's instances made of their types' rules, asked once code is generated, as that's when their types are known. Making the program
-// of rules starts the code generator again, so what compiling this program reads of it is kept. `checking`, for `check_as_built`, asks them
+// What a template's instances made of their types' rules, asked once the program is walked, as that's when their types are known. Making the program
+// of rules lowers again, so what compiling this program reads of it is kept. `checking`, for `check_as_built`, asks them
 // as `check` asks the rest (`ask_rules_to_check`).
 ask_instance_rules :: proc(file: ^Source_File, checking := false) {
 	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return
-	kept, kept_fn, layout, embeds := g, gf, c_layout, program_embeds
+	kept, kept_fn, embeds := g, gf, program_embeds
 	if checking do ask_rules_to_check(file)
 	else do run_pending_rules(file)
-	g, gf, c_layout, program_embeds = kept, kept_fn, layout, embeds
+	g, gf, program_embeds = kept, kept_fn, embeds
 }
 
 // Set while `lower_to_check` walks, which goes on past what it can't lower.
@@ -436,13 +434,13 @@ not_built_what :: proc(reason, detail: string) -> string {
 lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, roots: []Rule_Root) -> string {
 	main := c.root.fns["main"]
 	if len(roots) > 0 do main = roots[0].f
-	// A program with no `main` to run is the program's mistake, said as the C path says it, and not something the compiler can't build yet.
+	// A program with no `main` to run is the program's mistake, and not something the compiler can't build yet.
 	if !lab_testing && len(roots) == 0 && (main == nil || main.decl.body == nil || main.owner != nil) {
 		report(file, Pos{0, 1, 1}, 1, "this program needs a `fn main()` to run", "`sloppy check` only checks it, and `sloppy test` runs its tests.")
 		return LAB_IR_REPORTED
 	}
 	if !lab_testing && (main == nil || main.decl.body == nil || main.owner != nil || len(main.params) > 1) do return "expected a main function"
-	g = Gen{no_text = true, ir_only = program, lab_ref_runtime = .Shared, tasks = tasks}
+	g = Gen{ir_only = program, tasks = tasks}
 	// Only the last pass's are what `build` would refuse.
 	if lowering_to_check do clear(&c.not_built)
 	gen_fn_start(file)
@@ -500,7 +498,7 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 		} else {
 			b := pop(&g.let_work)
 			gf.node = g.lets[b]
-			inst = let_instance(b, gf.node, canon(b.type))
+			inst = let_instance(b, gf.node, lab_started_type(canon(b.type)))
 		}
 		f := inst.f
 		evaluator := g.asked_in_a_build && slice.contains(program.rule_entries, aprintf("lab_%s", inst.name))
@@ -556,7 +554,7 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 				lab_log_discard(gf.log)
 				continue
 			}
-			_, lowered = lab_lower(&g, inst, "", gap = &gap)
+			lowered = lab_lower(&g, inst, &gap)
 			gf.lowering = false
 			break
 		}
@@ -593,8 +591,8 @@ lab_ir_global :: proc(b: ^Binding) -> string {return started_let(b)}
 // The checked syntax excludes synthetic arguments and the inside of a
 // lambda. Intersect it with the values evaluated on this failing edge.
 lab_ir_assert_parts :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -> []^Expr {
-	// One check of several that isn't a comparison, as `on` in `on && x == 2`, is a piece itself, as stock notes it (emit_assert_parts leaves
-	// out only the whole condition and a comparison's sides; a comparison's own value is never noted).
+	// One check of several that isn't a comparison, as `on` in `on && x == 2`, is a piece itself: only the
+	// whole condition and a comparison's sides are left out.
 	itself := e == whole
 	if v, binary := e.v.(Binary); binary {
 		#partial switch v.op {

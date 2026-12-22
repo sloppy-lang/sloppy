@@ -4,12 +4,12 @@
    the columns the compiler worked out from the schema are compared with what the server says, so a schema that
    has moved on gives a clear error rather than a confusing one later.
 
-   Why it's all in a header: the compiler carries it (`program.odin`) and writes it into the cache, and each program compiles it inside its own
-   generated C, under that program's `#define`s. `SLOPPY_USES_TASKS`, which `codegen.odin` writes before any header in a program with tasks, decides
+   Why it's all in a header: the kit compiles it once for each set of `#define`s a program can ask for
+   (`prepare_sqlite` in kit/prepare.py). `SLOPPY_USES_TASKS`, for a program with tasks, decides
    how a call waits, and `SLOPPY_USES_NOTIFY`, in a program that imports `notify`, is the only one with what a listening connection needs. Every function
    is `static`, so what a program never reaches drops out of it. `import std/dynamicsql` includes it a second time,
    in `lib/sl_dynamicsql_postgres.c`, which is always compiled with `-DSLOPPY_USES_TASKS`, since the library is `on_tasks` in `libraries.odin`. That's
-   safe only because `main.odin` leaves an `on_tasks` library out of a program without tasks, so both copies always wait the same way. It's also why
+   safe only because a build leaves an `on_tasks` library out of a program without tasks, so both copies always wait the same way. It's also why
    the globals below are `weak`: the two copies share one of each, and the code that asks why a connect failed may be in the other C file. */
 #ifndef SLOPPY_PG_H
 #define SLOPPY_PG_H
@@ -1357,8 +1357,8 @@ static bool sl_pg_ping(SlPgDb *db) { return sl_pg_check(db, 2000); }
 
 #if defined(SLOPPY_USES_TASKS) && defined(SLOPPY_USES_NOTIFY)
 
-/* What `import std/notify` needs of a connection that only listens. One task owns it, on the thread that opened it, and nothing else touches it. `codegen.odin`
-   defines `SLOPPY_USES_NOTIFY` only in a program that imports it, so no other program has any of this, the two globals included. */
+/* What `import std/notify` needs of a connection that only listens. One task owns it, on the thread that opened it, and nothing else touches it. Only what's
+   compiled with `SLOPPY_USES_NOTIFY`, for a program that imports it, has any of this, the two globals included. */
 
 /* The notification last read, until the next wait. A wait and the reads after it have nothing between them that gives way, so one per thread will do. */
 __attribute__((weak)) _Thread_local PGnotify *sl_pg_heard;

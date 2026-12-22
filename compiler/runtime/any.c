@@ -1,4 +1,4 @@
-/* `any<T>()` in a `sim test`, which only a test program that calls it has: codegen.odin writes this into it, so no other program pays for it.
+/* `any<T>()` in a `sim test`, which only a test program that calls it has: the kit has this as any.o, so no other program pays for it.
  *
  * Every value `any` makes is built from a list of choices, each a number below a bound, where 0 is always the simplest: an empty list, a `None`, the first
  * variant, a 0. A run of a seed draws them from a generator seeded with it, and keeps them. When that run fails, shrinking runs the test again on shorter and

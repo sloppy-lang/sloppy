@@ -11,7 +11,7 @@ Lab_Door :: enum u8 {
 	// A field of an `Instance` worked out once and kept, when it's first asked: `lab_simple` (`lab_simple_instance`), and `given` set to
 	// all (`instance`), for an instance a function's value or an interface's table calls.
 	Instance_Memo,
-	// A field of a layout (`C_Type`) worked out once and kept: `lab_id` (`lab_numeric_layout`), what `lab_ir_require` fills in once a
+	// A field of a layout (`C_Type`) worked out once and kept: `lab_id`, what `lab_ir_require` fills in once a
 	// layout is first needed (`rc`, `name`, `heap`, `drop_fn` and the rest), `held` (`lab_ir_vtable`) and `clone` (`lab_update_receiver`).
 	Layout_Memo,
 	// The checker, again: a template made for its types (`specialize`), a library's body checked when it's first called (`ready_body`),

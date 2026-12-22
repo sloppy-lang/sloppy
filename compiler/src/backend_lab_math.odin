@@ -10,7 +10,6 @@ Lab_Math :: struct {
 	op: Binary_Op,
 	pos: Pos,
 	operand: ^Type,
-	update_defer: bool,
 	caller: bool, // takes a third word, the caller's place, which a check that fails names: see lab_checked_sum
 }
 
@@ -69,8 +68,8 @@ lab_int_unary :: proc(l: ^Lab_Lowering, e: ^Expr, v: Unary) -> (result: int, suc
 	return lab_math_call(l, .Bit_Xor, a, mask, e.pos), true
 }
 
-// `+`, `-` or `*` of two words, checked. In a function that keeps its caller's place, a strict build's check names that place, as C's
-// does, through a call that's given it: an overflow edge's PANIC has only a fixed place. See lab_caller_safe.
+// `+`, `-` or `*` of two words, checked. In a function that keeps its caller's place, a check names that place
+// through a call that's given it: an overflow edge's PANIC has only a fixed place. See lab_caller_safe.
 lab_checked_sum :: proc(l: ^Lab_Lowering, op: Binary_Op, a, b: int, pos: Pos) -> int {
 	if l.caller_checks do return lab_math_call(l, op, a, b, pos)
 	code := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul

@@ -1,4 +1,4 @@
-// `%!(` is what a mistake in one of the code generator's own format strings writes, and it looks for that in the C. A program's own text can say it too.
+// `%!(` is what a mistake in one of the code generator's own format strings writes, and it looks for that in what it wrote. A program's own text can say it too.
 
 fn main() {
   print("hi %!( there") // expect: hi %!( there

@@ -256,11 +256,6 @@ rule_bound_words :: proc(b: Rule_Bounds) -> [8]i64 {
 	return {b.least, b.most, b.shortest, b.longest, transmute(i64)b.low, transmute(i64)b.high, b.low_open ? 1 : 0, b.high_open ? 1 : 0}
 }
 
-// A whole number as C has it, where the least one can't be written as a literal.
-int64_text :: proc(n: i64) -> string {
-	return n == min(i64) ? "INT64_MIN" : fmt.tprintf("INT64_C(%d)", n)
-}
-
 // Whether nothing at all keeps these bounds.
 bounds_empty :: proc(b: Rule_Bounds) -> bool {
 	return b.least > b.most || b.shortest > b.longest || b.low > b.high || b.low == b.high && (b.low_open || b.high_open)

@@ -1,9 +1,8 @@
 package sloppy
 
-// How a value is shown, as `toString` and interpolation show it. Apart from codegen.odin so it outlives the C generator.
+// How a value is shown, as `toString` and interpolation show it.
 
 import "core:slice"
-import "core:strings"
 
 // The method `${value}` calls, if its type has one. Numbers and strings don't: `int.toString` is written with `${self}`. With `name` as `debug`, it's the
 // form a type gives for `debug()` and inside other values instead, such as a URL's with its password as `***`, where its `toString` has to show it.
@@ -11,7 +10,7 @@ to_string_method :: proc(t: ^Type, name := "toString") -> ^Fn_Info {
 	if t.kind != .Named && t.kind != .Variant do return nil
 	f, ok := t.info.methods[name]
 	if !ok || !f.has_self || !refines_only(f, t.args) do return nil
-	// Anything else it takes has a default written out, which `show_call` gives it.
+	// Anything else it takes has a default written out, which its call is given.
 	for p, i in f.params {
 		if !p.has_default || !is_default_literal(f.decl.args[i].default) do return nil
 	}
@@ -39,35 +38,6 @@ shown_as :: proc(t: ^Type, inside := true) -> ^Type {
 	return t
 }
 
-// C that appends a value as it's shown inside another, or by itself in `${value}` when not `inside`. This goes by type and not by C type, as a new type is
-// its base in memory. `value` is borrowed, and `toString` owns its `self` like any function, so it gets a reference of its own. Inside
-// another, a value of an interface is what it holds, shown as that would be (`held_show`), as its `toString` needn't hide what that type's
-// `debug` does.
-show_call :: proc(t: ^Type, b, value: string, inside := true) -> string {
-	t := shown_as(t, inside)
-	if inside && shows_what_it_holds(t) do return held_show_call(t, b, value, false)
-	ct := ctype(t)
-	f := show_method(t, inside)
-	if f == nil && hides_its_insides(t) do return tprintf("sl_b_text(%s, %s);", b, c_string(t.info.name))
-	if f == nil do return tprintf("%s(%s, %s);", need_show(ct, t), b, value)
-	call: string
-	if f.owner.kind == .Interface {
-		index := 0
-		for name, i in sorted_methods(f.owner) {
-			if name == f.name do index = i
-		}
-		call = tprintf("((SlString *(*)(SlObj *))%s.vt[%d])(%s.self)", value, index, value)
-	} else {
-		inst := instance(f, own_params(f), t.args)
-		defaults := strings.builder_make(context.temp_allocator)
-		for _, i in f.params do sbprintf(&defaults, ", %s", default_c(f.decl.args[i].default, inst.params[i + 1]))
-		call = tprintf("%s(%s%s)", inst.name, value, strings.to_string(defaults))
-	}
-	// If it panics or is cancelled there's no string, and whatever is around it mustn't call any more of them.
-	if g.tasks do return tprintf("if (!sl_unwinding) {{ %s SlString *sl_shown = %s; if (sl_shown) {{ sl_b_string(%s, sl_shown); sl_release(sl_shown); }} }}", retain_of(ct, value), call, b)
-	return tprintf("{{ %s SlString *sl_shown = %s; sl_b_string(%s, sl_shown); sl_release(sl_shown); }}", retain_of(ct, value), call, b)
-}
-
 // A prelude type that's only what the runtime holds for it, behind `$Erased`, as `Atom`, `Cancel` and `Weak` are. It shows as its name, as a
 // `Channel` does: its fields are nothing a program can read.
 hides_its_insides :: proc(t: ^Type) -> bool {
@@ -83,16 +53,6 @@ hides_its_insides :: proc(t: ^Type) -> bool {
 	if t.info.kind != .Record || len(t.info.fields) == 0 do return false
 	for f in t.info.fields do if !erased(f.type) do return false
 	return true
-}
-
-// C for what `${value}` writes: a string as itself, not quoted. Quotes are for strings shown inside other values. `debug()` is this with a type's
-// own `debug` chosen as it is `inside` another value.
-interpolate_call :: proc(t: ^Type, b, value: string, inside := false) -> string {
-	t := shown_as(t, inside)
-	if inside && shows_what_it_holds(t) do return held_show_call(t, b, value, true)
-	if show_method(t, inside) == nil && is_string_ct(ctype(t)) do return tprintf("sl_b_string(%s, %s);", b, value)
-	if show_method(t, inside) == nil && t.kind == .Prim && t.prim == .Char do return tprintf("sl_b_char(%s, %s);", b, value)
-	return show_call(t, b, value, inside)
 }
 
 // The runtime's function that shows a value of a primitive type inside another.
@@ -126,52 +86,7 @@ shows_what_it_holds :: proc(t: ^Type) -> bool {
 	return t.kind == .Named && t.info.kind == .Interface && !is_bound_only(t.info)
 }
 
-// C that shows what `value`, of the interface `t`, holds, as `debug` shows a value of that type: with `debug`'s limits, `c`, if
-// `with_limits`, and `top` if it's the value `debug` was given, which shows a string unquoted. See `held_show`.
-held_show_call :: proc(t: ^Type, b, value: string, top: bool, with_limits := false) -> string {
-	d := held_show(t, with_limits)
-	return tprintf("%s_made(); %s(%s%s, %s.self, %s.vt, %s);", d, d, b, with_limits ? ", c" : "", value, value, top ? "true" : "false")
-}
-
-// The function that names the type a value of `iface` holds, for `shape.nameOfValue`. Only the program's tables know which types it can be,
-// so it's a `dispatch` with a case for each, made as they are, and a program that doesn't ask has none.
-held_name_dispatch :: proc(iface: ^Type) -> string {
-	key := tprintf("name %s", type_key(iface))
-	d, made := g.dispatch_of[key]
-	if !made {
-		d = new(Dispatch)
-		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
-		d.iface, d.method, d.ret, d.names = iface, "nameOfValue", t_string, true
-		d.at, d.file, d.by = gf.at, gf.file, gf.emitting
-		g.dispatch_of[strings.clone(key)] = d
-		append(&g.dispatches, d)
-		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
-	}
-	if c.started_lets > 0 do needs(d.name)
-	return d.name
-}
-
-// The function that shows what a value of `iface` holds, as `debug` shows a value of that type, `with_limits` for `debug` given any. Only the
-// program's tables know which types it can be, so it's a `dispatch` with a case for each, as `held_name_dispatch` is, and a program that never shows
-// one has none, and its tables are as they'd be without it. Each case is given whether the value is `debug`'s own, which shows a string
-// unquoted.
-held_show :: proc(iface: ^Type, with_limits: bool) -> string {
-	key := tprintf("%s %s", with_limits ? "cut" : "show", type_key(iface))
-	d, made := g.dispatch_of[key]
-	if !made {
-		d = new(Dispatch)
-		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
-		d.iface, d.method, d.shows = iface, "debug", with_limits ? .Cut : .Plain
-		d.at, d.file, d.by = gf.at, gf.file, gf.emitting
-		g.dispatch_of[strings.clone(key)] = d
-		append(&g.dispatches, d)
-		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
-	}
-	if c.started_lets > 0 do needs(d.name)
-	return d.name
-}
-
-// `nameOf<T>()`, which is text known once `T` is, so it's never called: see `finish_call`.
+// `nameOf<T>()`, which is text known once `T` is, so it's never called.
 is_name_of :: proc(f: ^Fn_Info) -> bool {
 	return f != nil && f.owner == nil && f.pkg == c.prelude && f.name == "nameOf" && f.decl.body == nil
 }
@@ -182,7 +97,7 @@ shown_by_call :: proc(e: ^Expr, v: String_Lit, inside := false, through_distinct
 	if len(v.parts) != 1 || v.segments[0] != "" || v.segments[1] != "" do return nil, false
 	part := v.parts[0]
 	t := canon(mono(part.type))
-	if g.ir_only != nil && t.kind == .Variant do t = parent_of(t)
+	if t.kind == .Variant do t = parent_of(t)
 	if through_distinct do t = shown_as(t, inside)
 	if t.kind != .Named do return nil, false
 	if !through_distinct && shown_as(t, inside) != t do return nil, false

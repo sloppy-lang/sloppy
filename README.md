@@ -43,7 +43,7 @@ The row's type comes from the schema and the query. `year` can be null, but the 
 
 ## Install
 
-There are no prebuilt binaries yet. Building from source needs [Odin](https://odin-lang.org) `dev-2026-10` or newer, `clang` or `gcc` with `SLOPPY_CC=gcc`, a few common tools, and the network the first time:
+There are no prebuilt binaries yet. Building from source needs Linux, on x86-64 or ARM64, [Odin](https://odin-lang.org) `dev-2026-10` or newer, `clang` and LLVM 20 or newer, the development packages of SQLite, libpq and OpenSSL, a few common tools, and the network the first time:
 
 ```sh
 git clone https://github.com/sloppy-lang/sloppy
@@ -51,7 +51,7 @@ cd sloppy
 ./install.sh
 ```
 
-That puts `sloppy` in `~/.local/bin`. [The install page](site/src/content/docs/install.mdx) has the rest: platforms, what each part of the library needs, upgrading and uninstalling.
+That puts `sloppy` in `~/.local/bin`. [The install page](site/src/content/docs/install.mdx) has the rest: what each part of the library needs, upgrading and uninstalling.
 
 ## Docs
 
@@ -60,7 +60,7 @@ That puts `sloppy` in `~/.local/bin`. [The install page](site/src/content/docs/i
 
 ## What's where
 
-- `compiler/`: the compiler, in Odin, which emits C. `compiler/runtime` is the C runtime, and `compiler/lib` the standard library.
+- `compiler/`: the compiler, in Odin. `compiler/runtime` is the runtime, in C, `compiler/lib` the standard library, and `compiler/kit` what writes machine code.
 - `site/`: the docs site and the playground.
 - `examples/`: small programs written in Sloppy, from a window to a chat server. See [`examples/README.md`](examples/README.md).
 - `editors/vscode`: a VS Code extension.
@@ -74,6 +74,6 @@ Other repositories: sloppy-dev (design and plans), sloppy-kit, sloppy-editor, db
 
 ## State
 
-Sloppy is young and changes often, sometimes in ways that break code. It runs mostly on Linux, and on a Mac less. There's no stable release yet.
+Sloppy is young and changes often, sometimes in ways that break code. It builds programs on Linux. On a Mac the compiler can check them, and building there isn't supported. There's no stable release yet.
 
 The licence isn't chosen yet. TODO(owner): the licence.

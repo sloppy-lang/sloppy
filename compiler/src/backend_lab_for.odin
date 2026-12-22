@@ -15,7 +15,7 @@ lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: Lab_Kind, i
 	id := id
 	if lab_reference(kind) {
 		lab_take(l, id)
-		moved := !l.early && b != nil && b in l.move_bindings && lab_move_slot_type(lab_binding_type(l, b))
+		moved := b != nil && b in l.move_bindings && lab_move_slot_type(lab_binding_type(l, b))
 		if moved {
 			slot := lab_join_slot(l, kind)
 			lab_add(l, {op = .Store, a = slot, b = id})
@@ -33,8 +33,8 @@ lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: Lab_Kind, i
 }
 
 lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
-	// A test's `cases` table is a loop over the list of its rows, as stock generates it.
-	if for_is_inline(v) || for_table(v) != nil && l.gen.ir_only == nil || v.iterable == nil do return false
+	// A test's `cases` table is a loop over the list of its rows.
+	if for_is_inline(v) || v.iterable == nil do return false
 	if t := prune(v.iterable.type); t != nil && t.kind == .Named && t.info == chars_info do return lab_for_chars(l, s, v)
 	if t := prune(v.iterable.type); t != nil && t.kind == .Named && t.info == graphemes_info do return lab_for_graphemes(l, s, v)
 	binding := c.bindings[s]
@@ -49,7 +49,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	iterable := lab_body_type(l, v.iterable)
 	element := lab_binding_type(l, binding)
 	bytes := lab_bytes(iterable) || lab_mut_bytes(iterable)
-	changing := lab_mutlist(iterable) || lab_mut_bytes(iterable) || l.gen.ir_only != nil && lab_float_list(iterable) && iterable.info != list_info
+	changing := lab_mutlist(iterable) || lab_mut_bytes(iterable) || lab_float_list(iterable) && iterable.info != list_info
 	set := lab_table(iterable) && len(iterable.args) == 1
 	mutable_set := set && iterable.info.name == "MutSet"
 	changes, ordinal: int
@@ -70,10 +70,10 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		if !ok do return false
 		if !inclusive do run_data, run_read = lab_byte_run(l, v.body, binding)
 		read_once = lab_read_lists_once(l, v.body, pos)
-		// `for i in 0..xs.length` only goes through positions of `xs`, a `List` or one read once, as stock's `in_range` has it.
+		// `for i in 0..xs.length` only goes through positions of `xs`, a `List` or one read once.
 		from, literal := r.from.v.(Int_Lit)
 		f, field := r.to.v.(Field_Expr)
-		if ir_only_release && l.gen.ir_only != nil && !inclusive && literal && !strings.has_prefix(from.text, "-") && field && !field_optional(f) && f.name == "length" {
+		if ir_only_release && !inclusive && literal && !strings.has_prefix(from.text, "-") && field && !field_optional(f) && f.name == "length" {
 			list := lab_fixed_list(l, f.base)
 			if once, found := lab_read_once_of(l, f.base); list == nil && found do list = once.list
 			if list != nil {
@@ -102,16 +102,16 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 			// rather than keeping a second owner through the rest of the body.
 			f := gf.emitting.f
 			// What a float's bits are is all that one read from a list that changes, or from a set, can be: neither stands still for `by_slot`.
-			if item == .Void && (changing || set) && l.gen.ir_only != nil && lab_float_word(element) do item = .I64
+			if item == .Void && (changing || set) && lab_float_word(element) do item = .I64
 			if item == .Void || f.owner == list_info && f.name == "map" && lab_extern_handle(element) {
-				if l.early || iterable.kind != .Named || iterable.info != list_info do return false
+				if iterable.kind != .Named || iterable.info != list_info do return false
 				if !lab_result_closed(iterable) || !types_equal(iterable.args[0], element) do return false
 				by_slot = true
 			} else if !lab_list_matches(iterable, element, item) do return false
 		}
 		holder, ok = lab_expr(l, v.iterable)
 		if !ok do return false
-		if bytes && l.gen.ir_only != nil {
+		if bytes {
 			if !lab_ir_require(l.gen, iterable) do return false
 			key = lab_record_key(iterable)
 		} else {
@@ -135,7 +135,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 
 	one := lab_add(l, {op = .Const, kind = .I64, value = 1})
 	slot := lab_add(l, {op = .Slot, kind = .Slot, a = first})
-	// Run only the valid prefix, as the ordinary C does: stop where the first read would fail, and fail there after the loop.
+	// Run only the valid prefix: stop where the first read would fail, and fail there after the loop.
 	stop, run_bytes := -1, -1
 	if run_data != nil {
 		receiver := run_read.res.(Res_Call).receiver
@@ -165,7 +165,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	// Check before exhaustion, even after the last item or a continue.
 	// A break jumps past this check and releases the holder directly.
 	if mutable_set {
-		at := l.gen.ir_only != nil ? lab_sum_at(l.gen, s.pos) : source_location(gf.file, s.pos)
+		at := lab_sum_at(s.pos)
 		limit = lab_collection_load(l, {.SetUsed, key, at, nil}, "set_checked", .I64, s.pos, holder, changes)
 	}
 	i := lab_add(l, {op = .Load, kind = .I64, a = slot})
@@ -236,7 +236,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 				l.locals[index] = n
 			} else do l.locals[index] = i
 			// `i` in `for i, x in xs` is a position of `xs`.
-			if list := lab_fixed_list(l, v.iterable); list != nil && ir_only_release && l.gen.ir_only != nil && !index.is_var {
+			if list := lab_fixed_list(l, v.iterable); list != nil && ir_only_release && !index.is_var {
 				append(&l.in_range, [2]^Binding{list, index})
 				in_range += 1
 			}
@@ -270,8 +270,8 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 // `for i in a..b` whose body starts `let x = bytes.at(i)`, of a `Bytes` that's a `let` and is a value here: the bytes and the read. The
 // loop then runs only where the read can't fail, and every `bytes.at(i)` in it needs no check (see lab_bytes_read).
 lab_byte_run :: proc(l: ^Lab_Lowering, body: ^Block, index: ^Binding) -> (^Binding, ^Expr) {
-	if l.early || index == nil || index.is_var || index.boxed || body == nil || len(body.stmts) == 0 do return nil, nil
-	// A `-g` debug build checks each read where it is, as stock does, so a breakpoint on the read sees the index that fails.
+	if index == nil || index.is_var || index.boxed || body == nil || len(body.stmts) == 0 do return nil, nil
+	// A `-g` debug build checks each read where it is, so a breakpoint on the read sees the index that fails.
 	if ir_only_symbols && !ir_only_release do return nil, nil
 	let, bound := body.stmts[0].v.(Let_Stmt)
 	if !bound || let.value == nil || let.otherwise != nil || let_pattern(let) != nil do return nil, nil

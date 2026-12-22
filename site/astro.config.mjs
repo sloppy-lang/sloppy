@@ -8,7 +8,7 @@ import { sloppy, sql } from "./src/grammar.mjs";
 import { gherkin } from "./src/gherkin.mjs";
 import { dark, light } from "./src/styles/code-themes.mjs";
 
-// What a page needs to compile C: `bun run toolchain` puts it in `public/toolchain/`, and says here what it's called.
+// What a page needs to compile and link a program: `bun run toolchain` puts it in `public/toolchain/`, and says here what it's called.
 const toolchain = new URL("./public/toolchain/toolchain.json", import.meta.url);
 
 // Under `astro dev` only, the page's compiler is the native one: it checks and runs what's typed, on this machine. A built site has no server.

@@ -56,13 +56,6 @@ fi
 carried build/sloppy "$work/wire.slop" "$work/wire.carries"
 check "JSON is read into a Decimal directly" grep -qx 'fn $readJsonDecimal' "$work/wire.carries"
 
-# A function that only computes is lent a `MutList`'s items in place, with no count of their own: decimal.slop's test of it runs under --sanitize.
-# goes with the C path: a strict build counts each one for the call and lets it go after, so there's nothing to look for.
-if has_c_path; then
-    build/sloppy emit-c tests/decimal/lend.slop >"$work/lend.c" 2>"$work/err"
-    check "a function that only computes is lent a MutList's items" grep -q '_f_sizes_lent(sl_v[0-9]*->items\[sl_i[0-9]*\], sl_v[0-9]*->items\[sl_i[0-9]*\])' "$work/lend.c"
-fi
-
 carried build/sloppy tests/image/plain.slop "$work/plain.carries"
 check "a program with no Decimal has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -q 'sl_decimal\|Decimal' '$work/plain.carries'"
 # Settings and a tool's own arguments write a `Decimal` out in full before it's read, as an operator's is trusted, and only where one is read.

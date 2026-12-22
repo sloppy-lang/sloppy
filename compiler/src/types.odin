@@ -315,7 +315,7 @@ Fn_Info :: struct {
 	self_binding: ^Binding,
 	bindings:     []^Binding,
 	analyzed:     bool,
-	ahead:        bool, // a strict pass has asked, ahead of lowering it, what its body asks: see `lab_ir_analyze_ahead`
+	ahead:        bool, // a pass has asked, ahead of lowering it, what its body asks: see `lab_ir_analyze_ahead`
 	check_moves:  bool, // whether deciding which values move can affect what `check` reaches
 	borrow_state: Fn_State,
 	borrows:      []bool, // by parameter, self first: this one is only read, so a caller keeps its reference and lends it
@@ -542,7 +542,7 @@ doc_name :: proc(info: ^Named_Info) -> string {
 
 // What a message calls a package a type is from: what the package being checked imports it as, as `jobs` for `import std/queue/http as jobs`, and otherwise
 // the last part of its path. Where that would read as another package, it's the whole path, as `std/queue/http`: in a package that calls another by
-// that name, or, while C is generated for the whole program, where another package in it ends in that name too. Not the program's own: it's named
+// that name, or, while the whole program is lowered, where another package in it ends in that name too. Not the program's own: it's named
 // for its file, as `csv` for `csv.slop`, which nothing writes, so `import std/csv` there is still `csv.Reader`, as it was before.
 package_called :: proc(pkg: ^Package) -> string {
 	pkg := pkg

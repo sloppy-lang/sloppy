@@ -1,0 +1,22 @@
+// `is` of a union with a pattern that reads a case's fields, and of a tuple.
+type Shape = | One(int) | Many { xs: List<int>, tip: int? } | Duo { a: int, b: string } | Zero
+
+fn shape(i: int): Shape { return if i > 0 { Shape.Many { xs: [i], tip: Some(i) } } else { Shape.Zero } }
+
+fn main() {
+  for i in 0..3 {
+    print("${shape(i) is .Many { xs: _, tip: Some(_) }} ${shape(i) is .Many { xs: _, tip: Some(1) }} ${shape(i) is .Many { xs: _, tip: None }} ${shape(i) is .Zero}")
+    let v = Shape.Duo { a: i, b: "q" }
+    print("${v is .Duo { a: 1, b: _ }} ${v is .Duo { a: _, b: "q" }} ${(i, "a") is (1, _)} ${(i, "a") is (_, "a")}")
+  }
+  let xs = [shape(1), .One(4), .One(3)]
+  print("${xs.filter(x => x is .One(3)).length} ${xs[1] is .One(4)} ${xs.any(x => (x is .Many { xs: _, tip: Some(1) }))}")
+}
+
+// expect: false false false true
+// expect: false true false true
+// expect: true true false false
+// expect: true true true true
+// expect: true false false false
+// expect: false true false true
+// expect: 1 true true

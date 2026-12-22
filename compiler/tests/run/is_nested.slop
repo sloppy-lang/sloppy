@@ -1,0 +1,53 @@
+// `is` with a pattern inside another, over what an option can hold: a `Result`, another option, a record and a narrow number, and read from a
+// channel, whose `recv` gives an option of what it carries.
+type Shape = | Dot | Circle { r: int }
+type Place = { x: int, name: string }
+
+fn result(i: int): Result<Shape, string>? {
+  if i == 0 { return None }
+  if i == 1 { return Some(Ok(.Dot)) }
+  if i == 2 { return Some(Ok(Shape.Circle { r: 3 })) }
+  return Some(Err("no"))
+}
+fn nothing(i: int): Result<void, string>? {
+  if i == 0 { return None }
+  if i == 1 { return Some(Ok()) }
+  return Some(Err("no"))
+}
+fn place(i: int): Place? {
+  if i == 0 { return None }
+  return Some(Place { x: i, name: "p${i}" })
+}
+fn small(i: int): u8? {
+  if i == 0 { return None }
+  return Some(if i == 1 { 1 } else { 200 })
+}
+
+fn main() {
+  for i in 0..4 {
+    let r = result(i)
+    print("${r is Some(Ok(_))} ${r is Some(Ok(.Dot))} ${r is Some(Ok(.Circle { r: 3 }))} ${r is Some(Err("no"))} ${result(i) is Some(Err(_))}")
+  }
+  // expect: false false false false false
+  // expect: true true false false false
+  // expect: true false true false false
+  // expect: false false false true true
+  for i in 0..3 {
+    print("${nothing(i) is Some(Ok(_))} ${place(i) is Some(Place { x: 1, name: _ })} ${place(i) is Some(Place { x: _, name: "p2" })} ${small(i) is Some(1)} ${small(i) is Some(200)}")
+  }
+  // expect: false false false false false
+  // expect: true true false true false
+  // expect: false false true false true
+  let ran: Channel<Result<void, string>> = Channel.bounded(2)
+  let sizes: Channel<int?> = Channel.bounded(2)
+  scope s {
+    s.spawn(() => {
+      ran.send(Ok())
+      ran.send(Err("stopped"))
+      sizes.send(Some(4))
+      sizes.send(None)
+    })
+    print("${ran.recv() is Some(Ok(_))} ${ran.recv() is Some(Err("stopped"))}") // expect: true true
+    print("${sizes.recv() is Some(Some(4))} ${sizes.recv() is Some(Some(_))}") // expect: true false
+  }
+}

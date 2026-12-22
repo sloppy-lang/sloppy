@@ -1,0 +1,53 @@
+// A `Result` where one with more kinds of error goes: set in a `var`, in a list, an arm and a record, and a case of a union beside its own union.
+type Shape =
+  | Dot
+  | Circle { r: int }
+type Color =
+  | Red
+  | Blue
+type Held = { r: Result<void, Shape | Color> }
+
+fn wide(i: int): Result<int, string | Color> { return if i > 0 { Ok(i) } else { Err("no") } }
+fn color(i: int): Result<int, Color> { return if i > 0 { Ok(i) } else { Err(Color.Blue) } }
+fn text(i: int): Result<int, string> { return if i > 0 { Ok(i) } else { Err("text") } }
+fn either(i: int): Result<void, Shape | Color> { return if i > 0 { Ok() } else { Err(Color.Red) } }
+fn shape(i: int): Result<void, Shape> { return if i > 0 { Ok() } else { Err(Shape.Circle { r: 4 }) } }
+
+fn main() {
+  for i in 0..2 {
+    var r = wide(i)
+    print(debug(r))
+    r = color(i)
+    print(debug(r))
+    r = text(0)
+    print(debug(r))
+    let set = () => { r = color(0) }
+    set()
+    print(debug(r))
+    var e = either(i)
+    e = shape(i)
+    print(debug([e, either(i), shape(i)]))
+    e = Err(Shape.Dot)
+    print("${debug(e)} ${debug(Held { r: shape(i) })}")
+    print(debug([Err(Shape.Dot), either(i), Ok()]))
+    let one = if i > 0 { Err(Shape.Dot) } else { either(i) }
+    print("${debug(one)} ${debug([color(i), text(i)])}")
+  }
+}
+
+// expect: Err("no")
+// expect: Err(Blue)
+// expect: Err("text")
+// expect: Err(Blue)
+// expect: [Err(Circle { r: 4 }), Err(Red), Err(Circle { r: 4 })]
+// expect: Err(Dot) Held { r: Err(Circle { r: 4 }) }
+// expect: [Err(Dot), Err(Red), Ok()]
+// expect: Err(Red) [Err(Blue), Err("text")]
+// expect: Ok(1)
+// expect: Ok(1)
+// expect: Err("text")
+// expect: Err(Blue)
+// expect: [Ok(), Ok(), Ok()]
+// expect: Err(Dot) Held { r: Ok() }
+// expect: [Err(Dot), Ok(), Ok()]
+// expect: Err(Dot) [Ok(1), Ok(1)]

@@ -11,8 +11,8 @@
 enum { SL_UNWIND_NONE, SL_UNWIND_CANCEL, SL_UNWIND_PANIC };
 extern _Thread_local uint8_t sl_unwinding;
 
-/* The same question, for a debug build's generated C. clang's fast instruction selector can't read a thread-local, so an inline check falls back to the
- * slow selector, which cost a tenth of compiling that C. Here it's a call, which the fast selector can do, to code compiled at -O2. */
+/* The same question as a call, for a debug build's code, to code compiled at
+ * -O2. */
 bool sl_unwound(void);
 
 /* A panic starts unwinding the current task instead of exiting, so these return. Generated code checks right after. */
@@ -224,7 +224,7 @@ int sl_io_close(int fd);
  * (`sloppy test`'s `--seeds` and `--seed`). `test` is one whole run, including its cleanup. */
 bool sl_sim_test(bool (*test)(void));
 /* For `import std/random`, which seeds from the test's own generator so that a seed gives the same numbers each time: which run this is, from 1 and different for
- * each seed of each test, or 0 outside one, and the generator's next number. */
+ * each seed of each test, or 0 outside one, and the random generator's next number. */
 uint64_t sl_sim_run(void);
 uint64_t sl_sim_draw(void);
 #endif

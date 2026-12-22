@@ -1,0 +1,60 @@
+// `??` whose other side leaves the function, or whose value is kept in a box of its own, `?.` to a field that is, and blocks that give one.
+import std/tasks { Atom }
+
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Maybe(int?)
+type Box = { small: u8?, pet: Named, ran: Result<int, string>, maybe: Maybe }
+
+fn some<T>(i: int, v: T): T? { return if i == 0 { None } else { Some(v) } }
+
+fn leaves(i: int): string {
+  let n = some(i, 'x') ?? { return "no char" }
+  let r = some(i - 1, 0.5) ?? { return "${n}, no float" }
+  let pet: Named? = some(i - 2, Dog { name: "rex" })
+  let p = pet ?? { return "${n} ${r}, no pet" }
+  return "${n} ${r} ${p.called()}"
+}
+fn box(i: int): Box? {
+  return some(i, Box { small: some(i - 1, 9), pet: Dog { name: "ada" }, ran: Err("no"), maybe: Maybe(Some(i)) })
+}
+// The function it calls when there's nothing isn't called when there's something.
+fn other(said: Atom<int>): Result<int, string> {
+  said.update(n => n + 1)
+  return Err("other")
+}
+
+fn main() {
+  for i in 0..4 { print(leaves(i)) }
+  let said = Atom.new(0)
+  let there: Result<int, string>? = some(1, Ok(3))
+  let missing: Result<int, string>? = some(0, Ok(3))
+  print("${debug(there ?? other(said))} ${said.get()} ${debug(missing ?? other(said))} ${said.get()}")
+  let nested: Option<u8?> = some(1, None)
+  print("${debug(nested ?? Some(4))} ${debug(some(0, some(1, 5)) ?? Some(4))}")
+  let first: u8? = some(0, 1)
+  print("${debug(first ?? some(1, 2))} ${debug(some(0, Maybe(None)) ?? Maybe(Some(8)))}")
+  for i in 0..3 {
+    let b = box(i)
+    print("${debug(b?.small)} ${b?.pet?.called() ?? "nobody"} ${debug(b?.ran)} ${debug(b?.maybe)}")
+  }
+  let c: Char = { let at = 1; if at == 1 { 'b' } else { 'a' } }
+  let m: Maybe = { let at = 1; Maybe(Some(at)) }
+  print("${c} ${debug(m)}")
+  let f = (n: int) => n + 1
+  print("${f} ${f(1)}")
+}
+
+// expect: no char
+// expect: x, no float
+// expect: x 0.5, no pet
+// expect: x 0.5 rex
+// expect: Ok(3) 0 Err("other") 1
+// expect: None Some(4)
+// expect: Some(2) Some(8)
+// expect: None nobody None None
+// expect: None ada Some(Err("no")) Some(Some(1))
+// expect: Some(9) ada Some(Err("no")) Some(Some(2))
+// expect: b Some(1)
+// expect: <fn> 2

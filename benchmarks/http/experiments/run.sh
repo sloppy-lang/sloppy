@@ -2,6 +2,8 @@
 # One-off experiments on temporary copies, into ../results/experiments.tsv. None of this changes the benchmark server. About 15 minutes.
 #   BUILD=dir COMPILER=dir ./run.sh             needs ../run.sh's binaries in BUILD, and sloppy.patch applied to a copy of the compiler, built as COMPILER/build/sloppy-exp
 #   ./run.sh variants scaling pipeline tls      or just some of them
+# sloppy.patch is for the compiler of 2 November 2026, and so are the Sloppy variants, `counts` and `scaling`: that one compiled the runtime along with
+# each program, with SLOPPY_CC's flags, and now the kit has it compiled already.
 set -u -o pipefail
 guard_seconds=14400
 . "$(dirname "$0")/../../../compiler/tests/guard.sh"

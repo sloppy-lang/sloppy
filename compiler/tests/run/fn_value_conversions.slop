@@ -1,6 +1,6 @@
 // A function value that gives something, where a `fn` that gives nothing is wanted, or one that never returns where one that gives a value is:
-// C calls it through a closure that calls it as what it is and lets go of what it gave (`fn_adapter` in codegen.odin), wherever the value came
-// from and wherever it goes. C called it as the other before, which UBSan said, what it gave was never let go of, and an `Option<Decimal>`, given
+// it's called through a closure that calls it as what it is and lets go of what it gave, wherever the value came
+// from and wherever it goes. It was called as the other before, what it gave was never let go of, and an `Option<Decimal>`, given
 // back through memory the caller passes, was written over the closure. What's called the same way isn't wrapped. What a value would need
 // converted is refused: tests/err/fn_value_conversions.slop. A function by name is made a closure by the checker: tests/run/defaults_as_values.slop.
 import std/collections { Map }

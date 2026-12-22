@@ -1,5 +1,5 @@
-// A loop over a list of each kind of type, so `sloppy loops --machine` gives each one's layout, which tests/loops/test.sh checks against the C compiler's
-// own `sizeof` and `offsetof` for the same C.
+// A loop over a list of each kind of type, so `sloppy loops --machine` gives each one's layout, which tests/loops/test.sh checks against
+// layout.expect.
 import std/collections { Map }
 
 interface Shown {

@@ -16,13 +16,12 @@ lab_assert :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Assert_Stmt) -> bool {
 	g := l.gen
 	// Test bodies can return false or continue a table loop; helpers in
 	// test builds need a quiet panic. Leave those exits to the test driver.
-	// A strict test program has tasks, and a failed assert panics quietly, having said why, wherever it is: a test fails by panicking. Only
+	// A test program has tasks, and a failed assert panics quietly, having said why, wherever it is: a test fails by panicking. Only
 	// one directly in a test's `for`, which goes on to the next item, isn't that yet. One that measures may have none: see lab_ir_test_seed.
 	testing := g.testing || gf.fc.in_test
-	if testing && g.ir_only == nil do return false
 	// Directly in a test's `for`, it says which item each `for` around it is on, and goes on to the next item: see lab_test_loop_names.
 	cases := lab_test_loop_names(l)
-	if l.early || gf.fc.callers_place || gf.written_at != nil || l.assert_values != nil do return false
+	if gf.fc.callers_place || gf.written_at != nil || l.assert_values != nil do return false
 	values := make(map[^Expr]Lab_Option, context.temp_allocator)
 	l.assert_values = &values
 	defer l.assert_values = nil
@@ -52,27 +51,21 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 			return true
 		}
 	}
-	lines, found := gf.fc.lab_asserts[e]
-	if !found && l.gen.ir_only == nil do return false
 	cond, ok := lab_expr(l, e)
 	if !ok || l.fn.code[cond].kind != .Bool do return false
-	if l.gen.ir_only != nil {
-		ok: bool
-		unshown: ^Type
-		lines, ok, unshown = lab_ir_assert_lines(l, e, whole, lefts[:])
-		if !ok {
-			// A one-value type over `f32` anywhere in what it would show has no layout yet, which is said by name.
-			seen := make(map[^Type]bool, context.temp_allocator)
-			if f32 := lab_f32_wrapper_within(unshown, &seen); f32 != nil {
-				return lab_assert_gap(l, e, aprintf("what it would show of its pieces: `%s` is a one-value type over `f32`, which strict lowering doesn't take yet", type_name(f32)))
-			}
-			return lab_assert_gap(l, e, "what it would show of its pieces")
+	lines, shown, unshown := lab_ir_assert_lines(l, e, whole, lefts[:])
+	if !shown {
+		// A one-value type over `f32` anywhere in what it would show has no layout yet, which is said by name.
+		seen := make(map[^Type]bool, context.temp_allocator)
+		if f32 := lab_f32_wrapper_within(unshown, &seen); f32 != nil {
+			return lab_assert_gap(l, e, aprintf("what it would show of its pieces: `%s` is a one-value type over `f32`, which strict lowering doesn't take yet", type_name(f32)))
 		}
+		return lab_assert_gap(l, e, "what it would show of its pieces")
 	}
 	if cases != nil do lines = lab_test_case_lines(lines, cases, e)
 	pass := lab_add(l, {op = .When, a = cond})
 	base := len(l.temps)
-	l.assert_still = l.gen.ir_only != nil && lab_changes_nothing(e)
+	l.assert_still = lab_changes_nothing(e)
 	defer l.assert_still = false
 	key := lab_assert_key()
 	builder := lab_call_at(l, pos, {instance = "fn_assert_begin", result = .Obj, records = slice.clone([]string{key, ""}),
@@ -81,7 +74,7 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 	for line in lines do if !lab_assert_show(l, builder, line) do return lab_assert_gap(l, line.expr, aprintf("showing `%s`, a `%s`", strings.trim_space(line.label), type_name(line.type)))
 	if cases != nil && !lab_test_case_show(l, builder, cases) do return false
 	end := l.gen.tasks ? aprintf("fn_assert_end_%s_%d", gf.fc.name, len(l.fn.calls)) : "fn_assert_end"
-	// Without tasks, one in a test's own body is said and fails the test, which then returns, as emit_assert_check has it.
+	// Without tasks, one in a test's own body is said and fails the test, which then returns.
 	returns := !l.gen.tasks && gf.fc.in_test
 	if cases != nil || returns do end = "fn_assert_said"
 	lab_call_at(l, pos, {instance = end, result = .I64, records = slice.clone([]string{"", key}),
@@ -160,12 +153,11 @@ lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -
 			}
 		}
 	}
-	// The right of a `&&`, `||` or `??` is only sometimes worked out, so as in stock (a deeper frame there) nothing in it is shown, though
+	// The right of a `&&`, `||` or `??` is only sometimes worked out, so nothing in it is shown, though
 	// what the whole of it came to is.
 	parts := lab_ir_assert_parts(l, e, whole, lefts)
 	later := make([dynamic]^Expr, context.temp_allocator)
-	// What's put into a list, a record or a variant, or what `try` opens, is taken by it, so a counted one isn't there to show, as
-	// part_still_there has it in stock.
+	// What's put into a list, a record or a variant, or what `try` opens, is taken by it, so a counted one isn't there to show.
 	taken := make(map[^Expr]bool, context.temp_allocator)
 	for part in gf.fc.written {
 		#partial switch v in part.v {
@@ -176,7 +168,7 @@ lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -
 		case Record_Lit:
 			for f in v.fields do if f.value != nil do taken[f.value] = true
 		case With_Expr:
-			// And what it's a copy of, which stock never shows, whether it's a local, a field or a call's.
+			// And what it's a copy of, which is never shown, whether it's a local, a field or a call's.
 			taken[v.base] = true
 			for f in v.fields do if f.value != nil do taken[f.value] = true
 		case Try_Expr:
@@ -222,7 +214,7 @@ lab_f32_wrapper_within :: proc(t: ^Type, seen: ^map[^Type]bool) -> ^Type {
 lab_assert_counted :: proc(t: ^Type) -> bool {
 	t := t
 	if t.kind == .Variant do t = parent_of(t)
-	if lab_ref_option(t) || lab_result_inner(t) do return true
+	if lab_nullable(t) || lab_result_inner(t) do return true
 	if lab_char_type(t) || lab_float_type(t) || lab_number_type(t) do return false
 	return lab_reference(lab_kind(t))
 }
@@ -233,7 +225,7 @@ lab_assert_within :: proc(part: ^Expr, sides: []^Expr) -> bool {
 	return false
 }
 
-// As in part_still_there, a counted argument taken by the callee is no
+// A counted argument taken by the callee is no
 // longer a diagnostic operand. Even when IR can retain a local directly,
 // the source call consumed its copy. Borrowed places remain visible.
 lab_ir_assert_taken :: proc(l: ^Lab_Lowering, res: Res_Call, params: []^Type) {
@@ -245,6 +237,12 @@ lab_ir_assert_taken :: proc(l: ^Lab_Lowering, res: Res_Call, params: []^Type) {
 	}
 }
 
+// What `e` came to, for the assertion around it to show. What lowering made instead of something written came to that too.
+lab_assert_note :: proc(l: ^Lab_Lowering, e: ^Expr, value: Lab_Option) {
+	l.assert_values[e] = value
+	if written, made := l.made_for[e]; made do l.assert_values[written] = value
+}
+
 // A consumed temporary no longer has an owner. An immutable field can
 // still be borrowed if the object it came from remains live.
 lab_assert_live :: proc(l: ^Lab_Lowering, id: int, first := false) -> bool {
@@ -254,7 +252,7 @@ lab_assert_live :: proc(l: ^Lab_Lowering, id: int, first := false) -> bool {
 	// Not the left of a comparison, which is shown first: lab_assert_late_read
 	// has made sure the right didn't change it, and nothing else has run since.
 	// Nor one of a condition that changed nothing, so the read is as it was.
-	if op.op == .Field && l.fn.fields[op.b].mutable && !(first && l.gen.ir_only != nil) && !l.assert_still do return false
+	if op.op == .Field && l.fn.fields[op.b].mutable && !first && !l.assert_still do return false
 	if slice.contains(l.temps[:], id) || slice.contains(l.owned[:], id) do return true
 	if op.op == .Field do return lab_assert_live(l, op.a, first)
 	// A loop's item lent from the `List` it holds, which can't change (lab_list_walk_item).
@@ -279,7 +277,7 @@ lab_assert_show :: proc(l: ^Lab_Lowering, builder: int, line: Lab_Assert_Line, j
 		else do return false
 	}
 	kind := lab_kind(t)
-	if lab_ref_option(t) || lab_result_inner(t) do kind = .Obj
+	if lab_nullable(t) || lab_result_inner(t) do kind = .Obj
 	if lab_char_type(t) || lab_float_word(t) || lab_number_type(t) do kind = .I64
 	label := lab_literal(l, line.label)
 	call := Lab_Call{result = .I64}
@@ -297,7 +295,7 @@ lab_assert_show :: proc(l: ^Lab_Lowering, builder: int, line: Lab_Assert_Line, j
 		   !slice.contains(l.temps[:], id) {
 			id = lab_local_read(l, read.a, kind) // a temporary, let go of with the others
 		}
-		// What a call took is no longer there to show. Stock leaves it out (part_still_there), and so does a test program here.
+		// What a call took is no longer there to show, so it's left out.
 		if lab_reference(kind) && !lab_assert_live(l, id, line.label == "  left:  ") do return l.gen.testing && line.label != "  left:  " && line.label != "  right: "
 		call.records = slice.clone([]string{"", kind == .Obj ? lab_record_key(t) : "", lab_assert_key(), ""})
 		call.params = slice.clone([]Lab_Kind{kind, .Obj, .Str})
@@ -307,24 +305,5 @@ lab_assert_show :: proc(l: ^Lab_Lowering, builder: int, line: Lab_Assert_Line, j
 	call.instance = aprintf("fn_assert_show_%d%s", lab_assert_formatter_id(t), joined ? "_case" : "")
 	l.assert_formats[call.instance] = t
 	lab_text_call(l, e, call)
-	return true
-}
-
-lab_assert_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int, tasks: bool) -> bool {
-	name := fn.calls[site].instance
-	switch {
-	case name == "fn_assert_begin":
-		strings.write_string(out, "fprintf(stderr, \"%.*s\", (int)sl_a0->len, sl_a0->bytes); LabAssert *a = sl_alloc(sizeof(*a), NULL); sl_b_init(&a->text); return a; }\n")
-	case strings.has_prefix(name, "fn_assert_end"):
-		strings.write_string(out, "LabAssert *a = sl_a0; fprintf(stderr, \"%.*s\", (int)a->text.len, a->text.bytes); sl_b_free(&a->text); ")
-		if tasks {
-			lab_set_location(out, fn, site)
-			strings.write_string(out, "if (a->pending.unwinding) sl_defer_end(a->pending); sl_panic(sl_where, \"an assertion failed\"); ")
-		}
-		strings.write_string(out, "return 0; }\n")
-	case strings.has_prefix(name, "fn_assert_exit_"):
-		strings.write_string(out, "exit(101); }\n")
-	case: return false
-	}
 	return true
 }

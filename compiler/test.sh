@@ -74,22 +74,10 @@ if ! $which; then
 	mkdir -p build
 	sql/deps.sh || exit 1
 	odin build src -out:build/sloppy -debug || exit 1
-	# With no `--backend`, a build here is strict, with the kit beside the compiler, so the suite tests what a user gets. It only builds what
-	# changed: under a second when nothing did, about a minute from nothing. Where the kit can't be built whole, for want of what builds it,
-	# or SLOPPY_CC asks for a C compiler, the run takes the C path and says so; where it can, it has to build.
-	kit_tools=true
-	for tool in python3 clang "${CXX:-c++}" "${LLVM_CONFIG:-llvm-config}"; do command -v "$tool" >/dev/null || kit_tools=false; done
-	if [ "${SLOPPY_NO_C:-}" = 1 ] && { [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! $kit_tools; }; then
-		echo "SLOPPY_NO_C=1 builds everything with the kit, and the kit can't be built here: it takes Linux x86-64, python3, clang, a C++ compiler and llvm-config" >&2
-		exit 1
-	elif [ "${SLOPPY_NO_C:-}" = 1 ]; then
-		kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
-	elif [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! $kit_tools || [ -n "${SLOPPY_CC:-}" ]; then
-		echo "note: this run takes the C path, as SLOPPY_CC is set or the kit can't be built here: it takes Linux x86-64, python3, clang, a C++ compiler and llvm-config" >&2
-		export SLOPPY_BACKEND=c
-	else
-		kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
-	fi
+	# What a build here builds with, as a user's does: the kit beside the compiler. This only builds what changed: under a second when nothing did,
+	# about a minute from nothing. It says what's missing where it can't, and the tests build with `--release` and the sanitizers, which are llvm.so's.
+	kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
+	[ -e build/kit/llvm.so ] || { echo "the tests need the kit's llvm.so, which kit/build.sh builds where there's an llvm-config of clang's version (LLVM_CONFIG says which)" >&2; exit 1; }
 fi
 
 ODIN_TEST=(-define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false -debug)
@@ -100,11 +88,6 @@ fi
 
 report=()
 failed=()
-# The steps that take the default, a strict build, for what they build without `--backend`, as a user's build does: each was run that way and
-# passed. All of them are here now, `loops` last (history/speed-lab-lowering-round56.md in sloppy-dev), and a step that isn't is held on the C
-# path, with SLOPPY_BACKEND=c. With SLOPPY_NO_C=1, as once the C generator is gone, every step is strict.
-# The compiler's own tests pin what's about the C path in the test itself (`on_the_c_path`).
-STRICT_STEPS="|SQL analyzer|JWT|zstd|WebSocket|xml shapes|fetch|gRPC|OpenAPI|gallery|fixtures|deflate|brotli|mail|xsd|drops|package C|money|html|decimal|snapshots|HTTP errors|csv|unicode|OIDC|s3|gherkin|compiler|site lists|VS Code grammar|crash|bytes|paths|system|random|semver|toml|yaml|binary|time|cache|notify|counters|generated inputs|url|sim|xml|zip|tar|select|since|LSP|chat|mutate.sh|lib.sh|changed|container|install|layers|processes|repeat|TLS|JSON arrays|SSE|bodies|chunked|multipart|queue/admin as a user's package|h2|DNS|proto|sendfile|session|sql pull|vector|net|workers|cross|log|FIFOs|stall|term|window|watch|crypto|shutdown|otel|parallel|D-Bus|debug|wasm|loops|"
 # Each step's output goes to a log of its own, and a line says how it went as it finishes, so steps can run alongside each other without their output mixing.
 step() { # what to call it, then what to run
 	local name=$1 started=$SECONDS code log
@@ -119,11 +102,7 @@ step() { # what to call it, then what to run
 	if [[ $1 == *.sh ]] && ! bash -n "$1" >"$log" 2>&1; then
 		code=1
 	else
-		if [[ $STRICT_STEPS == *"|$name|"* || ${SLOPPY_NO_C:-} == 1 ]]; then
-			SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
-		else
-			SLOPPY_BACKEND=c SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
-		fi
+		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
 		code=$?
 	fi
 	printf '%5ds  %s\t%s\n' $((SECONDS - started)) "$name" "$code" >>build/steps/report

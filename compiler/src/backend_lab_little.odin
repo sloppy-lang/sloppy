@@ -4,7 +4,7 @@ package sloppy
 import "core:strings"
 
 // The little things a body calls, as IR: text it puts together, a captured `var`, arithmetic on floats, reading and writing JSON, and
-// what's a line of C or two otherwise. Each does what the C that's written for it does. See lab_write for that.
+// the rest of what's small.
 
 // The runtime's own with the same words, and what to make of what it gives.
 @(private = "file")
@@ -77,29 +77,26 @@ built :: proc(c: ^Lab_Con, b: int) -> ^Lab_Function {return give(c, lab_con_word
 // One, or nothing for what stays in C.
 lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, placed: bool) -> ^Lab_Function {
 	name := strings.has_prefix(call.instance, "fn_bytes_byte_") ? "fn_bytes_byte" : call.instance // one for each layout
-	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
 	if call.deferred do return lab_con_little_defer(g, call)
 	c: Lab_Con
-	if g.ir_only != nil && (strings.has_prefix(name, "fn_f64_") || strings.has_prefix(name, "fn_f32_")) {
-		return lab_con_float_op(g, call, "")
+	if strings.has_prefix(name, "fn_f64_") || strings.has_prefix(name, "fn_f32_") {
+		return lab_con_float_op(g, call)
 	}
-	if expr, ok := g.lab_float_ops[name]; ok do return lab_con_float_op(g, call, expr)
 	if message, ok := g.lab_same_panics[name]; ok {
 		if !lab_con_adapter(&c, g, call) do return nil
 		lab_con_panic(&c, `"__asSame"`, message)
 		lab_con_zero(&c)
 		return lab_con_end(&c)
 	}
-	if value, ok := g.lab_globals[name]; ok do return lab_con_global(g, call, value)
 	if strings.has_prefix(name, "fn_box_") do return lab_con_box(g, call)
-	if strings.has_prefix(name, "fn_atom_hold_") || strings.has_prefix(name, "fn_cancel_run_") do return lab_con_held_still(g, call)
+	if strings.has_prefix(name, "fn_cancel_run_") do return lab_con_held_still(g, call)
 	if strings.has_prefix(name, "fn_sl_json_") do return lab_con_json(g, call)
 	if !lab_con_adapter(&c, g, call) do return nil
-	if g.ir_only != nil && strings.has_prefix(name, "fn_text_fixed_") {
+	if strings.has_prefix(name, "fn_text_fixed_") {
 		lab_con_set_where(&c, lab_ir_site(fn, site))
 		return give(&c, call_floats(&c, "sl_float_fixed", {0, 1}, "f-", .I64))
 	}
-	if g.ir_only != nil && strings.has_prefix(name, "fn_expect_") {
+	if strings.has_prefix(name, "fn_expect_") {
 		if len(call.records) != 3 || len(call.params) != 2 do return nil
 		ct := g.ir_only.layouts[call.records[1]]
 		if ct == nil || !lab_result_type(ct.type) && !lab_result_option(ct.type) do return nil
@@ -162,7 +159,7 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 		}
 	}
 	switch name {
-	case "fn_bytes_raw", "fn_bytes_wrap", "fn_option_recast": return give(&c, 0)
+	case "fn_bytes_raw", "fn_bytes_wrap": return give(&c, 0)
 	case "fn_bytes_length": return give(&c, lab_mem_op(&c.b, .Read, .I64, 0, value = 16, width = 8))
 	case "fn_bytes_byte":
 		bytes := lab_mem_op(&c.b, .Read, .Obj, 0, value = 24, width = 8)
@@ -247,7 +244,7 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 	}
 	switch {
 	case strings.has_prefix(name, "fn_caller_site_"):
-		lab_con_set_where(&c, g.ir_only != nil ? lab_ir_site(fn, site) : lab_con_site(fn, site))
+		lab_con_set_where(&c, lab_ir_site(fn, site))
 		return give(&c, num(&c, 0))
 	case strings.has_prefix(name, "fn_text_format_"):
 		// An adopting one starts from the text it's given, which `sl_b_adopt` takes: see `lab_adopt_text`.
@@ -264,16 +261,11 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 			else do lab_con_words(&c, kind == .Str ? "sl_b_string" : "sl_b_int", {b, i})
 		}
 		return built(&c, b)
-	case (placed || g.ir_only != nil) && strings.has_prefix(name, "fn_text_location_"):
-		if g.ir_only != nil do lab_con_set_where(&c, lab_ir_site(fn, site))
-		else do set_where(&c, lab_con_place(&c, 1))
+	case strings.has_prefix(name, "fn_text_location_"):
+		lab_con_set_where(&c, lab_ir_site(fn, site))
 		return give(&c, 0)
 	case placed && strings.has_prefix(name, "fn_text_slice_"):
-		if g.ir_only != nil {
-			lab_con_set_where(&c, lab_ir_site(fn, site))
-		} else {
-			set_where(&c, lab_con_place(&c, 4))
-		}
+		lab_con_set_where(&c, lab_ir_site(fn, site))
 		to := lab_con_pick(&c, lab_con_is(&c, low(&c, 2), 0), num(&c, max(i64)), 3)
 		return give(&c, lab_con_words(&c, "sl_string_slice", {0, 1, to}, .I64))
 	}
@@ -289,8 +281,7 @@ set_where :: proc(c: ^Lab_Con, at: int) {
 // What runs as a body ends, whatever it ends with.
 @(private = "file")
 lab_con_little_defer :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
-	undo := strings.has_prefix(call.instance, "fn_sql_undo_")
-	if call.result != .Void || !undo && call.instance != "fn_atom_unlock" && call.instance != "fn_scope_cancel" && call.instance != "fn_fixture_scope_cancel" do return nil
+	if call.result != .Void || call.instance != "fn_atom_unlock" && call.instance != "fn_scope_cancel" && call.instance != "fn_fixture_scope_cancel" do return nil
 	c := Lab_Con{g = g, into = -1}
 	c.ok = true
 	c.fn.name = call.symbol
@@ -309,32 +300,20 @@ lab_con_little_defer :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 		lab_con_words(&c, "sl_lab_fixture_scope_end", {0, num(&c, 1), num(&c, FIXTURE_SCOPE_END_NS), 1})
 		return give(&c, num(&c, 0))
 	}
-	was, message: int
-	shield := g.tasks || !undo
-	if shield {
-		append(&c.fn.calls, Lab_Call{symbol = "sl_defer_begin", result = .Optional})
-		was = lab_mem_op(&c.b, .Call, .I64, len(c.fn.calls) - 1)
-		message = lab_mem_op(&c.b, .Payload, .I64, was)
-	}
-	if undo {
-		if len(call.params) != 3 || c.fn.params[2] != .Obj do return nil
-		done := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, lab_mem_op(&c.b, .Read, .I64, 2, value = 16, width = 1), 0))
-		lab_con_words(&c, strings.trim_prefix(call.instance, "fn_sql_undo_"), {0, low(&c, 1)})
-		lab_mem_land(&c.b, done)
-	} else {
-		if len(call.params) != 2 do return nil
-		not := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, low(&c, 0), 0))
-		lab_con_words(&c, "sl_atom_write_end", {1})
-		lab_mem_land(&c.b, not)
-	}
-	if shield do lab_con_words(&c, "sl_defer_end", {was, message})
+	append(&c.fn.calls, Lab_Call{symbol = "sl_defer_begin", result = .Optional})
+	was := lab_mem_op(&c.b, .Call, .I64, len(c.fn.calls) - 1)
+	message := lab_mem_op(&c.b, .Payload, .I64, was)
+	if len(call.params) != 2 do return nil
+	not := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, low(&c, 0), 0))
+	lab_con_words(&c, "sl_atom_write_end", {1})
+	lab_mem_land(&c.b, not)
+	lab_con_words(&c, "sl_defer_end", {was, message})
 	return give(&c, num(&c, 0))
 }
 
-// The operation is in the import name. Only legacy single literals need
-// the expression carried by the mixed path.
+// The operation is in the call's name.
 @(private = "file")
-lab_con_float_op :: proc(g: ^Gen, call: ^Lab_Call, expr: string) -> ^Lab_Function {
+lab_con_float_op :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	Op :: struct {name: string, op: i64, swap: bool}
 	OPS :: [?]Op {
 		{"add", 0, false}, {"sub", 1, false}, {"mul", 2, false}, {"div", 3, false},
@@ -346,7 +325,6 @@ lab_con_float_op :: proc(g: ^Gen, call: ^Lab_Call, expr: string) -> ^Lab_Functio
 	name := call.instance[len("fn_f64_"):]
 	size := single ? 4 : 8
 	c: Lab_Con
-	if single && len(call.params) == 0 && g.ir_only == nil do return lab_con_f32_literal(g, call, expr)
 	if !lab_con_adapter(&c, g, call) do return nil
 	done :: proc(c: ^Lab_Con, word: int, single: bool) -> ^Lab_Function {
 		return give(c, single ? lab_mem_op(&c.b, .Extend, .I64, word, value = 0, width = 4) : word)
@@ -374,68 +352,7 @@ lab_con_float_op :: proc(g: ^Gen, call: ^Lab_Call, expr: string) -> ^Lab_Functio
 	return nil
 }
 
-// A constant that's held somewhere, or the bytes a literal has.
-@(private = "file")
-lab_con_global :: proc(g: ^Gen, call: ^Lab_Call, value: string) -> ^Lab_Function {
-	c: Lab_Con
-	if len(call.params) != 0 || call.result != .Obj && call.result != .Str do return nil
-	if strings.has_prefix(value, "let_") && lab_verify_name(value, "") {
-		if !lab_con_adapter(&c, g, call) do return nil
-		append(&c.texts, value)
-		return give(&c, lab_mem_op(&c.b, .Read, .I64, lab_mem_op(&c.b, .Symbol, .Obj, len(c.texts) - 1), width = 8))
-	}
-	WHERE :: "(sl_where = "
-	COPY :: ", sl_string_copy("
-	middle := strings.index(value, COPY)
-	if !strings.has_prefix(value, WHERE) || middle < 0 || !strings.has_suffix(value, "))") do return nil
-	rest := value[middle+len(COPY):len(value)-2]
-	comma := strings.last_index(rest, ", ")
-	if comma < 0 do return nil
-	data, plain := c_string_read(rest[:comma])
-	if !plain || len(data) > 256 || !lab_con_adapter(&c, g, call) do return nil
-	lab_con_set_where(&c, value[len(WHERE):middle])
-	// A text can't have a zero in it, so these are written out.
-	room := lab_mem_op(&c.b, .Room, .Obj, value = i64(lab_mem_round(max(len(data), 1), 8)))
-	for at := 0; at < len(data); at += 8 {
-		word: u64
-		for b, i in transmute([]u8)data[at:min(at+8, len(data))] do word |= u64(b) << uint(8*i)
-		lab_mem_op(&c.b, .Write, .Void, room, num(&c, transmute(i64)word), i64(at), 8)
-	}
-	return give(&c, lab_con_words(&c, "sl_string_copy", {room, num(&c, len(data))}, .I64))
-}
-
-// What `c_string` wrote.
-c_string_read :: proc(text: string) -> (data: string, ok: bool) {
-	if len(text) < 2 || text[0] != '"' || text[len(text)-1] != '"' do return
-	b := strings.builder_make(context.temp_allocator)
-	inside := text[1:len(text)-1]
-	for i := 0; i < len(inside); i += 1 {
-		if inside[i] == '"' do return
-		if inside[i] != '\\' {
-			strings.write_byte(&b, inside[i])
-			continue
-		}
-		i += 1
-		if i >= len(inside) do return
-		switch inside[i] {
-		case '"', '\\', '?': strings.write_byte(&b, inside[i])
-		case 'n': strings.write_byte(&b, '\n')
-		case '0' ..= '3':
-			if i + 2 >= len(inside) do return
-			value := 0
-			for d in inside[i:i+3] {
-				if d < '0' || d > '7' do return
-				value = value*8 + int(d - '0')
-			}
-			strings.write_byte(&b, u8(value))
-			i += 2
-		case: return
-		}
-	}
-	return strings.to_string(b), true
-}
-
-// The box of a captured `var`. See lab_box_bridge.
+// The box of a captured `var`.
 @(private = "file")
 lab_con_box :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	name := strings.trim_prefix(call.instance, "fn_box_")
@@ -486,62 +403,34 @@ lab_con_box :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	return nil
 }
 
-// A closure that only lasts as long as the call it's for, so it's on the stack. See lab_atom_hold_bridge and lab_cancel_bridge.
+// The closure `$cancelRun` runs, which only lasts as long as the call, so it's on the stack.
 @(private = "file")
 lab_con_held_still :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	env, known := g.lab_closures[call.instance]
-	cancel := strings.has_prefix(call.instance, "fn_cancel_run_")
 	c: Lab_Con
 	if !known || env.entry == "" || !lab_con_adapter(&c, g, call) do return nil
-	held := cancel ? env.options[0] : env.atom_option
-	if !cancel && (held == nil) != (call.result == .I64) do return nil
-	ct: ^C_Type
-	layout: Lab_Mem_Layout
-	box := -1
-	if held != nil {
-		ok: bool
-		ct = lab_box_ctype(held)
-		layout, ok = lab_mem_layout(g, ct)
-		if !ok || ct.heap || layout.align > 8 do return nil
-		// The box of what it assigns to, which nothing else can see. Its value is past where a collector would have its place.
-		_, _, root, _ := lab_box_details(held)
-		at := root ? 24 : 16
-		whole := lab_con_stack(&c, lab_mem_round(at + layout.size, 8))
-		box = lab_mem_op(&c.b, .Offset, .Obj, whole, num(&c, 1), i64(at))
-		if cancel {
-			if len(call.params) != 3 || c.fn.params[2] != .Obj || ct.held == "" do return nil
-			v := lab_con_load(&c, 2, 16, ct)
-			if !c.ok do return nil
-			lab_con_store(&c, box, 0, v)
-		} else do lab_mem_op(&c.b, .Write, .Void, box, num(&c, 1), 0, g.lab_mem_unions[ct].tag)
-		if !c.ok do return nil
-		closure := lab_con_stack(&c, 24 + 8*(cancel ? 2 : len(call.params) + 1) + 8)
-		lab_mem_op(&c.b, .Write, .Void, closure, num(&c, 1), 0, 4)
-		lab_mem_op(&c.b, .Write, .Void, closure, num(&c, 2), 4, 2) // SL_IMMORTAL
-		lab_mem_op(&c.b, .Write, .Void, closure, lab_entry_symbol(&c.b, env.entry), 16, 8)
-		if cancel {
-			lab_mem_op(&c.b, .Write, .Void, closure, whole, 24, 8)
-			lab_mem_op(&c.b, .Write, .Void, closure, 1, 32, 8)
-			why := low(&c, lab_con_words(&c, "sl_cancel_run", {0, closure}, .I64))
-			v := lab_con_load(&c, box, 0, ct)
-			if !c.ok do return nil
-			lab_con_store(&c, 2, 16, v)
-			return c.ok ? give(&c, why) : nil
-		}
-		at, ok = lab_con_captures(&c, closure, env, len(call.params))
-		if !ok do return nil
-		lab_mem_op(&c.b, .Write, .Void, closure, whole, i64(lab_mem_round(at, 8)), 8)
-		lab_con_words(&c, "sl_hold_still", {closure})
-		lab_con_take(&c, box, 0, held, call.result, moves = true)
-		return lab_con_end(&c)
-	}
-	closure := lab_con_stack(&c, 24 + 8*len(call.params))
+	ct := lab_box_ctype(env.options[0])
+	layout, ok := lab_mem_layout(g, ct)
+	if !ok || ct.heap || layout.align > 8 do return nil
+	// The box of what it assigns to, which nothing else can see. Its value is past where a collector would have its place.
+	whole := lab_con_stack(&c, lab_mem_round(16 + layout.size, 8))
+	box := lab_mem_op(&c.b, .Offset, .Obj, whole, num(&c, 1), 16)
+	if len(call.params) != 3 || c.fn.params[2] != .Obj || ct.held == "" do return nil
+	v := lab_con_load(&c, 2, 16, ct)
+	if !c.ok do return nil
+	lab_con_store(&c, box, 0, v)
+	if !c.ok do return nil
+	closure := lab_con_stack(&c, 24 + 8*2 + 8)
 	lab_mem_op(&c.b, .Write, .Void, closure, num(&c, 1), 0, 4)
-	lab_mem_op(&c.b, .Write, .Void, closure, num(&c, 2), 4, 2)
+	lab_mem_op(&c.b, .Write, .Void, closure, num(&c, 2), 4, 2) // SL_IMMORTAL
 	lab_mem_op(&c.b, .Write, .Void, closure, lab_entry_symbol(&c.b, env.entry), 16, 8)
-	if _, ok := lab_con_captures(&c, closure, env, len(call.params)); !ok do return nil
-	lab_con_words(&c, "sl_hold_still", {closure})
-	return give(&c, num(&c, 0))
+	lab_mem_op(&c.b, .Write, .Void, closure, whole, 24, 8)
+	lab_mem_op(&c.b, .Write, .Void, closure, 1, 32, 8)
+	why := low(&c, lab_con_words(&c, "sl_cancel_run", {0, closure}, .I64))
+	v = lab_con_load(&c, box, 0, ct)
+	if !c.ok do return nil
+	lab_con_store(&c, 2, 16, v)
+	return c.ok ? give(&c, why) : nil
 }
 
 // Room here for an object, all zeros.
@@ -553,21 +442,7 @@ lab_con_stack :: proc(c: ^Lab_Con, size: int) -> int {
 	return room
 }
 
-@(private = "file")
-lab_con_captures :: proc(c: ^Lab_Con, closure: int, env: Lab_Closure, count: int) -> (at: int, ok: bool) {
-	at = 24
-	if count > len(env.slots) do return
-	for i in 0 ..< count {
-		size := int(env.slots[i])
-		if size != 8 && size != 1 do return
-		at = lab_mem_round(at, size)
-		lab_mem_op(&c.b, .Write, .Void, closure, i, i64(at), size)
-		at += size
-	}
-	return at, true
-}
-
-// What reads or writes JSON, for the handle it's kept in. See lab_json_bridge.
+// What reads or writes JSON, for the handle it's kept in.
 @(private = "file")
 lab_con_json :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	name := strings.trim_prefix(call.instance, "fn_")
@@ -585,9 +460,8 @@ lab_con_json :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	return give(&c, call.result == .Bool ? low(&c, r) : r)
 }
 
-// What the code a writer makes calls for itself. See LAB_CHECKS and LAB_CHECKED_STORES, which are the same in C.
+// What the code a writer makes calls for itself.
 lab_con_helper :: proc(g: ^Gen, name: string) -> ^Lab_Function {
-	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
 	c := Lab_Con{g = g, into = -1}
 	c.ok = true
 	c.fn.name, c.fn.result = name, .I64
@@ -650,31 +524,4 @@ lab_con_helper :: proc(g: ^Gen, name: string) -> ^Lab_Function {
 	}
 	lab_mem_land(&c.b, usual)
 	return give(&c, lab_con_words(&c, rem ? "sl_out_rem" : "sl_out_div", {1, 2}, .I64))
-}
-
-// Writes some of those in C, each as a cut of its own with its IR where it has one.
-lab_write_helpers :: proc(g: ^Gen, text: string) {
-	rest := text
-	for len(rest) > 0 {
-		// Each ends at the start of a line, or on the one it's on.
-		line := strings.index_byte(rest, '\n')
-		if line < 0 do break
-		if line > 0 && rest[0] != '}' && rest[line-1] != '}' {
-			end := strings.index(rest, "\n}\n")
-			if end < 0 do break
-			line = end + 2
-		}
-		one := rest[:line+1]
-		rest = rest[line+1:]
-		start := strings.builder_len(g.funcs)
-		strings.write_string(&g.funcs, one)
-		open := strings.index_byte(one, '(')
-		if open < 0 do continue
-		name := one[strings.last_index_byte(one[:open], ' ')+1:open]
-		made := lab_con_helper(g, name)
-		if made == nil do continue
-		// What's before it is another's.
-		if start > 0 && (len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < start) do append(&g.cuts, Cut{name = "lab_helpers", end = start, reached = {len(g.reached), len(g.reached)}})
-		append(&g.cuts, Cut{name = name, end = strings.builder_len(g.funcs), reached = {len(g.reached), len(g.reached)}, only_function = name, memory = made, kept = true})
-	}
 }

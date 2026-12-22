@@ -1,7 +1,7 @@
 #+build !wasi
 package sloppy
 
-// What a test reads of a program the compiler built, in place of the C it used to generate: what a strict build gives a user, the program,
+// What a test reads of a program the compiler built: what a build gives a user, the program,
 // and not the compiler's own IR, whose shape is its private business.
 
 import "core:fmt"
@@ -31,8 +31,7 @@ Built_Function :: struct {
 	name, code: string,
 }
 
-// Builds a program, a `.slop` file or a directory, strictly, as a user's build is where the kit is there. It names the backend so that a machine
-// without a kit says that, rather than go through C and fail for what the C path's program has.
+// Builds a program, a `.slop` file or a directory, as a user's build does.
 built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (built: Built_Program) {
 	out := fmt.aprintf("build/built-%d-%s", os.get_pid(), strings.trim_right(filepath_stem(path), "/"))
 	defer os.remove(out)

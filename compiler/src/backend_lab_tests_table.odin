@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:path/filepath"
 import "core:strings"
 
-// What a strict test program is made of that isn't the kit's: each test's body as a function, the table of tests the runner reads
+// What a test program is made of that isn't the kit's: each test's body as a function, the table of tests the runner reads
 // (runtime/sl_tests.c), and the fixtures. It's the same in the compiler for WebAssembly, whose `emit-ll --tests` gives the page a file of
 // tests as LLVM IR; building and running one natively is backend_lab_tests.odin's.
 
@@ -136,7 +136,7 @@ lab_ir_test_table :: proc(p: ^Lab_IR_Program) {
 		word(&rows, i * ROW + 80, (d.from_feature ? 2 : 0) | (d.is_sim ? 4 : 0) | (lab_test_benches(d) ? 8 : 0))
 		at := i * ROW
 		append(&rows.refs, Lab_Datum_Ref{at, fmt.aprintf("lab_%s", lab_test_roots[i].inst.name), 0})
-		// After the last function there's no `gf` to read (none at all under SLOPPY_LAB_STATE_CHECK=1): the program's own file is the generator's.
+		// After the last function there's no `gf` to read (none at all under SLOPPY_LAB_STATE_CHECK=1): the program's own file is used.
 		source := path_at(p.gen.fn_state.file, d.pos.offset)
 		whole := source
 		if abs, err := absolute_path(source, context.temp_allocator); err == nil do whole = abs
@@ -162,7 +162,7 @@ lab_ir_test_table :: proc(p: ^Lab_IR_Program) {
 	append(&p.const_data, flags)
 }
 
-// Whether a test calls `bench` in its body, which `sloppy test --bench` runs it for, as emit_test_main has it.
+// Whether a test calls `bench` in its body, which `sloppy test --bench` runs it for.
 @(private = "file")
 lab_test_benches :: proc(d: ^Test_Decl) -> bool {
 	found := false

@@ -52,11 +52,9 @@ done
 # What a program pays. It's by what it reaches, whatever it imports.
 linked() { ldd "$1" | grep -qE "lib$2\."; }
 pays_nothing() { # a name, and a program that shouldn't have any of this
-    local name=$1 source=$2 cache=$work/cache-$1
-    XDG_CACHE_HOME=$cache build/sloppy build --release -o "$work/$name" "$source" || exit 1
+    local name=$1 source=$2
+    build/sloppy build --release -o "$work/$name" "$source" || exit 1
     if linked "$work/$name" crypto; then fail "$name links libcrypto"; else pass "$name doesn't link libcrypto"; fi
-    # goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
-    if find "$cache" -name 'sl_crypto_openssl.o' | grep -q .; then fail "$name builds sl_crypto_openssl.c"; else pass "$name doesn't build sl_crypto_openssl.c"; fi
     carried build/sloppy "$source" "$work/$name.carries"
     if [ -s "$work/$name.carries" ] && ! grep -q sl_openssl_ "$work/$name.carries"; then pass "$name has nothing that calls it"; else fail "$name has something that calls it"; fi
 }

@@ -267,7 +267,7 @@ many_rows() { # what the step's called with, and how many rows
 built_size() {
     local program
     rm -rf "$work/big.cache"
-    program=$(built_test_program "$sloppy" default "$big" "$work/big.cache")
+    program=$(built_test_program "$sloppy" "$big" "$work/big.cache")
     [ -n "$program" ] && size "$program" | awk 'NR == 2 { print $1 }'
     rm -rf "$work/big.cache"
 }

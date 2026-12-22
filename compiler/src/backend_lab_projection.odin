@@ -5,7 +5,7 @@ package sloppy
 // Only borrow immutable locals already live in the caller; no argument
 // computation, move, rule, defer or cancellation point crosses a branch.
 lab_projection_call :: proc(l: ^Lab_Lowering, e: ^Expr, parent: ^Fn_Info = nil) -> ^Fn_Info {
-	if l.early || l.gen.tasks || l.assert_values != nil || l.gen.testing || e == nil do return nil
+	if l.gen.tasks || l.assert_values != nil || l.gen.testing || e == nil do return nil
 	call, direct := e.v.(Call)
 	if !direct || call_made(call) != nil || call.asks || call_values(call) != nil do return nil
 	r, ok := e.res.(Res_Call)
@@ -157,7 +157,7 @@ lab_project_result :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt) -> (success,
 	for arm in m.arms {
 		_, typed := arm.pattern.v.(Pat_Typed)
 		if !typed || arm.guard != nil || c.pattern_types[arm.pattern] == nil ||
-		   arm.pattern in gf.fc.lab_matches || gf.fc.lab_misses[arm.pattern] {return}
+		   arm.pattern in gf.fc.lab_matches {return}
 	}
 	f := outer
 	stmts := outer.decl.body.stmts

@@ -1,0 +1,59 @@
+// A `var` that a closure changes, where what it holds is kept in a box: the closure and the function around it see the same one.
+import std/decimal { Decimal }
+
+interface Named { fn called(self): string }
+type Dog: Named = { name: string }
+fn Dog.called(self): string { return self.name }
+type Price(Decimal)
+type Maybe(int?)
+
+fn parsed(i: int): Result<int, string> { return if i % 2 == 0 { Ok(i) } else { Err("odd ${i}") } }
+
+// The closure outlives the function whose `var` it is.
+fn counter(): mutable fn(): Result<int, string> {
+  var last: Result<int, string> = Err("none yet")
+  var n = 0
+  return () => {
+    let before = last
+    n += 1
+    last = parsed(n)
+    before
+  }
+}
+
+fn main() {
+  var last: Result<int, string> = Err("none")
+  var seen: List<Result<int, string>> = []
+  [1, 2, 3].forEach(i => {
+    last = parsed(i)
+    seen = seen.add(last)
+  })
+  print("${debug(last)} ${debug(seen)}")
+
+  let step = counter()
+  print("${debug(step())} ${debug(step())} ${debug(step())}")
+
+  var either: int | string = 1
+  var pet: Named = Dog { name: "rex" }
+  var tiny: u8? = None
+  var price = Price(1.50)
+  var maybe = Maybe(None)
+  let change = (i: int) => {
+    either = if i == 0 { "zero" } else { i }
+    pet = Dog { name: "ada ${i}" }
+    tiny = Some(7)
+    price = Price(2.25)
+    maybe = Maybe(Some(i))
+  }
+  print("${debug(either)} ${pet.called()} ${debug(tiny)} ${price} ${debug(maybe)}")
+  change(0)
+  print("${debug(either)} ${pet.called()} ${debug(tiny)} ${price} ${debug(maybe)}")
+  change(4)
+  print("${debug(either)} ${pet.called()} ${debug(tiny)} ${price} ${debug(maybe)}")
+}
+
+// expect: Err("odd 3") [Err("odd 1"), Ok(2), Err("odd 3")]
+// expect: Err("none yet") Err("odd 1") Ok(2)
+// expect: 1 rex None 1.50 None
+// expect: "zero" ada 0 Some(7) 2.25 Some(0)
+// expect: 4 ada 4 Some(7) 2.25 Some(4)

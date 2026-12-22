@@ -244,9 +244,8 @@ lab_con_end :: proc(c: ^Lab_Con) -> ^Lab_Function {
 	return new_clone(c.fn)
 }
 
-// What calls through a pointer or a table expects: everything owned. See emit_owned_entry.
+// What calls through a pointer or a table expects: everything owned.
 lab_con_owned :: proc(g: ^Gen, inst: ^Instance, ret: ^C_Type, params: []^C_Type) -> ^Lab_Function {
-	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, inst.name, params, ret) do return nil
 	out, ok := lab_con_call(&c, inst.lent_name, c.params, ret)
@@ -254,49 +253,6 @@ lab_con_owned :: proc(g: ^Gen, inst: ^Instance, ret: ^C_Type, params: []^C_Type)
 	for v, i in c.params do if param_borrowed(inst.f, i) do lab_con_count(&c, v, false)
 	lab_con_return(&c, out)
 	return lab_con_end(&c)
-}
-
-// Whether the C could be left out, if there turns out to be enough of it.
-lab_con_wanted :: proc(g: ^Gen) -> bool {
-	if g.ir_only != nil do return true
-	return g.lab_split_size > 0 && !g.no_text && g.lab_ref_runtime != .Inline && lab_forward_native_supported()
-}
-
-// Their counts and drops need the shared helpers, which a tiny program goes without.
-lab_con_commit :: proc(g: ^Gen) {
-	if g.lab_ref_runtime != .Shared do for &cut in g.cuts do lab_con_forget(&cut)
-}
-
-// What other bodies call through an alias in C is called by its own name once it's IR.
-lab_con_callers :: proc(g: ^Gen) {
-	wrapped := make(map[string]bool, context.temp_allocator)
-	for f in g.lab_forwards.wrappers do wrapped[f.target] = true
-	for _, target in g.lab_forwards.targets {
-		cut := &g.cuts[target.cut]
-		if g.lab_ref_runtime != .Shared {
-			// It's C after all, and nothing in C has to name it.
-			if cut.lab_entry == nil && (wrapped[cut.only_function] || target.cut in g.lab_forwards.aliases) do cut.only_function = ""
-			continue
-		}
-		if cut.memory == nil do continue
-		if wrapped[cut.only_function] do cut.kept = true
-		if target.cut not_in g.lab_forwards.aliases do continue
-		cut.kept = true
-		g.lab_renamed[aprintf("lab_call_%s", cut.only_function)] = cut.only_function
-		delete_key(&g.lab_forwards.aliases, target.cut)
-	}
-}
-
-// Back to its C alone.
-lab_con_forget :: proc(cut: ^Cut) {
-	if cut.memory != nil && cut.kept do cut.only_function, cut.kept = "", false
-	cut.memory = nil
-}
-
-// The live ones, with each call to what's only an alias in C under its own name.
-lab_con_resolve :: proc(functions: []Lab_Function, direct: map[string]string) {
-	if len(direct) == 0 do return
-	for f in functions do for &call in f.calls do if to, ok := direct[call.symbol]; ok do call.symbol = to
 }
 
 // How IR has a value of this type, where that isn't how C does.
@@ -515,7 +471,7 @@ lab_mem_tag_width :: proc(g: ^Gen, ct: ^C_Type) -> int {return g.lab_mem_unions[
 
 // What C calls for a lowered body. See lab_lower, which writes the same in C.
 lab_con_entry :: proc(g: ^Gen, inst: ^Instance, name: string, fn: ^Lab_Function) -> ^Lab_Function {
-	if !lab_con_wanted(g) || fn == nil do return nil
+	if fn == nil do return nil
 	cts := make([]^C_Type, len(inst.params), context.temp_allocator)
 	reps := make([]Lab_Con_Rep, len(inst.params), context.temp_allocator)
 	for t, i in inst.params {
@@ -560,7 +516,7 @@ lab_con_entry :: proc(g: ^Gen, inst: ^Instance, name: string, fn: ^Lab_Function)
 		if lent_box do append(&lent_boxes, args[len(args)-1])
 	}
 	if len(args) > LAB_MAX_PARAMS do return nil
-	if g.ir_only != nil && about_caller(inst.f) do lab_con_set_where(&c, lab_ir_indirect_site(inst.f))
+	if about_caller(inst.f) do lab_con_set_where(&c, lab_ir_indirect_site(inst.f))
 	out, ok := lab_con_ir_call(&c, fn.name, kinds[:], args[:], ret, back)
 	if !ok do return nil
 	for box in boxes do lab_mem_call(&c.b, "lab_release", box)
@@ -570,7 +526,7 @@ lab_con_entry :: proc(g: ^Gen, inst: ^Instance, name: string, fn: ^Lab_Function)
 }
 
 // Unlike a written call, a function value, table slot or nested display
-// has no caller site. Use the checked declaration, as the stock entry does.
+// has no caller site. Use the checked declaration.
 lab_ir_indirect_site :: proc(f: ^Fn_Info) -> string {
 	if !about_caller(f) do return ""
 	at := f.decl.pos
@@ -630,9 +586,8 @@ lab_con_give_ir :: proc(c: ^Lab_Con, v: Lab_Con_Value, back: Lab_Con_Rep) {
 	else do lab_mem_op(&c.b, .Return, a = words[0])
 }
 
-// What a lowered body calls for a function in C. See lab_option_adapter.
+// What a lowered body calls for a function in C.
 lab_con_callee :: proc(g: ^Gen, call: ^Lab_Call, inst: ^Instance, at := "") -> ^Lab_Function {
-	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
 	c := Lab_Con{g = g, into = -1}
 	c.ok = true
 	c.fn.name = call.symbol
@@ -678,8 +633,8 @@ lab_con_pointer := C_Type{name = "SlClosure *", heap = true}
 
 // What a closure enters for a lowered body: its captures, where they are in it, and then the
 // arguments, which are the body's from here. See lab_lower_lambda.
-lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captures: []^Binding, cts: []^C_Type, names: map[^Binding]string, types: []^Type, caller := "") -> ^Lab_Function {
-	if !lab_con_wanted(g) || fn == nil do return nil
+lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captures: []^Binding, cts: []^C_Type, types: []^Type, caller := "") -> ^Lab_Function {
+	if fn == nil do return nil
 	params := make([]^C_Type, len(t.params)+1, context.temp_allocator)
 	params[0] = &lab_con_pointer
 	reps := make([]Lab_Con_Rep, len(captures) + len(t.params), context.temp_allocator)
@@ -688,11 +643,8 @@ lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captu
 	for b, i in captures {
 		ct := cts[i]
 		// A folded one has a local in C, which is the constant when no call gives it, and so is what was captured.
-		if g.ir_only == nil && b.boxed && names[b] != tprintf("env->sl_c%d->v", i) do return nil
 		layout, ok := lab_mem_layout(g, ct)
 		if !ok do return nil
-		rest := layout.size % 8
-		if rest != 0 && rest != 1 && rest != 2 && rest != 4 do return nil
 		at = lab_mem_round(at, layout.align)
 		offsets[i] = at
 		at += layout.size
@@ -705,10 +657,7 @@ lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captu
 	}
 	ret := lab_box_ctype(t.ret)
 	back := lab_con_result_rep(g, t.ret, ret, fn.result)
-	// Strict callback arguments transfer a nullable interface box. A
-	// capture instead belongs to the environment, not to this invocation.
-	for rep, i in reps do if rep == .Boxed && (g.ir_only == nil || i < len(captures)) do return nil
-	if back == .Unknown || back == .Boxed || !lab_con_agrees(reps, fn.params[:]) do return nil
+	if back == .Unknown || !lab_con_agrees(reps, fn.params[:]) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, name, params, ret) do return nil
 	self := c.params[0].words[0]
@@ -720,17 +669,15 @@ lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captu
 		v: Lab_Con_Value
 		if i >= len(captures) do v = c.params[i-len(captures)+1]
 		else {
-			layout, _ := lab_mem_layout(g, cts[i])
-			v = {ct = captures[i].boxed ? &lab_con_pointer : cts[i], count = (layout.size + 7) / 8, room = -1}
-			if v.count > 2 do v = lab_con_load(&c, self, offsets[i], cts[i])
-			else do for j in 0 ..< v.count do v.words[j] = lab_mem_op(&c.b, .Read, .I64, self, value = i64(offsets[i] + 8*j), width = min(8, layout.size - 8*j))
+			v = lab_con_load(&c, self, offsets[i], captures[i].boxed ? &lab_con_pointer : cts[i])
+			if !c.ok do return nil
 		}
-		// What's captured is still the environment's, and an argument is the box's from here.
-		if rep == .Held && i < len(captures) do lab_con_count(&c, v, true)
+		// What's captured is still the environment's, so a box made of it here has its own, and an argument is the box's from here.
+		if (rep == .Held || rep == .Boxed) && i < len(captures) do lab_con_count(&c, v, true)
 		lab_con_to_ir(&c, v, rep, &args)
 		lab_con_ir_kinds(rep, &kinds)
 		// Strict entries settle argument ownership below, including boxes.
-		if rep == .Held && (g.ir_only == nil || i < len(captures)) do append(&boxes, args[len(args)-1])
+		if (rep == .Held || rep == .Boxed) && i < len(captures) do append(&boxes, args[len(args)-1])
 	}
 	if len(args) > LAB_MAX_PARAMS do return nil
 	if caller != "" do lab_con_set_where(&c, caller)
@@ -738,16 +685,14 @@ lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captu
 	if !ok do return nil
 	// A named function used as a closure can borrow an argument the
 	// caller handed over. Captures always remain the environment's.
-	if g.ir_only != nil {
-		at := len(args) - lab_arity(t.params)
-		for _, i in t.params {
-			rep := reps[len(captures)+i]
-			if (params[i+1].rc || rep == .Held) && !fn.takes[at] {
-				if rep == .Boxed do lab_con_unbox(&c, args[at])
-				else do lab_con_words(&c, "lab_release", {args[at]})
-			}
-			at += rep == .Pair ? 2 : 1
+	word := len(args) - lab_arity(t.params)
+	for _, i in t.params {
+		rep := reps[len(captures)+i]
+		if (params[i+1].rc || rep == .Held) && !fn.takes[word] {
+			if rep == .Boxed do lab_con_unbox(&c, args[word])
+			else do lab_con_words(&c, "lab_release", {args[word]})
 		}
+		word += rep == .Pair ? 2 : 1
 	}
 	for box in boxes do lab_mem_call(&c.b, "lab_release", box)
 	lab_con_return(&c, out)

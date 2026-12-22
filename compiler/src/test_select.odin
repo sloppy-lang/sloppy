@@ -11,7 +11,7 @@ import "core:sys/posix"
 
 // `sloppy test --watch` running only the tests an edit could have changed. A test program built for a watcher sets a byte for each function as it's entered, in memory
 // shared with its forks, and after each test records which were set. A test whose functions are all unchanged would do the same again, so it's skipped: what "unchanged"
-// means for a function is `cover_hashes` in codegen.odin. It goes by what ran, not by what could be called, since a test that builds a whole service can reach every
+// means for a function is in backend_lab_cover_hashes.odin. It goes by what ran, not by what could be called, since a test that builds a whole service can reach every
 // handler through a function value yet enter few of them: over dbui's 350 tests, an edit to one function reruns a median of 1.4% of them, against 57% by what
 // could be called.
 //

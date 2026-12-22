@@ -1,14 +1,12 @@
 #!/bin/sh
-# What `--sanitize` becomes on musl, which has no ASan or LSan: gcc, with UBSan trapping since there's no library for it to report through.
+# clang for the C the tests compile on musl, which has no ASan or LSan: what asks for them and UBSan gets UBSan alone, trapping, since there's no
+# library for it to report through. tests/image/suite.sh puts it first on the PATH, as `clang`.
 for arg; do
     shift
     case $arg in
-    -fsanitize=address,undefined) set -- "$@" -fsanitize=undefined -fsanitize-undefined-trap-on-error ;;
+    -fsanitize=address,undefined) set -- "$@" -fsanitize=undefined -fsanitize-trap=undefined ;;
     -fno-sanitize-recover=undefined) ;;
     *) set -- "$@" "$arg" ;;
     esac
 done
-case ${0##*/} in
-    clang) exec /usr/bin/clang "$@" ;;
-    *) exec /usr/bin/gcc "$@" ;;
-esac
+exec /usr/bin/clang "$@"

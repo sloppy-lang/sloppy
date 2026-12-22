@@ -12,7 +12,7 @@ import "core:sync"
 import "core:sys/posix"
 import "core:time"
 
-// What a strict build reads of its kit, and what it takes on trust.
+// What a build reads of its kit, and what it takes on trust.
 //
 // The kit is SLOPPY_LAB_IR_ONLY's directory, which prepare29.py makes: the runtime's objects, its bitcode for release builds, a stamp for each part
 // (`NAME.id`) that says which of this compiler's sources it was made from, header facts (`NAME.abi`), and artifacts.sha256, the SHA-256 of every
@@ -190,7 +190,7 @@ lab_kit_keep :: proc(kit: ^Lab_Kit) {
 	if make_directories(fmt.tprintf("%s/kit", cache_dir(context.temp_allocator))) == nil do try_write_atomic(kit.trust, strings.to_string(b))
 }
 
-// What a strict build linked, by its contents: the kit's runtime, the writer, and the manifest of each package's own C it used. Neither the kit's
+// What a build linked, by its contents: the kit's runtime, the writer, and the manifest of each package's own C it used. Neither the kit's
 // path nor the writer's is in it, so a kit moved or copied elsewhere is the same kit. `--since` keeps its records by this.
 lab_kit_identity :: proc(kit: ^Lab_Kit, plugin: string, prepared: []Lab_IR_Prepared) -> string {
 	b := strings.builder_make(context.temp_allocator)

@@ -84,7 +84,7 @@ program_has_errors :: proc(file: ^Source_File) -> bool {
 // For an editor: one result per line, with tabs between its fields, and nothing at all if all's well. The fields are `error`, file, line, column, length,
 // message, help, code and fix; the file is a whole path, so it's unambiguous whatever directory this ran in. The last two can be empty.
 // After it come a `related` line for each other place it's about: file, line, column, length and what's there. A reader that only
-// looks at `error` lines can leave them. `sloppy test --machine` works the same way, in `emit_test_main` and `run_project_tests`.
+// looks at `error` lines can leave them. `sloppy test --machine` works the same way, in runtime/sl_tests.c and `run_project_tests`.
 machine: bool
 
 // Tabs and line breaks would be read as field and result separators, so they're escaped with a backslash.
@@ -159,20 +159,6 @@ stop_on_errors :: proc(file: ^Source_File) {
 	}
 	fmt.eprintfln("%d error%s", count, count == 1 ? "" : "s")
 	os.exit(1)
-}
-
-exec :: proc(command: []string) -> bool {
-	run := run_child(command, capture = true)
-	exit_if_told_to_stop()
-	if run.cant_start != "" {
-		fmt.eprintfln("sloppy: can't run %s: %s", command[0], run.cant_start)
-		return false
-	}
-	if run.code != 0 {
-		fmt.eprintfln("sloppy: %s failed:\n%s", command[0], string(run.stderr))
-		return false
-	}
-	return true
 }
 
 // `sloppy run` with no path, in a project with entries: what each runs. False if there are none, for the usual answer.
@@ -271,7 +257,9 @@ path_is_dir :: proc(path: string) -> bool {
 
 // Makes a directory and any missing ones above it. Odin's own checks each directory above in turn; on WASI that reaches the directory it was given by
 // exactly that name, where it fails with an index out of range, so there only what's missing is made.
+// The directory of a file named with none, as `out.xml`, is "", which is the one it's started in, and there.
 make_directories :: proc(path: string) -> os.Error {
+	if path == "" do return nil
 	when ODIN_OS == .WASI {
 		if path_is_dir(path) do return nil
 		above := filepath.dir(path)

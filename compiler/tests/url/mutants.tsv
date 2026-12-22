@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/url/test.sh checks: each puts back something a URL from a stranger gets through by. Building the compiler each time is most of what each one takes:
-#   tests/mutate.sh --timeout 400 tests/url/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_URL_FLAVOURS=sanitize tests/url/test.sh'
+#   tests/mutate.sh --timeout 400 tests/url/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_URL_FLAVOURS=sanitize tests/url/test.sh'
 backslash_allowed	compiler/lib/url.slop	if b == 0x5C {	if b == 0x5C && false {
 control_characters_allowed	compiler/lib/url.slop	if b < 0x20 || b == 0x7F {	if false {
 space_allowed	compiler/lib/url.slop	if b == 0x20 {	if b == 0x20 && false {
@@ -31,6 +31,5 @@ empty_pieces_kept	compiler/lib/url.slop	if piece.isEmpty() { continue }	if false
 relative_to_nothing	compiler/lib/url.slop	if from.host.isNone() && !from.path.startsWith("/") {	if false {
 password_in_a_log	compiler/lib/url.slop	Some("${name}:***")	Some(if name == name { info } else { "" })
 debug_shows_the_password	compiler/lib/url.slop	pub fn Url.debug(self): string { return self.redacted() }	pub fn Url.debug(self): string { return self.toString() }
-a_debug_form_unused_inside	compiler/src/codegen.odin	if f := to_string_method(t, "debug"); f != nil do return f	if f := to_string_method(t, "debug"); f != nil && false do return f
-debug_alone_uses_toString	compiler/src/codegen.odin	return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true)	return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = false)
+a_debug_form_unused_inside	compiler/src/shown_values.odin	if f := to_string_method(t, "debug"); f != nil do return f	if f := to_string_method(t, "debug"); f != nil && false do return f
 form_leaves_slash_in	compiler/lib/url.slop	if kind == FORM { return b == 0x2A }	if kind == FORM { return b == 0x2A || b == 0x2F }

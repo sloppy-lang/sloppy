@@ -14,7 +14,7 @@ lab_ir_metadata :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: i
 	text := ""
 	switch name {
 	case "$anyNearest":
-		// Which of a union's variants a value can end soonest in, as builtin_body says.
+		// Which of a union's variants a value can end soonest in.
 		return lab_add(l, {op = .Const, kind = .I64, value = i64(any_nearest(lab_canon(t)))}), true
 	case "$mark":
 		lab_ir_mark(res)

@@ -63,11 +63,10 @@ lab_variant_part :: proc(base: ^Type, i: int) -> Field {
 // numeric name for a positional payload. Include the active variant in
 // the projection key, even for siblings with identical payload types.
 lab_variant_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^Type) -> (result: int, success: bool) {
-	if l.early || field_optional(field) || base == nil || !lab_union(base) do return 0, false
+	if field_optional(field) || base == nil || !lab_union(base) do return 0, false
 	t := lab_body_type(l, e)
 	if base.kind == .Named {
-		// A named union's shared field: the checker proved every variant has it,
-		// and field_place selects the active variant's member.
+		// A named union's shared field: the checker proved every variant has it.
 		part, found := find_field(base, field.name)
 		if !found || !types_equal(t, part.type) do return 0, false
 		kind := lab_kind(t, l.private_owner)
@@ -98,13 +97,9 @@ lab_variant_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^
 
 lab_variant_load :: proc(l: ^Lab_Lowering, owner: int, base: ^Type, i: int, t: ^Type, pos: Pos) -> (int, bool) {
 	kind := lab_kind(t)
-	if lab_result_inner(t) {
-		append(&l.held_types, t)
-		kind = .Obj
-	}
-	if lab_ref_option(t) do kind = .Obj
+	if lab_result_inner(t) || lab_nullable(t) do kind = .Obj
 	if lab_char_type(t) || lab_double_type(t) || lab_number_type(t) do kind = .I64
-	if kind == .Void || !ir_only_build && c_struct_of(t) != nil do return 0, false
+	if kind == .Void do return 0, false
 	key := lab_record_key(base)
 	call := Lab_Call{instance = aprintf("fn_variant_field_%s_%d_%d", key, base.variant, i),
 	                 result = kind, params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),

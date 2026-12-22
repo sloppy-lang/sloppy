@@ -75,7 +75,7 @@ literal_slot :: proc(given: ^Type) -> u64 {
 }
 
 // Number a type before visiting its fields: `Tree.children: List<Tree>` is
-// a back reference. A growing instantiation hits the same bound as codegen.
+// a back reference. A growing instantiation hits the same bound as lowering.
 literal_type :: proc(b: ^Literal_Batch, given: ^Type) -> (id: int, ok: bool) {
 	t := prune(given)
 	if t == nil || too_big(t) do return -1, false

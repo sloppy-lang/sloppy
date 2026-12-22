@@ -1,6 +1,6 @@
 // Each name is its own in C: a name past ASCII and one that spells its bytes, a program's `__x` and `x`, and C's `y1`, called where bytes
-// are lent to C. A header's `u32` and `p256`, and its macros `a0`, `p0`, `t1` and `T1`, meet nothing of the generator's, which numbers its
-// own after `sl_`.
+// are lent to C. A header's `u32` and `p256`, and its macros `a0`, `p0`, `t1` and `T1`, meet nothing of the compiler's, which
+// start `sl_`.
 extern "math.h" {
   fn y1(x: float): float
   fn j0(x: float): float

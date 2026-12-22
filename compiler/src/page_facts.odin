@@ -6,7 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 
-// `sloppy __page-facts DIR HEADER...`: each system header's facts for wasm32, prepared as a strict build prepares a system header's for this
+// `sloppy __page-facts DIR HEADER...`: each system header's facts for wasm32, prepared as a build prepares a system header's for this
 // machine (kit_prepare_system), for the playground's table (site/c-sigs.sh). It's how the compiler in the page checks a program's own `extern
 // "stdlib.h"` and lowers its calls (`emit-ll`, lab_ll_system_prepared) with no C compiler of its own. SLOPPY_CC names wasi-sdk's clang, and
 // DIR is laid out as a kit for another target is: runtime/cflags.txt, the flags the page compiles C with, and runtime/libc.functions, what its

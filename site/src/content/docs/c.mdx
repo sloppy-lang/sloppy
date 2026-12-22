@@ -86,11 +86,23 @@ C calls it `Tally *`. Where it has another name, as a `typedef void *tjhandle` h
 
 ## A header declares
 
-An `extern` header is included in every file of the program's C. A debug build splits that C into files as the program grows, so the header is compiled once for each file. So a header should only declare: functions, types, constants and `static inline` helpers. A function or a variable defined in it is defined in each file, and the link fails with a duplicate symbol. A small program is one file, so a header like that works at first, and stops working when the program grows. The compiler then says which header defines what, above the linker's own lines.
+An `extern` header should only declare: functions, types, constants and `static inline` helpers. A function or a variable defined in it is defined again in each linked C file that includes it, and the link fails with a duplicate symbol. The compiler then says which header defines it, above the linker's own lines.
 
-A program's C has names of its own, which a declaration can't give: what `sloppy.h` and the runtime's other headers declare, as `sl_buf_free` and `SlString`, and what the compiler calls its own, as `t1`, `a0`, `out`, `main` and `fn_12_f_main`. A C function of one of those names could never be reached, so it's an error where it's declared. Any other name is fine, a library's own `sl_` function too. To reach one, call it from a `static inline` function of your own with another name, in a header the block names. The runtime's own functions are the exception, in a block of the header that declares them, as `extern "sloppy.h" checked { fn sl_cpus(): int }`: that's no new declaration, and `checked` compares it with the runtime's. The standard library reaches the runtime that way too. A standard library you import adds its header to your C, so what that header declares is taken the same way, as `sl_http_header_ok` is with `std/http`, unless the block is that header's, as `extern "http.h" checked { ... }`.
+A C function that Sloppy calls can't have just any name:
 
-What defines goes in a `.c` file that `link` names, as `tally.c` above. That's compiled once, on its own, and kept. A build compiles it again only when a file the C compiler read for it changes: the file itself, a header it includes, however that's named and wherever it's found, or a system header. So a large C file costs its time once. It's optimised, unless the build is for a debugger, as `sloppy debug` is. Its warnings aren't shown, as it's often someone else's C, but what C makes an error by default still is one. Under `--sanitize` or `--tsan` it's checked as the program is. `--time` says how many linked files a build compiled.
+- **Names starting `sl_`, `fn_` or `lab_`** are the runtime's and the compiler's own. An `extern` that declares one is an error, a library's own `sl_` function too.
+- **Names that start with `_` or end in `_t`** are C's, and an error too.
+- **What `sloppy.h` and the runtime's other headers declare**, as `sl_buf_free` and `SlString`, and what a standard library's header declares, in a program that imports it, can't be declared either.
+
+To reach a function of such a name, call it from a `static inline` function of your own with another name, in a header the block names:
+
+```c
+static inline int shelf_count(int n) { return sl_shelf_count(n); }
+```
+
+The same goes for the runtime's own functions: a header that includes `sloppy.h` can call them.
+
+What defines goes in a `.c` file that `link` names, as `tally.c` above. That's compiled once, on its own, and kept. A build compiles it again only when a file clang read for it changes: the file itself, a header it includes, however that's named and wherever it's found, or a system header. So a large C file costs its time once. It's optimised, in a debug build too. Its warnings aren't shown, as it's often someone else's C, but what C makes an error by default still is one. Under `--sanitize` or `--tsan` it's checked as the program is.
 
 ## A library in one file
 
@@ -108,7 +120,7 @@ extern "tiny_more.h" checked {
 }
 ```
 
-`defines` takes names, each with a value after `=` if it has one, as `"TINY_LEVEL=2"`, which C sees as `-D` gives them. They're only for that file: the `extern` header never sees them, as it's included in every file of the program's C. A `.c` file takes them too. A file is compiled once for the whole program, so every `link` of it says the same defines, and what a package links, it alone says. A header linked without any is an error, as it would define nothing.
+`defines` takes names, each with a value after `=` if it has one, as `"TINY_LEVEL=2"`, which C sees as `-D` gives them. They're only for that file: the `extern` header never sees them. A `.c` file takes them too. A file is compiled once for the whole program, so every `link` of it says the same defines, and what a package links, it alone says. A header linked without any is an error, as it would define nothing.
 
 Some libraries declare a function only where they define it, in the part the macro turns on. stb_image_write does that for `stbi_write_png_to_mem`. The `extern` block's header then has no declaration of it, so C can't call it, and the build fails and says so. Write a small header that declares those, as `tiny_more.h` does here, and name it in a block:
 
@@ -293,7 +305,7 @@ extern "sys/stat.h" checked {
   type Stat = struct "struct stat" {
     st_size: Size
     st_mode: Mode
-    st_mtim: Timespec // Linux's name for it, which macOS calls `st_mtimespec`
+    st_mtim: Timespec
   }
   fn stat(path: string, into: out Stat): cint
 }
@@ -310,8 +322,6 @@ fn main() {
   }
 }
 ```
-
-The program is the same on Linux and macOS but for `st_mtim`, which only Linux's `struct stat` has. An `off_t` is a `long` on one and a `long long` on the other, and `Size` is either.
 
 `type Vec = struct { x: f32, y: f32 }` is C's `Vec`. A string after `struct` is what C calls it where that's something else, as `struct timespec` is. The record is made, read, compared and copied like any other, and nothing of C's is kept in it. It's copied into C's struct a field at a time where it's passed, and out of it where it comes back.
 

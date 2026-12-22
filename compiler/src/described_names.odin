@@ -1,7 +1,6 @@
 package sloppy
 
-// How a type or a package is named to whoever reads it, in documentation and messages. Apart from codegen.odin so they outlive the C
-// generator.
+// How a type or a package is named to whoever reads it, in documentation and messages.
 
 import "core:slice"
 import "core:strings"

@@ -10,7 +10,7 @@ lab_mutlist :: proc(t: ^Type) -> bool {
 	return lab_collection_item(t.args[0]) != .Void
 }
 
-// Use the concrete prelude instances selected by finish_call. In
+// Use the concrete prelude instances. In
 // particular, freeze consumes self and copies if another owner remains.
 lab_mutlist_builtin :: proc(f: ^Fn_Info) -> bool {
 	if f.library != "prelude" || f.decl.body != nil || f.owner == nil do return false
@@ -26,96 +26,20 @@ lab_mutlist_checked :: proc(f: ^Fn_Info) -> bool {
 	return (f.name == "set" || f.name == "insert" || f.name == "remove") && lab_mutlist_builtin(f)
 }
 
-// A callback can produce a value that has no general IR kind. Keep the
-// exact checked C type between the two calls. The guard must still run
-// before push, with both the partial list and the result on its exit.
-lab_push_callback :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, inst: ^Instance, indirect: Res_Value_Call) -> (result: Lab_Op, success: bool) {
-	arg := res.slots[0]
-	v, ok := arg.v.(Call)
-	t := inst.params[1]
-	if !ok || !lab_result_closed(t) || !types_equal(t, lab_body_type(l, arg)) ||
-	   !types_equal(inst.params[0], lab_call_type(lab_body_type(l, res.receiver))) ||
-	   !param_borrowed(inst.f, 0) || param_borrowed(inst.f, 1) {
-		return {}, false
-	}
-	ct := lab_item_type(t)
-	if ct == nil do return {}, false
-	xs := lab_expr(l, res.receiver) or_return
-	id := lab_indirect(l, arg, v, indirect, ct) or_return
-	return lab_push_boxed(l, e, inst, xs, id)
-}
-
-// A held aggregate local is pushed through the same adapter as a callback
-// result: push takes the value by copy, so the bridge unboxes and retains.
-lab_push_value :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, inst: ^Instance) -> (result: Lab_Op, success: bool) {
-	arg := res.slots[0]
-	t := inst.params[1]
-	if arg == nil || inst == nil || !lab_aggregate_arg(t) || !lab_result_closed(t) ||
-	   !types_equal(t, lab_body_type(l, arg)) ||
-	   !types_equal(inst.params[0], lab_call_type(lab_body_type(l, res.receiver))) ||
-	   !param_borrowed(inst.f, 0) || param_borrowed(inst.f, 1) {
-		return {}, false
-	}
-	ct := lab_item_type(t)
-	if ct == nil do return {}, false
-	xs := lab_expr(l, res.receiver) or_return
-	id := lab_expr(l, arg) or_return
-	if l.fn.code[id].kind != .Obj do return {}, false
-	return lab_push_boxed(l, e, inst, xs, id)
-}
-
-lab_push_boxed :: proc(l: ^Lab_Lowering, e: ^Expr, inst: ^Instance, xs, id: int) -> (result: Lab_Op, success: bool) {
-	t := inst.params[1]
-	ct := lab_item_type(t)
-	if ct == nil do return {}, false
-	name := inst.lent_name != "" ? inst.lent_name : inst.name
-	call := Lab_Call{instance = inst.name, symbol = name, result = .I64,
-	                 params = make([]Lab_Kind, 2), args = make([]int, 2), takes = make([]bool, 2), records = make([]string, 3)}
-	call.params[0], call.args[0], call.records[1] = .Obj, xs, lab_record_key(inst.params[0])
-	call.params[1], call.args[1] = l.fn.code[id].kind, id
-	if lab_float_type(t) {
-		l.option_abis[name] = inst
-	} else {
-		call.records[2] = aprintf("T%d", ct.id)
-		call.takes[1] = ct.heap
-		if !ct.heap {
-			if lab_held_union(t) || lab_reply_set(t) || lab_task_held(t) || lab_json_box(t) do append(&l.held_types, t)
-			bridge := aprintf("fn_push_held_%s", name)
-			l.lists[bridge] = {.PushHeld, name, "", t}
-			call.instance, call.symbol = bridge, bridge
-		}
-	}
-	append(&l.fn.calls, call)
-	return {op = .Call, kind = .I64, a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
-}
-
-// Preserve finish_call's exact lent entry and set sl_where after the last
-// argument. A shared adapter would report another caller's location.
-lab_checked_site :: proc(l: ^Lab_Lowering, e: ^Expr, call: ^Lab_Call, family: string) {
-	name := aprintf("fn_%s_%s_%d", family, gf.fc.name, len(l.fn.calls))
-	l.lists[name] = {.Checked, call.symbol, source_location(gf.file, e.pos), nil}
-	call.instance, call.symbol = name, name
-}
-
 lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr) -> bool {
-	if l.early || target.optional do return false
-	deferred := false
-	if local, ok := target.base.res.(Res_Local); ok {
-		if local.binding.is_var || local.binding.boxed do return false
-	} else if _, field := target.base.v.(Field_Expr); field && lab_stable_place(target.base) {
-		deferred = true
-	} else {
-		return false
-	}
+	if target.optional do return false
+	target := target
+	deferred: bool
+	target.base, deferred = lab_place(l, target.base, v.value, target.index) or_return
 	list := lab_body_type(l, target.base)
 	floating := lab_float_list(list)
 	if !floating && !lab_mutlist(list) || lab_kind(lab_body_type(l, target.index)) != .I64 do return false
 	item := floating ? .I64 : lab_collection_item(list.args[0])
-	if floating ? !types_equal(list.args[0], lab_body_type(l, v.value)) : !lab_list_matches(list, lab_body_type(l, v.value), item) do return false
-	decimal := l.gen.ir_only != nil && lab_decimal_type(list.args[0])
+	// `names[0] = Dog { .. }` of a list of an interface becomes one as it's worked out.
+	converts := v.op == .Set && (lab_interface(list.args[0]) || lab_result_abi(list.args[0]))
+	if !converts && (floating ? !types_equal(list.args[0], lab_body_type(l, v.value)) : !lab_list_matches(list, lab_body_type(l, v.value), item)) do return false
+	decimal := lab_decimal_type(list.args[0])
 	if v.op != .Set && item != .I64 && !decimal do return false
-	// The C bridge of a mixed build swaps the item as a pointer: an option or a Result held in a box is the strict adapter's (lab_con_list).
-	if l.gen.ir_only == nil && (lab_held_option(list.args[0]) || lab_result_type(list.args[0])) do return false
 	key, known := lab_list_key(list)
 	if !known do return false
 	if once, read_once := lab_read_once_of(l, target.base); read_once && !deferred && item == .I64 && types_equal(list, lab_binding_type(l, once.list)) {
@@ -127,7 +51,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	index, valid := lab_expr(l, target.index)
 	if !valid do return false
 	pos := v.target.pos
-	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(gf.file, pos)
+	location := lab_sum_at(pos)
 
 	if v.op != .Set {
 		value, ok := lab_update_value(l, v, list.args[0])
@@ -187,7 +111,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 }
 
 // `xs[i] = value` or `xs[i] += value` of a list of numbers a loop read once (lab_read_lists_once): through the address of its items, in
-// stock's order, the position, then the value, then the check.
+// this order: the position, then the value, then the check.
 lab_mutlist_put :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr, list: ^Type, key: string, once: Lab_Read_Once) -> bool {
 	index := lab_expr(l, target.index) or_return
 	pos := v.target.pos
@@ -207,7 +131,7 @@ lab_mutlist_put :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr, li
 // exit forces a copy of the whole list. Move one reference into the
 // call instead. Restore the lowering state for other arms of the branch.
 lab_move_freeze :: proc(l: ^Lab_Lowering, e: ^Expr) -> (at, id: int) {
-	if l.early || len(l.owned) == 0 || len(l.defers) != 0 do return -1, 0
+	if len(l.owned) == 0 || len(l.defers) != 0 do return -1, 0
 	res, call := e.res.(Res_Call)
 	if !call || res.f.name != "freeze" || !lab_builtin_call(res.f) do return -1, 0
 	receiver := res.receiver

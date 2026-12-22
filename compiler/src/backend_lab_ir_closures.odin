@@ -8,20 +8,26 @@ lab_ir_box_pointer := C_Type{heap = true, rc = true}
 
 lab_ir_box :: proc(g: ^Gen, raw: ^Type) -> (box: Lab_Box, ok: bool) {
 	t := lab_canon(raw)
-	option := lab_option_type(t) || lab_ref_option(t)
-	held := !option && (lab_held_option(t) || lab_decimal_type(t))
+	nullable := lab_nullable(t)
+	option := lab_option_type(t) || nullable
+	held := !option && lab_result_inner(t)
 	if option || held {
 		if !lab_ir_require(g, t) do return
 	} else if !lab_ir_closure_word(g, t) do return
 	ct := lab_ir_layout(g, t)
-	if known, found := g.lab_boxes[ct.lab_id]; found do return known, true
+	// A wrapper has its base's layout and is held where an `int?` is two words, so its box isn't an `int?`'s.
+	id := lab_held_wrapper(t) ? aprintf("%s_held", ct.lab_id) : ct.lab_id
+	if known, found := g.lab_boxes[id]; found {
+		known.type = t // one of a `Price` is one of its `Decimal`
+		return known, true
+	}
 	// Even a scalar variable needs a drop identity: the worker walk must
 	// reject this mutable cell if a closure hides it.
-	box = {name = ct.lab_id, type = t, ct = ct, kind = lab_kind(t), drop = aprintf("lab_drop_box_%s", ct.lab_id),
-	       key = lab_layout_id(lab_stable_id(tprintf("ir box %s", ct.lab_id)))}
+	box = {name = id, type = t, ct = ct, kind = lab_kind(t), drop = aprintf("lab_drop_box_%s", id),
+	       key = lab_layout_id(lab_stable_id(tprintf("ir box %s", id)))}
 	if option {
 		box.kind, box.rep = .Optional, .Option
-		if lab_ref_option(t) {
+		if nullable {
 			box.kind, box.layout, box.rep = .Obj, ct.lab_id, .RefOption
 			box.root = reaches_anything(t)
 			g.has_roots ||= box.root
@@ -97,7 +103,7 @@ lab_ir_signature :: proc(g: ^Gen, t: ^Type) -> bool {
 			if !lab_ir_require(g, p) do return false
 		} else if !lab_ir_closure_word(g, p) do return false
 	}
-	if lab_option_type(t.ret) || lab_ref_option(t.ret) || lab_result_inner(t.ret) do return lab_ir_require(g, t.ret)
+	if lab_option_type(t.ret) || lab_nullable(t.ret) || lab_result_inner(t.ret) do return lab_ir_require(g, t.ret)
 	return t.ret.kind == .Void || t.ret.kind == .Never || lab_ir_closure_word(g, t.ret)
 }
 
@@ -119,7 +125,7 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 	for b in transmute([]u8)owner do h = (h ~ u64(b)) * 0x100000001b3
 	h = (h ~ 0xff) * 0x100000001b3
 	if file != nil && e.pos.offset >= 0 && e.pos.offset <= e.end && e.end <= len(file.text) do h = lab_ir_lambda_code(g.ir_only, h, file, e.pos.offset, e.end)
-	// While a strict pass lowers a function, the lambdas it names are in its log until it's published: see `Lab_Fn_Log`.
+	// While a pass lowers a function, the lambdas it names are in its log until it's published: see `Lab_Fn_Log`.
 	log := lab_logging()
 	nth := g.ir_only.lambdas_in[h]
 	if log != nil {
@@ -191,7 +197,7 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 			}
 			if b.is_var do return
 			if prune(e.type).went_plain && !is_shareable(capture) do return
-			if lab_option_type(capture) || lab_ref_option(capture) || lab_result_inner(capture) ||
+			if lab_option_type(capture) || lab_nullable(capture) || lab_result_inner(capture) ||
 			   lab_char_type(capture) || lab_atom_cell(capture, l.private_owner) || l.private_owner != nil && lab_erased(capture) {
 				if !lab_ir_require(g, capture) do return
 			} else if !lab_ir_closure_word(g, capture) do return
@@ -210,7 +216,7 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 		gf.fc = &ctx
 		defer gf.fc = outer
 		gap := Lab_Gap{pos = e.pos}
-		spec.body, ok = lab_lower_lambda(g, e, v, res, t, nil, 0, env.entry, spec.layouts, nil, &gap)
+		spec.body, ok = lab_lower_lambda(g, e, v, res, t, &gap)
 		if !ok {
 			if l.gap != nil do l.gap^ = gap
 			return
@@ -370,7 +376,7 @@ lab_ir_closure_entry :: proc(p: ^Lab_IR_Program, call: ^Lab_Call, env: Lab_Closu
 	if env.drop != "NULL" {
 		if !lab_ir_drop(p, entries, env.drop, spec.label, {kind = .Fields, header = 24, slots = slots}) do return nil
 	}
-	entry := lab_con_lambda(g, env.entry, fn, spec.signature, spec.captures, spec.layouts, nil, spec.types, spec.caller)
+	entry := lab_con_lambda(g, env.entry, fn, spec.signature, spec.captures, spec.layouts, spec.types, spec.caller)
 	if entry == nil do return nil
 	append(entries, entry^)
 	if call.immortal {

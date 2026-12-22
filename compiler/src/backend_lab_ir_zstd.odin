@@ -1,7 +1,6 @@
 package sloppy
 
-// Whether a strict build links zstd's encoder for every level, as stock decides it while writing a program's C (`note_zstd_level`,
-// `program_zstd_all_levels`): a call to one of the functions that take a level (`zstd_level_param`) with one that isn't written out from 1 to 4
+// Whether a build links zstd's encoder for every level: a call to one of the functions that take a level (`zstd_level_param`) with one that isn't written out from 1 to 4
 // or left to its default, a level passed on from a parameter that isn't one of theirs, or one of them used as a value. Read from every
 // function `walk_concrete` reached, so a body kept from an earlier build counts as one lowered now does. The kit has the level-dependent
 // parts both ways, `zstd-all.a` and `zstd-low.a`.

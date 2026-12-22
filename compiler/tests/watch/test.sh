@@ -379,7 +379,7 @@ stop_watcher "SIGTERM: nothing's left"
 check "SIGTERM: the program got to stop properly" says "stopped s17"
 check "and the port's free" refuses
 
-# A compiler that says when it has started, and waits to be let go, so that edits can land exactly while it's going. It's the C compiler, which
+# A compiler that says when it has started, and waits to be let go, so that edits can land exactly while it's going. It's clang, which
 # a build runs to prepare the program's own C again when that has changed, as its header has below.
 mkdir -p "$work/held"
 cat >"$work/held/clang" <<EOF

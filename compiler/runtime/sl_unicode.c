@@ -1,6 +1,6 @@
 /* Unicode text: case mapping and folding, White_Space, Char's questions, normalization and grapheme clusters, from the tables in sl_unicode.h.
  *
- * It's built and linked only into a program that reaches one of these (see `needs_unicode` in codegen.odin), and each function reaches only the tables it needs,
+ * It's built and linked only into a program that reaches one of these (see libraries.odin), and each function reaches only the tables it needs,
  * so a release build, which drops what nothing reaches, has `lower`'s tables without normalization's. Text is always valid UTF-8, so decoding checks nothing.
  * Text that's all ASCII goes the way it went before any of this: the bytes are looked at first, and only a string with a byte past 0x7F gets the tables. */
 #include "sloppy.h"

@@ -655,7 +655,7 @@ write_literal :: proc(b: ^strings.Builder, target: string, fields: []Field_Decl)
 }
 
 // Which of a type's two JSON writers and readers is being written: the one with keys built in, used by `json.encode` and `json.decode`, or the one a `json.Format` uses,
-// which asks the `$JsonOut` or `$JsonIn` how to spell each key. Both are generated for every type, and only what a program reaches gets as far as C, so a program that
+// which asks the `$JsonOut` or `$JsonIn` how to spell each key. Both are generated for every type, and only what a program reaches is lowered, so a program that
 // never uses a format has none of the second.
 @(private = "file")
 spelled_pass: bool

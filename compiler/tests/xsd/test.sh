@@ -11,7 +11,7 @@
 #   tests/xsd/test.sh --accept   writes cases.expect and refused.expect from what the tool says now, to be read before it's committed.
 #
 # For tests/mutate.sh, with what this checks. Building the compiler each time is most of what each one takes:
-#   tests/mutate.sh --timeout 600 tests/xsd/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && XSD_FLAVOURS=--release tests/xsd/test.sh'
+#   tests/mutate.sh --timeout 600 tests/xsd/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && kit/build.sh && XSD_FLAVOURS=--release tests/xsd/test.sh'
 set -u
 guard_seconds=1500
 . "$(dirname "$0")/../guard.sh"

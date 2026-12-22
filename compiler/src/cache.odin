@@ -14,7 +14,7 @@ import "core:time"
 
 // What's kept in `cache_dir()`: a directory for each build of the compiler and set of flags, named for a hash of what's built into it, with the runtime and the
 // libraries compiled for it, and in its `programs`, a directory for each program built, with its C, its objects and its binary unless `-o` put it elsewhere.
-// Beside them are `rule-runner`, the programs checks ask rules of, `mapper`, what makes the packages a build makes, `macros`, the entries a strict build calls a
+// Beside them are `rule-runner`, the programs checks ask rules of, `mapper`, what makes the packages a build makes, `macros`, the entries a build calls a
 // program's C macros through, and `source-*`, the libraries' text for an editor to open.
 //
 // None of it stays for ever. A build holds a shared lock on its compiler's directory and its program's for as long as it runs, and their times say when
@@ -54,9 +54,6 @@ hold_exclusively :: proc(path: string) -> posix.FD {
 	if fd >= 0 do for flock(fd, LOCK_EX) != 0 && posix.errno() == .EINTR {}
 	return fd
 }
-
-// The same, but not if anyone has it.
-hold_if_free :: proc(fd: posix.FD) -> bool {return flock(fd, LOCK_EX | LOCK_NB) == 0}
 
 let_go :: proc(held: posix.FD) {
 	if held >= 0 do posix.close(held)
@@ -286,7 +283,6 @@ size_in_words :: proc(bytes: i64) -> string {
 
 // Set before generating, so `compile` doesn't have to have worked out its own directories.
 passes_path_of :: proc(path: string) -> string {return remembered_path(path, "passes")}
-lab_kept_path_of :: proc(path: string) -> string {return remembered_path(path, "bodies")}
 
 @(private = "file")
 remembered_path :: proc(path, kind: string) -> string {
