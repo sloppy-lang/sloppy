@@ -1,0 +1,28 @@
+// Branches of different types are made the interface they're both of, so the walk makes each one's table.
+fn grow<T>(x: T, n: int): int {
+  if n == 0 {
+    return 0
+  }
+  return grow([x], n - 1) // error: `grow` is given a type 49 deep here
+}
+
+interface Sized {
+  fn size(self): int
+}
+
+type Odd: Sized = { n: int }
+
+fn Odd.size(self): int {
+  return grow(self.n, self.n)
+}
+
+type Even: Sized = { n: int }
+
+fn Even.size(self): int {
+  return self.n
+}
+
+fn main() {
+  let s: Sized = if [1].length == 1 { Odd { n: 1 } } else { Even { n: 1 } }
+  print("${s.size()}")
+}
