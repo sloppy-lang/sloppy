@@ -23,6 +23,14 @@ check_instance :: proc(inst: ^Instance) {
 	instance_block(&w, f.decl.body)
 }
 
+// The same for a default worked out where it was left out: `inst` is what it's a default of, with its types there.
+@(private = "file")
+check_default :: proc(inst: ^Instance, file: ^Source_File, value: ^Expr) {
+	if len(inst.from) == 0 && len(inst.to) == 0 do return
+	w := Instance_Walk{inst = inst, file = file}
+	instance_expr(&w, value)
+}
+
 // The instance being checked, the file it's written in, and the expression in it being looked at.
 @(private = "file")
 Instance_Walk :: struct {
@@ -404,6 +412,8 @@ Concrete_Walk :: struct {
 	work:         [dynamic]^Instance,
 	made_order:   [dynamic]^Instance, // each instance, as it's made
 	let_work:     [dynamic]^Binding,
+	left_out:     [dynamic]^Walk_Default, // the defaults still to be walked
+	default_of:   map[Walk_Default_Key]^Walk_Default,
 	lets:         map[^Binding]string,
 	let_of:       map[string]^Binding,
 	lets_reached: [dynamic]^Binding,
@@ -432,6 +442,23 @@ Concrete_Walk :: struct {
 Walk_Key :: struct {
 	f:   ^Fn_Info,
 	ids: [4]u32,
+}
+
+// What a call or a literal leaves out, worked out there from the default. It's a node of its own, walked once for each function or type made for
+// its types, as it's the same whoever leaves it out.
+@(private = "file")
+Walk_Default :: struct {
+	name:  string,
+	value: ^Expr,
+	made:  []Box_Use,
+	inst:  ^Instance, // what it's a default of: the function that's called, or one that stands for the type
+	file:  ^Source_File,
+}
+
+@(private = "file")
+Walk_Default_Key :: struct {
+	value: ^Expr,
+	of:    string,
 }
 
 // A type's table for an interface, where it was made.
@@ -521,9 +548,13 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 @(private = "file")
 walk_drain :: proc(w: ^Concrete_Walk) {
 	for {
+		if len(w.left_out) > 0 {
+			walk_default(w, pop(&w.left_out))
+			continue
+		}
 		if len(w.work) == 0 && len(w.let_work) == 0 {
 			if !walk_cover(w) do break
-			if len(w.work) == 0 && len(w.let_work) == 0 do continue
+			continue
 		}
 		if len(w.work) == 0 {
 			walk_let(w, pop(&w.let_work))
@@ -577,6 +608,95 @@ walk_let :: proc(w: ^Concrete_Walk, b: ^Binding) {
 	defer walk_gen_in(nil, nil, w.file)
 	walk_collect(w, d.made[:])
 	walk_expr(w, d.value)
+}
+
+@(private = "file")
+walk_default :: proc(w: ^Concrete_Walk, d: ^Walk_Default) {
+	w.node, w.by, w.at, w.in_file = d.name, d.inst, nil, d.file
+	check_default(d.inst, d.file, d.value)
+	ctx := Fn_Ctx{from = d.inst.from, to = d.inst.to, name = d.name}
+	walk_gen_in(&ctx, d.inst.f.decl.body != nil ? d.inst : nil, d.file)
+	w.from, w.to = d.inst.from, d.inst.to
+	defer {
+		walk_gen_in(nil, nil, w.file)
+		w.from, w.to = nil, nil
+	}
+	walk_collect(w, d.made)
+	walk_expr(w, d.value)
+}
+
+// Notes that what's being walked leaves something out, whose default is `value`, of what `inst` is.
+@(private = "file")
+walk_leaves_out :: proc(w: ^Concrete_Walk, value: ^Expr, want: ^Type, made: []Box_Use, inst: ^Instance, of: string, file: ^Source_File) {
+	if value == nil || asks_nothing(value) && !may_hold_interface(want, 0) do return
+	key := Walk_Default_Key{value, of}
+	d, known := w.default_of[key]
+	if !known {
+		d = new(Walk_Default)
+		d^ = {fmt.aprintf("default_%d", len(w.default_of) + 1), value, made, inst, file}
+		key.of = strings.clone(of)
+		w.default_of[key] = d
+		append(&w.left_out, d)
+	}
+	walk_needs(w, d.name)
+}
+
+// The arguments a call leaves out. `inst` is what it calls, made for its types.
+@(private = "file")
+walk_arguments_left_out :: proc(w: ^Concrete_Walk, res: Res_Call, inst: ^Instance) {
+	f := inst.f
+	if len(f.decl.args) != len(res.slots) || len(f.params) != len(res.slots) do return
+	for slot, i in res.slots {
+		if slot != nil || f.decl.args[i].default == nil do continue
+		walk_leaves_out(w, f.decl.args[i].default, f.params[i].type, f.made[:], inst, inst.name, f.pkg != nil ? f.pkg.file : w.in_file)
+	}
+}
+
+// The fields a literal leaves out. What's wrong in a library's default is said at the literal, as what's wrong in its function is at the call.
+@(private = "file")
+walk_field_left_out :: proc(w: ^Concrete_Walk, e: ^Expr, field: Record_Field) {
+	res, ok := e.res.(Res_Record)
+	if !ok || res.info == nil do return
+	info := res.info
+	fields := res.variant >= 0 && res.variant < len(info.variants) ? info.variants[res.variant].fields : info.fields
+	want: ^Type
+	for f in fields do if f.name == field.name do want = f.type
+	if want == nil || asks_nothing(field.value) && !may_hold_interface(want, 0) do return
+	of := strings.builder_make(context.temp_allocator)
+	to := make([]^Type, len(res.args))
+	for t, i in res.args {
+		to[i] = walk_type(w, t)
+		fmt.sbprintf(&of, ",%s", type_key(to[i]))
+	}
+	key := Walk_Default_Key{field.value, strings.to_string(of)}
+	inst: ^Instance
+	if d, known := w.default_of[key]; known {
+		inst = d.inst
+	} else {
+		decl := new(Fn_Decl)
+		decl.name, decl.pos, decl.end = info.name, field.value.pos, field.value.end
+		f := new(Fn_Info)
+		f.name, f.pkg, f.decl = info.name, info.pkg, decl
+		inst = new(Instance)
+		inst.f, inst.from, inst.to, inst.name = f, info.params, to, info.name
+		inst.asked_in, inst.asked_at, inst.asked_end, inst.asked_by = w.in_file, e.pos, e.end, w.by
+	}
+	made: []Box_Use
+	if boxes := c.default_made[field.value]; boxes != nil do made = boxes[:]
+	walk_leaves_out(w, field.value, want, made, inst, key.of, info.pkg != nil ? info.pkg.file : w.in_file)
+}
+
+// Whether there's nothing in a default for the walk to come to, as most are a number, some text or `None`.
+@(private = "file")
+asks_nothing :: proc(e: ^Expr) -> bool {
+	if _, unit := e.res.(Res_Unit); unit do return true
+	#partial switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit: return true
+	case String_Lit: return len(v.parts) == 0
+	case List_Lit: return len(v.items) == 0
+	case Unary: return asks_nothing(v.value)
+	}
+	return false
 }
 
 // A type in what's being walked, its type parameters replaced by what they are.
@@ -755,7 +875,10 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 		for arg in v.args do walk_expr(w, arg.value)
 		walk_expr(w, call_trailing(v))
 	case Record_Lit:
-		for field in v.fields do if !field.from_default do walk_expr(w, field.value)
+		for field in v.fields {
+			if field.from_default do walk_field_left_out(w, e, field)
+			else do walk_expr(w, field.value)
+		}
 	case With_Expr:
 		walk_expr(w, v.base)
 		for field in v.fields do walk_expr(w, field.value)
@@ -879,7 +1002,7 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 		}
 		return
 	}
-	walk_instance(w, f, from, to)
+	if inst := walk_instance(w, f, from, to); inst != nil do walk_arguments_left_out(w, res, inst)
 }
 
 // What `$marshal<T>` and the other codecs come to for a `T`: the body a build makes for it, as `lab_ir_codec_target` finds it, or each of

@@ -262,6 +262,7 @@ Checker :: struct {
 	interface_values: [dynamic]Box_Use, // one interface's value made another's, said once everything's checked: see `note_interface_value`
 	in_fn:        ^Fn_Info, // the function whose body is being checked, if it's one
 	made_into:    ^[dynamic]Box_Use, // where what the body being checked makes an interface's value goes: see `note_made_value`
+	default_made: map[^Expr]^[dynamic]Box_Use, // the same for a field's default, which is checked once and belongs to no body
 	generic_uses: map[^Fn_Info][dynamic]^Expr, // by generic function, its calls of generic functions and uses of them as values: see `note_generic_use`
 	implicit_uses: map[^Fn_Info][dynamic]^Expr, // and what it shows or orders of a generic type: see `note_implicit_use`
 	// While a library's code is checked because the program called it: that call, which an error in it points at too. See `fn_return`.
@@ -5474,7 +5475,9 @@ check_field_default :: proc(f: Field, params: []^Type) -> bool {
 	if known do return state
 	c.field_defaults[f.default] = false
 	saved_body, saved_scope, saved_depth, saved_constant := c.body, c.scope, c.lambda_depth, c.in_constant
-	saved_params, saved_frames := c.type_params, lambda_frames
+	saved_params, saved_frames, saved_made := c.type_params, lambda_frames, c.made_into
+	c.made_into = new([dynamic]Box_Use)
+	c.default_made[f.default] = c.made_into
 	body := Body {
 		name = f.name,
 		ret  = t_void,
@@ -5484,7 +5487,7 @@ check_field_default :: proc(f: Field, params: []^Type) -> bool {
 	c.type_params, lambda_frames = params, nil
 	coerce(check_expr(f.default, f.type), f.type, f.default, "this default")
 	c.body, c.scope, c.lambda_depth, c.in_constant = saved_body, saved_scope, saved_depth, saved_constant
-	c.type_params, lambda_frames = saved_params, saved_frames
+	c.type_params, lambda_frames, c.made_into = saved_params, saved_frames, saved_made
 	c.field_defaults[f.default] = true
 	return true
 }

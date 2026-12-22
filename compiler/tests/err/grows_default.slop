@@ -1,0 +1,15 @@
+// What a call or a literal leaves out is worked out there, so a default is walked as what's given is.
+fn deeper<T>(x: T, n: int): int {
+  if n == 0 {
+    return 0
+  }
+  return deeper([x], n - 1) // error: `deeper` is given a type 49 deep here
+}
+
+fn from(start: int = deeper(1, 2)): int {
+  return start
+}
+
+fn main() {
+  print("${from()}")
+}
