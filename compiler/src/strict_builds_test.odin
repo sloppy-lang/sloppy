@@ -152,8 +152,9 @@ only_imported_libraries_are_linked :: proc(t: ^testing.T) {
 
 // The size of a release build's code, and what it says it defines with `-g`, which changes none of its code.
 @(private = "file")
-release_build :: proc(t: ^testing.T, name, text: string) -> (code: int, symbols: string) {
-	dir := fmt.tprintf("build/release_of_%s", name)
+release_build :: proc(t: ^testing.T, name, text: string, loc := #caller_location) -> (code: int, symbols: string) {
+	// Each test has folders of its own, as the suite runs tests in several processes, and two of them call a program `given`.
+	dir := fmt.tprintf("build/release_of_%s_%s", loc.procedure, name)
 	write_program(t, dir, {{"main.slop", text}})
 	exit, output := sloppy_in(dir, "build", "--release", "-g", "-o", "out", "main.slop")
 	if !testing.expectf(t, exit == 0, "%s didn't build:\n%s", name, output) do return
