@@ -334,7 +334,10 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		lab_add(l, {op = .Store, a = slot, b = id})
 		id, l.locals[b] = slot, slot
 	}
-	lab_cover_lambda(l, e, &inst)
+	if lambda_appends(v) {
+		if len(res.params) != 1 || res.params[0] not_in l.locals do return "", false
+		l.onto, l.onto_list = v.body, l.locals[res.params[0]]
+	} else do lab_cover_lambda(l, e, &inst)
 	lab_scan_defer_expr(l, v.body)
 	// An identity default such as `fn(E): E = e => e` can specialize to
 	// never. Its parameter is a unit word, not a statement to discard.
@@ -367,10 +370,10 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 	l.fn.name = aprintf("lab_fn_lambda_%s", ctx.name)
 	// What it's in, past the closures around it, which have no name: `closure in main`.
 	if g.ir_only != nil do for in_fn := inst.asked_by; in_fn != nil; in_fn = in_fn.asked_by {
-		if outer := lab_display_name(in_fn.f); outer != "" do l.fn.display = aprintf("closure in %s", outer)
+		if outer := lab_display_name(in_fn.f); outer != "" do l.fn.display = lambda_appends(v) ? outer : aprintf("closure in %s", outer)
 		if in_fn.name != "" do break
 	}
-	lab_cover_lambda_named(l)
+	if !lambda_appends(v) do lab_cover_lambda_named(l)
 	if g.ir_only != nil do return l.fn.name, lab_ir_lowered(l)
 	lab_publish_body(l)
 	if bare do return l.fn.name, true
@@ -503,7 +506,7 @@ lab_signature_key :: proc(t: ^Type) -> string {
 lab_callback_value :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	return lab_instance_value(t) || lab_closure_type(t) || lab_number_type(t) || lab_union(t) ||
-	       lab_float_type(t) || lab_f32_type(t) || lab_interface(t) || lab_held_wrapper(t)
+	       lab_float_type(t) || lab_f32_type(t) || lab_interface(t) || lab_held_wrapper(t) || ir_only_build && (lab_word_number(t) || lab_decimal_type(t))
 }
 
 // Self occupies the first argument slot.

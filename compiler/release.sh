@@ -3,27 +3,32 @@
 #
 #   ./release.sh                                   Linux and macOS, x86-64 and ARM64
 #   ./release.sh aarch64-macos.11.0                only what's named, as zig names a target
-#   ./release.sh x86_64-linux-musl                 for Alpine: linked statically, and what it carries for `import std/pgparse` is musl's too
+#   ./release.sh x86_64-linux-musl                 for Alpine, with its kit: the Dockerfile's `archive` stage, so it takes Docker, on a machine
+#                                                  of that architecture
 #   KIT_LLVM=DIR ./release.sh x86_64-linux-gnu.2.28
 #                                                  with the kit too, as kit/ beside `sloppy`, where the compiler finds it
-#   KIT=DIR ./release.sh x86_64-linux-gnu.2.28     with the kit in DIR, built from this checkout by `KIT_LLVM=... KIT_PG_QUERY=... kit/build.sh
-#                                                  --no-sanitizers --target x86_64-linux-musl` on another machine, as CI builds it on an older
-#                                                  glibc, with build/cross/TRIPLE/libpg_query.a from there too
+#   KIT="DIR ..." ./release.sh TRIPLE...           with the kit in DIR for each Linux glibc triple of its architecture, built from this checkout by
+#                                                  `KIT_LLVM=... KIT_PG_QUERY=... kit/build.sh --no-sanitizers --target ARCH-linux-musl` on another
+#                                                  machine, as CI builds it on an older glibc, for x86-64 and for ARM64, with
+#                                                  build/cross/TRIPLE/libpg_query.a from there too
 #
 # It needs Odin and zig, with ZIG="zig 0.15.2" to say which. Odin compiles the compiler to an object for the target, since it links only for the machine
 # it's on, and `zig cc` compiles SQLite and libpg_query and links. A Linux one runs on glibc 2.28 or newer, and a macOS one on 11 or newer.
 #
-# Only one that this machine can run is tried here. What's built still needs clang where it runs: with no kit beside it, a build goes through C.
+# Only one that this machine can run is tried here. One with no kit beside it needs clang where it runs: a build goes through C.
 #
 # Without KIT_LLVM there's no kit in what's built, so the default strict build, `--backend native` and `--backend llvm`, needs one built where
 # the compiler runs (kit/build.sh, which install.sh runs); without it, builds take the C path and say so. With KIT_LLVM naming an LLVM 22 with
-# its static libraries, as LLVM's own release for Linux x86-64 is, the archive for Linux x86-64 with glibc carries a kit that kit/build.sh builds
+# its static libraries, as LLVM's own releases for Linux are, the archive for Linux with glibc on this machine's architecture carries a kit that kit/build.sh builds
 # into build/cross/TRIPLE/kit: LLVM and lld linked into it, its own ld.lld, and a link recipe that finds the C library's and GCC's startup files
-# where it links. Building one needs this machine to be Linux x86-64, with clang, python3 and the libraries' development files kit/build.sh asks
+# where it links. Building one needs this machine to be Linux, with clang, python3 and the libraries' development files kit/build.sh asks
 # for. The kit needs a glibc as new as the one it was built with, and so does a program it builds, so build it on the oldest glibc that's to be
 # supported, which it names in kit/glibc, for the compiler to say so on an older one. It has no sanitizers' runtimes, which are most of a kit's
-# size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds the runtime for `--target x86_64-linux-musl`
-# too, which zig's C library is built into once (KIT_ZIG names that zig, or it's ZIG's). Only that archive has a kit.
+# size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds the runtime for `--target ARCH-linux-musl`
+# of its architecture too, which zig's C library is built into once (KIT_ZIG names that zig, or it's ZIG's).
+#
+# Alpine's compiler is linked with musl's shared libc, since a static program can't load the kit's writers. Its kit uses Alpine's own LLVM, llvm20-libs,
+# and its linker and startup files, gcc's and musl-dev's, which are the packages to add where it runs.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
 
@@ -42,6 +47,11 @@ export ZIG
 
 commit=g$(git rev-parse --short HEAD)
 git diff --quiet HEAD || commit+=-dirty
+
+add() { # an archive in $out, to its sums
+  (cd "$out" && { sha256sum "$1.tar.gz" 2>/dev/null || shasum -a 256 "$1.tar.gz"; } >> SHA256SUMS)
+  echo "$out/$1.tar.gz"
+}
 
 out=$PWD/build/release
 mkdir -p "$out"
@@ -64,7 +74,13 @@ for triple in "$@"; do
     exit 1
   fi
   name=sloppy-$os-$arch
-  [ "$abi" != musl ] || name+=-musl
+  if [ "$abi" = musl ]; then
+    name+=-musl
+    [ "$(uname -s)-$(uname -m)" = "Linux-$arch" ] || { echo "release.sh: $triple is built by the Dockerfile, on Linux on $arch" >&2; exit 1; }
+    docker build --quiet --target archive --build-arg "COMMIT=$commit" --output "$out" ..
+    add "$name"
+    continue
+  fi
 
   sql/deps.sh cross "$triple"
   deps=$PWD/build/cross/$triple
@@ -81,29 +97,35 @@ for triple in "$@"; do
     "$deps/sloppy" version || echo "$name didn't run here"
   fi
   carried=(sloppy)
-  if [ -n "${KIT:-}" ] && [ "$os-$arch-$abi" = linux-x86_64-gnu ]; then
-    [ -e "$KIT/llvm.so" ] && [ -e "$KIT/ld.lld" ] && [ -e "$KIT/runtime/runtime.id" ] ||
-      { echo "release.sh: KIT names $KIT, which isn't a kit that can be carried: it needs llvm.so, ld.lld and runtime/ (KIT_LLVM=... kit/build.sh)" >&2; exit 1; }
+  kit=
+  if [ "$os-$abi" = linux-gnu ]; then
+    # The one its runtime's stamp says is for this architecture (lab_runtime_prefix in the compiler).
+    for dir in ${KIT:-}; do
+      [ -e "$dir/llvm.so" ] && [ -e "$dir/ld.lld" ] && [ -e "$dir/runtime/runtime.id" ] ||
+        { echo "release.sh: KIT names $dir, which isn't a kit that can be carried: it needs llvm.so, ld.lld and runtime/ (KIT_LLVM=... kit/build.sh)" >&2; exit 1; }
+      [[ $(<"$dir/runtime/runtime.id") != "linux-$odin_arch-v"* ]] || kit=$dir
+    done
+  fi
+  if [ -n "$kit" ]; then
     # The compiler checks the kit's libpg_query against the one it holds.
-    cmp -s "$KIT/runtime/libpg_query_runtime.a" "$deps/libpg_query.a" ||
+    cmp -s "$kit/runtime/libpg_query_runtime.a" "$deps/libpg_query.a" ||
       { echo "release.sh: KIT's libpg_query isn't $deps/libpg_query.a, which this compiler holds: build the kit with KIT_PG_QUERY naming that" >&2; exit 1; }
     rm -rf "$deps/kit"
-    cp -R "$KIT" "$deps/kit"
+    cp -R "$kit" "$deps/kit"
     carried+=(kit)
   elif [ -n "${KIT_LLVM:-}" ]; then
-    if [ "$os-$arch-$abi" = linux-x86_64-gnu ] && [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+    if [ "$os-$abi" = linux-gnu ] && [ "$(uname -s)-$(uname -m)" = "Linux-$arch" ]; then
       # Without the sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them.
-      # With x86-64 musl's, for a static program built with nothing else (4 MB more packed); AArch64's wait until they've been run there.
+      # With the same architecture's musl, for a static program built with nothing else (4 MB more packed).
       kit_zig=${KIT_ZIG:-$($ZIG env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')}
       # With the libpg_query this compiler holds, which it checks the kit's against.
-      KIT_OUT=$deps/kit KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target x86_64-linux-musl
+      KIT_OUT=$deps/kit KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target "$arch-linux-musl"
       carried+=(kit)
     else
-      echo "release.sh: $name has no kit: there's a kit for Linux x86-64 with glibc only, built on such a machine"
+      echo "release.sh: $name has no kit: one for Linux is built on a machine of its architecture, and named by KIT elsewhere, and there's none for macOS"
     fi
   fi
   # What kit/build.sh keeps to know what's up to date stays here.
   tar -czf "$out/$name.tar.gz" --exclude='*.inputs' -C "$deps" "${carried[@]}"
-  (cd "$out" && { sha256sum "$name.tar.gz" 2>/dev/null || shasum -a 256 "$name.tar.gz"; } >> SHA256SUMS)
-  echo "$out/$name.tar.gz"
+  add "$name"
 done

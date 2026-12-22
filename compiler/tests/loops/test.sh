@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# `sloppy loops`: what it says of loops whose fate is known, matched on the codes its reasons map to rather than clang's wording, which changes between
+# `sloppy loops`: what it says of loops whose fate is known, matched on the codes its reasons map to rather than LLVM's wording, which changes between
 # versions. Then the layouts it works out for a list of each kind of type, against the C compiler's own `sizeof`, `_Alignof` and `offsetof` for that C.
 set -u
 guard_seconds=600
@@ -66,14 +66,14 @@ expected() { # the file, and the name of its report in $work
 expected known.slop known
 # And with tasks, where a panic returns.
 expected tasks.slop tasks
-check "a reason from how Sloppy writes C says so" awk -F'\t' '$1 == "reason" && $4 == "bounds-check-known" && $5 == "generator" { found = 1 } END { exit !found }' "$work/known.tsv"
+check "a reason from how Sloppy builds a program says so" awk -F'\t' '$1 == "reason" && $4 == "bounds-check-known" && $5 == "generator" { found = 1 } END { exit !found }' "$work/known.tsv"
 unused=$(grep -n 'for x in xs { total = total +% x }' tests/loops/known.slop | cut -d: -f1)
 check "a loop nothing calls isn't reported" awk -F'\t' -v l="$unused" '$1 == "loop" && $3 == l { found = 1 } END { exit found }' "$work/known.tsv"
 
 loops tests/loops/known.slop
 is "it reports a program in words" 0 "$code"
 check "it says how wide a vectorized loop went" grep -q '^  vectorized: [0-9]* items at a time' "$work/out"
-check "it names what's from how Sloppy writes C" grep -q '^From how Sloppy writes C, not from this program' "$work/out"
+check "it names what's from how Sloppy builds a program" grep -q '^From how Sloppy builds a program, not from this one' "$work/out"
 check "it shows a type's layout" grep -q '^  Item: an object of 48 bytes' "$work/out"
 check "it says nothing was measured" grep -q 'nothing here was measured' "$work/out"
 
@@ -84,11 +84,16 @@ cp "$work/out" "$work/layout.tsv"
 # A strict build writes no C, and lays out its values as C does: there it's the C that `emit-c` writes of the same build, with the runtime's headers.
 generated=$(ls -t "$XDG_CACHE_HOME"/sloppy/*/programs/layout-*/layout-release.c 2>/dev/null | head -1)
 headers=${generated%/programs/*}
-if [ -z "$generated" ]; then
+# With SLOPPY_NO_C=1 there's no C to check them against, which is how it will be once the C generator is gone.
+no_c=false
+[ "${SLOPPY_NO_C:-}" = 1 ] && no_c=true
+if $no_c; then
+    skip "the layouts against the C compiler's: with SLOPPY_NO_C=1 there's no C of the program"
+elif [ -z "$generated" ]; then
     build/sloppy emit-c --release -g tests/loops/layout.slop >"$work/layout-release.c" 2>"$work/emit.err" && generated=$work/layout-release.c headers=$PWD/runtime
 fi
-check "the build's C is there to check against" test -n "$generated"
-if [ -n "$generated" ]; then
+$no_c || check "the build's C is there to check against" test -n "$generated"
+if ! $no_c && [ -n "$generated" ]; then
     {
         cat "$generated"
         echo '#include <stddef.h>'
@@ -120,10 +125,14 @@ check "and isn't without --std" sh -c "! grep -q '	std	' '$work/out'"
 build/sloppy build --std tests/loops/std.slop >"$work/out" 2>&1
 is "--std is only for loops" 2 "$?"
 # Through C, it's clang's remarks it reads. A strict build's are LLVM's, from the kit's writer, whatever SLOPPY_CC says.
-SLOPPY_CC=gcc build/sloppy loops --backend c tests/loops/std.slop >"$work/out" 2>&1
-code=$?
-is "another C compiler is refused" 1 "$code"
-check "and it says why" grep -q 'reads what clang says' "$work/out"
+if $no_c; then
+    skip "another C compiler is refused by \`--backend c\`, which SLOPPY_NO_C=1 refuses"
+else
+    SLOPPY_CC=gcc build/sloppy loops --backend c tests/loops/std.slop >"$work/out" 2>&1
+    code=$?
+    is "another C compiler is refused" 1 "$code"
+    check "and it says why" grep -q 'reads what clang says' "$work/out"
+fi
 check "nothing is left behind" sh -c "! ls -d '$XDG_CACHE_HOME'/sloppy/loops-* 2>/dev/null"
 
 if [ "$failures" -gt 0 ]; then

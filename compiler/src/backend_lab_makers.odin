@@ -187,7 +187,7 @@ lab_held_word :: proc(item: ^Type, kind: Lab_Kind, key: string) -> bool {
 		if f.name == "double" do return lab_float_type(item)
 		if f.name == "float" do return lab_f32_type(item)
 		return f.name == "int64_t" || f.name == "uint64_t" || f.name == "uint32_t" || f.name == "int32_t"
-	case .Void, .Obj, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret:
+	case .Void, .Obj, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
 	}
 	return false
 }

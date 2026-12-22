@@ -26,7 +26,7 @@ Lab_Forwards :: struct {
 }
 
 lab_forward_native_supported :: proc() -> bool {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 do return true
+	when LAB_HOST do return true
 	return false
 }
 

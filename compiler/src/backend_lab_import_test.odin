@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: the small program linked in place of C's object. extern_said_test.odin has what a strict build checks of a header.
 @(test)
 lab_small_import_keeps_checks_and_rejects_header_code :: proc(t: ^testing.T) {
 	old, early := lab_enabled, lab_early

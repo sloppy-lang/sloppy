@@ -50,15 +50,15 @@ for flavour in ${SLOPPY_TOML_FLAVOURS:---sanitize --release}; do
     fi
 done
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'toml' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'toml' '$work/plain.carries'"
 # Nothing is ever read but what it's handed: the library imports only `collections`, `decimal`, `format`, `json`, `shape` and `time`, calls no C, and names nothing that opens a file or a socket.
 sed 's|//.*||' lib/toml.slop >"$work/code"
 check "the library reaches no file, socket, process or C" sh -c "! grep -nE '(^|[^A-Za-z.])(fs|env|stdin|stdout|stderr|program)\.|^extern |blocking fn' '$work/code' && [ \"\$(grep -c '^import ' '$work/code')\" = 6 ]"
 
 # A program with `config` and no `import std/toml` has no TOML reader in it, and says what a `.toml` file needs.
-build/sloppy emit-c tests/toml/no_import.slop >"$work/no_import.c" 2>"$work/err"
-check "a program with only \`config\` has no TOML reader" sh -c "[ -s '$work/no_import.c' ] && ! grep -q 'inline table\|is here twice' '$work/no_import.c'"
+carried build/sloppy tests/toml/no_import.slop "$work/no_import.carries"
+check "a program with only \`config\` has no TOML reader" sh -c "[ -s '$work/no_import.carries' ] && ! grep -q 'inline table\|is here twice' '$work/no_import.carries'"
 printf 'port = 9090\n' >"$work/app.toml"
 is "and says what a \`.toml\` file needs" "the configuration has 1 problem:
   $work/app.toml: a YAML or TOML file is read in a program that imports \`yaml\` or \`toml\`, and this one doesn't" "$(build/sloppy run tests/toml/no_import.slop "$work/app.toml" 2>&1)"

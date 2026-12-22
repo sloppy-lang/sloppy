@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: only a build that mixes lowered functions with C reads a result in place of its call. A strict build calls it.
 @(test)
 lab_project_active_payload :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -60,6 +61,7 @@ fn main() {
 	testing.expect_value(t, seen, 3)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_propagates_active_error :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -126,6 +128,7 @@ fn main() { print(debug(outer(Trouble { text: "error".upper() }))) }
 	testing.expect_value(t, sets, 1)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_dying_results :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -180,6 +183,7 @@ fn main() {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_held_makers :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -224,6 +228,7 @@ fn main() { print(debug(maybe(0))); print(debug(relay(-1))) }
 	for name in ([]string{"member", "none", "some"}) do testing.expectf(t, seen[name], "missing %s", name)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_result_direct_layouts :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout

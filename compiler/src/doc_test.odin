@@ -529,10 +529,10 @@ command_line_mistakes_say_what_was_meant :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(output, "with `sql` given a PostgreSQL server"), "%s", output)
 }
 
-// With no clang, or no pkg-config, it says which is missing and what to install, before anything else goes wrong.
+// A program with no C of its own is built with the kit alone, and needs no C compiler. What one with C of its own needs is
+// what_a_programs_own_c_needs_is_named, in strict_links_test.odin.
 @(test)
 missing_tools_are_named :: proc(t: ^testing.T) {
-	on_the_c_path(C_PATH_ITSELF)
 	dir :: "build/missing_tools"
 	_ = os.remove_all(dir)
 	_ = os.make_directory_all(dir + "/bin")
@@ -553,15 +553,21 @@ missing_tools_are_named :: proc(t: ^testing.T) {
 			testing.expectf(t, code == 0 && output == "", "the default needs no C compiler: exit %d:\n%s", code, output)
 		}
 	}
-	code, output := run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/hello.slop")
-	testing.expectf(t, code == 1 && strings.contains(output, "there's no `clang` on the PATH to compile the program's C with. Install clang, or set SLOPPY_CC to another C compiler, as in `SLOPPY_CC=gcc`."), "exit %d:\n%s", code, output)
-	// clang alone, and no pkg-config.
-	clang := ""
-	for each in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) do if clang == "" && os.exists(fmt.tprintf("%s/clang", each)) do clang = fmt.tprintf("%s/clang", each)
-	if clang == "" do return
-	_ = os.symlink(clang, dir + "/bin/clang")
-	code, output = run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/rows.slop")
-	testing.expectf(t, code == 1 && strings.contains(output, "a program with an SQLite database needs SQLite's C library, which pkg-config calls `sqlite3`, and there's no `pkg-config` to find it with") && strings.contains(output, "Install pkg-config, or pkgconf"), "exit %d:\n%s", code, output)
+	// goes with the C path: with no clang, or no pkg-config, it says which is missing and what to install, before anything else goes wrong.
+	if has_c_path() {
+		code, output := run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/hello.slop")
+		testing.expectf(t, code == 1 && strings.contains(output, "there's no `clang` on the PATH to compile the program's C with. Install clang, or set SLOPPY_CC to another C compiler, as in `SLOPPY_CC=gcc`."), "exit %d:\n%s", code, output)
+		// clang alone, and no pkg-config.
+		clang := ""
+		for each in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) do if clang == "" && os.exists(fmt.tprintf("%s/clang", each)) do clang = fmt.tprintf("%s/clang", each)
+		if clang == "" {
+			_ = os.remove_all(dir)
+			return
+		}
+		_ = os.symlink(clang, dir + "/bin/clang")
+		code, output = run(sloppy, cache, fmt.tprintf("PATH=%s/%s/bin", here, dir), dir + "/rows.slop")
+		testing.expectf(t, code == 1 && strings.contains(output, "a program with an SQLite database needs SQLite's C library, which pkg-config calls `sqlite3`, and there's no `pkg-config` to find it with") && strings.contains(output, "Install pkg-config, or pkgconf"), "exit %d:\n%s", code, output)
+	}
 	_ = os.remove_all(dir)
 }
 

@@ -1,0 +1,38 @@
+// A `Decimal`, and a one-value type over one, in the places a value goes: taken out of an option with `expect` and out of a list with `remove`,
+// a list's item and a field changed, an error, an `Atom`, a task's answer and an own type's order.
+import std/collections { Map }
+import std/decimal { Decimal }
+import std/tasks { Atom }
+
+type Price(d: Decimal): Ord
+type Weight(f: float): Ord
+mutable type Order = { var total: Decimal, var price: Price, var last: Result<Decimal, string>, var weight: Weight }
+
+fn parse(n: int): Result<int, Price> { return if n > 0 { Ok(n) } else { Err(Price(0.99)) } }
+
+fn main() {
+  let prices: MutList<Decimal> = MutList.empty()
+  prices.push(1.10)
+  prices.push(2.20)
+  prices[1] = prices[0] * 3.0
+  let taken = prices.remove(0)
+  print("${taken} ${prices.freeze().first().expect("one is left")} ${prices.pop().expect("one")} ${debug(prices.pop())}") // expect: 1.10 3.300 3.300 None
+  let order = Order { total: 0.0, price: Price(1.0), last: Err("none"), weight: Weight(0.5) }
+  order.total = taken + 1.0
+  order.price = Price(order.total)
+  order.last = Ok(order.total * 2.0)
+  order.weight = Weight(order.weight.f * 3.0)
+  print("${order.total} ${order.price} ${debug(order.last)} ${order.weight}") // expect: 2.10 2.10 Ok(4.200) 1.5
+  print("${debug(parse(0))} ${debug(parse(1))}") // expect: Err(0.99) Ok(1)
+
+  let sum: Atom<Decimal> = Atom.new(1.5)
+  sum.update(d => d * 2.0)
+  sum.set(sum.get() + 0.25)
+  let before = sum.modify(d => (d + 1.0, d))
+  print("${before} ${sum.get()}") // expect: 3.25 4.25
+  print("${[taken, 2.5].parallelMap(d => d * 2.0)} ${[Price(3.0), Price(1.0)].sorted()}") // expect: [2.200, 5.00] [1.0, 3.0]
+  var weights: Map<string, Weight> = Map.empty()
+  weights = weights.put("a", Weight(1.25))
+  let (w, n) = (weights.get("a") ?? Weight(0.0), 1)
+  print("${w} ${n} ${weights}") // expect: 1.25 1 {"a": 1.25}
+}

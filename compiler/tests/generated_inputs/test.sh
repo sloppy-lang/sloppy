@@ -73,9 +73,9 @@ is "and that isn't shrunk, as the test never got to run" 0 "$(grep -c '^shrunk i
 build/sloppy test --seeds 2000 $here/stdlib.slop >"$work/stdlib.out" 2>&1
 is "what should hold of the standard library for every value holds on 2,000 seeds" "8 passed, 0 failed" "$(tail -1 "$work/stdlib.out")"
 
-# What's made for a program that calls it, and none of it for one that doesn't, by what each test program links, which is the same whichever
-# backend built it: the default, and the C path.
-for backend in default c; do
+# What's made for a program that calls it, and none of it for one that doesn't, by what each test program links.
+# goes with the C path: `c`, which links the same.
+for backend in default $(has_c_path && echo c); do
     with=$(built_test_program build/sloppy $backend $here/shrink.slop "$work/symbols-$backend")
     without=$(built_test_program build/sloppy $backend $here/plain.slop "$work/symbols-$backend")
     check "a sim test that calls it runs its seeds through what shrinks ($backend)" sh -c "nm --defined-only '$with' | grep -q ' T sl_any_test\$'"

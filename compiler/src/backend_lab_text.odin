@@ -257,7 +257,7 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 	if n > LAB_VERIFY_LIMIT do return 0, false
 	args := make([]int, n)
 	at := 0
-	fresh := false // the one part is text made for it, as `"${c}"` of a `Char` is
+	fresh := false // the one part is text made for it, as `"${c}"` of a `Char` is, or what its own `toString` or `debug` gives
 	for segment, i in v.segments {
 		if segment != "" {
 			args[at] = lab_literal(l, segment)
@@ -288,6 +288,8 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 					// Run the actual method here, before evaluating any later part.
 					shown := shown_by_call(e, String_Lit{segments = {"", ""}, parts = {part}}, debug, true) or_return
 					args[at] = lab_expr(l, shown) or_return
+					made := l.fn.code[args[at]]
+					fresh = n == 1 && made.op == .Call && made.kind == .Str && !l.fn.calls[made.a].lent
 					at += 1
 					continue
 				}
@@ -310,6 +312,7 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 			args[at] = lab_expr(l, part) or_return
 		} else if gf.fc.lab_parts[part] || lab_interface(t) || lab_held_wrapper(t) {
 			args[at] = lab_format_value(l, part, t) or_return
+			fresh = n == 1
 		} else if lab_narrow_int(t) || t.kind == .Prim && t.prim == .I64 {
 			args[at] = lab_number_value(l, part, t) or_return
 		} else {
@@ -331,7 +334,7 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 		}
 		at += 1
 	}
-	// That text is new and this expression's own, as stock's one builder for `"${c}"` makes it: copying it again would make two.
+	// That text is new and this expression's own: copying it into a builder would make it twice.
 	if fresh do return args[0], true
 	return lab_format_parts(l, e, args, adopt >= 0), true
 }

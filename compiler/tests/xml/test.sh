@@ -57,8 +57,8 @@ for flavour in ${SLOPPY_XML_FLAVOURS:---sanitize --release}; do
     fi
 done
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'xml' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'xml' '$work/plain.carries'"
 # Nothing is ever read but what it's handed: the library imports nothing but `time`, for a shape's dates in a format, `format`, for how a shape spells
 # names and what's wrong with a document, and `collections`, calls no C, and names nothing that opens a file or a socket. `time` reads the system's zone database for a zone a document names, as it does for one
 # in JSON.

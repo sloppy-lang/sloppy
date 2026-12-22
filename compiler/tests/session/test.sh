@@ -27,8 +27,8 @@ for flavour in ${SLOPPY_SESSION_FLAVOURS:-sanitize release}; do
 done
 
 # What a program pays. One that doesn't import it has none of it, and one that keeps its sessions in memory has no database.
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'session' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'session' '$work/plain.carries'"
 cat >"$work/memory.slop" <<'EOF'
 import std/http
 import std/session
@@ -40,8 +40,8 @@ fn main(): Result<void> {
   return http.api().guard(req => sessions.require(req)).get("/me", req => Ok(req.ctx)).listen("127.0.0.1", 0)
 }
 EOF
-build/sloppy emit-c "$work/memory.slop" >"$work/memory.c" 2>"$work/err" || fail "a program with its sessions in memory doesn't build: $(head -5 "$work/err")"
-check "sessions in memory bring no database with them" sh -c "! grep -q 'sl_sqlite_\|sl_pg_\|session_row' '$work/memory.c'"
+carried build/sloppy "$work/memory.slop" "$work/memory.carries" || fail "a program with its sessions in memory doesn't build: $(head -5 "$work/memory.carries.err")"
+check "sessions in memory bring no database with them" sh -c "! grep -q 'sl_sqlite_\|sl_pg_\|session_row' '$work/memory.carries'"
 build/sloppy build --release -o "$work/memory" "$work/memory.slop" || fail "a program with its sessions in memory doesn't build"
 if ldd "$work/memory" | grep -qE 'libpq|libsqlite3|libcrypto|libssl'; then fail "sessions in memory link $(ldd "$work/memory" | grep -oE 'libpq|libsqlite3|libcrypto|libssl' | tr '\n' ' ')"; else pass "and link no database and no OpenSSL"; fi
 

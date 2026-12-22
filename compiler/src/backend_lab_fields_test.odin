@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_lifted_set_field_needs_each_record :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -70,6 +71,7 @@ lab_fields_require_known_prefix_and_matching_result :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(text, "lab_field_T7_f_e("))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_variant_reads_keep_owned_results_and_typed_options :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -135,6 +137,7 @@ fn main() {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_updates_copy_only_untouched_references :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -190,6 +193,7 @@ fn main() {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_clones_follow_surviving_callers :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -224,6 +228,7 @@ fn main() {
 	testing.expect(t, !strings.contains(kept, "sl_retain(out->f_left);"))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_small_native_entries_cover_tags_floats_and_stores :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -275,6 +280,7 @@ fn main() {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_native_lifts_updates_and_unit_makers_keep_ir :: proc(t: ^testing.T) {
 	if !lab_forward_native_supported() do return

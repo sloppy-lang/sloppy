@@ -6,9 +6,11 @@ package sloppy
 
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // A program that logs and has no tasks doesn't link the scheduler, and one that doesn't log has nothing of `log`: a `TaskLocal`, as `log`
 // keeps its context in, is a slot of the program's where there are no tasks.
@@ -49,8 +51,83 @@ c_in_an_archive_that_asks_is_told :: proc(t: ^testing.T) {
 		append(&args, "build")
 		if mode != "" do append(&args, mode)
 		append(&args, "-o", "out", "main.slop")
-		code, output := sloppy_in_env(dir, slice.concatenate([][]string{env, {"SLOPPY_SPLIT_BYTES="}}), ..args[:])
+		code, output := sloppy_in_env(dir, env, ..args[:])
 		testing.expectf(t, code == 1 && output == "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names.\n", "an archive, %s: exit %d:\n%s", mode, code, output)
+	}
+	_ = os.remove_all(cache)
+}
+
+// A test program for `--bench` or `--counters` has no tasks unless what it measures needs them (measuring_tests_leave_tasks_out), and a test in it
+// fails as the C backend's does: an `assert` or a `try` in its body says why and ends it, its defers run, and the next test runs; one in a
+// function it calls ends the run, as a panic does.
+@(test)
+a_measured_test_fails_without_tasks :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("measured_fails_strict")
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	program :: `fn parse(s: string): Result<int, Error> {
+  let n = s.toInt() else { return Err(Error("not a number: ${s}")) }
+  return Ok(n)
+}
+
+fn over(n: int) { assert n > 10 }
+
+test "in its body" {
+  bench(label: "a") { let _ = 1 }
+  defer print("its defer ran")
+  let xs = [1, 2, 3]
+  assert xs.length == 4
+  print("not reached")
+}
+
+test "in a for" {
+  bench(label: "b") { let _ = 1 }
+  for i in 0..3 { assert i != 1 }
+  print("the for went on")
+}
+
+test "with an error" {
+  bench(label: "c") { let _ = 1 }
+  let n = try parse("x")
+  print("not reached ${n}")
+}
+
+test "passes" { bench(label: "d") { let _ = 1 } }
+
+test "in a function" {
+  bench(label: "e") { let _ = 1 }
+  over(3)
+}
+
+test "after the end" { bench(label: "f") { let _ = 1 } }
+`
+	write_program(t, dir, {{"a.slop", program}})
+	code, output := sloppy_in_env(dir, env, "test", "--bench", ".")
+	// What's printed and what's said apart, as both are read whole.
+	said := []string{"its defer ran\nFAILED  in its body\n", "the for went on\nFAILED  in a for\n", "FAILED  with an error\n", "ok      passes\n",
+	                 "a.slop:12: assertion failed: xs.length == 4\n  left:  3\n  right: 4\n  xs = [1, 2, 3]\na.slop:18: assertion failed: i != 1\n  left:  1\n  right: 1\n  case:  i = 1\na.slop:24: test failed with an error: not a number: x\na.slop:6: assertion failed: n > 10\n"}
+	for line in said do testing.expectf(t, strings.contains(output, line), "should say %q:\n%s", line, output)
+	testing.expectf(t, code == 101 && !strings.contains(output, "not reached") && !strings.contains(output, "after the end") && !strings.contains(output, "FAILED  in a function"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(cache)
+}
+
+// A program with no `main` is the program's mistake, which a build says as that, debug and release, and not as something the compiler can't build yet.
+@(test)
+a_program_with_no_main_is_told_so :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("no_main_strict")
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	write_program(t, dir, {{"a.slop", "fn helper(): int {\n  return 1\n}\n\ntest \"helps\" {\n  assert helper() == 1\n}\n"}})
+	said :: "a.slop:1:1: error: this program needs a `fn main()` to run\n"
+	for flags in ([][]string{{}, {"--release"}, {"--backend", "c"}}) {
+		// goes with the C path: the last, which said the same.
+		if len(flags) == 2 && !has_c_path() do continue
+		args := make([dynamic]string)
+		append(&args, "build")
+		append(&args, ..flags)
+		append(&args, "-o", fmt.aprintf("%s/a", dir), ".")
+		code, output := sloppy_in_env(dir, env, ..args[:])
+		testing.expectf(t, code == 1 && strings.contains(output, said) && !strings.contains(output, "can't build this yet"), "%v: exit %d:\n%s", flags, code, output)
 	}
 	_ = os.remove_all(cache)
 }
@@ -79,4 +156,364 @@ sloppy_in_env :: proc(dir: string, env: []string, args: ..string) -> (exit_code:
 	append(&command, ..args)
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], working_dir = dir, env = env})
 	return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
+}
+
+// A `clang` first on the PATH that writes a line to a log each time it's started, does what `before` says, where `$real` is the machine's own, and is then that: a strict
+// build prepares the C a program links with it. Gives the environment to build in, and the log.
+watched_clang :: proc(t: ^testing.T, env: []string, dir: string, before := "") -> (with: []string, log: string) {
+	cwd, _ := os.get_working_directory(context.allocator)
+	bin := fmt.aprintf("%s/%s", cwd, dir)
+	_ = os.make_directory_all(bin)
+	log = fmt.aprintf("%s/started", bin)
+	path := os.get_env("PATH", context.allocator)
+	real := ""
+	for each in strings.split(path, ":") do if real == "" && each != "" && os.exists(fmt.tprintf("%s/clang", each)) do real = fmt.aprintf("%s/clang", each)
+	testing.expect(t, real != "", "there's no clang on the PATH")
+	script := fmt.aprintf("%s/clang", bin)
+	testing.expect(t, os.write_entire_file(script, fmt.tprintf("#!/bin/sh\nreal=%s\nprintf '%%s\\n' \"$*\" >>%s\n%s\nexec $real \"$@\"\n", real, log, before)) == nil, script)
+	testing.expect(t, os.chmod(script, {.Read_User, .Write_User, .Execute_User}) == nil, script)
+	return overriding(env, {fmt.aprintf("PATH=%s:%s", bin, path)}), log
+}
+
+// How many times it was started since this was last asked.
+clang_starts :: proc(log: string) -> int {
+	text, _ := os.read_entire_file(log, context.temp_allocator)
+	_ = os.remove(log)
+	return strings.count(string(text), "\n")
+}
+
+// The C a program links is prepared once and kept, so a build starts a C compiler again only when the file, or a header it reaches, has changed,
+// however the header is found: beside the one that includes it, through the program's directory, by `#include <...>`, or by a name a macro
+// gives. A header that appears where it's found first counts too. An edit to the program alone starts none.
+@(test)
+a_linked_c_file_is_prepared_again_only_when_it_changes :: proc(t: ^testing.T) {
+	cached, cache := fresh_cache("linked_c_strict")
+	env, log := watched_clang(t, cached, fmt.aprintf("%s/bin", cache))
+	dir := fmt.aprintf("%s/program", cache)
+	program :: proc(says: string) -> string {
+		return strings.concatenate({"link \"impl.c\"\n\nextern \"impl.h\" {\n  fn level(): int\n}\n\nfn main() {\n  print(\"", says, ": ${level()}\")\n}\n"})
+	}
+	write_program(t, dir, {
+		{"main.slop", program("level")},
+		{"impl.h", "#include <stdint.h>\nint64_t level(void);\n"},
+		{"impl.c", "#include \"impl.h\"\n#include \"inner/conf.h\"\n#include <angle.h>\n#define CONF \"conf/macro.h\"\n#include CONF\nint64_t level(void) { return LEVEL + ANGLE + MACRO; }\n"},
+		{"inner/conf.h", "#include \"base.h\"\n#define LEVEL (BASE + 1)\n"},
+		{"base.h", "#define BASE 10\n"}, // not beside conf.h, so it's found through the program's directory
+		{"angle.h", "#define ANGLE 0\n"},
+		{"conf/macro.h", "#define MACRO 0\n"},
+	})
+	Step :: struct {
+		file, text, prints: string,
+		compiles:           bool,
+	}
+	for step in ([]Step {
+		{"", "", "level: 11", true},
+		{"", "", "level: 11", false},
+		{"main.slop", program("level then"), "level then: 11", false},
+		{"base.h", "#define BASE 20\n", "level then: 21", true},
+		{"", "", "level then: 21", false},
+		{"inner/base.h", "#define BASE 30\n", "level then: 31", true}, // beside the header that includes it, which comes first
+		{"angle.h", "#define ANGLE 100\n", "level then: 131", true},
+		{"conf/macro.h", "#define MACRO 1000\n", "level then: 1131", true},
+		{"", "", "level then: 1131", false},
+		{"impl.c", "#include \"impl.h\"\n#include \"inner/conf.h\"\nint64_t level(void) { return LEVEL * 2; }\n", "level then: 62", true},
+		{"", "", "level then: 62", false},
+	}) {
+		if step.file != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step.file), step.text) == nil)
+		code, output := sloppy_in_env(dir, env, "run", "main.slop")
+		starts := clang_starts(log)
+		testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step.prints), "after %q: exit %d, wanted %q:\n%s", step.file, code, step.prints, output)
+		testing.expectf(t, (starts > 0) == step.compiles, "after %q: a C compiler was started %d times", step.file, starts)
+	}
+	// However often it changed, one preparation of it is kept.
+	kept, _ := os.read_all_directory_by_path(fmt.tprintf("%s/sloppy/prepared-c/plain", cache), context.allocator)
+	preparations := 0
+	for e in kept do if e.type == .Directory && !strings.has_prefix(e.name, ".") do preparations += 1
+	testing.expectf(t, preparations == 1, "one file is linked, and %d preparations are kept: %v", preparations, kept)
+	// Sanitized, it's prepared with the same checks as the program, and a release build is its own too: each once.
+	for mode in ([]string{"--sanitize", "--release"}) {
+		for time in ([]string{"first", "second"}) {
+			code, output := sloppy_in_env(dir, env, "run", mode, "main.slop")
+			starts := clang_starts(log)
+			testing.expectf(t, code == 0 && output == "level then: 62\n", "%s: exit %d:\n%s", mode, code, output)
+			if time == "second" do testing.expectf(t, starts == 0, "%s, again: a C compiler was started %d times", mode, starts)
+		}
+	}
+	_ = os.remove_all(cache)
+}
+
+// The second build of a program in a fresh cache starts no C compiler: what the first wrote to the cache isn't a change to the program's C. That's
+// so of a file it links, its header, a C macro it calls and a library's C.
+@(test)
+a_second_build_in_a_fresh_cache_starts_no_c_compiler :: proc(t: ^testing.T) {
+	cached, cache := fresh_cache("second_build_strict")
+	env, log := watched_clang(t, cached, fmt.aprintf("%s/bin", cache))
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"k.c\"\nimport std/crypto\n\nextern \"k.h\" {\n  fn k(): int\n  fn TWICE(n: cint): cint\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${k()} ${TWICE(4)} ${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n"},
+		{"k.h", "#include <stdint.h>\nint64_t k(void);\n#define TWICE(n) ((n) * 2)\n"},
+		{"k.c", "#include \"k.h\"\nint64_t k(void) { return 3; }\n"},
+	})
+	for mode in ([]string{"", "--release"}) {
+		for time in ([]string{"first", "second"}) {
+			args := make([dynamic]string)
+			append(&args, "run")
+			if mode != "" do append(&args, mode)
+			append(&args, "main.slop")
+			code, output := sloppy_in_env(dir, env, ..args[:])
+			starts := clang_starts(log)
+			testing.expectf(t, code == 0 && output == "3 8 true\n", "%s, the %s: exit %d:\n%s", mode, time, code, output)
+			if time == "second" do testing.expectf(t, starts == 0, "%s, the second starts a C compiler %d times", mode, starts)
+			else if mode == "" do testing.expect(t, starts > 0, "the first has to start one, or this sees none")
+		}
+	}
+	_ = os.remove_all(cache)
+}
+
+// A header saved while the C that includes it is prepared leaves nothing kept that isn't of what it holds then: here the C compiler is a script that
+// saves it, before the compile that makes an object of it, or once that has read it. That build has what was saved, and so has the next, and the
+// header set back as it was is prepared again. One that's saved each time it's read is said to be, and nothing is kept of it.
+@(test)
+a_header_saved_while_its_prepared_is_prepared_again :: proc(t: ^testing.T) {
+	cached, cache := fresh_cache("saved_mid_prepare")
+	cwd, _ := os.get_working_directory(context.allocator)
+	one := "#include <stdint.h>\n#ifdef ONE_IMPL\nint64_t one_value(void) { return 1; }\n#endif\n"
+	two := "#include <stdint.h>\n#ifdef ONE_IMPL\nint64_t one_value(void) { return 2; }\n#endif\n"
+	for moment in ([]string{"before", "after", "always"}) {
+		dir := fmt.aprintf("%s/%s/%s", cwd, cache, moment)
+		write_program(t, dir, {
+			{"main.slop", "link \"one.h\" defines [\"ONE_IMPL\"]\n\nextern \"decl.h\" {\n  fn one_value(): int\n}\n\nfn main() {\n  print(\"${one_value()}\")\n}\n"},
+			{"decl.h", "#include <stdint.h>\nint64_t one_value(void);\n"},
+			{"one.h", one},
+			{"two.h", two},
+			{"save", ""},
+		})
+		save: string
+		switch moment {
+		case "before": save = fmt.aprintf("if [ -f %s/save ]; then cp %s/two.h %s/one.h; rm %s/save; fi", dir, dir, dir, dir)
+		case "after": save = fmt.aprintf("if [ -f %s/save ]; then rm %s/save; $real \"$@\"; code=$?; cp %s/two.h %s/one.h; exit $code; fi", dir, dir, dir, dir)
+		case "always": save = fmt.aprintf("echo >>%s/one.h", dir)
+		}
+		env, _ := watched_clang(t, cached, fmt.aprintf("%s/bin-%s", cache, moment), fmt.aprintf("case \" $* \" in *\" -c \"*) %s ;; esac", save))
+		code, output := sloppy_in_env(dir, env, "run", "main.slop")
+		if moment == "always" {
+			testing.expectf(t, code == 1 && strings.contains(output, "/one.h` was saved each time it was prepared, 5 times"), "saved each time: exit %d:\n%s", code, output)
+			continue
+		}
+		testing.expectf(t, !os.exists(fmt.tprintf("%s/save", dir)), "%s: the script should have saved the header: exit %d:\n%s", moment, code, output)
+		testing.expectf(t, code == 0 && output == "2\n", "saved %s it's read: exit %d:\n%s", moment, code, output)
+		code, output = sloppy_in_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "2\n", "saved %s it's read, built again: exit %d:\n%s", moment, code, output)
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/one.h", dir), one) == nil)
+		code, output = sloppy_in_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "1\n", "saved %s it's read, and set back: exit %d:\n%s", moment, code, output)
+	}
+	_ = os.remove_all(cache)
+}
+
+// Compilers that all find a program's C unprepared, under a C compiler slow enough that some look while another is mid-write: each has to see only
+// what's finished, make a program that runs, and leave nothing half-made.
+@(test)
+compilers_can_share_what_they_prepare :: proc(t: ^testing.T) {
+	COUNT :: 8
+	cached, cache := fresh_cache("race_strict")
+	env, log := watched_clang(t, cached, fmt.aprintf("%s/bin", cache), "out=; previous=\nfor arg in \"$@\"; do [ \"$previous\" = -o ] && out=$arg; previous=$arg; done\ncase \" $* \" in *\" -c \"*) printf 'not an object yet' >\"$out\"; sleep 0.3 ;; esac")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"k.c\"\n\nextern \"k.h\" {\n  fn k(): int\n  fn TWICE(n: cint): cint\n}\n\nfn main() {\n  print(\"${k()} ${TWICE(4)}\")\n}\n"},
+		{"k.h", "#include <stdint.h>\nint64_t k(void);\n#define TWICE(n) ((n) * 2)\n"},
+		{"k.c", "#include \"k.h\"\nint64_t k(void) { return 3; }\n"},
+	})
+	running: [COUNT]os.Process
+	for i in 0 ..< COUNT {
+		process, err := os.process_start(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out%d", cache, i), fmt.aprintf("%s/main.slop", dir)}, env = env})
+		testing.expectf(t, err == nil, "couldn't start a compiler: %v", err)
+		running[i] = process
+		time.sleep(50 * time.Millisecond)
+	}
+	for i in 0 ..< COUNT {
+		state, _ := os.process_wait(running[i])
+		testing.expectf(t, state.exit_code == 0, "compiler %d failed", i)
+		ran, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.aprintf("%s/out%d", cache, i)}, env = env})
+		testing.expectf(t, ran.exit_code == 0 && string(stdout) == "3 8\n", "what compiler %d built: exit %d: %q", i, ran.exit_code, string(stdout))
+	}
+	objects := 0
+	started, _ := os.read_entire_file(log, context.allocator)
+	for line in strings.split_lines(string(started)) do if strings.contains(line, "k.c") && strings.contains(line, " -c ") do objects += 1
+	testing.expectf(t, objects == 1, "one of them compiles the linked file, and %d did:\n%s", objects, string(started))
+	left_behind :: proc(t: ^testing.T, dir: string) {
+		entries, _ := os.read_all_directory_by_path(dir, context.allocator)
+		for e in entries {
+			testing.expectf(t, !is_private_name(e.name) && !strings.has_prefix(e.name, ".work"), "left behind: %s", e.fullpath)
+			if e.type == .Directory do left_behind(t, e.fullpath)
+		}
+	}
+	left_behind(t, fmt.aprintf("%s/sloppy", cache))
+	_ = os.remove_all(cache)
+}
+
+// A header that defines something, which an `extern` block names, is compiled beside what a program links, so a linked file that includes it too
+// defines it again. The link fails, and the compiler says why first, for what the header can be seen to define, with the linker's lines after.
+// Alone it's defined once, and works. Something two linked files define, which a header only declares, gets nothing more.
+@(test)
+a_header_that_defines_is_explained_in_a_strict_build :: proc(t: ^testing.T) {
+	dir := "build/header_defines_strict"
+	lib := "#include <stdint.h>\nint64_t lib_twice(int64_t x);\n#ifdef LIB_IMPLEMENTATION\nconst char lib_error_bad[] = \"#bad\";\nint64_t lib_twice(int64_t x) { return 2 * x; }\n#endif\n"
+	impl := "#define LIB_IMPLEMENTATION\n#include \"lib.h\"\n"
+	body := "  fn lib_twice(x: int): int\n}\n\nfn main() {\n  print(\"twice: ${lib_twice(21)}\")\n}\n"
+	for mode in ([]string{"debug", "--release"}) {
+		build :: proc(dir, mode: string, command := "build") -> (int, string) {
+			if mode == "debug" do return sloppy_in(dir, command, "main.slop")
+			return sloppy_in(dir, command, mode, "main.slop")
+		}
+		write_program(t, dir, {{"main.slop", strings.concatenate({"extern \"api.h\" {\n", body})}, {"api.h", impl}, {"lib.h", lib}})
+		code, output := build(dir, mode, "run")
+		testing.expectf(t, code == 0 && output == "twice: 42\n", "%s, a header that defines, alone: exit %d:\n%s", mode, code, output)
+
+		write_program(t, dir, {{"main.slop", strings.concatenate({"link \"impl.c\"\nextern \"api.h\" {\n", body})}, {"api.h", impl}, {"lib.h", lib}, {"impl.c", impl}})
+		code, output = build(dir, mode)
+		explained := strings.index(output, "sloppy: main.slop:3: `lib_twice` and `lib_error_bad` are defined in lib.h, which api.h includes, and `extern \"api.h\"` compiles that beside the C that's linked.\n")
+		linker := strings.index(output, "duplicate symbol: lib_twice")
+		testing.expectf(t, code == 1 && explained >= 0 && linker > explained, "%s, and a linked file that defines the same: the compiler's words, then the linker's. exit %d:\n%s", mode, code, output)
+		testing.expectf(t, strings.count(output, "A header should only declare. Define it in a `.c` file that `link` names.") == 1, "%s: what to do, once:\n%s", mode, output)
+
+		right := strings.concatenate({"link \"impl.c\"\nextern \"lib.h\" {\n", body})
+		write_program(t, dir, {{"main.slop", right}, {"lib.h", lib}, {"impl.c", impl}})
+		code, output = build(dir, mode, "run")
+		testing.expectf(t, code == 0 && output == "twice: 42\n", "%s, a header that declares and a linked file that defines: exit %d:\n%s", mode, code, output)
+
+		write_program(t, dir, {{"main.slop", strings.concatenate({"link \"again.c\"\n", right})}, {"lib.h", lib}, {"impl.c", impl}, {"again.c", impl}})
+		code, output = build(dir, mode)
+		testing.expectf(t, code == 1 && strings.contains(output, "duplicate symbol: lib_twice") && !strings.contains(output, "defined in lib.h"), "%s, two linked files: exit %d:\n%s", mode, code, output)
+	}
+	_ = os.remove_all(dir)
+}
+
+// The compiler's word on a mistake in linked C is only said where it's true: a function an `extern` block declares that a linked file calls without
+// its header is that file's error, in the C compiler's words, and not the block's; and a header's `static` function isn't what two linked files both
+// define. A header that defines what's called, which one linked file includes, has nothing wrong with it.
+@(test)
+what_is_said_of_linked_c_is_true :: proc(t: ^testing.T) {
+	dir := "build/true_of_linked_c"
+	Case :: struct {
+		name, header, lib, other: string,
+		wants:                    string, // what it says, or prints where it's right
+		fails:                    bool,
+	}
+	for one in ([]Case {
+		{"a linked file without the header", "#include <stdint.h>\nint64_t helper(void);\n", "#include \"lib.h\"\nint64_t helper(void) { return 1; }\n",
+		 "#include <stdint.h>\nint64_t other(void) { return helper() + 1; }\n", "other.c:2:30: error: call to undeclared function 'helper'", true},
+		{"a static function and two linked ones", "#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void);\n",
+		 "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void) { return twice(1); }\n", "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 3; }\n", "duplicate symbol: twice", true},
+		{"a header that defines", "#include <stdint.h>\nint64_t helper(void) { return 4; }\n", "#include \"lib.h\"\nint64_t used(void) { return helper(); }\n", "", "4\n", false},
+	}) {
+		write_program(t, dir, {{"main.slop", "link \"lib.c\"\nlink \"other.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n"},
+			{"lib.h", one.header}, {"lib.c", one.lib}, {"other.c", one.other}})
+		for mode in ([]string{"debug", "--release"}) {
+			args := mode == "debug" ? []string{"run", "main.slop"} : []string{"run", mode, "main.slop"}
+			code, output := sloppy_in(dir, ..args)
+			if !one.fails {
+				testing.expectf(t, code == 0 && output == one.wants, "%s, %s: exit %d:\n%s", one.name, mode, code, output)
+				continue
+			}
+			testing.expectf(t, code == 1 && strings.contains(output, one.wants) && !strings.contains(output, "`extern` block") && !strings.contains(output, "defined in lib.h"), "%s, %s: exit %d:\n%s", one.name, mode, code, output)
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
+// A program with no C of its own needs nothing but the kit: no C compiler, no pkg-config and nowhere to keep anything. One that has some, linked or as a
+// macro of a header, needs clang and a cache, and one that links a library by its pkg-config name needs that. What's missing is named, with what to do.
+@(test)
+what_a_programs_own_c_needs_is_named :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux do return
+	here, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/build/needs_named", here)
+	main :: "\nfn main() {\n  print(\"${n()}\")\n}\n"
+	write_program(t, dir, {
+		{"plain.slop", "fn n(): int { return 7 }\n" + main},
+		{"linked.slop", "link \"n.c\"\nextern \"n.h\" {\n  fn n(): cint\n}\n" + main},
+		{"macro.slop", "extern \"n.h\" {\n  fn TWICE(n: cint): cint\n}\nfn n(): int { return TWICE(4) }\n" + main},
+		{"library.slop", "link \"pkg:sqlite3\"\nextern \"sqlite3.h\" {\n  fn sqlite3_libversion_number(): cint\n}\nfn n(): int { return sqlite3_libversion_number() }\n" + main},
+		{"n.h", "int n(void);\n#define TWICE(n) ((n) * 2)\n"},
+		{"n.c", "#include \"n.h\"\nint n(void) { return 7; }\n"},
+		{"bin/keep", ""},
+	})
+	nothing, cache := fmt.aprintf("PATH=%s/bin", dir), fmt.aprintf("XDG_CACHE_HOME=%s/cache", dir)
+	everything := fmt.aprintf("PATH=%s", os.get_env("PATH", context.allocator))
+	no_clang :: "there's no clang on the PATH. It comes with `clang` on Debian, Ubuntu, Fedora, Arch and Alpine."
+	no_cache :: "neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME to a directory for it."
+	for each in ([]struct {
+		program: string,
+		env:     []string,
+		says:    string, // nothing where it builds
+	} {
+		{"plain", {nothing}, ""},
+		{"linked", {nothing, cache}, no_clang},
+		{"macro", {nothing, cache}, no_clang},
+		{"library", {nothing, cache}, "and there's no `pkg-config` to find it with"},
+		{"linked", {everything}, no_cache},
+		{"macro", {everything}, no_cache},
+		{"linked", {everything, cache}, ""},
+	}) {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/build/sloppy", here), "build", "-o", "out", fmt.tprintf("%s.slop", each.program)}, env = each.env, working_dir = dir})
+		output := strings.concatenate({string(stdout), string(stderr)})
+		if each.says == "" do testing.expectf(t, state.exit_code == 0 && output == "", "%s needs none of what's missing with %v: exit %d:\n%s", each.program, each.env, state.exit_code, output)
+		else do testing.expectf(t, state.exit_code == 1 && strings.contains(output, each.says) && strings.count(output, "\n") < 4, "%s with %v: exit %d:\n%s", each.program, each.env, state.exit_code, output)
+	}
+	// With clang there and only that, what's linked is prepared.
+	_ = os.symlink(kit_find_program("clang"), fmt.tprintf("%s/bin/clang", dir))
+	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/build/sloppy", here), "build", "-o", "out", "linked.slop"}, env = {nothing, cache}, working_dir = dir})
+	testing.expectf(t, state.exit_code == 0, "clang alone is enough: exit %d:\n%s", state.exit_code, string(stderr))
+	_ = os.remove_all(dir)
+}
+
+// A header the package has as a link to a file elsewhere is prepared as that file, and is the package's by the name it's written by: a header of only
+// `static` functions, one with C of its own, and a package reached through a link.
+@(test)
+a_header_can_be_a_link_to_one_elsewhere :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("linked_header")
+	defer os.remove_all(cache)
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	write_program(t, dir, {
+		{"real/k.h", "#include <stdint.h>\nstatic inline int64_t two(int64_t n) { return n * 2; }\nint64_t four(int64_t n);\n"},
+		{"real/k.c", "#include \"k.h\"\nint64_t four(int64_t n) { return n * 4; }\n"},
+		{"alone/main.slop", "extern \"k.h\" {\n  fn two(n: int): int\n}\n\nfn main() {\n  print(\"${two(3)}\")\n}\n"},
+		{"with_c/main.slop", "link \"k.c\"\nextern \"k.h\" {\n  fn four(n: int): int\n}\n\nfn main() {\n  print(\"${four(3)}\")\n}\n"},
+	})
+	for name in ([]string{"alone/k.h", "with_c/k.h", "with_c/k.c"}) {
+		testing.expect(t, os.symlink(fmt.tprintf("../real/%s", filepath.base(name)), fmt.tprintf("%s/%s", dir, name)) == nil, name)
+	}
+	testing.expect(t, os.symlink("alone", fmt.tprintf("%s/reached", dir)) == nil)
+	for program in ([][2]string{{"alone", "6\n"}, {"with_c", "12\n"}, {"reached", "6\n"}}) {
+		code, output := sloppy_in_env(dir, env, "run", program[0])
+		testing.expectf(t, code == 0 && output == program[1], "%s: exit %d:\n%s", program[0], code, output)
+	}
+}
+
+// A C name that starts as the runtime's or the generated code's do could take the place of one of theirs in the link, so it's refused where it's
+// declared, whatever the header says of it.
+@(test)
+a_c_name_the_runtime_could_have_is_refused :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("reserved_names")
+	defer os.remove_all(cache)
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	for name in ([]string{"sl_ws_text", "fn_mine", "lab_mine"}) {
+		write_program(t, dir, {
+			{"k.h", fmt.tprintf("#include <stdint.h>\nint64_t %s(int64_t n);\n", name)},
+			{"k.c", strings.concatenate({"#include \"k.h\"\nint64_t ", name, "(int64_t n) { return n + 1; }\n"}, context.temp_allocator)},
+			{"main.slop", strings.concatenate({"link \"k.c\"\nextern \"k.h\" {\n  fn ", name, "(n: int): int\n}\n\nfn main() {\n  print(\"${", name, "(3)}\")\n}\n"}, context.temp_allocator)},
+		})
+		for mode in ([]string{"", "--release"}) {
+			args := make([dynamic]string, context.temp_allocator)
+			append(&args, "build", "-o", "out")
+			if mode != "" do append(&args, mode)
+			append(&args, "main.slop")
+			code, output := sloppy_in_env(dir, env, ..args[:])
+			testing.expectf(t, code != 0 && strings.contains(output, fmt.tprintf("main.slop:3:6: `%s`: C names starting `sl_`, `fn_` or `lab_` are reserved for the runtime and the generated code", name)), "%s %s: exit %d:\n%s", name, mode, code, output)
+			testing.expectf(t, !path_exists(fmt.tprintf("%s/out", dir)), "%s %s: nothing is built", name, mode)
+		}
+	}
 }

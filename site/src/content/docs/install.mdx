@@ -13,7 +13,7 @@ There are no prebuilt binaries yet, so Sloppy is built from source. It runs on L
 - `bash`, `git`, `curl`, `tar`, `unzip`, `make`, `ar` and `strip`, and `openssl` or `python3` to check what's fetched.
 - The network, the first time. SQLite and PostgreSQL's parser are fetched at pinned versions and built into the compiler, which checks queries with them. That takes a few minutes, and only happens again when a pinned version changes.
 
-On Linux x86-64, a build is `--backend native`, or `--backend llvm` with `--release`, unless it says otherwise, and `install.sh` also builds the kit they build programs with, and puts it in `~/.local/lib/sloppy/kit`, or `lib/sloppy/kit` beside the directory `SLOPPY_BIN` names. That needs `python3`, a C++ compiler, and `llvm-config` from the same LLVM as clang; without `llvm-config` only `--backend native` works. With `KIT_LLVM` naming an LLVM 22 that has its static libraries, as LLVM's own release for Linux x86-64 does, the kit carries LLVM and a linker of its own instead, and works on another Linux x86-64 machine with a glibc as new as this one's. Where it can't be built, `install.sh` says why and installs the compiler without it, and builds go through the C compiler, saying so. [Backends](/docs/tools#backends) says more.
+On Linux, a build is `--backend native`, or `--backend llvm` with `--release` or on ARM64, unless it says otherwise, and `install.sh` also builds the kit they build programs with, and puts it in `~/.local/lib/sloppy/kit`, or `lib/sloppy/kit` beside the directory `SLOPPY_BIN` names. That needs `python3`, a C++ compiler, and `llvm-config` from the same LLVM as clang; without `llvm-config` only `--backend native` works, and on ARM64 there's no kit. With `KIT_LLVM` naming an LLVM 22 that has its static libraries, as LLVM's own releases for Linux do, the kit carries LLVM and a linker of its own instead, and works on another Linux machine of the same architecture with a glibc as new as this one's. Where it can't be built, `install.sh` says why and installs the compiler without it, and builds go through the C compiler, saying so. [Backends](/docs/tools#backends) says more.
 
 On a Mac, `xcode-select --install` gives the C compiler and the SDK, and Homebrew has Odin. Gooey needs Homebrew's `llvm` first on the `PATH`, as Apple's clang may not have `#embed`.
 
@@ -65,7 +65,7 @@ Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so chec
 sloppy build --release --static -o app app.slop
 ```
 
-`--static` puts everything in the one file, libc too, so it runs with nothing around it, as in an empty container. It's for Linux only, and needs the static version of each library the program links: on Alpine, `sqlite-static` and `openssl-libs-static` beside the packages above. The `Dockerfile` at the top of the repository makes an Alpine image with the compiler, gcc and those libraries:
+`--static` puts everything in the one file, libc too, so it runs with nothing around it, as in an empty container. It's for Linux only, and needs the static version of each library the program links: on Alpine, `sqlite-static` and `openssl-libs-static` beside the packages above. The `Dockerfile` at the top of the repository makes an Alpine image with the compiler, its kit, those libraries, and clang for a package's own C:
 
 ```sh
 docker build -t sloppy-build:0 .

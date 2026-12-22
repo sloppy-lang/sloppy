@@ -1,0 +1,100 @@
+// `x op= y` is checked as `x = x op y` is, at the edges of what `x` is: a local, a list's item, a field, one that a closure changes and one
+// that a `defer` reads, of each width, of a type with a rule and of a `Decimal`.
+import std/decimal { Decimal }
+import std/tasks { catchPanic }
+
+type Percent(n: u8): Ord, Arithmetic where self <= 100
+type Share(n: f32): Ord, Arithmetic where self <= 1.0
+type Money(d: Decimal): Ord, Arithmetic where self >= 0.0
+mutable type Counts = { var byte: u8, var short: i16, var whole: int, var share: Share, var money: Money, var plain: Decimal, var each: Percent }
+
+fn percent(n: u8): Percent { return Percent(n).expect("a percent") }
+fn share(n: f32): Share { return Share(n).expect("a share") }
+fn money(n: Decimal): Money { return Money(n).expect("money") }
+
+// The panic's own words, without where it was.
+fn failed(f: mutable fn()): string {
+  return match catchPanic(f) {
+    Ok(_) => "fine"
+    Err(e) => e.message
+  }
+}
+
+fn main(args: List<string>) {
+  let i = args.length
+  let one = [u8(1), u8(200)]
+  print(failed(() => {
+    var x = one[1]
+    x += one[1]
+    print("${x}")
+  })) // expect: integer overflow in +
+  print(failed(() => {
+    var x = one[0]
+    x -= one[1]
+    print("${x}")
+  })) // expect: integer overflow in -
+  print(failed(() => {
+    var x = i16(300) * i16(i + 1)
+    x *= x
+    print("${x}")
+  })) // expect: integer overflow in *
+  print(failed(() => {
+    var x = i8(-128)
+    x /= i8(-1 - i)
+    print("${x}")
+  })) // expect: integer overflow in /
+  let bytes: MutList<u8> = MutList.empty()
+  bytes.push(u8(250))
+  bytes[0] += u8(5)
+  print("${bytes[0]} ${failed(() => { bytes[0] += one[0] })}") // expect: 255 integer overflow in +
+  print("${failed(() => { bytes[0] %= u8(i) })}") // expect: remainder by zero
+
+  let c = Counts { byte: u8(3), short: i16(-32768), whole: 12, share: share(f32(0.5)), money: money(1.50), plain: 0.10, each: percent(u8(99)) }
+  c.byte *= u8(5)
+  c.byte &= u8(12)
+  c.whole /= 5
+  c.whole <<= 3
+  c.whole |= 1
+  c.whole %= 10
+  c.share += share(f32(0.25))
+  c.money -= money(1.25)
+  c.plain += 2.25
+  c.plain *= 2.0
+  c.each += percent(u8(1))
+  print("${c.byte} ${c.whole} ${c.share} ${c.money} ${c.plain} ${c.each}") // expect: 12 7 0.75 0.25 4.700 100
+  print(failed(() => { c.short -= i16(1) })) // expect: integer overflow in -
+  print(failed(() => { c.share += c.share })) // expect: this isn't a valid `Share`, which has to satisfy `self <= 1.0`
+  print(failed(() => { c.money -= money(9.0) })) // expect: this isn't a valid `Money`, which has to satisfy `self >= 0.0`
+  print(failed(() => { c.each += percent(u8(1)) })) // expect: this isn't a valid `Percent`, which has to satisfy `self <= 100`
+  print(failed(() => { c.whole /= i })) // expect: division by zero
+  c.share = share(f32(0.75))
+  print("${c.share + share(f32(0.25))} ${failed(() => { print("${c.share + c.share}") })}") // expect: 1.0 this isn't a valid `Share`, which has to satisfy `self <= 1.0`
+
+  let prices: MutList<Decimal> = MutList.empty()
+  prices.push(1.10)
+  prices[0] += 2.20
+  prices[0] *= 3.0
+  var sum: Decimal = 0.0
+  let add = (d: Decimal) => { sum += d }
+  add(prices[0])
+  add(0.01)
+  print("${prices[0]} ${sum}") // expect: 9.900 9.910
+  later(3) // expect: 49 300 0.125 1.75 ab [3, 4]
+}
+
+fn later(n: int) {
+  var whole = n
+  var short = i16(n)
+  var part = 0.5
+  var exact: Decimal = 1.5
+  var text = "a"
+  var list = [n]
+  defer print("${whole} ${short} ${part} ${exact} ${text} ${list}")
+  whole <<= 4
+  whole ^= 1
+  short *= i16(100)
+  part /= 4.0
+  exact += 0.25
+  text = "${text}b"
+  list = list.add(4)
+}

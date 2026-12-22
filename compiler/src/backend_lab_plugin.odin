@@ -206,13 +206,13 @@ lab_written :: proc(w: ^Lab_Writing) {
 
 @(private = "file")
 lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		module, plugin, objects, cuts := w.module, w.plugin, w.objects, w.buf[:w.cuts]
 		start := time.tick_now()
 		if err = lab_verify_module(module, lab_verify_early_end(w.early), cuts); err != "" do return
 		verified := time.tick_now()
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
-		if handle == nil do return strings.clone(string(posix.dlerror()))
+		if handle == nil do return lab_dlopen_problem()
 		defer posix.dlclose(handle)
 		if why := lab_writer_target(posix.dlsym(handle, "lab_target")); why != "" do return why
 		emit := lab_writer_entry(handle, w.release)
@@ -248,7 +248,7 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 
 // An optimized build must never silently use the debug entry point.
 lab_writer_entry :: proc(handle: posix.Symbol_Table, release: bool) -> Lab_Emit {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		if release do return Lab_Emit(posix.dlsym(handle, "lab_emit_release"))
 		if os.get_env("SLOPPY_LAB_LL", context.temp_allocator) != "" do return lab_ll_emit
 		return Lab_Emit(posix.dlsym(handle, "lab_emit"))
@@ -259,7 +259,7 @@ lab_writer_entry :: proc(handle: posix.Symbol_Table, release: bool) -> Lab_Emit 
 
 // The writer in a plugin, which stays loaded.
 lab_load_writer :: proc(plugin: string) -> Lab_Emit {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		if plugin == "" do return nil
 		if handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW}); handle != nil do return Lab_Emit(posix.dlsym(handle, "lab_emit"))
 	}
@@ -274,12 +274,23 @@ lab_write_memory :: proc(functions: []Lab_Function, plugin, object: string) {
 	}
 }
 
+// Why a writer didn't load, with the package that has what it lacks where that's LLVM's shared library: Alpine's kit is built against it.
+@(private = "file")
+lab_dlopen_problem :: proc() -> string {
+	said := string(posix.dlerror())
+	at := strings.index(said, "libLLVM.so.")
+	if at < 0 || !lab_host_musl() do return strings.clone(said)
+	version := said[at + len("libLLVM.so."):]
+	if dot := strings.index_any(version, ".: "); dot >= 0 do version = version[:dot]
+	return fmt.aprintf("%s. It comes with `llvm%s-libs` on Alpine.", said, version)
+}
+
 lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, release: bool) -> string {
 	packed, err := lab_pack_memory_all(functions)
 	if err != "" do return err
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
-		if handle == nil do return strings.clone(string(posix.dlerror()))
+		if handle == nil do return lab_dlopen_problem()
 		defer posix.dlclose(handle)
 		if why := lab_writer_target(posix.dlsym(handle, "lab_target")); why != "" do return why
 		emit := lab_writer_entry(handle, release)
@@ -315,7 +326,7 @@ Lab_Emit_Parts_With :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, cou
 // Whether the writer can make an optimized build in parts, or with `entry`
 // lab_emit_debug_parts, an unoptimized one.
 lab_release_parts_entry :: proc(plugin: string, entry: cstring = "lab_emit_release_parts") -> bool {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		handle := posix.dlopen(strings.clone_to_cstring(plugin, context.temp_allocator), {.NOW})
 		if handle == nil do return false
 		defer posix.dlclose(handle)
@@ -357,7 +368,7 @@ lab_write_release_parts :: proc(program: Lab_Module, entries: []Lab_Function, pl
 
 @(private = "file")
 lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plugin, cache: string, objects: []string, show_time: bool, entry: cstring, runtime: string, others: []string) -> string {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		start := time.tick_now()
 		buf: [LAB_PARTS-1]int
 		cuts: []int
@@ -366,7 +377,7 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 		made, err := lab_pack_memory_all(entries)
 		if err != "" do return err
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
-		if handle == nil do return strings.clone(string(posix.dlerror()))
+		if handle == nil do return lab_dlopen_problem()
 		defer posix.dlclose(handle)
 		if why := lab_writer_target(posix.dlsym(handle, "lab_target")); why != "" do return why
 		emit := Lab_Emit_Parts(posix.dlsym(handle, entry))

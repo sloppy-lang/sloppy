@@ -6,7 +6,7 @@ import "core:strings"
 // `check_externs` with the kit beside the compiler, which a build prepares a program's C with. Nothing without one, as there's nothing to
 // read the headers with, or with one older than this compiler, which a build refuses.
 check_externs_with_kit :: proc() {
-	when ODIN_OS != .Linux || ODIN_ARCH != .amd64 do return
+	when !LAB_HOST do return
 	dir := find_kit()
 	if dir == "" do return
 	runtime := strings.concatenate({dir, "/runtime"})

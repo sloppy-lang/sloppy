@@ -1,5 +1,5 @@
 // Loops whose fate is known, for tests/loops/test.sh. The line before each says what `sloppy loops --machine` should say of it: how it went, then the
-// codes of the reasons and patterns it has to give, which come from the names of clang's remarks and not their wording. `@N` after one is what clang N
+// codes of the reasons and patterns it has to give, which come from the names of LLVM's remarks and not their wording. `@N` after one is what clang N
 // and newer give, and an older one doesn't, as Ubuntu 24.04's clang 18 and zig's clang 20 were seen not to: with those it isn't checked.
 import std/collections { Map }
 
@@ -46,9 +46,11 @@ fn shout(n: int): int {
   return n
 }
 
+// `shout` is copied in, and what it calls to write a number and print it stays a call. When clang compiled the runtime along with the program, it copied in
+// the loop that writes the digits too, so this wasn't an innermost loop, and it said nothing of it.
 fn withCall(xs: List<int>): int {
   var total = 0
-  // expect: not-looked-at has-inner-loop
+  // expect: not-vectorized calls
   for x in xs {
     total = total +% shout(x)
   }

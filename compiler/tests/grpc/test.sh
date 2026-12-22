@@ -534,6 +534,8 @@ part_empty_cache() {
     fi
 }
 
+# goes with the C path: what holds the first. A strict build runs no C compiler for that program, so nothing waits, and what is left is that three at once
+# in one cache each succeed.
 # Builds of the program grpc.client runs, at once in a cache of their own. The first check is held as it starts compiling that program's C (see
 # tests/held_cc.sh), and a second makes the same package meanwhile. A build of that program after the second then has the list of headers the
 # second kept, which the first read before there was one, so the files it keeps aren't those the first is compiling. Nothing may take those from
@@ -598,19 +600,19 @@ part_fuzz_server() {
 
 # What each half costs a program that doesn't use it, and one that doesn't import grpc at all.
 part_costs() {
-    build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/plain.err"
-    check "a program that doesn't import grpc has none of it" sh -c "! grep -qi 'application/grpc\|BadMessage\|sl_binary' '$work/plain.c'"
-    build/sloppy emit-c tests/grpc/small-client.slop >"$work/small-client.c" 2>"$work/small-client.err"
-    check "a client has none of the server half" sh -c "! grep -q 'sl_http_\|serveUnary\|f_grpcMethod' '$work/small-client.c'"
-    build/sloppy emit-c tests/grpc/small-server.slop >"$work/small-server.c" 2>"$work/small-server.err"
-    check "a server has none of the client half, or of fetch" sh -c "! grep -q 'sl_fetch\|f_unary\b\|f_connect\b' '$work/small-server.c'"
+    carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+    check "a program that doesn't import grpc has none of it" sh -c "[ -s '$work/plain.carries' ] && ! grep -qi 'application/grpc\|BadMessage\|sl_binary' '$work/plain.carries'"
+    carried build/sloppy tests/grpc/small-client.slop "$work/small-client.carries"
+    check "a client has none of the server half" sh -c "[ -s '$work/small-client.carries' ] && ! grep -q 'sl_http_\|serveUnary\|grpcMethod' '$work/small-client.carries'"
+    carried build/sloppy tests/grpc/small-server.slop "$work/small-server.carries"
+    check "a server has none of the client half, or of fetch" sh -c "[ -s '$work/small-server.carries' ] && ! grep -q 'sl_fetch\|^fn unary$\|^fn connect$' '$work/small-server.carries'"
     # The descriptors grpc.service writes into its package are only there in a program that serves them, and so are health and reflection.
-    check "a server without reflection carries no descriptors, and neither health nor reflection" sh -c "! grep -q 'f_descriptors\|grpc.health\|ServerReflection\|CgtoZWxsby5wcm90' '$work/small-server.c'"
-    build/sloppy emit-c tests/grpc/small-reflection.slop >"$work/small-reflection.c" 2>"$work/small-reflection.err"
-    check "one with reflection carries its own and the package's descriptors, and nothing of health's" sh -c "grep -q 'ServerReflection' '$work/small-reflection.c' && grep -q 'CgtoZWxsby5wcm90' '$work/small-reflection.c' && ! grep -q 'grpc.health' '$work/small-reflection.c'"
-    check "a server mounted with grpc has none of gRPC-Web" sh -c "! grep -q 'grpc-web\|f_grpcWeb\|f___webTrailers' '$work/small-server.c'"
-    build/sloppy emit-c tests/grpc/small-web.slop >"$work/small-web.c" 2>"$work/small-web.err"
-    check "one mounted with grpcWeb has it, and none of cors's code" sh -c "grep -q 'application/grpc-web' '$work/small-web.c' && ! grep -q 'f_corsOf\|f_withCors\|f_preflightFor' '$work/small-web.c'"
+    check "a server without reflection carries no descriptors, and neither health nor reflection" sh -c "[ -s '$work/small-server.carries' ] && ! grep -q 'descriptors\|grpc.health\|ServerReflection\|CgtoZWxsby5wcm90' '$work/small-server.carries'"
+    carried build/sloppy tests/grpc/small-reflection.slop "$work/small-reflection.carries"
+    check "one with reflection carries its own and the package's descriptors, and nothing of health's" sh -c "grep -q 'ServerReflection' '$work/small-reflection.carries' && grep -q 'CgtoZWxsby5wcm90' '$work/small-reflection.carries' && ! grep -q 'grpc.health' '$work/small-reflection.carries'"
+    check "a server mounted with grpc has none of gRPC-Web" sh -c "[ -s '$work/small-server.carries' ] && ! grep -q 'grpc-web\|grpcWeb\|webTrailers' '$work/small-server.carries'"
+    carried build/sloppy tests/grpc/small-web.slop "$work/small-web.carries"
+    check "one mounted with grpcWeb has it, and none of cors's code" sh -c "grep -q 'application/grpc-web' '$work/small-web.carries' && ! grep -q 'corsOf\|withCors\|preflightFor' '$work/small-web.carries'"
     pass "a small client weighs $(stat -c %s "$work/small-client") bytes and a small server $(stat -c %s "$work/small-server"), in --release"
     pass "the small server weighs $(stat -c %s "$work/small-health") bytes with the health service, $(stat -c %s "$work/small-reflection") with reflection and $(stat -c %s "$work/small-web") answering gRPC-Web"
 }

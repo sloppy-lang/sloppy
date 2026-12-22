@@ -49,12 +49,18 @@ lab_box_param :: proc(inst: ^Instance, i: int) -> bool {
 	return lab_aggregate_arg(t) || lab_json_param(inst, i) && lab_json_box(t)
 }
 
+// `o.map(f)` of a `u8?`, a `float?` or another option that's held in a box: the box is lent, as one given as an argument is.
+lab_option_held_self :: proc(inst: ^Instance) -> bool {
+	f := inst.f
+	return g.ir_only != nil && f.has_self && f.owner == option_info && f.library == "prelude" && f.decl.body != nil && !lab_option_tag_self(inst) && lab_held_option(inst.params[0])
+}
+
 lab_entry_box :: proc(inst: ^Instance, i: int) -> bool {
 	if i == 0 && inst.f.has_self {
 		// Decimal methods can return self. Give the payload an owner,
 		// unlike a borrowed Result match or a tag-only Option entry.
 		if lab_decimal_type(inst.params[i]) do return true
-		if lab_held_wrapper(inst.params[i]) do return true
+		if lab_held_wrapper(inst.params[i]) || lab_option_held_self(inst) do return true
 		return lab_json_param(inst, i) && lab_json_box(inst.params[i])
 	}
 	return lab_box_param(inst, i)
@@ -269,7 +275,7 @@ lab_field_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 			l.fn.code[skip].target = len(l.fn.code)
 			return lab_join_value(l, slot, .Obj), true
 		}
-		if v, ok := e.v.(Index_Expr); ok && !v.optional && lab_numeric_option(t) do return lab_list_read(l, e, v.base, v.index)
+		if v, ok := e.v.(Index_Expr); ok && !v.optional && (lab_numeric_option(t) || l.gen.ir_only != nil && lab_held_option(t)) do return lab_list_read(l, e, v.base, v.index)
 		if field, ok := e.v.(Field_Expr); ok {
 			return lab_option_field(l, e, field)
 		}
@@ -380,6 +386,11 @@ lab_field_bind :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, otherwise: ^Bloc
 		// to the if's else or runs a let's else block, which exits.
 		if lab_nominal_int(t) && (otherwise == nil || !lab_json_decoder(gf.emitting)) {
 			l.numbers[b] = lab_result_part(l, e, .Value, box)
+			if var_int && l.defer_vars[b] {
+				value := l.numbers[b]
+				delete_key(&l.numbers, b)
+				return lab_defer_cell(l, b, e, value)
+			}
 			if var_int do l.numbers[b] = lab_add(l, {op = .Slot, kind = .Slot, a = l.numbers[b]})
 		} else {
 			if otherwise == nil && !lab_json_decoder(gf.emitting) do return false

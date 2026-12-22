@@ -247,12 +247,12 @@ two_packages_by_one_name_have_two_names_in_a_document :: proc(t: ^testing.T) {
 	file := load_file(dir)
 	check_program(file)
 	for source in files_with_errors(file) do testing.expectf(t, false, "%s", format_diagnostics(source))
-	c_source := generate_c(file, .Program)
-	for name in ([]string{"\"std/nest/http.Filter\"", "\"ops/http.Filter\"", "\"nest/http.Filter\""}) do testing.expectf(t, strings.contains(c_source, name), "no %s in the C", name)
+	printed := built_and_run(t, file, fmt.aprintf("%s/built", dir))
+	testing.expectf(t, printed == "std/nest/http.Filter\nops/http.Filter\nnest/http.Filter\n", "the three were named:\n%s", printed)
 }
 
 // A program is named for its file, so `http.slop` with `import std/http` has two packages called `http`. Only one of them is ever written with that name,
-// so the library's types are still `http.HttpConn` in the C, as they are for a `main.slop`, and nothing a program built before changes.
+// so the library's types are still `http.HttpConn` in what's built, as they are for a `main.slop`, and nothing a program built before changes.
 @(test)
 a_program_named_like_a_library_it_imports_names_it_as_before :: proc(t: ^testing.T) {
 	arena: virtual.Arena
@@ -268,8 +268,8 @@ a_program_named_like_a_library_it_imports_names_it_as_before :: proc(t: ^testing
 		file := load_file(fmt.aprintf("%s/%s", dir, name))
 		check_program(file)
 		for source in files_with_errors(file) do testing.expectf(t, false, "%s", format_diagnostics(source))
-		c_source := generate_c(file, .Program)
-		testing.expectf(t, strings.contains(c_source, "\"`http.HttpConn`\"") && !strings.contains(c_source, "std/http."), "%s: the C names http's types `std/http.` or not at all", name)
+		built := built_program(t, file.path)
+		testing.expectf(t, strings.contains(built.bytes, "http.HttpConn") && !strings.contains(built.bytes, "std/http."), "%s: the program names http's types `std/http.` or not at all", name)
 		_ = os.remove_all(dir)
 	}
 }
@@ -385,16 +385,7 @@ a_nested_library_is_what_a_users_nested_package_would_be :: proc(t: ^testing.T) 
 		check_program(file)
 		for source in files_with_errors(file) do testing.expectf(t, false, "%s:\n%s", path, format_diagnostics(source))
 		if program_has_errors(file) do return
-		c_source := generate_c(file, .Program)
-		binary: string
-		{
-			// `compile` keeps what it read of C headers for the rest of the process, past this test's arena: see `c_files_read`.
-			context.allocator = runtime.heap_allocator()
-			binary = compile(dir, c_source, Options{output = fmt.aprintf("%s/built", dir)})
-		}
-		state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = {binary}})
-		testing.expectf(t, err == nil && state.exit_code == 0, "%s ran: %v %d\n%s", path, err, state.exit_code, string(stderr))
-		outputs[i] = string(stdout)
+		outputs[i] = built_and_run(t, file, fmt.aprintf("%s/built", dir))
 	}
 	testing.expectf(t, outputs[0] == "a 1\n" && outputs[0] == outputs[1], "the library printed %q, and the package %q", outputs[0], outputs[1])
 	mistake :: "import %s as filters\n\nfn main() {{\n  let n: int = filters.filter(\"a\")\n  print(\"${{n}} ${{filters.cuont()}}\")\n}}\n"

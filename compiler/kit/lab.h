@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// In-memory view after verification, Linux x86-64. All pointers are borrowed
+// In-memory view after verification, Linux x86-64 and ARM64. All pointers are borrowed
 // until the writer returns; text is NUL-terminated. IDs are instruction indices.
 enum { LAB_MAX_PARAMS = 32 };
 enum LabKind { LAB_VOID, LAB_BOOL, LAB_I64, LAB_STR, LAB_OBJ, LAB_OPTIONAL, LAB_SLOT, LAB_ADDR,

@@ -122,8 +122,8 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 			call.args[at] = lab_expr(l, slot) or_return
 			continue
 		}
-		if lab_float_type(item) {
-			if !lab_float_type(actual) do return 0, false
+		if lab_double_type(item) {
+			if !lab_double_type(actual) do return 0, false
 			call.params[at] = .I64
 			call.args[at] = lab_float_value(l, slot) or_return
 			continue
@@ -179,7 +179,7 @@ lab_union_body :: proc(out: ^strings.Builder, part: Lab_Union) {
 		} else if lab_result_inner(item) {
 			lab_result_embed(out, item, tprintf("r->as.%s.%s", name, member), at)
 			at += 1
-		} else if lab_float_type(item) {
+		} else if lab_double_type(item) {
 			sbprintf(out, "memcpy(&r->as.%s.%s, &sl_a%d, sizeof(double)); ", name, member, at)
 			at += 1
 		} else if lab_char_type(item) {

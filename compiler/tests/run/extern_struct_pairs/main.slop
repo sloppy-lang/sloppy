@@ -1,0 +1,57 @@
+// C structs of 9 to 16 bytes that start with floats, which x86-64 C gives back in float registers: in two when the rest is floats too, and
+// otherwise in one with the rest in an integer register.
+link "pairs.c"
+
+extern "pairs.h" checked {
+  type Point = struct { x: float, y: float }
+  type Colour = struct { r: f32, g: f32, b: f32 }
+  type Rgba = struct { r: f32, g: f32, b: f32, a: f32 }
+  type Sample = struct { at: float, n: clong }
+  type Count = struct { n: clong, at: float }
+  type Tagged = struct { x: f32, y: f32, n: cint }
+  type Within = struct { p: Point }
+  type Uneven = struct { at: float, low: f32 }
+  type Three = struct { v: f32[3] }
+  fn point_turned(a: Point): Point
+  fn colour_turned(a: Colour): Colour
+  fn rgba_turned(a: Rgba): Rgba
+  fn sample_next(a: Sample, by: clong): Sample
+  fn count_next(a: Count, by: float): Count
+  fn tagged_next(a: Tagged): Tagged
+  fn within_next(a: Within): Within
+  fn uneven_next(a: Uneven): Uneven
+  fn three_next(a: Three): Three
+  fn point_among(a: cint, b: Point, c: float, d: Colour, e: clong, f: Sample, g: Point, h: Point, i: Point): Point
+  blocking fn point_slow(a: Point, ms: cint): Point
+  blocking fn colour_slow(ms: cint, a: Colour): Colour
+  blocking fn sample_slow(a: Sample, ms: cint): Sample
+}
+
+fn main() {
+  let p = point_turned(Point { x: 1.5, y: -2.0 })
+  print("${p.x} ${p.y}") // expect: -2.0 1.5
+  let c = colour_turned(Colour { r: 1.0, g: 2.0, b: 3.5 })
+  print("${c.r} ${c.g} ${c.b}") // expect: 2.0 3.5 1.0
+  let q = rgba_turned(Rgba { r: 1.0, g: 2.0, b: 3.0, a: 4.0 })
+  print("${q.r} ${q.g} ${q.b} ${q.a}") // expect: 2.0 3.0 4.0 1.0
+  let s = sample_next(Sample { at: 5.0, n: 7 }, 3)
+  print("${s.at} ${s.n}") // expect: 2.5 10
+  let n = count_next(Count { n: 1, at: 0.5 }, 2.0)
+  print("${n.n} ${n.at}") // expect: 0 2.5
+  let t = tagged_next(Tagged { x: 1.0, y: 2.0, n: 3 })
+  print("${t.x} ${t.y} ${t.n}") // expect: 2.0 1.0 4
+  let w = within_next(Within { p })
+  print("${w.p.x} ${w.p.y}") // expect: -1.0 0.5
+  let u = uneven_next(Uneven { at: 0.1, low: 0.25 })
+  print("${u.at} ${u.low}") // expect: 0.25 0.1
+  print("${three_next(Three { v: [1.0, 2.0, 3.0] }).v}") // expect: [2.0, 3.0, 1.0]
+  let m = point_among(1, p, 3.0, c, 5, s, p, p, p)
+  print("${m.x} ${m.y}") // expect: 51281.0 13252.5
+  scope tasks {
+    let a = tasks.parallel(() => point_slow(p, 20))
+    let b = tasks.parallel(() => colour_slow(10, c))
+    let d = sample_slow(s, 5)
+    let (first, second) = (a.wait(), b.wait())
+    print("${first.x} ${first.y} ${second.r} ${second.g} ${second.b} ${d.at} ${d.n}") // expect: 1.5 -2.0 3.5 1.0 2.0 1.25 15
+  }
+}

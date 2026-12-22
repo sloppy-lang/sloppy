@@ -27,6 +27,8 @@ lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: Lab_Kind, i
 		l.options[b] = lab_option_pair(l, id)
 	} else if lab_char_type(t) {
 		l.chars[b] = id
+	} else if lab_float_word(t) {
+		l.floats[b] = id
 	} else do l.locals[b] = id
 }
 
@@ -47,7 +49,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	iterable := lab_body_type(l, v.iterable)
 	element := lab_binding_type(l, binding)
 	bytes := lab_bytes(iterable) || lab_mut_bytes(iterable)
-	changing := lab_mutlist(iterable) || lab_mut_bytes(iterable)
+	changing := lab_mutlist(iterable) || lab_mut_bytes(iterable) || l.gen.ir_only != nil && lab_float_list(iterable) && iterable.info != list_info
 	set := lab_table(iterable) && len(iterable.args) == 1
 	mutable_set := set && iterable.info.name == "MutSet"
 	changes, ordinal: int
@@ -99,6 +101,8 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 			// counted handle let the callback bridge take that one reference,
 			// rather than keeping a second owner through the rest of the body.
 			f := gf.emitting.f
+			// What a float's bits are is all that one read from a list that changes, or from a set, can be: neither stands still for `by_slot`.
+			if item == .Void && (changing || set) && l.gen.ir_only != nil && lab_float_word(element) do item = .I64
 			if item == .Void || f.owner == list_info && f.name == "map" && lab_extern_handle(element) {
 				if l.early || iterable.kind != .Named || iterable.info != list_info do return false
 				if !lab_result_closed(iterable) || !types_equal(iterable.args[0], element) do return false

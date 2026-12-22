@@ -1,0 +1,66 @@
+// C structs of nothing but floats or doubles, by value and returned, which AArch64 passes with each in a float register of its own when
+// there are at most four, whatever their size, and all of it on the stack when there aren't enough registers left. Beside them are structs
+// it doesn't: five of them, a float and a double, and doubles and an int.
+link "floats.c"
+
+extern "floats.h" checked {
+  type F1 = struct { x: f32 }
+  type F2 = struct { x: f32, y: f32 }
+  type F3 = struct { x: f32, y: f32, z: f32 }
+  type F4 = struct { min: F2, max: F2 }
+  type F5 = struct { v: f32[5] }
+  type D1 = struct { x: float }
+  type D2 = struct { x: float, y: float }
+  type D3 = struct { x: float, y: float, z: float }
+  type D4 = struct { v: float[4] }
+  type D5 = struct { v: float[5] }
+  type FD = struct { x: f32, y: float }
+  type DDI = struct { x: float, y: float, n: cint }
+  fn f1_next(a: F1): F1
+  fn f2_turned(a: F2): F2
+  fn f5_turned(a: F5): F5
+  fn d1_next(a: D1): D1
+  fn d2_whole(a: D2): float
+  fn d3_turned(a: D3): D3
+  fn d4_turned(a: D4): D4
+  fn d5_turned(a: D5): D5
+  fn fd_whole(a: FD): float
+  fn ddi_next(a: DDI): DDI
+  fn floats_mixed(a: cint, b: F3, c: float, d: F4, e: f32, f: F2, g: cint): float
+  fn doubles_mixed(a: D3, b: cint, c: D4, d: D3, e: float, f: D1, g: clong): float
+  fn d3_among(a: F4, b: D3, c: F2, d: F2, e: cint, f: cint, g: cint, h: cint, i: cint, j: cint, k: cint, l: cint, m: cint, n: f32): D3
+  fn floats_more(n: cint, a: F2, b: f32, c: F3): float
+  blocking fn d4_slow(a: D4, ms: cint, b: F3): D4
+}
+
+fn main() {
+  print("${f1_next(F1 { x: 1.5 }).x} ${d1_next(D1 { x: 2.5 }).x}") // expect: 2.5 3.5
+  let f2 = f2_turned(F2 { x: 1.0, y: 2.0 })
+  print("${f2.x} ${f2.y}") // expect: 2.0 1.0
+  let box = F4 { min: F2 { x: 1.0, y: 2.0 }, max: F2 { x: 3.0, y: 4.0 } }
+  print("${f5_turned(F5 { v: [1.0, 2.0, 3.0, 4.0, 5.0] }).v}") // expect: [2.0, 3.0, 4.0, 5.0, 1.0]
+  print("${d2_whole(D2 { x: 1.0, y: 2.0 })} ${fd_whole(FD { x: 3.0, y: 4.0 })}") // expect: 12.0 34.0
+  let d3 = d3_turned(D3 { x: 1.0, y: 2.0, z: 3.0 })
+  print("${d3.x} ${d3.y} ${d3.z}") // expect: 2.0 3.0 1.0
+  print("${d4_turned(D4 { v: [1.0, 2.0, 3.0, 4.0] }).v}") // expect: [2.0, 3.0, 4.0, 1.0]
+  print("${d5_turned(D5 { v: [1.0, 2.0, 3.0, 4.0, 5.0] }).v}") // expect: [2.0, 3.0, 4.0, 5.0, 1.0]
+  let ddi = ddi_next(DDI { x: 1.0, y: 2.0, n: 3 })
+  print("${ddi.x} ${ddi.y} ${ddi.n}") // expect: 2.0 1.0 4
+
+  // Registers for some of them, and the rest on the stack.
+  let third = F3 { x: 2.0, y: 3.0, z: 4.0 }
+  let pair = F2 { x: 1.0, y: 2.0 }
+  let mixed = floats_mixed(1, third, 5.0, F4 { min: F2 { x: 6.0, y: 7.0 }, max: F2 { x: 8.0, y: 9.0 } }, 1.0, pair, 3)
+  print("${mixed.roundToInt()}") // expect: 1234567891123
+  let deep = D3 { x: 1.0, y: 2.0, z: 3.0 }
+  print("${doubles_mixed(deep, 4, D4 { v: [5.0, 6.0, 7.0, 8.0] }, D3 { x: 9.0, y: 1.0, z: 2.0 }, 3.0, D1 { x: 4.0 }, 5).roundToInt()}") // expect: 12345678912345
+  let among = d3_among(box, D3 { x: 5.0, y: 6.0, z: 7.0 }, pair, F2 { x: 3.0, y: 4.0 }, 1, 0, 0, 0, 1, 2, 3, 4, 5, 6.0)
+  print("${among.x} ${among.y} ${among.z}") // expect: 1234.0 567.0 34691.0
+  print("${floats_more(9, pair, 5.0, third).roundToInt()}") // expect: 9125234
+
+  // On the pool, whose thread makes the call.
+  scope s {
+    s.spawn(() => print("meanwhile")) // expect: meanwhile
+    print("${d4_slow(D4 { v: [1.0, 2.0, 3.0, 4.0] }, 5, third).v}") // expect: [4.0, 3.0, 4.0, 5.0]
+  }
+}

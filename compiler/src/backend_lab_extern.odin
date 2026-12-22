@@ -90,6 +90,12 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	return false
 }
 
+// A handle of the program's own C, in a strict build. It's an object like any other there: a `var` of one or a field that can be set is read
+// by holding what it has, so a call has it until it's back, whatever is put in its place.
+lab_program_handle :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
+	return l.gen.ir_only != nil && lab_extern_handle(t) && prune(t).info.drops.library == ""
+}
+
 // fs.info returns Ok($fsInfo(job, 0)). The literal index cannot fail
 // between moving the last owner and lending it to the metadata reader.
 lab_last_fs_job :: proc(res: Res_Call) -> bool {
@@ -123,8 +129,10 @@ lab_handle_fallback :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 // the pointer after all arguments, so don't snapshot a replaceable field.
 lab_extern_borrow :: proc(l: ^Lab_Lowering, arg: ^Expr) -> (int, bool) {
 	if local, ok := arg.res.(Res_Local); ok {
+		// One a closure or a cleanup shares is read out of its box or cell.
+		if _, cell := l.defer_refs[local.binding]; (cell || local.binding.boxed) && lab_program_handle(l, lab_body_type(l, arg)) do return lab_expr(l, arg)
 		id, found := l.locals[local.binding]
-		if !found || local.binding.boxed || local.binding.is_var ||
+		if !found || local.binding.boxed || local.binding.is_var && !lab_program_handle(l, lab_body_type(l, arg)) ||
 		   !types_equal(lab_binding_type(l, local.binding), lab_body_type(l, arg)) {
 			return 0, false
 		}
@@ -134,7 +142,7 @@ lab_extern_borrow :: proc(l: ^Lab_Lowering, arg: ^Expr) -> (int, bool) {
 		}
 		return id, l.fn.code[id].kind == .Obj
 	}
-	if _, field := arg.v.(Field_Expr); field && !stays_put(arg) do return 0, false
+	if _, field := arg.v.(Field_Expr); field && !stays_put(arg) && !lab_program_handle(l, lab_body_type(l, arg)) do return 0, false
 	return lab_expr(l, arg)
 }
 
@@ -262,12 +270,13 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		}
 	}
 	if !reached do return 0, false
-	// What the program's own import gives back is laid out before its adapter is made, which reads a handle's drop from the layout: a
-	// result used once, as `thing_new().isSome()`, has no local of its type that would have asked for it.
+	// What the program's own import gives back is laid out before its adapter is made, which reads a handle's drop from the layout, and a
+	// C struct's record from its shape: a result used once, as `thing_new().isSome()` or `area(config_make(3, 5))`, has no local of its
+	// type that would have asked for it.
 	if l.gen.ir_only != nil && lab_ir_own_import(l.gen, f) {
 		held := canon(f.ret)
 		if held.kind == .Named && held.info == option_info && len(held.args) == 1 do held = canon(held.args[0])
-		if lab_extern_handle(held) && !lab_ir_require(l.gen, held) do return 0, false
+		if (lab_extern_handle(held) || lab_extern_struct(held)) && !lab_ir_require(l.gen, held) do return 0, false
 	}
 	// User declarations can have no c_sig or extra slots for lengths and
 	// out parameters. Only the actual Sloppy arguments cross the IR boundary.
@@ -331,7 +340,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	           adapted && (lab_bytes(ret.args[0]) || (f.library == "crypto" || f.library == "process") && lab_mut_bytes(ret.args[0])) ||
 	           sig.runtime && (lab_bytes(ret.args[0]) || lab_mut_bytes(ret.args[0]))) {
 		kind = .Obj
-	} else if ret.kind == .Void || lab_float_type(ret) || lab_f32_prim(ret) || adapted && (lab_narrow_int(ret) || lab_u64_type(ret)) || adapted && lab_raw_pointer(ret) {
+	} else if ret.kind == .Void || lab_float_type(ret) || lab_f32_prim(ret) || adapted && (lab_narrow_int(ret) || lab_u64_type(ret) || lab_i64_type(ret)) || adapted && lab_raw_pointer(ret) {
 		kind = .I64
 		if l.sql_pkg != nil && f.pkg == l.sql_pkg && ret.kind == .Void {
 			if _, valid := lab_sql_driver(l, e, f.pkg, "param", 3); valid {
@@ -405,7 +414,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if adapted && lab_ref_option(t) || mode == .Param && i == 2 {
 			// Or `Bytes?` to the program's own C, as an `SlBytes`: see lab_con_extern.
-			if !lab_ref_option(t) || !types_equal(t.args[0], t_string) && !(adapted && mode == .None && lab_bytes(prune(t.args[0]))) do return 0, false
+			// And a handle's to C that takes NULL for `None`.
+			if !lab_ref_option(t) || !types_equal(t.args[0], t_string) && !(adapted && mode == .None && (lab_bytes(prune(t.args[0])) || lab_extern_handle(t.args[0]))) do return 0, false
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.params[i] = .Obj
 			call.records[i+1] = lab_record_key(t)
@@ -413,7 +423,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		} else if lab_float_type(t) {
 			call.params[i] = .I64
 			call.args[i] = lab_float_value(l, arg) or_return
-		} else if lab_f32_prim(t) || adapted && (lab_narrow_int(t) || lab_u64_type(t)) {
+		} else if lab_f32_prim(t) || adapted && (lab_narrow_int(t) || lab_u64_type(t) || lab_i64_type(t)) {
 			call.params[i] = .I64
 			call.args[i] = lab_number_value(l, arg, t) or_return
 		} else if adapted && lab_raw_pointer(t) {

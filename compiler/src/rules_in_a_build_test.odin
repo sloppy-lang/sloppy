@@ -255,6 +255,7 @@ fn main() {
 // programs. What its `main` includes from the system has to be before that, or it doesn't link. And what `main` calls has to be declared in its file,
 // which it wasn't while an apostrophe in a `//` comment above it read as the start of a character. Either way its rules quietly waited for the
 // program to run, as a settings file in YAML found, whose rules are that big. `SLOPPY_SPLIT_BYTES` splits a small one.
+// goes with the C path: an evaluator cut into C files. A strict build's isn't cut.
 @(test)
 a_program_of_rules_in_several_files_still_answers :: proc(t: ^testing.T) {
 	dir := "build/rule_split"
@@ -894,11 +895,12 @@ fn main() {
 	}
 	// Without it, the rule isn't asked when the program runs, and the loop is no loop: what it goes over isn't worked out there.
 	write_program(t, dir, {{"a.slop", program("")}})
-	state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
-	made := string(stdout)
-	testing.expectf(t, state.exit_code == 0, "exit %d:\n%s", state.exit_code, string(stderr))
-	testing.expectf(t, !strings.contains(made, "__where_Unit") && !strings.contains(made, "f_given("), "the rule and the loop are worked out in the build:\n%s", made)
-	testing.expectf(t, strings.count(made, "_f_label_lent(SlString * sl_a0, SlString * sl_a1, SlString * sl_a2) {") == 1, "the two calls with no unit share one function:\n%s", made)
+	built := built_program(t, fmt.tprintf("%s/a.slop", dir), env = env[:])
+	if built.ok {
+		for f in built.functions do testing.expectf(t, f.name != "given" && !strings.has_prefix(f.name, "$where_Unit"), "the rule and the loop are worked out in the build, and `%s` is there", f.name)
+		// One `label` for the two `string`s with no unit, and one for the `int` with one.
+		testing.expectf(t, len(built_functions_named(built, "label")) == 2, "the two calls with no unit share one function: there are %d", len(built_functions_named(built, "label")))
+	}
 	state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {"build/sloppy", "run", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
 	testing.expectf(t, state.exit_code == 0 && string(stdout) == "a: plain\nb: other\nc: 3 kg (2 letters)\n", "exit %d:\n%s%s", state.exit_code, string(stdout), string(stderr))
 	_ = os.remove_all(dir)
@@ -1330,11 +1332,9 @@ fn main() {
 	}
 	for each in cases {
 		write_program(t, dir, {{"a.slop", program(each.entry)}})
-		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
-		made := string(stdout)
-		testing.expectf(t, state.exit_code == 0, "exit %d:\n%s", state.exit_code, string(stderr))
-		testing.expectf(t, strings.contains(made, "_f_readFields(") == each.has_reader && strings.contains(made, "_f_written(") == each.has_reader, "%s: the reader is there only with a format", each.entry)
-		state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
+		built := built_program(t, fmt.tprintf("%s/a.slop", dir), env = env[:])
+		testing.expectf(t, (len(built_functions_named(built, "readFields")) > 0) == each.has_reader && (len(built_functions_named(built, "written")) > 0) == each.has_reader, "%s: the reader is there only with a format", each.entry)
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
 		testing.expectf(t, state.exit_code == 0, "%s: check exits %d:\n%s%s", each.entry, state.exit_code, string(stdout), string(stderr))
 		state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {"build/sloppy", "run", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
 		testing.expectf(t, state.exit_code == 0 && string(stdout) == each.printed, "%s: exit %d:\n%s%s", each.entry, state.exit_code, string(stdout), string(stderr))

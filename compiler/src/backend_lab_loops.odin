@@ -29,7 +29,7 @@ lab_local_read :: proc(l: ^Lab_Lowering, slot: int, kind: Lab_Kind) -> int {
 
 lab_local_ref :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr) -> bool {
 	t := lab_binding_type(l, b)
-	if l.early || b.boxed || lab_movable_owner(t) || lab_extern_handle(t) do return false
+	if l.early || b.boxed || lab_movable_owner(t) && !lab_program_handle(l, t) do return false
 	actual := lab_body_type(l, e)
 	if lab_closure_type(t) do return lab_closure_type(actual)
 	if lab_result_type(t) do return lab_same_result(t, actual)
@@ -60,13 +60,30 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 			return true
 		}
 		if cell, found := l.defer_refs[local.binding]; found {
-			if v.op != .Set do return false
-			value := lab_expr(l, v.value) or_return
+			t := lab_binding_type(l, local.binding)
+			if v.op != .Set && !lab_decimal_type(t) do return false
+			value := lab_result_inner(t) ? lab_update_value(l, v, t) or_return : lab_expr(l, v.value) or_return
+			if v.op != .Set do value = lab_updated(l, v, t, lab_expr(l, v.target) or_return, value) or_return
 			kind, key := lab_defer_ref_layout(l, local.binding)
 			if l.fn.code[value].kind != kind do return false
 			lab_text_call(l, v.value, {instance = lab_defer_ref_instance("fn_defer_ref_set", key), result = .I64,
 			    params = slice.clone([]Lab_Kind{.Obj, kind}), records = slice.clone([]string{"", lab_defer_key(), key}),
 			    takes = slice.clone([]bool{false, true}), args = slice.clone([]int{cell, value})})
+			lab_end_expr(l)
+			return true
+		}
+		if cell, found := l.defer_ints[local.binding]; found && (lab_word_number(lab_binding_type(l, local.binding)) ||
+		   l.gen.ir_only != nil && v.op != .Set && v.op != .Add && v.op != .Sub && v.op != .Mul) {
+			t := lab_binding_type(l, local.binding)
+			value, ok := lab_update_value(l, v, t)
+			if ok && v.op != .Set {
+				old := lab_deferred_word(l, v.target) or_return
+				value, ok = lab_updated(l, v, t, old, value)
+			}
+			if !ok do return false
+			lab_text_call(l, v.value, {instance = "fn_defer_i64_set", result = .I64,
+			    params = slice.clone([]Lab_Kind{.Obj, .I64}), records = slice.clone([]string{"", lab_defer_key(), ""}),
+			    takes = make([]bool, 2), args = slice.clone([]int{cell, value})})
 			lab_end_expr(l)
 			return true
 		}
@@ -103,7 +120,7 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 	}
 	if l.sql_finished != nil && local.binding == l.sql_finished do return lab_sqlite_set_flag(l, v)
 	if l.sql_watch != nil && local.binding == l.sql_watch do return lab_pool_watch_set(l, v)
-	if slot, found := l.floats[local.binding]; found do return lab_float_assign(l, v, slot)
+	if slot, found := l.floats[local.binding]; found do return lab_float_assign(l, v, slot, lab_binding_type(l, local.binding))
 	if slot, found := l.chars[local.binding]; found {
 		if v.op != .Set || l.fn.code[slot].op != .Slot do return false
 		value, valid := lab_char_value(l, v.value)
@@ -118,38 +135,9 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 		value, valid := lab_number_operand(l, v.value, t)
 		if !valid do return false
 		if v.op != .Set {
-			op := Binary_Op.Div
-			#partial switch v.op {
-			case .Add: op = .Add
-			case .Sub: op = .Sub
-			case .Mul: op = .Mul
-			case .Div: op = .Div
-			case .Rem: op = .Rem
-			case .Bit_And: op = .Bit_And
-			case .Bit_Or: op = .Bit_Or
-			case .Bit_Xor: op = .Bit_Xor
-			case .Shl: op = .Shl
-			case .Shr: op = .Shr
-			case: return false
-			}
 			old := lab_add(l, {op = .Load, kind = .I64, a = slot})
-			base := lab_nominal_int_base(t)
-			math_type := base != nil ? base : t
-			if lab_nominal_int(t) {
-				value = lab_math_call(l, op, old, value, v.target.pos, math_type)
-				if base != nil {
-					value, valid = lab_decimal_rule(l, v.target, t, value)
-					if !valid do return false
-				}
-			} else {
-				#partial switch v.op {
-				case .Add, .Sub, .Mul:
-					name := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul
-					value = lab_add(l, {op = name, kind = .I64, a = old, b = value, line = int(v.target.pos.line)})
-				case:
-					value = lab_math_call(l, op, old, value, v.target.pos, math_type)
-				}
-			}
+			value, valid = lab_updated(l, v, t, old, value)
+			if !valid do return false
 		}
 		lab_add(l, {op = .Store, a = slot, b = value})
 		lab_end_expr(l)
@@ -390,7 +378,7 @@ lab_dead_return :: proc(l: ^Lab_Lowering) {
 	case .Optional:
 		lab_finish(l)
 		lab_add(l, {op = .None})
-	case .Void, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64, .Sret:
+	case .Void, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
 	}
 }
 
@@ -499,6 +487,11 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			target := binding != nil ? lab_binding_type(l, binding) : nil
 			if lab_float_word(t) && binding != nil && lab_float_word(target) {
 				id := lab_float_value(l, v.value) or_return
+				if v.is_var && l.defer_vars[binding] {
+					if !lab_defer_cell(l, binding, v.value, id) do return false, false
+					lab_end_expr(l)
+					continue
+				}
 				if v.is_var do id = lab_add(l, {op = .Slot, kind = .Slot, a = id})
 				l.floats[binding] = id
 				lab_end_expr(l)
@@ -506,6 +499,11 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			}
 			if !l.early && lab_number_type(t) && binding != nil && types_equal(target, t) {
 				id := lab_number_value(l, v.value, t) or_return
+				if v.is_var && l.defer_vars[binding] {
+					if !lab_defer_cell(l, binding, v.value, id) do return false, false
+					lab_end_expr(l)
+					continue
+				}
 				if v.is_var do id = lab_add(l, {op = .Slot, kind = .Slot, a = id})
 				l.numbers[binding] = id
 				lab_end_expr(l)
@@ -513,6 +511,11 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			}
 			if lab_char_type(t) && binding != nil && lab_char_type(target) {
 				id := lab_char_value(l, v.value) or_return
+				if v.is_var && l.defer_vars[binding] {
+					if !lab_defer_cell(l, binding, v.value, id) do return false, false
+					lab_end_expr(l)
+					continue
+				}
 				if v.is_var do id = lab_add(l, {op = .Slot, kind = .Slot, a = id})
 				l.chars[binding] = id
 				lab_end_expr(l)

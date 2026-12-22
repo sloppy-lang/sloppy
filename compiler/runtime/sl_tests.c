@@ -4,7 +4,9 @@
  * what that generated `main` prints, line for line: see emit_test_main in codegen.odin.
  *
  * It's compiled with the runtime's headers and snapshot.c, and needs tasks: every test program has them, as a failed `assert` or a panic then ends only
- * the test it's in.
+ * the test it's in. But for one that measures, for `--bench` or `--counters`, which has them only where what it measures needs them: for that the kit
+ * compiles it again with SL_TESTS_ALONE, as tests-alone.o, which leaves out the fixtures and what ends a test's tasks. There a test fails only by
+ * `sl_test_failed`, which an `assert` in its body sets before it returns.
  *
  * As WebAssembly, for a program the page compiled from its IR (`sloppy emit-ll --tests`), there's no other process, socket or shared memory: what runs the
  * module is the broker, as for the C the page compiles (RUN_FIXTURE_RUNTIME and TIMED_TEST_WASI in codegen.odin), and the table's words are 8 bytes, as
@@ -77,7 +79,7 @@ void sl_tests_begin(void);
 void sl_tests_end(void);
 
 char *sl_skip_reason; /* set by `skip`, and by a scenario tagged `@skip` */
-bool sl_test_failed;  /* set by an `assert` directly in a test's `for`, which goes on to the next item: the test fails at its end */
+bool sl_test_failed;  /* set by an `assert` directly in a test's `for`, which goes on to the next item: the test fails at its end; and without tasks by any in its body */
 
 /* `skip "why"` in a test: said instead of how it went. */
 void sl_test_skip(SlString *why) {
@@ -406,6 +408,7 @@ extern const char *const sl_test_host_names[];
 /* Under a watcher, for each host, a number for all its function is made of, which its broker keeps the fixture by: see `fixture_hashes`. */
 extern const char *const sl_test_host_hashes[];
 
+#ifndef SL_TESTS_ALONE
 static void sl_cover_hosted(const char *key, const char *host) {
   const char *to = getenv("SLOPPY_SINCE_HOSTS");
   if (!to || !sl_since_names[0].name || strchr(key, '\n') || strchr(key, '\t')) return;
@@ -433,7 +436,9 @@ static void sl_cover_hosted(const char *key, const char *host) {
   }
   free(line);
 }
+#endif
 
+#ifndef SL_TESTS_ALONE
 /* --- Fixtures, as FIXTURE_RUNTIME -------------------------------------------------------------------------------------------------------------- */
 
 /* What a fixture is when it's running: a task of its own, parked at `provide` until the test that made it is over. */
@@ -645,6 +650,7 @@ int64_t sl_lab_fixture_skip(SlString *why) {
     f->skip = strndup(why->bytes, (size_t)why->len);
     return 0;
 }
+#endif /* SL_TESTS_ALONE */
 
 /* What `?` in a test says when it fails: nothing, once a fixture has skipped the test. */
 void sl_test_error_write(SlString *text, bool newline) {
@@ -655,6 +661,7 @@ void sl_test_error_write(SlString *text, bool newline) {
     sl_stderr_write(text, newline);
 }
 
+#ifndef SL_TESTS_ALONE
 /* --- Fixtures for the whole run, as RUN_FIXTURE_RUNTIME ---------------------------------------------------------------------------------------- */
 
 /* One the program can host, as the compiler lays it out in `sl_test_hosts`: its key, its function, which gives a `Result<void, Error>`'s box, and where
@@ -925,6 +932,7 @@ static int sl_test_host(const char *key) {
     fprintf(stderr, "this program has no fixture %s\n", key);
     return 1;
 }
+#endif /* SL_TESTS_ALONE */
 
 /* --- One run of a test ----------------------------------------------------------------------------------------------------------------------- */
 
@@ -935,9 +943,13 @@ static bool sl_test_run(void) {
     sl_test_now->run();
     bool failed = sl_test_failed;
     sl_test_failed = false;
+#ifdef SL_TESTS_ALONE
+    return !failed;
+#else
     bool passed = sl_fixtures_ended(!failed);
     bool panicked = sl_tasks_finish();
     return passed && !panicked;
+#endif
 }
 
 /* --- `sim test` ------------------------------------------------------------------------------------------------------------------------------ */
@@ -1030,7 +1042,9 @@ static bool sl_timed_test(long long limit_ms, const char *limit) {
     pid_t child = fork();
     if (child < 0) { fprintf(stderr, "sloppy test: can't start this test: %s\n", strerror(errno)); return false; }
     if (child == 0) {
+#ifndef SL_TESTS_ALONE
         sl_tasks_after_fork();
+#endif
         if (sl_machine) sl_machine_name = NULL;
 #ifdef SL_SIM
         /* So shrinking stops in time to say what it found. */
@@ -1116,7 +1130,9 @@ static bool sl_repeated(void) {
         if (child == 0) {
             dup2(fileno(out[0]), 1);
             dup2(fileno(out[1]), 2);
+#ifndef SL_TESTS_ALONE
             sl_tasks_after_fork();
+#endif
             if (sl_machine) sl_machine_name = NULL;
             bool passed = sl_test_once();
             if (sl_skip_reason) strncpy(said, sl_skip_reason, 4095);
@@ -1180,12 +1196,14 @@ int main(int argc, char **argv) {
     const bool cover = sl_test_cover_on != 0;
     if (cover) sl_cover_start();
     sl_tests_begin();
+#ifndef SL_TESTS_ALONE
     if (sl_test_host_count > 0) {
 #ifndef __wasi__
         sl_fixture_self = realpath(argv[0], NULL);
 #endif
         if (argc == 3 && strcmp(argv[1], "--fixture") == 0) return sl_test_host(argv[2]);
     }
+#endif
 #ifdef __wasi__
     /* The other instance, for one test with a timeout: its exit says how the test went, and nothing in it is counted here. */
     if (argc == 3 && strcmp(argv[1], "--timed") == 0) {
@@ -1285,7 +1303,9 @@ int main(int argc, char **argv) {
         if (counting) sl_counters_test_say();
         if (cover) sl_cover_dump("test", row->name, failed == failed_before && skipped == skipped_before);
         sl_clock_release();
+#ifndef SL_TESTS_ALONE
         sl_program_stop_release();
+#endif
     }
     if (!skips) skipped = 0;
     if (sl_machine && repeating) {

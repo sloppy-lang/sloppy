@@ -54,6 +54,7 @@ lab_share_flat_scalars_and_tagged_options :: proc(t: ^testing.T) {
 	testing.expect_value(t, lab_pointer_share(&gen, d, &b), "")
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_shares_held_union_by_counted_tags :: proc(t: ^testing.T) {
 	old_enabled, old_early, old_layout := lab_enabled, lab_early, c_layout

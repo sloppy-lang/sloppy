@@ -1,0 +1,70 @@
+// A handle of the program's own C that something else can be put in the place of: a `var`, one a closure or a `defer` shares, a field that can
+// be set, a list's item. Whatever C is lent stays until it's back, and each is freed once. And a `T?`, which is NULL for `None`.
+link "pens.c"
+
+extern "pens.h" checked {
+  type Pen = "pen *" drops pen_free
+  fn pen_new(ink: cint): Pen
+  fn pen_ink(p: Pen): cint
+  fn pen_or_none(p: Pen?): cint
+  fn pen_both(a: Pen, b: Pen): cint
+  fn pen_free(p: Pen)
+}
+
+mutable type Desk = { var pen: Pen, var spare: Pen? }
+
+fn vars() {
+  var p = pen_new(1)
+  let first = p
+  for ink in 2..4 { p = pen_new(ink) } // expect: frees 2
+  print("${pen_both(first, p)}") // expect: 103
+  p = first // expect: frees 3
+  print("${pen_both(first, p)}") // expect: 101
+} // expect: frees 1
+
+fn shared() {
+  var p = pen_new(10)
+  defer print("left with ${pen_ink(p)}")
+  let refill = () => { p = pen_new(pen_ink(p) + 1) }
+  refill() // expect: frees 10
+  refill() // expect: frees 11
+  print("${pen_ink(p)}") // expect: 12
+}
+// expect: left with 12
+// expect: frees 12
+
+fn closed() {
+  var p = pen_new(20)
+  defer pen_free(p)
+  p = pen_new(21) // expect: frees 20
+  print("${pen_ink(p)}") // expect: 21
+} // expect: frees 21
+
+fn fields() {
+  let desk = Desk { pen: pen_new(30), spare: None }
+  desk.pen = pen_new(32) // expect: frees 30
+  print("${pen_ink(desk.pen)}") // expect: 32
+  print("${pen_or_none(desk.spare)}") // expect: -1
+  desk.spare = Some(pen_new(31))
+  print("${pen_or_none(desk.spare)} ${pen_or_none(Some(desk.pen))} ${pen_or_none(None)}") // expect: 31 32 -1
+}
+// expect: frees 31
+// expect: frees 32
+
+fn items() {
+  let pens: MutList<Pen> = MutList.empty()
+  pens.push(pen_new(40))
+  var p = pens[0]
+  pens[0] = pen_new(41)
+  print("${pen_both(p, pens[0])}") // expect: 4041
+  p = pens[0] // expect: frees 40
+  print("${pen_ink(p)}") // expect: 41
+} // expect: frees 41
+
+fn main() {
+  vars()
+  shared()
+  closed()
+  fields()
+  items()
+}

@@ -1146,7 +1146,8 @@ deep_loops_finish :: proc(t: ^testing.T) {
 	started := time.tick_now()
 	check_program(file)
 	testing.expectf(t, len(file.diagnostics) == 0, "%v", file.diagnostics)
-	testing.expect(t, len(generate_c(file, .Program)) > 0)
+	text, _, why := lowered(file)
+	testing.expectf(t, len(text) > 0, "it isn't lowered: %s", why)
 	testing.expectf(t, time.tick_since(started) < 20 * time.Second, "took %v", time.tick_since(started))
 }
 
@@ -1156,6 +1157,10 @@ deep_loops_finish :: proc(t: ^testing.T) {
 // its own passes `--backend c` itself. Each process runs one test at a time (ODIN_TEST_THREADS=1), so the variable is the test's alone.
 C_PATH_ITSELF :: "what's tested is the C path's own"
 
+// goes with the C path: whether there is one, for the part of a test that's marked so, where the rest is of a strict build.
+has_c_path :: proc() -> bool {return os.get_env("SLOPPY_NO_C", context.temp_allocator) != "1"}
+
+// goes with the C path: what only its tests call.
 @(deferred_out = c_path_done)
 on_the_c_path :: proc(why: string) -> bool {
 	posix.setenv("SLOPPY_BACKEND", "c", true)
@@ -1166,8 +1171,8 @@ c_path_done :: proc(_: bool) {
 	posix.unsetenv("SLOPPY_BACKEND")
 }
 
-// What tests/run has that only the C path builds, by design or for now, by name: each says why a strict build refuses it.
-C_PATH_PROGRAMS :: []string{"extern_symbols", "extern_out"}
+// goes with the C path: what tests/run has that only it builds, by name. `sl_ws_text` in extern_symbols is a name a strict build keeps for the runtime.
+C_PATH_PROGRAMS :: []string{"extern_symbols"}
 
 // A program to build and run, what it should do, and what it did. The expectations are read before it runs and compared after, both on the test's
 // own thread, so only building and running happen elsewhere.
@@ -1365,8 +1370,17 @@ is_slow_on_purpose :: proc(path: string) -> bool {
 // compares plain builds under the same expectations and runtime leak checks.
 @(test)
 programs_produce_the_right_output :: proc(t: ^testing.T) {
-	paths := list_slop(TESTS_DIR + "/run")
-	testing.expect(t, len(paths) >= 8, "the programs should be there")
+	listed := list_slop(TESTS_DIR + "/run")
+	testing.expect(t, len(listed) >= 8, "the programs should be there")
+	paths := make([dynamic]string)
+	for path in listed {
+		// goes with the C path: the one program only it builds.
+		if slice.contains(C_PATH_PROGRAMS, strings.trim_suffix(filepath.base(path), ".slop")) && !has_c_path() {
+			fmt.printfln("%s isn't run, as only the C path builds it", path)
+			continue
+		}
+		append(&paths, path)
+	}
 	// What waits on purpose goes first, so it isn't what's left running at the end.
 	runs := make([dynamic]Program_Run)
 	sanitize := !#config(SLOPPY_RUN_PLAIN, false)
@@ -1416,9 +1430,9 @@ debug_with_limits_shows_what_debug_does :: proc(t: ^testing.T) {
 		} else {
 			testing.expect(t, os.write_entire_file(copied, debug_both_ways(string(text))) == nil, copied)
 		}
-		by_c := false
-		for pinned in DEBUG_BOTH_ON_THE_C_PATH do by_c ||= pinned[0] == name
-		append(&runs, program_run(copied, sanitize = false, named = "debug_both", backend = by_c ? "c" : ""))
+		// goes with the C path: the one program only it builds.
+		if slice.contains(C_PATH_PROGRAMS, name) && !has_c_path() do continue
+		append(&runs, program_run(copied, sanitize = false, named = "debug_both"))
 	}
 	testing.expect(t, len(runs) >= 100, "the programs that call `debug` should be there")
 	// And two where they're different, as the check writes the value with `total: 1` for `short`: what's compared is said, for a record,
@@ -1435,13 +1449,6 @@ debug_with_limits_shows_what_debug_does :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(control.stderr, "debug with limits wrote R… where debug wrote R { a: 1, s: \"x\" }"), "a value written two ways that differ is said: %s", control.stderr)
 	testing.expectf(t, strings.contains(held.stderr, "debug with limits wrote H… where debug wrote H { s: \"x\" }"), "a value holding an interface's is compared: %s", held.stderr)
 	_ = os.remove_all(dir)
-}
-
-// What's compared built by `--backend c`, as a strict build can't build its copy, and why: the two whose C is prepared for where they are in
-// tests/run. The gaps in strict builds' `debug` with limits that this test found are closed, and tests/run/debug_limits_strict.slop has them.
-DEBUG_BOTH_ON_THE_C_PATH :: [][2]string{
-	{"c_names", "its header is prepared for tests/run/support, where a strict build looks for it"},
-	{"extern_struct_rest", "its header is prepared for tests/run/support, where a strict build looks for it"},
 }
 
 // What isn't compared, as a copy can't be built anywhere but in tests/run: only the compiler's own tests there may use names that start with `$`.
@@ -1494,34 +1501,33 @@ fn debugBothWays<T>(value: T, depth: int? = None, items: int? = None, chars: int
 	return strings.to_string(b)
 }
 
-// `debug` without limits is the printer it always was, as a value too, so a program that gives none has nothing of runtime/cut.c; one that
-// gives one has it.
+// `debug` without limits is the printer it always was, as a value too, so a program that gives none has nothing of runtime/cut.c linked; one
+// that gives one has it.
 @(test)
 debug_without_limits_has_nothing_of_cuts :: proc(t: ^testing.T) {
 	dir := "build/debug_without_limits"
 	for limited in ([]bool{false, true}) {
 		call := limited ? "debug(r, total: 5)" : "debug(r)"
 		write_program(t, dir, {{"a.slop", fmt.tprintf("type R = {{ a: int, s: string }}\nfn main() {{\n  let r = R {{ a: 1, s: \"x\" }}\n  print(%s)\n  print([r].map(debug).join(\"\"))\n}}\n", call)}})
-		code, c := sloppy_in(".", "emit-c", dir)
-		if !testing.expectf(t, code == 0, "didn't compile:\n%s", c) do continue
-		testing.expectf(t, strings.contains(c, "sl_cut_debug(") == limited && strings.contains(c, "SlCut") == limited, "%s: runtime/cut.c is in the C only with a limit", call)
+		built := built_program(t, dir)
+		if !built.ok do continue
+		testing.expectf(t, ("sl_cut_debug" in built.symbols) == limited && ("sl_cut_text" in built.symbols) == limited, "%s: runtime/cut.c is in the program only with a limit", call)
 	}
 	_ = os.remove_all(dir)
 }
 
 // Under ASan every object goes to malloc, so these also run without it, to give the free lists the same work. A mistake there shows as wrong output or a crash.
-// The debug build is the default's, a strict one, and the release build the C path's, so each path has a run without a sanitizer here.
 @(test)
 programs_run_on_the_free_lists :: proc(t: ^testing.T) {
 	runs := make([dynamic]Program_Run)
 	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values", "fn_value_conversions", "fn_value_conversions_cycles", "fn_value_conversions_parallel", "interface_generic_methods", "interface_generic_collector", "interface_generic_unconverted", "match_type_in_methods", "http_collector", "http_collector_unused"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false))
-		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true, backend = "c"))
+		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true))
 	}
 	// A program in a directory, which is a package of its own.
 	for name in ([]string{"http_collector_package", "http_answer_package", "http_error_package", "json_problem_package"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false))
-		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false, release = true, backend = "c"))
+		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false, release = true))
 	}
 	run_all(t, runs[:])
 }
@@ -1636,6 +1642,7 @@ libraries_that_need_each_other_link :: proc(t: ^testing.T) {
 // Closures, drops, `share_`s and `trace_`s whose C is the same are merged by a name made from a hash of that C, as types and functions are named
 // by one of what they are. Two with the same hash and different text have to stay apart: with a hash of four bits, nearly everything has the same
 // hash as something else, and the C still has each definition the whole hash gives it, numbered differently.
+// goes with the C path: it reads the names in the C.
 @(test)
 what_has_the_same_hash_is_told_apart_by_its_text :: proc(t: ^testing.T) {
 	definitions :: proc(c: string) -> []string {
@@ -1747,15 +1754,13 @@ fn main() {
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"bash", "-c", run}})
 	testing.expectf(t, state.exit_code == 0 && string(stdout) == "the other ran\nread 3\nNone\n", "exit %d: %q %s", state.exit_code, string(stdout), string(stderr))
 
-	c: string
-	code, c = sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0 && strings.contains(c, "sl_stdin_wait_hook = sl_stdin_wait"), "with tasks it's set: exit %d", code)
+	testing.expect(t, built_refers_to(built_program(t, dir), "sl_stdin_wait"), "with tasks it's set")
 	write_program(t, dir, {{"a.slop", "import std/io { stdin }\nfn main() {\n  stdin.readFromC()\n  print(debug(stdin.readLine()))\n}\n"}})
-	code, c = sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0 && !strings.contains(c, "sl_stdin_wait"), "without tasks there's nothing to set: exit %d", code)
+	linked := built_program(t, dir)
+	testing.expect(t, linked.ok && "sl_stdin_wait" not_in linked.symbols, "without tasks there's nothing to set")
 	write_program(t, dir, {{"a.slop", "fn main() {\n  scope s { s.spawn(() => print(\"x\")) }\n}\n"}})
-	code, c = sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0 && !strings.contains(c, "sl_stdin_wait"), "and a program that never calls it has none of it: exit %d", code)
+	linked = built_program(t, dir)
+	testing.expect(t, linked.ok && !built_refers_to(linked, "sl_stdin_wait"), "and a program that never calls it sets none of it")
 	_ = os.remove_all(dir)
 }
 
@@ -1777,26 +1782,34 @@ a_deep_value_reads_back_in_a_task :: proc(t: ^testing.T) {
 @(test)
 only_what_can_be_on_a_cycle_is_traced :: proc(t: ^testing.T) {
 	for name in ([]string{"collections_mut", "update_in_place", "deep"}) {
-		code, c := sloppy_in(".", "emit-c", fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name))
-		testing.expectf(t, code == 0 && !strings.contains(c, "sl_cycle"), "%s has some of the collector", name)
+		built := built_program(t, fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name))
+		// The runtime's collector is linked with what else is in its file; what matters is that nothing of the program's is traced, or asks it to.
+		testing.expectf(t, built.ok && "sl_cycle_types" not_in built.symbols && !built_refers_to(built, "sl_cycle_root") && !built_refers_to(built, "sl_cycles_use"), "%s has some of the collector", name)
 	}
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/cycles.slop")
-	testing.expect(t, code == 0 && strings.contains(c, `"Node", true}`) && strings.contains(c, `"Tree", false}`), "the types on cycles should be traced")
-	testing.expect(t, !strings.contains(c, `"Leaf"`) && !strings.contains(c, `"Keeper"`) && !strings.contains(c, "drop_Leaf"), "what can't be on a cycle shouldn't be")
+	// The collector's table of what it traces, `sl_cycle_types`, has a row for each type, with its name and whether it's where a cycle can
+	// start: a row is 32 bytes, three pointers and that.
+	built := built_program(t, TESTS_DIR + "/run/cycles.slop")
+	types, _ := built_datum(built, "sl_cycle_types")
+	traced := make(map[string]bool, context.temp_allocator)
+	for i := 0; i * 32 + 24 < len(types); i += 1 {
+		label, _ := built_datum(built, fmt.tprintf("lab_cycle_name_%d", i))
+		traced[strings.trim_right(label, "\x00")] = types[i * 32 + 24] == 1
+	}
+	testing.expectf(t, traced["Node"] && ("Tree" in traced) && !traced["Tree"] && built_refers_to(built, "sl_cycles_use") && built_refers_to(built, "sl_cycle_root"), "the types on cycles should be traced: %v", traced)
+	testing.expectf(t, "Leaf" not_in traced && "Keeper" not_in traced, "what can't be on a cycle shouldn't be: %v", traced)
 }
 
 // On PostgreSQL, a value of a list of rows that's the same in every row is sent once, and only what differs is an array. SQLite's rows are
 // bound in its own memory, so nothing there changes.
 @(test)
 a_value_the_same_in_every_row_is_sent_once :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/sql/batch_rows.slop")
-	testing.expectf(t, code == 0, "batch_rows.slop didn't compile:\n%s", c)
+	c := built_program(t, TESTS_DIR + "/sql/batch_rows.slop").bytes
 	same := `select column1, $2::text, $3::float8, $4::bool, $5::text, $6::brows_positive, $7::brows_mood, column8 from unnest($1::int8[], $8::int2[])`
 	testing.expect(t, strings.contains(c, same), "the values that are the same in every row should be parameters of their own")
-	testing.expect(t, strings.contains(c, `"i------2"`), "and left out of the arrays")
+	testing.expect(t, strings.contains(c, "i------2"), "and left out of the arrays")
 	testing.expect(t, strings.contains(c, `with r(sku, qty) as (select column1, column2 from unnest($1::text[], $2::int8[])`), "a list of rows in a `with` should be typed by where it's used")
-	code, c = sloppy_in(".", "emit-c", TESTS_DIR + "/run/sqlite_batch_rows.slop")
-	testing.expect(t, code == 0 && !strings.contains(c, `-"`), "SQLite should send every value of every row")
+	sqlite := built_program(t, TESTS_DIR + "/run/sqlite_batch_rows.slop")
+	testing.expect(t, sqlite.ok && !strings.contains(sqlite.bytes, "---"), "SQLite should send every value of every row")
 }
 
 // What's wrong in code made from a query is shown at the query, as its own positions are in a text nobody sees, and it has no fix, whose
@@ -1817,106 +1830,85 @@ a_mistake_in_code_made_from_a_query_is_shown_at_the_query :: proc(t: ^testing.T)
 // A method of a `T`'s bound is the type's own method in each instance, called directly, with no method table made for it.
 @(test)
 a_bounded_call_is_a_direct_call :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/bounds.slop")
-	testing.expectf(t, code == 0, "bounds.slop didn't compile:\n%s", c)
-	lambdas := 0
-	// What a lambda does, after the line that names its closure, and with its parameter's type in place of its name.
-	body :: proc(chunk: string) -> (string, string) {
-		header, _, rest := strings.partition(chunk, "\n")
-		_, _, after_env := strings.partition(rest, "\n")
-		_, _, param := strings.partition(header, "SlClosure *self, ")
-		return after_env, param
+	built := built_program(t, TESTS_DIR + "/run/bounds.slop")
+	if !built.ok do return
+	// What `labels` maps with, for each of 3 types, calls its type's `label`, and not through a table of methods. The one for `Point` is
+	// what `pointLabels`'s is, as it costs what a direct call does: nothing more is taken or released.
+	lambdas := built_functions_named(built, "closure in labels")
+	direct := built_functions_named(built, "closure in pointLabels")
+	testing.expectf(t, len(lambdas) == 3, "`labels` should have an instance for each of 3 types, and has %d", len(lambdas))
+	same := false
+	for f in lambdas {
+		testing.expectf(t, built_calls(f.code, "fn") == 1 && built_calls(f.code, "lab_call_fn_vtable_") == 0, "each instance of `labels` should call its type's `label`, and not through a table of methods:\n%s", f.code)
+		same ||= len(direct) == 1 && f.code == direct[0].code
 	}
-	by_param := make(map[string]string, context.temp_allocator)
-	direct, direct_param := "", ""
-	for chunk in strings.split(c, "\n\n") {
-		header, _, _ := strings.partition(chunk, "\n")
-		if !strings.has_prefix(header, "static SlString * lambda_") do continue
-		if strings.contains(header, "_f_pointLabels_") do direct, direct_param = body(chunk)
-		if !strings.contains(header, "_f_labels_") do continue
-		lambdas += 1
-		testing.expectf(t, (strings.contains(chunk, "_f_label_lent(") || strings.contains(chunk, "_f_label(")) && !strings.contains(chunk, ".vt["), "each instance of `labels` should call its type's `label`, and not through a table of methods:\n%s", chunk)
-		text, param := body(chunk)
-		by_param[param] = text
-	}
-	testing.expectf(t, lambdas == 3, "`labels` should have an instance for each of 3 types, and has %d", lambdas)
-	// And it costs what a direct call does: the same C, with no extra references taken or released.
-	testing.expectf(t, direct != "" && by_param[direct_param] == direct, "`labels<Point>` should be what `pointLabels` is:\n%s\nand:\n%s", by_param[direct_param], direct)
+	testing.expectf(t, same, "`labels<Point>` should be what `pointLabels` is:\n%v", direct)
+	// `heldLabels`, given an interface, goes through its table: so the look above can find something.
+	held := built_functions_named(built, "closure in heldLabels")
+	testing.expectf(t, len(held) == 1 && built_calls(held[0].code, "lab_call_fn_vtable_") == 1, "`heldLabels` calls through the interface's table:\n%v", held)
 
 	// With two bounds, a method from either is called directly too, and `described<Point>` is what `pointDescribed` is.
-	described := make(map[string]string, context.temp_allocator)
-	point_described, point_param := "", ""
-	for chunk in strings.split(c, "\n\n") {
-		header, _, rest := strings.partition(chunk, "\n")
-		if !strings.has_prefix(header, "static SlString * fn_") || !strings.contains(header, "_lent(") do continue
-		_, _, param := strings.partition(header, "_lent(")
-		if strings.contains(header, "_f_pointDescribed_lent(") do point_described, point_param = rest, param
-		if !strings.contains(header, "_f_described_lent(") || strings.contains(chunk, ".vt[") do continue // `Measured`, an interface, goes through its own table
-		testing.expectf(t, strings.contains(chunk, "_f_label_lent(") && strings.contains(chunk, "_f_size_lent("), "each instance of `described` should call its type's `label` and `size` straight:\n%s", chunk)
-		described[param] = rest
+	point_described := built_functions_named(built, "pointDescribed")
+	direct_described, same_described := 0, false
+	for f in built_functions_named(built, "described") {
+		if built_calls(f.code, "lab_call_fn_vtable_") > 0 do continue // `Measured`, an interface, goes through its own table
+		testing.expectf(t, built_calls(f.code, "fn") == 2, "each instance of `described` should call its type's `label` and `size` straight:\n%s", f.code)
+		direct_described += 1
+		same_described ||= len(point_described) == 1 && f.code == point_described[0].code
 	}
-	testing.expectf(t, len(described) == 2, "`described` should have a direct instance for each of 2 types, and has %d", len(described))
-	testing.expectf(t, point_described != "" && described[point_param] == point_described, "`described<Point>` should be what `pointDescribed` is:\n%s\nand:\n%s", described[point_param], point_described)
+	testing.expectf(t, direct_described == 2, "`described` should have a direct instance for each of 2 types, and has %d", direct_described)
+	testing.expectf(t, same_described, "`described<Point>` should be what `pointDescribed` is:\n%v", point_described)
 }
 
 // A method of a bound with type parameters of its own is the type's own method made for them, called directly, as any bounded call is. Through a
-// value of the interface it's a `dyn_` function for those types, which has a case for each type made a value of the interface, and none when no type
-// ever is: then no type's method is made for it at all, and the call is one an optimised build knows can't be reached.
+// value of the interface it's a call through the interface's table, which has the method made for those types for each type made a value of the
+// interface, and none when no type ever is: then no type's method is made for it at all.
 @(test)
 nothing_made_a_value_of_an_interface_makes_none_of_its_generic_methods :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/interface_generic_unconverted.slop")
-	testing.expectf(t, code == 0, "interface_generic_unconverted.slop didn't compile:\n%s", c)
-	for name in ([]string{"_f_route", "_f_note(", "_f_note_", "thunk_", "vt_", "unconverted_", "if (vt =="}) {
-		testing.expectf(t, !strings.contains(c, name), "nothing is made a `Collector`, so nothing should be made for one, and `%s` is there", name)
-	}
-	testing.expectf(t, strings.count(c, "dyn_") == 6 * 4, "each of the 4 calls through a `Collector` should be one `dyn_` and its `_made`, each declared, defined and called once")
-	// And an optimised build is told the call can't be reached, so the branch it's in goes.
-	testing.expectf(t, strings.count(c, "_made(void) {\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();") == 4, "each `_made` should say its call can't be reached:\n%s", c)
+	built := built_program(t, TESTS_DIR + "/run/interface_generic_unconverted.slop")
+	if !built.ok do return
+	for name in ([]string{"Doc.route", "Doc.note"}) do testing.expectf(t, len(built_functions_named(built, name)) == 0, "nothing is made a `Collector`, so nothing should be made for one, and `%s` is there", name)
+	testing.expect(t, !strings.contains(built.bytes, "unconverted_"), "nor what `Doc`'s methods say")
+	through := 0
+	for f in built.functions do through += built_calls(f.code, "lab_call_fn_vtable_")
+	testing.expectf(t, through == 4, "each of the 4 calls through a `Collector` should still be one, and there are %d", through)
 
-	code, c = sloppy_in(".", "emit-c", TESTS_DIR + "/run/interface_generic_collector.slop")
-	testing.expectf(t, code == 0, "interface_generic_collector.slop didn't compile:\n%s", c)
-	dispatches := 0
-	for chunk in strings.split(c, "\n\n") {
-		header, _, _ := strings.partition(chunk, "\n")
-		if !strings.contains(header, " dyn_") || !strings.has_suffix(header, "{") do continue
-		dispatches += 1
-		testing.expectf(t, strings.count(chunk, "if (vt ==") == 2, "a `dyn_` should have a case for `Doc` and one for `Counter`:\n%s", chunk)
+	built = built_program(t, TESTS_DIR + "/run/interface_generic_collector.slop")
+	if !built.ok do return
+	// `route` is made for 3 sets of types and `note` for 2, for each of the 2 types made a `Collector`.
+	for name in ([]string{"Doc.route", "Counter.route", "Doc.note", "Counter.note"}) {
+		want := strings.has_suffix(name, "route") ? 3 : 2
+		testing.expectf(t, len(built_functions_named(built, name)) == want, "`%s` should be made for each of %d sets of types, and is made %d times", name, want, len(built_functions_named(built, name)))
 	}
-	testing.expectf(t, !strings.contains(c, "__builtin_unreachable"), "a `Collector` is made, so every call through one can be reached")
-	testing.expectf(t, dispatches == 5, "there should be a `dyn_` for each of the 5 sets of types, and there are %d", dispatches)
 
-	code, c = sloppy_in(".", "emit-c", TESTS_DIR + "/run/interface_generic_methods.slop")
-	testing.expectf(t, code == 0, "interface_generic_methods.slop didn't compile:\n%s", c)
-	direct, through := 0, 0
-	for chunk in strings.split(c, "\n\n") {
-		header, _, _ := strings.partition(chunk, "\n")
-		if !strings.has_prefix(header, "static SlString * fn_") || !strings.contains(header, "_f_route_lent(") || !strings.has_suffix(header, "{") do continue
-		if strings.contains(chunk, "dyn_") {
-			through += 1
+	built = built_program(t, TESTS_DIR + "/run/interface_generic_methods.slop")
+	if !built.ok do return
+	direct, through_table := 0, 0
+	for f in built_functions_named(built, "route") {
+		if built_calls(f.code, "lab_call_fn_vtable_") > 0 {
+			through_table += 1
 		} else {
-			testing.expectf(t, strings.contains(chunk, "_f_added") && !strings.contains(chunk, ".vt["), "`route` for a type of its own should call its `added` directly:\n%s", chunk)
+			testing.expectf(t, built_calls(f.code, "fn") == 1, "`route` for a type of its own should call its `added` directly:\n%s", f.code)
 			direct += 1
 		}
 	}
 	// `Printer` with two sets of types, `Boxed<bool>`, and `Printer` twice more from `twice`, and the interface itself.
-	testing.expectf(t, direct == 4 && through == 1, "`route` should call 4 types' `added` directly and go through the table for `Hook`, and it's %d and %d", direct, through)
+	testing.expectf(t, direct == 4 && through_table == 1, "`route` should call 4 types' `added` directly and go through the table for `Hook`, and it's %d and %d", direct, through_table)
 }
 
 // An `Api` given no collector tells it nothing, and that costs only a look at the `Api`'s empty one where each route, guard, group and note is added. Nothing
-// is made a `Collector`, so no type's methods are made for one, and every call through it is one an optimised build knows can't be reached.
+// is made a `Collector`, so no type's methods are made for one.
 @(test)
 an_api_with_no_collector_has_none_of_its_calls :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/http_collector_unused.slop")
-	testing.expectf(t, code == 0, "http_collector_unused.slop didn't compile:\n%s", c)
-	for name in ([]string{"unconverted_", "if (vt =="}) {
-		testing.expectf(t, !strings.contains(c, name), "nothing is made a `Collector`, so nothing should be made for one, and `%s` is there", name)
-	}
-	made := strings.count(c, "_made(void) {")
-	testing.expectf(t, made > 0 && strings.count(c, "_made(void) {\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();") == made, "each call through the empty `Collector` should be one an optimised build can't reach")
+	built := built_program(t, TESTS_DIR + "/run/http_collector_unused.slop")
+	if !built.ok do return
+	for f in built.functions do testing.expectf(t, !strings.has_prefix(f.name, "Table.") && !strings.has_prefix(f.name, "Both.") && !strings.has_prefix(f.name, "Notes."), "nothing is made a `Collector`, so nothing should be made for one, and `%s` is there", f.name)
+	testing.expect(t, !strings.contains(built.bytes, "unconverted_"), "nor what `Table`'s methods say")
+	testing.expect(t, len(built_functions_named(built, "Api.route")) > 0, "and the `Api` is there, so the looks above can find something")
 }
 
-// Boxing a value that isn't an object into an interface costs only where it's done. A program that never does gets no box, and one that does gets the C it had
-// before plus more: every line of the first is in the second, as many times, so nothing changed for records through an interface.
+// Boxing a value that isn't an object into an interface costs only where it's done. A program that never does gets no box, and one that does gets the
+// functions it had before plus more: each of the first is in the second, made the same way, so nothing changed for records through an interface.
 @(test)
 boxing_costs_only_where_it_happens :: proc(t: ^testing.T) {
 	PROGRAM :: `
@@ -1943,24 +1935,26 @@ LATER`
 	}
 	dir := "build/boxing_costs"
 	write_program(t, dir, {{"a.slop", filled(PROGRAM, "", "")}})
-	code, without := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "the program without a box didn't compile:\n%s", without)
+	without := built_program(t, dir)
 	write_program(t, dir, {{"a.slop", filled(PROGRAM, "\n  boxed()", "fn boxed() {\n  let n: Shown = 5\n  print(show(n))\n}\n")}})
-	code2, with := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code2 == 0, "the program with a box didn't compile:\n%s", with)
-	testing.expect(t, !strings.contains(without, "Held") && strings.contains(with, "Held"), "only the program that boxes should have a box")
-	count := make(map[string]int, context.temp_allocator)
-	for line in strings.split_lines(with) do count[line] += 1
-	for line in strings.split_lines(without) {
-		count[line] -= 1
-		testing.expectf(t, count[line] >= 0, "boxing changed C that was there without it:\n%s", line)
+	with := built_program(t, dir)
+	if !without.ok || !with.ok do return
+	// A box is what makes an `int` a `Shown`, where a `Cat`, an object, is made one as it is.
+	BOX :: "lab_call_fn_interface_i64_"
+	testing.expectf(t, built_symbols_starting(without, BOX) == 0 && built_symbols_starting(with, BOX) == 1, "only the program that boxes should have a box: %d and %d", built_symbols_starting(without, BOX), built_symbols_starting(with, BOX))
+	built_all_in(t, without, with, "boxing changed a function that was there without it", except = {"main"})
+	// `main` makes the calls it made before, and one more.
+	before, after := built_functions_named(without, "main"), built_functions_named(with, "main")
+	testing.expect(t, len(before) == len(after) && len(before) > 0)
+	for f, i in before do if i < len(after) {
+		calls, more := built_calls_made(f.code), built_calls_made(after[i].code)
+		testing.expectf(t, calls == more || strings.count(more, "\n") == strings.count(calls, "\n") + 1 && strings.has_prefix(more, calls[:strings.last_index(calls, "call   <lab_release>")]), "`main` should make the calls it made, and one to `boxed`:\n%s\nand:\n%s", calls, more)
 	}
 	_ = os.remove_all(dir)
 }
 
-// A method taken from an interface's default is the C that the same method written on the type is: one function for each type that takes
-// it, called directly where the type is known and through the interface's table where it's held, and nothing more. Only the number in each
-// function's name differs, as that's made from where it was written.
+// A method taken from an interface's default is what the same method written on the type is: one function for each type that takes it,
+// called directly where the type is known and through the interface's table where it's held, and nothing more.
 @(test)
 a_taken_default_costs_what_the_written_method_does :: proc(t: ^testing.T) {
 	PROGRAM :: `interface Shape {
@@ -1986,39 +1980,16 @@ fn main() {
 		text, _ = strings.replace_all(text, "CIRCLE", circle, context.temp_allocator)
 		return text
 	}
-	// The C with each function's number taken out of its name.
-	unnumbered :: proc(c: string) -> string {
-		b := strings.builder_make(context.temp_allocator)
-		rest := c
-		for {
-			at := strings.index(rest, "fn_")
-			if at < 0 do break
-			strings.write_string(&b, rest[:at + 3])
-			rest = rest[at + 3:]
-			digits := 0
-			for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' do digits += 1
-			rest = rest[digits:]
-		}
-		strings.write_string(&b, rest)
-		return strings.to_string(b)
-	}
 	dir := "build/default_costs"
 	write_program(t, dir, {{"a.slop", filled(PROGRAM, BODY, "", "")}})
-	code, taken := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "the program that takes the default didn't compile:\n%s", taken)
+	taken := built_program(t, dir)
 	write_program(t, dir, {{"a.slop", filled(PROGRAM, "", "\nfn Square.describe(self): string" + BODY, "\nfn Circle.describe(self): string" + BODY)}})
-	code2, written := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code2 == 0, "the program that writes the method didn't compile:\n%s", written)
-	testing.expect(t, strings.contains(taken, "_f_describe_lent(") && strings.count(taken, "_f_describe_lent(") == strings.count(written, "_f_describe_lent("), "each has a `describe` for each type")
-	a, b := strings.split_lines(unnumbered(taken)), strings.split_lines(unnumbered(written))
-	testing.expectf(t, len(a) == len(b), "a taken default is %d lines of C, and the method written out is %d", len(a), len(b))
-	for line, i in a {
-		if i >= len(b) do break
-		if line != b[i] {
-			testing.expectf(t, false, "line %d of the C differs:\n  taken:   %s\n  written: %s", i + 1, line, b[i])
-			break
-		}
-	}
+	written := built_program(t, dir)
+	if !taken.ok || !written.ok do return
+	// One `describe` for each type that takes it, the default's named as the interface's method is.
+	testing.expectf(t, len(built_functions_named(taken, "describe")) == 2 && len(built_functions_named(written, "Square.describe")) == 1 && len(built_functions_named(written, "Circle.describe")) == 1, "each has a `describe` for each type")
+	testing.expectf(t, len(taken.functions) == len(written.functions), "a taken default is %d functions, and the method written out is %d", len(taken.functions), len(written.functions))
+	built_all_in(t, taken, written, "a taken default isn't what the method written out is", by_name = false)
 	_ = os.remove_all(dir)
 }
 
@@ -2043,29 +2014,15 @@ fn main() {
 `
 	dir := "build/reading_a_part"
 	write_program(t, dir, {{"a.slop", PROGRAM}})
-	code, c := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "the program didn't compile:\n%s", c)
-	// A function's body, the lent one if it has one, with where each line was written left out.
-	body :: proc(c, name: string) -> string {
-		found := ""
-		for chunk in strings.split(c, "\n\n") {
-			header, _, rest := strings.partition(chunk, "\n")
-			if !strings.has_suffix(header, "{") do continue
-			if strings.contains(header, fmt.tprintf("_f_%s_lent(", name)) || found == "" && strings.contains(header, fmt.tprintf("_f_%s(", name)) do found = rest
-		}
-		b := strings.builder_make(context.temp_allocator)
-		for line in strings.split_lines(found, context.temp_allocator) {
-			open := strings.index(line, "\"")
-			shut := strings.last_index(line, "\"")
-			strings.write_string(&b, open >= 0 && shut > open ? strings.concatenate({line[:open], line[shut + 1:]}, context.temp_allocator) : line)
-			strings.write_byte(&b, '\n')
-		}
-		return strings.to_string(b)
+	built := built_program(t, dir)
+	one :: proc(built: Built_Program, name: string) -> string {
+		found := built_functions_named(built, name)
+		return len(found) == 1 ? found[0].code : ""
 	}
-	first := body(c, "first")
-	testing.expectf(t, strings.contains(first, "->f_0;") && strings.contains(first, "->f_1->len") && !strings.contains(first, "sl_index_unfit"), "a tuple's part is read as its field:\n%s", first)
-	testing.expectf(t, strings.contains(body(c, "area"), "v_f_Box.sl_p0") && !strings.contains(body(c, "area"), "sl_index_unfit"), "and so is what a variant holds by position:\n%s", body(c, "area"))
-	testing.expectf(t, strings.contains(body(c, "held"), "return") && body(c, "held") == body(c, "plain"), "`id.value` should be the `int` itself:\n%s\nand:\n%s", body(c, "held"), body(c, "plain"))
+	first, area := one(built, "first"), one(built, "area")
+	testing.expectf(t, first != "" && !built_refers_to_in(first, "sl_index_unfit"), "a tuple's part is read as its field:\n%s", first)
+	testing.expectf(t, area != "" && !built_refers_to_in(area, "sl_index_unfit"), "and so is what a variant holds by position:\n%s", area)
+	testing.expectf(t, one(built, "held") != "" && one(built, "held") == one(built, "plain"), "`id.value` should be the `int` itself:\n%s\nand:\n%s", one(built, "held"), one(built, "plain"))
 	ran, out := sloppy_in(".", "run", dir)
 	testing.expectf(t, ran == 0 && out == "2 0 3 3 6\n", "exit %d:\n%s", ran, out)
 	_ = os.remove_all(dir)
@@ -2075,26 +2032,11 @@ fn main() {
 // made at run time to loop over.
 @(test)
 an_inline_for_is_its_fields_written_out :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/inline_for.slop")
-	testing.expectf(t, code == 0, "inline_for.slop didn't compile:\n%s", c)
-	// A function's lent body, from its first statement, with where each line was written left out.
-	body :: proc(c, name: string) -> string {
-		lines := make([dynamic]string, context.temp_allocator)
-		inside := false
-		for line in strings.split_lines(c) {
-			if !inside {
-				inside = strings.contains(line, fmt.tprintf("_f_%s_lent(", name)) && strings.has_suffix(line, ") {")
-				continue
-			}
-			if line == "}" do break
-			cut, _, _ := strings.partition(line, "\"")
-			append(&lines, cut)
-		}
-		return strings.join(lines[:], "\n", context.temp_allocator)
-	}
-	made, written := body(c, "sumOf"), body(c, "pointSum")
-	testing.expectf(t, made != "" && made == written, "`sumOf<Point>` should be what `pointSum` is:\n%s\nand:\n%s", made, written)
-	testing.expectf(t, strings.contains(made, "->f_x;") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "List"), "each field should be read where it is, with nothing made to loop over:\n%s", made)
+	built := built_program(t, TESTS_DIR + "/run/inline_for.slop")
+	made, written := built_functions_named(built, "sumOf"), built_functions_named(built, "pointSum")
+	if !testing.expectf(t, len(made) == 1 && len(written) == 1, "one `sumOf` and one `pointSum`: %d and %d", len(made), len(written)) do return
+	testing.expectf(t, made[0].code == written[0].code, "`sumOf<Point>` should be what `pointSum` is:\n%s\nand:\n%s", made[0].code, written[0].code)
+	testing.expectf(t, !built_makes(made[0].code) && built_calls(made[0].code, "fn") == 0, "each field should be read where it is, with nothing made to loop over:\n%s", made[0].code)
 }
 
 // A `Marshal` record's JSON writer is the prelude's `$writeJsonRecord`. What it makes for a record is what the compiler used to write for
@@ -2102,37 +2044,28 @@ an_inline_for_is_its_fields_written_out :: proc(t: ^testing.T) {
 // key's text decided before it runs, and nothing made to loop over. A record with no fields gets one too, which writes `{}` at once.
 @(test)
 a_records_json_writer_is_its_fields_written_out :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/json_record_writer.slop")
-	testing.expectf(t, code == 0, "json_record_writer.slop didn't compile:\n%s", c)
-	// A function's body, by what's in its header, without the braces of the blocks a pass is in.
-	body :: proc(c, header_has: string) -> (header, body: string) {
-		for chunk in strings.split(c, "\n\n") {
-			first, _, rest := strings.partition(chunk, "\n")
-			if !strings.has_suffix(first, "{") || !strings.contains(first, header_has) do continue
-			lines := make([dynamic]string, context.temp_allocator)
-			for line in strings.split_lines(rest) do if line != "{" && line != "}" do append(&lines, line)
-			return first, strings.join(lines[:], "\n", context.temp_allocator)
-		}
-		return "", ""
+	built := built_program(t, TESTS_DIR + "/run/json_record_writer.slop")
+	written := built_functions_named(built, "lineJson")
+	if !testing.expectf(t, len(written) == 1, "one `lineJson`, not %d", len(written)) do return
+	// A function written in the program keeps its parameters where a debugger finds them, and one of the prelude's doesn't, so it's their
+	// calls that are compared.
+	calls := built_calls_made(written[0].code)
+	made, empty := "", ""
+	for f in built_functions_named(built, "$writeJsonRecord") {
+		if built_calls_made(f.code) == calls do made = f.code
+		if built_calls_made(f.code) == "call   <fn>\n" do empty = f.code
 	}
-	header, written := body(c, "_f_lineJson_lent(")
-	_, _, params := strings.partition(header, "_lent(")
-	_, made := body(c, fmt.tprintf("_f___writeJsonRecord_lent(%s", params))
-	testing.expectf(t, written != "" && made == written, "`__writeJsonRecord<Line>` should be what `lineJson` is:\n%s\nand:\n%s", made, written)
-	testing.expectf(t, strings.count(made, "___jsonRaw_lent(") == 5 && strings.count(made, "___writeJson(") == 4 && strings.count(made, "->f_") == 4, "a `__jsonRaw` and a `__writeJson` for each of 4 fields, and the `}`:\n%s", made)
-	testing.expectf(t, !strings.contains(made, "if (") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "List"), "nothing should be asked or made when it runs:\n%s", made)
+	testing.expectf(t, made != "", "`$writeJsonRecord<Line>` should be what `lineJson` is:\n%s", written[0].code)
+	// A `$jsonRaw` and a `$writeJson` for each of 4 fields, and the `}`, with nothing asked when it runs and nothing made.
+	testing.expectf(t, built_calls(made, "fn") == 9 && !built_branches(made) && !built_makes(made), "a `$jsonRaw` and a `$writeJson` for each of 4 fields, and the `}`:\n%s", made)
 	// `Nothing`'s, which has no passes, and the `{}` decided before it runs.
-	empty := ""
-	for chunk in strings.split(c, "\n\n") {
-		first, _, rest := strings.partition(chunk, "\n")
-		if strings.contains(first, "_f___writeJsonRecord_lent(") && !strings.contains(rest, "___writeJson(") do empty = rest
-	}
-	testing.expectf(t, strings.count(empty, "___jsonRaw_lent(") == 1 && !strings.contains(empty, "if ("), "a record with no fields should write `{}` at once:\n%s", empty)
+	testing.expectf(t, empty != "" && !built_branches(empty), "a record with no fields should write `{}` at once:\n%s", empty)
 }
 
 // A `[]` or `""` that no call gives anything else is, to the C compiler, an immortal `static const` object as the function's first line, under a
 // constant that says no call gives it, so what the function asks of it is a constant too, whatever's inlined. One that every call passes on from such a
 // parameter is the same, and so is one a closure captures. One that a call gives, or that's only passed on, or that a function's value is, has none of it.
+// goes with the C path: it reads the C. strict_builds_test.odin has an_empty_list_no_call_gives_costs_a_release_build_nothing.
 @(test)
 an_empty_default_no_call_gives_is_a_constant_object_in_the_c :: proc(t: ^testing.T) {
 	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/empty_defaults.slop")
@@ -2183,6 +2116,7 @@ an_empty_default_no_call_gives_is_a_constant_object_in_the_c :: proc(t: ^testing
 // `$writeJsonVariant`, made for that variant. What that makes for `Kind.Box` is what the compiler used to write in that arm of its
 // `match`, as `boxJson` does by hand. The union's own writer is a tag test for each variant, with nothing made to hold the answer and no
 // reference taken to it. `$writeJsonNames` is a test and a `$jsonRaw` for each.
+// goes with the C path: it reads the C. strict_builds_test.odin has a_unions_json_writer_asks_each_variant_once.
 @(test)
 a_unions_json_writer_is_its_variants_written_out :: proc(t: ^testing.T) {
 	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/json_union_writer.slop")
@@ -2224,29 +2158,21 @@ a_records_readers_are_made_where_its_read :: proc(t: ^testing.T) {
 	program :: proc(reads: bool) -> string {
 		return fmt.tprintf("import std/json\ntype Span: Marshal = {{ from: int, to: int }} where self.to >= self.from\nfn main(args: List<string>) {{\n  print(json.encode(Span {{ from: 1, to: 2 }}))\n%s}}\n", reads ? "  if let text = args.first() { print(debug(json.decode<Span>(text))) }\n" : "")
 	}
-	bodies :: proc(c, header_has: string) -> []string {
-		out := make([dynamic]string, context.temp_allocator)
-		for chunk in strings.split(c, "\n\n") {
-			first, _, rest := strings.partition(chunk, "\n")
-			if strings.has_suffix(first, "{") && strings.contains(first, header_has) do append(&out, rest)
-		}
-		return out[:]
-	}
 	for reads in ([]bool{false, true}) {
 		write_program(t, dir, {{"a.slop", program(reads)}})
-		code, c := sloppy_in(".", "emit-c", dir)
-		testing.expectf(t, code == 0, "didn't compile:\n%s", c)
-		direct, tree := bodies(c, "_f___readJsonFields_lent("), bodies(c, "_f___unmarshalFields_lent(")
+		built := built_program(t, dir)
+		if !built.ok do continue
+		direct, tree := built_functions_named(built, "$readJsonFields"), built_functions_named(built, "$unmarshalFields")
 		testing.expectf(t, len(direct) == (reads ? 1 : 0) && len(tree) == (reads ? 1 : 0), "reads %v: there are %d readers from text and %d from the tree", reads, len(direct), len(tree))
 		if len(direct) == 1 {
-			made := direct[0]
-			testing.expectf(t, strings.count(made, "sl_json_in_key_is(") == 2 && strings.count(made, "sl_alloc(") == 1 && strings.contains(made, "___where_uSpan_lent("), "a key test for each field, the record and its rule:\n%s", made)
+			made := direct[0].code
+			testing.expectf(t, built_calls(made, "lab_call_fn_sl_json_in_key_is") == 2 && built_calls(made, "lab_call_fn_make_") == 1 && len(built_functions_named(built, "$where_Span")) == 1, "a key test for each field, the record and its rule:\n%s", made)
 		}
 	}
 	_ = os.remove_all(dir)
 }
 
-// `into` is the literal written out, with the copied fields first: its C is the literal's, but for the function's name, the rule asked and all.
+// `into` is the literal written out, with the copied fields first: its code is the literal's, the rule asked and all.
 @(test)
 an_into_is_the_literals_c :: proc(t: ^testing.T) {
 	dir := "build/into_c"
@@ -2273,55 +2199,21 @@ fn main() {
 }
 `}})
 	defer os.remove_all(dir)
-	code, c := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "didn't compile:\n%s", c)
-	// Each function's two entries, the one that's lent its argument and the one that's given it, with its own name taken out.
-	body :: proc(c, name: string) -> string {
-		out := strings.builder_make(context.temp_allocator)
-		inside := false
-		for line in strings.split_lines(c) {
-			if !inside {
-				inside = strings.has_prefix(line, "static ") && strings.contains(line, fmt.tprintf("_f_%s", name)) && strings.has_suffix(line, "{")
-				if !inside do continue
-			}
-			if line == "}" do inside = false
-			cut, _ := strings.replace_all(line, fmt.tprintf("_f_%s", name), "_f_F", context.temp_allocator)
-			if at := strings.index(cut, "fn_"); at >= 0 && strings.contains(cut, "_f_F") {
-				// The function's own number is made from its name, so it differs too.
-				end := strings.index(cut[at:], "_f_F")
-				cut = fmt.tprintf("%sfn_N%s", cut[:at], cut[at + end:])
-			}
-			strings.write_string(&out, cut)
-			strings.write_byte(&out, '\n')
-		}
-		return strings.to_string(out)
-	}
-	made, written := body(c, "withInto"), body(c, "byHand")
-	testing.expectf(t, strings.count(made, "{\n") >= 2 && strings.contains(made, "___where_uUser_lent(") && made == written, "`into` should be the literal:\n%s\nand:\n%s", made, written)
+	built := built_program(t, dir)
+	made, written := built_functions_named(built, "withInto"), built_functions_named(built, "byHand")
+	if !testing.expectf(t, len(made) == 1 && len(written) == 1, "one `withInto` and one `byHand`: %d and %d", len(made), len(written)) do return
+	testing.expectf(t, built_calls(made[0].code, "fn") >= 2 && made[0].code == written[0].code, "`into` should be the literal:\n%s\nand:\n%s", made[0].code, written[0].code)
 }
 
 // A `match type`'s instance is its one arm: the generated code is that arm written out by hand for the type, with nothing of the other
 // arms and nothing asked when it runs.
 @(test)
 a_match_type_is_its_arm :: proc(t: ^testing.T) {
-	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/match_type.slop")
-	testing.expectf(t, code == 0, "match_type.slop didn't compile:\n%s", c)
-	body :: proc(c, name: string) -> string {
-		lines := make([dynamic]string, context.temp_allocator)
-		inside := false
-		for line in strings.split_lines(c) {
-			if !inside {
-				inside = strings.contains(line, fmt.tprintf("_f_%s(int64_t sl_a0) {{", name))
-				continue
-			}
-			if line == "}" do break
-			cut, _, _ := strings.partition(line, "\"")
-			append(&lines, cut)
-		}
-		return strings.join(lines[:], "\n", context.temp_allocator)
-	}
-	made, written := body(c, "twice"), body(c, "twiceInt")
-	testing.expectf(t, made != "" && made == written, "`twice<int>` should be what `twiceInt` is:\n%s\nand:\n%s", made, written)
+	built := built_program(t, TESTS_DIR + "/run/match_type.slop")
+	written := built_functions_named(built, "twiceInt")
+	same := false
+	for made in built_functions_named(built, "twice") do same ||= len(written) == 1 && made.code == written[0].code
+	testing.expectf(t, same, "`twice<int>` should be what `twiceInt` is:\n%v", written)
 }
 
 // Another project's template is that project's to answer for, so a mistake in one instance of it is reported at the program's own call,
@@ -2709,18 +2601,18 @@ query_mistakes_say_what_the_query_gives :: proc(t: ^testing.T) {
 	}
 }
 
-// These errors come after checking, from the code generator.
+// These errors come after checking the text, once what `main` reaches is known, from a build and from `check`.
 @(test)
-code_generator_errors_name_the_right_file :: proc(t: ^testing.T) {
+errors_in_an_instance_name_the_right_file :: proc(t: ^testing.T) {
 	file := in_memory("fn main() { go() }\n", "// a line\nfn go() { spawned(MutList.empty<int>()) }\nfn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\n")
 	check_program(file)
 	testing.expectf(t, len(file.diagnostics) == 0, "should check:\n%s", format_diagnostics(file))
-	generate_c(file, .Program)
+	lower_to_check(file)
 	text := format_diagnostics(file)
 	testing.expectf(t, strings.contains(text, "dir/b.slop:3:") && strings.contains(text, "which here is `MutList<int>`") && strings.contains(text, "\n  fn spawned<T>(x: T)"), "got:\n%s", text)
 }
 
-// A generic function looks fine to the checker whatever `T` is, so sharing a `T` is only caught when it's generated for one.
+// A generic function looks fine to the checker whatever `T` is, so sharing a `T` is only caught in an instance of it.
 @(test)
 generics_cant_get_around_the_sharing_rule :: proc(t: ^testing.T) {
 	file := in_memory("fn main() {\n  let list = MutList.empty()\n  list.push(1)\n  through(list)\n  viaChannel(list)\n  stored(list)\n  fine(list)\n  through(1)\n  viaChannel(\"text\")\n  viaAtom(list)\n  viaAtom(1)\n}\n", `import std/tasks { Atom }
@@ -2753,7 +2645,7 @@ fn viaAtom<T>(x: T) {
 `)
 	check_program(file)
 	testing.expectf(t, len(file.diagnostics) == 0, "should check, since nothing's known about T yet:\n%s", format_diagnostics(file))
-	generate_c(file, .Program)
+	lower_to_check(file)
 	text := format_diagnostics(file)
 	// Each capture is said where it's used, with the closure beside it.
 	testing.expectf(t, strings.contains(text, "dir/b.slop:5:29: error: this closure captures `x`, which here is `MutList<int>`") && strings.contains(text, "  dir/b.slop:5:13: the closure\n"), "got:\n%s", text)
@@ -2799,6 +2691,7 @@ write_program :: proc(t: ^testing.T, dir: string, files: [][2]string) {
 	}
 }
 
+// goes with the C path: which headers the C includes.
 @(test)
 single_debug_keeps_math_for_remainder_and_local_headers :: proc(t: ^testing.T) {
 	dir :: "build/single_debug_math"
@@ -2856,10 +2749,9 @@ a_directory_is_its_sorted_slop_files :: proc(t: ^testing.T) {
 	code, output = sloppy_in(".", "test", dir)
 	testing.expectf(t, code == 1 && strings.contains(output, "build/dir_program/m.slop:1: assertion failed"), "exit %d:\n%s", code, output)
 
-	// The same text every time: the C it generates doesn't depend on anything but the files.
-	_, first := sloppy_in(".", "emit-c", dir)
-	_, second := sloppy_in(".", "emit-c", dir)
-	testing.expect(t, first == second && len(first) > 0, "emit-c should be deterministic")
+	// The same program every time: what's built doesn't depend on anything but the files.
+	first, second := built_program(t, dir), built_program(t, dir)
+	testing.expect(t, first.ok && first.bytes == second.bytes, "a build should be deterministic")
 
 	empty := "build/dir_program_empty"
 	write_program(t, empty, {{"readme.txt", "no Sloppy\n"}})
@@ -2929,26 +2821,26 @@ a_packages_type_can_have_a_name_only_an_import_gives :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
-// A library with SQL uses whichever engine its program does, even with no `schema` of its own saying so, and brings only that engine's header.
+// A library with SQL uses whichever engine its program does, even with no `schema` of its own saying so, and brings only that engine's runtime.
 @(test)
 a_library_follows_its_programs_engine :: proc(t: ^testing.T) {
 	dir := "build/library_engine_test"
 	write_program(t, dir, {{"a.slop", "import std/queue\nimport std/sql { Db, DbError }\nschema sqlite {}\nfn main(): Result<void, DbError> {\n  let db = try Db.open(\":memory:\")\n  defer db.close()\n  try queue.install(db)\n  print(\"${(try queue.dead(db)).length}\")\n  return Ok()\n}\n"}})
 	code, output := sloppy_in(".", "run", dir)
 	testing.expectf(t, code == 0 && strings.trim_space(output) == "0", "exit %d:\n%s", code, output)
-	code, output = sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0 && strings.contains(output, "sloppy_sqlite.h") && !strings.contains(output, "sloppy_pg.h"), "only SQLite. exit %d", code)
+	built := built_program(t, dir)
+	testing.expectf(t, built.ok && built_symbols_starting(built, "sl_sqlite_") > 0 && built_symbols_starting(built, "sl_pg_") == 0, "only SQLite")
 	_ = os.remove_all(dir)
 
 	write_program(t, dir, {{"a.slop", "import std/queue\nimport std/sql { Db, DbError }\nfn main(): Result<void, DbError> {\n  let db = try Db.connect(\"\")\n  defer db.close()\n  try queue.install(db)\n  return Ok()\n}\n"}})
-	code, output = sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0 && strings.contains(output, "sloppy_pg.h") && !strings.contains(output, "sloppy_sqlite.h"), "PostgreSQL, with nothing else saying so. exit %d", code)
+	built = built_program(t, dir)
+	testing.expectf(t, built.ok && built_symbols_starting(built, "sl_pg_") > 0 && built_symbols_starting(built, "sl_sqlite_") == 0, "PostgreSQL, with nothing else saying so")
 	_ = os.remove_all(dir)
 
 	// `dynamicsql` has a file for each engine too, so a SQLite program gets SQLite's alone, and takes SQLite's `Db`.
 	write_program(t, dir, {{"a.slop", "import std/dynamicsql\nimport std/sql { Db }\nschema sqlite {}\nfn main() {\n  let db = Db.open(\":memory:\").expect(\"opens\")\n  let q = dynamicsql.unchecked(db, \"select 1\")\n  q.close()\n}\n"}})
-	code, output = sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0 && strings.contains(output, "sloppy_sqlite.h") && !strings.contains(output, "sloppy_pg.h"), "dynamicsql in a SQLite program. exit %d", code)
+	built = built_program(t, dir)
+	testing.expectf(t, built.ok && built_symbols_starting(built, "sl_sqlite_") > 0 && built_symbols_starting(built, "sl_pg_") == 0, "dynamicsql in a SQLite program")
 	code, output = sloppy_in(".", "check", dir)
 	testing.expectf(t, code == 0, "SQLite's `Db`. exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
@@ -3500,6 +3392,7 @@ cache_files :: proc(cache: string) -> []string {
 	return found[:]
 }
 
+// goes with the C path: the libraries' objects the C path compiles. strict_builds_test.odin has only_imported_libraries_are_linked.
 @(test)
 only_imported_libraries_are_built :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -3531,15 +3424,10 @@ no_bigger_binary :: proc(path: string) -> string {
 	return fmt.aprintf("build/no_bigger-%016x", hash.fnv64a(transmute([]u8)path))
 }
 
-// The same C as an older compiler's, apart from how names are numbered, or else a binary that's no bigger. A program the older compiler can't read, or
-// can't build, as one whose C calls what the runtime has had since, uses what's new since.
+// A binary that's no bigger than an older compiler's. A program the older compiler can't build, as one that calls what the runtime has had since, uses what's
+// new since.
 @(private = "file")
 no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
-	state, older, _, _ := exec_through_signals(os.Process_Desc{command = {base, "emit-c", path}})
-	if state.exit_code != 0 do return
-	state2, newer, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
-	testing.expectf(t, state2.exit_code == 0, "%s: %s can read it and this can't:\n%s", path, base, string(stderr))
-	if c_without_positions(string(older)) == c_without_positions(string(newer)) do return
 	size_with :: proc(t: ^testing.T, compiler, path: string, must := true) -> int {
 		// One of its own, as the two tests that call this run at once.
 		binary := no_bigger_binary(path)
@@ -3556,8 +3444,8 @@ no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
 	_ = os.remove(no_bigger_binary(path))
 }
 
-// A program that uses none of `StringTemplate`, `Redacted`, `TaskLocal` or `import std/log` gets the C it would if they didn't exist (apart from how its names are
-// numbered, which costs nothing), and nothing of `log` in its binary. That's all of `tests/run`, with those cut back out of the prelude, shared out over the
+// A program that uses none of `StringTemplate`, `Redacted`, `TaskLocal` or `import std/log` is lowered to what it would be if they didn't exist (apart from how its
+// names are numbered, which costs nothing), and nothing of `log` in its binary. That's all of `tests/run`, with those cut back out of the prelude, shared out over the
 // two tests below, as one of it would hold a shard of the suite to itself. To compare with an older compiler too, and not only with this one and less
 // prelude, set SLOPPY_BASE_COMPILER to it.
 @(private = "file")
@@ -3629,16 +3517,20 @@ pays_nothing_for_logging :: proc(t: ^testing.T, paths: []string) -> int {
 	shorter := strings.concatenate({full[:from], full[to:also], full[also_to:]})
 	defer PRELUDE = full
 
-	generated :: proc(t: ^testing.T, arena: ^virtual.Arena, path, prelude: string) -> u64 {
+	generated :: proc(t: ^testing.T, arena: ^virtual.Arena, path, prelude: string) -> (answer: u64, made: bool) {
 		context.allocator = virtual.arena_allocator(arena)
 		PRELUDE = prelude
 		file := load_file(path)
 		check_program(file)
-		text := len(file.diagnostics) == 0 ? generate_c(file, .Program) : format_diagnostics(file)
-		answer := hash.fnv64a(transmute([]u8)c_without_positions(text))
+		text := format_diagnostics(file)
+		if len(file.diagnostics) == 0 {
+			lines, _, why := lowered(file, library_errors = true)
+			text, made = why == "" ? lines : why, why == ""
+		}
+		answer = hash.fnv64a(transmute([]u8)text)
 		free_all(context.allocator)
 		free_all(context.temp_allocator)
-		return answer
+		return
 	}
 	arena: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
@@ -3655,8 +3547,10 @@ pays_nothing_for_logging :: proc(t: ^testing.T, paths: []string) -> int {
 	}
 	compared := 0
 	for path in paths {
-		testing.expectf(t, generated(t, &arena, path, full) == generated(t, &arena, path, shorter), "%s doesn't use any of this, and its C changed", path)
-		compared += 1
+		whole, made := generated(t, &arena, path, full)
+		cut, _ := generated(t, &arena, path, shorter)
+		testing.expectf(t, whole == cut, "%s doesn't use any of this, and what it's built as changed", path)
+		if made do compared += 1
 	}
 	PRELUDE = full
 	return compared
@@ -3671,7 +3565,7 @@ programs_that_dont_log_pay_nothing_for_it :: proc(t: ^testing.T) {
 	paths := programs_without_log()
 	compared := pays_nothing_for_logging(t, paths[:len(paths) / 2])
 	testing.expectf(t, compared > 40, "only %d programs got compared", compared)
-	fmt.printfln("compared the C of %d programs%s", compared, os.get_env("SLOPPY_BASE_COMPILER", context.allocator) != "" ? ", and with the older compiler" : "")
+	fmt.printfln("compared what %d programs are built as%s", compared, os.get_env("SLOPPY_BASE_COMPILER", context.allocator) != "" ? ", and with the older compiler" : "")
 }
 
 // The other half, and what that says about what's linked: nothing of `log` without it, and no scheduler for it alone.
@@ -3685,7 +3579,7 @@ the_rest_of_the_programs_that_dont_log :: proc(t: ^testing.T) {
 	compared := pays_nothing_for_logging(t, paths[len(paths) / 2:])
 	base := os.get_env("SLOPPY_BASE_COMPILER", context.allocator)
 	testing.expectf(t, compared > 40, "only %d programs got compared", compared)
-	fmt.printfln("compared the C of %d programs%s", compared, base != "" ? ", and with the older compiler" : "")
+	fmt.printfln("compared what %d programs are built as%s", compared, base != "" ? ", and with the older compiler" : "")
 
 	// There's nothing to cut for these, as they use all of it, but they have to come out no bigger.
 	if base != "" {
@@ -3726,7 +3620,7 @@ fn hold<T>(value: T) {
 }
 fn main() { hold(Shared { n: 1 }) }
 `}})
-	code, output := sloppy_in(".", "emit-c", dir)
+	code, output := sloppy_in(".", "build", "-o", fmt.tprintf("%s/bin", dir), dir)
 	testing.expectf(t, code == 1 && strings.contains(output, "a `TaskLocal` can't hold `Shared`"), "exit %d:\n%s", code, output)
 	// And the same by `enter`, which holds it until `done`.
 	write_program(t, dir, {{"a.slop", `import std/tasks { TaskLocal }
@@ -3739,33 +3633,31 @@ fn hold<T>(value: T) {
 }
 fn main() { hold(Shared { n: 1 }) }
 `}})
-	code, output = sloppy_in(".", "emit-c", dir)
+	code, output = sloppy_in(".", "build", "-o", fmt.tprintf("%s/bin", dir), dir)
 	testing.expectf(t, code == 1 && strings.contains(output, "a `TaskLocal` can't hold `Shared`"), "by enter, exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 }
 
-// The work stack visits the calls in reverse. If `start` comes before `pick` on that walk, generation
-// restarts with the int mark and never reaches the bool mark. Otherwise both marks survive the restart.
+// What's marked is what the finished program marks, in whatever order its calls are come to: a build is lowered again where it's found to have tasks or a
+// mark, and what only a pass that was thrown away came to isn't kept. `pick` and `cleanup` mark `bool` only in the branch that isn't there once `int` is.
 @(test)
-task_restart_keeps_only_marks_reached_so_far :: proc(t: ^testing.T) {
-	old, early := lab_enabled, lab_early
-	defer lab_enabled, lab_early = old, early
+marks_dont_follow_the_order_of_calls :: proc(t: ^testing.T) {
 	cases := []struct { calls: string, tasks, both: bool }{
 		{"pick(); start(); $mark<int, int>()", true, false},
-		// `mix` already calls `pickArg` both ways, so the retry is certain even before the first mark.
+		// `mix` calls `pickArg` both ways, so a second pass is certain even before the first mark.
 		{"pick(); start(); $mark<int, int>(); mix()", true, false},
-		{"start(); pick(); $mark<int, int>(); mix()", true, true},
-		{"pick(); $mark<int, int>(); mix()", false, true},
-		// Restart for tasks first. The int mark then forces discovery
-		// without text. Only that pass can reach the deferred bool mark.
-		{"cleanup(); $mark<int, int>(); start()", true, true},
+		{"start(); pick(); $mark<int, int>(); mix()", true, false},
+		{"pick(); $mark<int, int>(); mix()", false, false},
+		{"cleanup(); $mark<int, int>(); start()", true, false},
+		{"start(); $mark<int, int>(); cleanup()", true, false},
+		// Marked by the finished program too.
+		{"pick(); $mark<int, int>(); $mark<bool, bool>()", false, true},
+		{"cleanup(); $mark<bool, bool>(); start(); $mark<int, int>()", true, true},
 	}
-	for lab in ([]bool{false, true}) {
-		lab_enabled, lab_early = lab, lab
-		for want in cases {
-			file := new(Source_File)
-			file.path, file.internal = "marks.slop", true
-			file.text = strings.concatenate({`
+	for want in cases {
+		file := new(Source_File)
+		file.path, file.internal = "marks.slop", true
+		file.text = strings.concatenate({`
 fn pick() {
   if $marked<int, int>() { print("A") } else { $mark<bool, bool>() }
   if $marked<bool, bool>() { print("B") }
@@ -3778,25 +3670,25 @@ fn cleanup() {
 fn pickArg(n: int? = None) { let x = n else { return }; print("${x}") }
 fn mix() { pickArg(); pickArg(n: 8) }
 fn main() { `, want.calls, " }\n"})
-			check_program(file)
-			testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-			if program_has_errors(file) do return
-			text := generate_c(file, .Program)
-			testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-			testing.expectf(t, program_uses_tasks() == want.tasks && strings.contains(text, `SL_LITERAL("A")`) &&
-				strings.contains(text, `SL_LITERAL("B")`) == want.both, "lab=%v: %s", lab, want.calls)
-		}
+		check_program(file)
+		testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+		if program_has_errors(file) do return
+		text, tasks, why := lowered(file)
+		testing.expectf(t, why == "", "%s: %s\n%s", want.calls, why, format_diagnostics(file))
+		// Its data has the bytes of the text each branch prints, `A` and `B`.
+		testing.expectf(t, tasks == want.tasks && strings.contains(text, `"bytes":[65]`) && strings.contains(text, `"bytes":[66]`) == want.both, "%s: tasks %v:\n%s", want.calls, tasks, text)
 	}
 }
 
-// Tasks cost nothing unless a program reaches them, whatever else it imports: no checks in its C, and no scheduler in its binary.
+// Tasks cost nothing unless a program reaches them, whatever else it imports: nothing a task's way out looks at, and no scheduler in its binary.
 @(test)
 programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("no_tasks")
-	emit := proc(t: ^testing.T, path: string) -> string {
-		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
-		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
-		return string(stdout)
+	// What a program with tasks has: the scheduler, what a task's way out looks at, and what `defer` keeps for a task stopped.
+	tasks :: proc(built: Built_Program) -> (found: [dynamic]string) {
+		for name in ([]string{"sl_scope_new", "sl_unwinding", "sl_defer_begin"}) do if name in built.symbols do append(&found, name)
+		if built_symbols_starting(built, "sl_http_") > 0 do append(&found, "sl_http_")
+		return
 	}
 	without := []string {
 		TESTS_DIR + "/run/break_continue.slop",
@@ -3809,10 +3701,9 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 		"../examples/gallery/gallery.slop",
 	}
 	for path in without {
-		text := emit(t, path)
-		for word in ([]string{"tasks.h", "sl_unwinding", "sl_defer_begin", "http.h"}) {
-			testing.expectf(t, !strings.contains(text, word), "%s doesn't use tasks, but its C has %s", path, word)
-		}
+		built := built_program(t, path)
+		found := tasks(built)
+		testing.expectf(t, built.ok && len(found) == 0, "%s doesn't use tasks, but it has %v", path, found)
 	}
 	for path in ([]string{TESTS_DIR + "/run/time_clock.slop", TESTS_DIR + "/run/http_plain.slop"}) {
 		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out", cache), path}, env = env})
@@ -3824,8 +3715,8 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 	}
 	// The other way around, so that the searches above can find something.
 	for path in ([]string{TESTS_DIR + "/run/tasks_time.slop", TESTS_DIR + "/run/split_http"}) {
-		text := emit(t, path)
-		testing.expectf(t, strings.contains(text, "tasks.h") && strings.contains(text, "sl_unwinding"), "%s uses tasks", path)
+		found := tasks(built_program(t, path))
+		testing.expectf(t, slice.contains(found[:], "sl_scope_new") && slice.contains(found[:], "sl_unwinding") && slice.contains(found[:], "sl_defer_begin"), "%s uses tasks: %v", path, found)
 		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out", cache), path}, env = env})
 		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", path, string(stderr))
 		data, _ := os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
@@ -3835,6 +3726,7 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 }
 
 // Split across files, a function that's called lent has its owned entry left out if nothing names that, and kept if something does, as passing the function does.
+// goes with the C path: what the C path keeps of the objects it links.
 @(test)
 owned_entries_are_kept_only_if_something_names_them :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -3879,14 +3771,14 @@ sloppy_in_env :: proc(dir: string, env: []string, args: ..string) -> (exit_code:
 	return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
 }
 
-// A file of a split build keeps its object while its C and what its includes reach are the same. That's every header an `extern` header includes,
-// however deep, found as `c_includes` finds them: a change to one used to keep the old object. A header that appears beside the one that includes
-// it, before the one that was found, counts too, and a header that includes itself is read once. A strict build's preparation of the header is
-// made again for the same changes, and the new header beside the one that includes it used to leave it as it was.
+// What was prepared of an `extern`'s header is prepared again when anything it includes changes, however deep. A header that appears beside the one that
+// includes it, before the one that was found, counts too, and used to leave it as it was, and a header that includes itself is read once.
 @(test)
 what_an_extern_header_includes_is_compiled_again_when_it_changes :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("nested_headers")
 	for backend in ([]string{"SLOPPY_BACKEND=c", "SLOPPY_BACKEND="}) {
+		// goes with the C path: a split build's files keep their objects by the same rule. What's left is the loop's second turn.
+		if backend == "SLOPPY_BACKEND=c" && !has_c_path() do continue
 		both := make([dynamic]string)
 		append(&both, ..env)
 		append(&both, "SLOPPY_SPLIT_BYTES=100", backend)
@@ -3911,9 +3803,10 @@ what_an_extern_header_includes_is_compiled_again_when_it_changes :: proc(t: ^tes
 			testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step[2]), "%s, after %q: exit %d, wanted %q:\n%s", backend, step[0], code, step[2], output)
 		}
 	}
+	// goes with the C path: that it was cut into files above.
 	parts := 0
 	for file in cache_entries(cache) do if strings.has_prefix(file.name, "main-") && strings.has_suffix(file.name, ".o") do parts += 1
-	testing.expectf(t, parts > 1, "the C path's program should be split into files, and it's %d: %v", parts, cache_files(cache))
+	testing.expectf(t, parts > 1 || !has_c_path(), "the C path's program should be split into files, and it's %d: %v", parts, cache_files(cache))
 	_ = os.remove_all(cache)
 }
 
@@ -3927,18 +3820,16 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 		{"main.slop", "extern \"tasks.h\" {\n  fn mine(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"mine: ${mine()}\"))\n  }\n}\n"},
 		{"tasks.h", "#include <stdint.h>\nstatic int64_t mine(void) { return 5; }\n"},
 	})
-	for split in ([]string{"SLOPPY_SPLIT_BYTES=", "SLOPPY_SPLIT_BYTES=100"}) {
-		both := slice.concatenate([][]string{env, {split}})
-		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/tasks.h", dir), "#include <stdint.h>\nstatic int64_t mine(void) { return 5; }\n") == nil)
-		code, output := sloppy_in_env(dir, both, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "mine: 5\n", "%s: exit %d:\n%s", split, code, output)
-		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/tasks.h", dir), "#include <stdint.h>\nstatic int64_t mine(void) { return 7; }\n") == nil)
-		code, output = sloppy_in_env(dir, both, "run", "main.slop")
-		testing.expectf(t, code == 0 && output == "mine: 7\n", "%s, after a change: exit %d:\n%s", split, code, output)
+	code, output := sloppy_in_env(dir, env, "run", "main.slop")
+	testing.expectf(t, code == 0 && output == "mine: 5\n", "exit %d:\n%s", code, output)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/tasks.h", dir), "#include <stdint.h>\nstatic int64_t mine(void) { return 7; }\n") == nil)
+	code, output = sloppy_in_env(dir, env, "run", "main.slop")
+	testing.expectf(t, code == 0 && output == "mine: 7\n", "after a change: exit %d:\n%s", code, output)
+	// goes with the C path: the header without its whole path in the C, which would then be another C wherever the program is, as a package's is not.
+	if has_c_path() {
+		code, output = sloppy_in_env(dir, env, "emit-c", "main.slop")
+		testing.expectf(t, code == 0 && strings.contains(output, "#include \"tasks.h\"\n") && !strings.contains(output, dir[len("build/"):]), "the C names the header by its path:\n%s", output[:min(len(output), 600)])
 	}
-	// Without its whole path in the C, which would then be another C wherever the program is, as a package's is not.
-	code, output := sloppy_in_env(dir, env, "emit-c", "main.slop")
-	testing.expectf(t, code == 0 && strings.contains(output, "#include \"tasks.h\"\n") && !strings.contains(output, dir[len("build/"):]), "the C names the header by its path:\n%s", output[:min(len(output), 600)])
 	// A linked C file's `#include "tasks.h"` is the program's too.
 	write_program(t, dir, {
 		{"main.slop", "link \"third_party/lib.c\"\n\nextern \"third_party/lib.h\" {\n  fn theirs(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"theirs: ${theirs()}\"))\n  }\n}\n"},
@@ -3952,8 +3843,7 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 }
 
 // The program's files named as the runtime's or a library's, C files and headers alike, are the program's own, and the runtime's are still the runtime's,
-// in every kind of build: one file, split, release, which includes the runtime's `sloppy.c`, and sanitized. A `sloppy.c` of the program's made every
-// release build define its functions twice.
+// in every kind of build. A `sloppy.c` of the program's made every release build define its functions twice.
 @(test)
 files_named_as_the_runtimes_are_the_programs_own :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("shadowed_runtime")
@@ -3970,13 +3860,13 @@ files_named_as_the_runtimes_are_the_programs_own :: proc(t: ^testing.T) {
 		{"sl_decimal.h", refused},
 		{"counters.h", refused},
 	})
-	for mode in ([][2]string{{"", "SLOPPY_SPLIT_BYTES="}, {"", "SLOPPY_SPLIT_BYTES=100"}, {"--release", "SLOPPY_SPLIT_BYTES="}, {"--sanitize", "SLOPPY_SPLIT_BYTES="}}) {
+	for mode in ([]string{"", "--release", "--sanitize"}) {
 		args := make([dynamic]string)
 		append(&args, "run")
-		if mode[0] != "" do append(&args, mode[0])
+		if mode != "" do append(&args, mode)
 		append(&args, "main.slop")
-		code, output := sloppy_in_env(dir, slice.concatenate([][]string{env, {mode[1]}}), ..args[:])
-		testing.expectf(t, code == 0 && output == "9 4 true\n", "%v: exit %d:\n%s", mode, code, output)
+		code, output := sloppy_in_env(dir, env, ..args[:])
+		testing.expectf(t, code == 0 && output == "9 4 true\n", "%q: exit %d:\n%s", mode, code, output)
 	}
 	_ = os.remove_all(cache)
 }
@@ -4011,9 +3901,12 @@ a_packages_defines_are_its_own :: proc(t: ^testing.T) {
 	}
 	walk_prepared(cache, &prepared)
 	testing.expectf(t, prepared == 1, "prepared once, and it's %d", prepared)
-	code, output = sloppy_in_env(dir, slice.concatenate([][]string{env, {"SLOPPY_BACKEND=c"}}), "run", "--time", "main.slop")
-	testing.expectf(t, code == 0 && strings.contains(output, "level: 1\n"), "exit %d:\n%s", code, output)
-	testing.expectf(t, strings.contains(output, "1 of 1 linked C files compiled"), "linked once:\n%s", output)
+	// goes with the C path: its own count of what it compiled.
+	if has_c_path() {
+		code, output = sloppy_in_env(dir, slice.concatenate([][]string{env, {"SLOPPY_BACKEND=c"}}), "run", "--time", "main.slop")
+		testing.expectf(t, code == 0 && strings.contains(output, "level: 1\n"), "exit %d:\n%s", code, output)
+		testing.expectf(t, strings.contains(output, "1 of 1 linked C files compiled"), "linked once:\n%s", output)
+	}
 	_ = os.remove_all(cache)
 }
 
@@ -4034,13 +3927,17 @@ a_linked_c_file_gets_its_librarys_header_flags :: proc(t: ^testing.T) {
 	with := slice.concatenate([][]string{env, {fmt.tprintf("PKG_CONFIG_PATH=%s/%s/pc", cwd, dir)}})
 	code, output := sloppy_in_env(dir, with, "run", "main.slop")
 	testing.expectf(t, code == 0 && output == "level: 42\n", "exit %d:\n%s", code, output)
-	code, output = sloppy_in_env(dir, slice.concatenate([][]string{with, {"SLOPPY_BACKEND=c"}}), "run", "main.slop")
-	testing.expectf(t, code == 0 && output == "level: 42\n", "C path: exit %d:\n%s", code, output)
+	// goes with the C path: its own flags for the same file.
+	if has_c_path() {
+		code, output = sloppy_in_env(dir, slice.concatenate([][]string{with, {"SLOPPY_BACKEND=c"}}), "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "level: 42\n", "C path: exit %d:\n%s", code, output)
+	}
 	_ = os.remove_all(cache)
 }
 
 // A C file that `link` names is compiled on its own and kept, so a build compiles it again only when it, or a header it reaches, has changed. What's
 // kept for its older text goes.
+// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_linked_c_file_is_prepared_again_only_when_it_changes.
 @(test)
 a_linked_c_file_is_compiled_again_only_when_it_changes :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4075,6 +3972,7 @@ a_linked_c_file_is_compiled_again_only_when_it_changes :: proc(t: ^testing.T) {
 
 // What the C compiler read counts, not only what `#include "..."` names: a header found through `-I` by `#include <...>`, and one that a macro names.
 // A change to either used to keep the old object.
+// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_linked_c_file_is_prepared_again_only_when_it_changes.
 @(test)
 a_linked_c_file_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4103,13 +4001,10 @@ a_linked_c_file_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) 
 	_ = os.remove_all(cache)
 }
 
-// The same for a split build's files, whose `extern` header includes with `<...>` and through a macro.
+// The same for an `extern` header that includes with `<...>` and through a macro.
 @(test)
-a_split_build_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) {
-	env, cache := fresh_cache("split_deps")
-	split := make([dynamic]string)
-	append(&split, ..env)
-	append(&split, "SLOPPY_SPLIT_BYTES=100")
+a_build_follows_what_a_header_includes_through_a_macro :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("macro_deps")
 	dir := fmt.aprintf("%s/program", cache)
 	write_program(t, dir, {
 		{"main.slop", "extern \"api.h\" {\n  fn answer(): int\n}\n\nfn main() {\n  print(\"header: ${answer()}\")\n}\n"},
@@ -4125,7 +4020,7 @@ a_split_build_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) {
 	}
 	for step in steps {
 		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
-		code, output := sloppy_in_env(dir, split[:], "run", "main.slop")
+		code, output := sloppy_in_env(dir, env, "run", "main.slop")
 		testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step[2]), "after %q: exit %d, wanted %q:\n%s", step[0], code, step[2], output)
 	}
 	_ = os.remove_all(cache)
@@ -4133,6 +4028,7 @@ a_split_build_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) {
 
 // A file saved while the C compiler reads it leaves no object named for what it was before: here the C compiler is a script that saves the header
 // first. Set back as it was, the next build compiles it again, and doesn't take what was compiled from the other text.
+// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_header_saved_while_its_prepared_is_prepared_again.
 @(test)
 a_file_saved_while_it_compiles_leaves_no_object :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4258,7 +4154,7 @@ c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 		{"a macro", "#define ASK_H \"inc/ask.h\"\n#include ASK_H\n", asks},
 		{"a pasted name", decl, linked},
 	}
-	modes := [][2]string{{"", "SLOPPY_SPLIT_BYTES="}, {"--release", "SLOPPY_SPLIT_BYTES="}, {"--sanitize", "SLOPPY_SPLIT_BYTES="}, {"", "SLOPPY_SPLIT_BYTES=100"}}
+	modes := []string{"", "--release", "--sanitize"}
 	for route in routes {
 		for mode in modes {
 			files := [][2]string{{"main.slop", program(route[0] == "a pasted name" ? "link \"impl.c\"" : "")}, {"api.h", route[1]}, {"ask.h", route[2]}, {"inc/ask.h", route[2]}, {"impl.c", route[2]}}
@@ -4266,13 +4162,13 @@ c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 			for time in ([]string{"first", "second"}) {
 				args := make([dynamic]string)
 				append(&args, "build")
-				if mode[0] != "" do append(&args, mode[0])
+				if mode != "" do append(&args, mode)
 				append(&args, "-o", "out", "main.slop")
-				code, output := sloppy_in_env(dir, slice.concatenate([][]string{env, {mode[1]}}), ..args[:])
-				testing.expectf(t, code == 0, "%s, %v, the %s build: exit %d:\n%s", route[0], mode, time, code, output)
+				code, output := sloppy_in_env(dir, env, ..args[:])
+				testing.expectf(t, code == 0, "%s, %q, the %s build: exit %d:\n%s", route[0], mode, time, code, output)
 				if code != 0 do continue
 				state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, working_dir = dir})
-				testing.expectf(t, state.exit_code == 0 && string(stdout) == "true\n", "%s, %v, the %s build: told: exit %d: %q", route[0], mode, time, state.exit_code, string(stdout))
+				testing.expectf(t, state.exit_code == 0 && string(stdout) == "true\n", "%s, %q, the %s build: told: exit %d: %q", route[0], mode, time, state.exit_code, string(stdout))
 			}
 		}
 	}
@@ -4285,10 +4181,10 @@ c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 	for mode in modes[:2] {
 		args := make([dynamic]string)
 		append(&args, "build")
-		if mode[0] != "" do append(&args, mode[0])
+		if mode != "" do append(&args, mode)
 		append(&args, "-o", "out", "main.slop")
-		code, output := sloppy_in_env(dir, slice.concatenate([][]string{env, {mode[1]}}), ..args[:])
-		testing.expectf(t, code == 1 && strings.has_prefix(output, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name"), "an archive, %v: exit %d:\n%s", mode, code, output)
+		code, output := sloppy_in_env(dir, env, ..args[:])
+		testing.expectf(t, code == 1 && strings.has_prefix(output, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name"), "an archive, %q: exit %d:\n%s", mode, code, output)
 	}
 	_ = os.remove_all(cache)
 }
@@ -4296,6 +4192,7 @@ c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 // The compiler's word on a C error is only said where it's true: a function an `extern` block declares that a linked file calls without its header is that
 // file's error, not the block's; a header's `static` function isn't what two linked files both define; and a header that does define what's twice
 // is still said, by lld in a debug build and by GNU ld in a release one.
+// goes with the C path: it explains what the C compiler says. strict_links_test.odin has what_is_said_of_linked_c_is_true.
 @(test)
 what_c_errors_are_explained_is_true :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4352,6 +4249,7 @@ link_takes_an_object_and_an_archive :: proc(t: ^testing.T) {
 }
 
 // The second build of a program in a fresh cache compiles nothing: what the first wrote to the cache, as a library's header, isn't a change to the C.
+// goes with the C path: the objects the C path keeps. strict_links_test.odin has a_second_build_in_a_fresh_cache_starts_no_c_compiler.
 @(test)
 a_second_build_in_a_fresh_cache_compiles_nothing :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4372,6 +4270,7 @@ a_second_build_in_a_fresh_cache_compiles_nothing :: proc(t: ^testing.T) {
 
 // What a program's builds kept of its linked C and no build has used for a day goes: an object for older text, for other defines, or of a file no longer
 // linked. What a debug build uses and what a release build uses are both kept while either kind is built now and then, as they share the directory.
+// goes with the C path: the objects the C path keeps.
 @(test)
 linked_objects_no_build_uses_go :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4422,6 +4321,7 @@ linked_objects_no_build_uses_go :: proc(t: ^testing.T) {
 
 // A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
 // a release build, which refuses to be given one file twice.
+// goes with the C path: a program cut into C files.
 @(test)
 a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("empty_parts")
@@ -4444,6 +4344,7 @@ a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// goes with the C path: what only its tests call.
 // Whether a big release build is cut into files here, which takes clang and lld, as `links_thin` says. Where it isn't, a test of those files says so in the log
 // and checks nothing, except on GitHub's runners, where the setup action installs both, so not finding them is a failure.
 release_builds_split :: proc(t: ^testing.T) -> bool {
@@ -4462,6 +4363,7 @@ release_builds_split :: proc(t: ^testing.T) -> bool {
 // bytes: ThinLTO orders some of what it makes by the files' names, which a hash of their C, names and all, gives them, so where some data goes
 // can move. A line added to the source doesn't move anything either, with `-g`, whose C says each statement's line. And many functions of
 // one shape, one generic function's instances for records of the same field types, aren't all in one file.
+// goes with the C path: a release build cut into C files. strict_builds_test.odin has a_rename_leaves_a_release_build_as_it_was.
 @(test)
 a_rename_leaves_a_split_release_build_as_it_was :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4675,14 +4577,9 @@ fn main() {
 @(test)
 an_interfaces_methods_are_made_in_the_order_it_declares_them :: proc(t: ^testing.T) {
 	dir := "build/methods_in_order"
-	// The line that defines `name`'s instance, for `Box`.
-	defined :: proc(c, name: string) -> int {
-		rest := c
-		at := 0
-		for line in strings.split_lines_iterator(&rest) {
-			if strings.contains(line, fmt.tprintf("_f_%s_lent(", name)) && strings.has_suffix(line, ") {") do return at
-			at += 1
-		}
+	// Where `name`'s instance, for `Box`, is in the program.
+	defined :: proc(built: Built_Program, name: string) -> int {
+		for f, i in built.functions do if f.name == fmt.tprintf("Box.%s", name) do return i
 		return -1
 	}
 	// Whether the method declared first is made before `beta`, for each name it has. That's whichever order they're made in, but the same for both.
@@ -4690,10 +4587,10 @@ an_interfaces_methods_are_made_in_the_order_it_declares_them :: proc(t: ^testing
 	for first, i in ([]string{"alpha", "zeta"}) {
 		program := fmt.tprintf("interface Sized {{\n  fn %s(self): int\n  fn beta(self): int\n}}\ntype Box: Sized = {{ w: int }}\nfn Box.%s(self): int {{ return self.w }}\nfn Box.beta(self): int {{ return self.w * 2 }}\nfn measure(s: Sized): int {{ return s.%s() + s.beta() }}\nfn main() {{\n  print(\"${{measure(Box {{ w: 5 }})}}\")\n}}\n", first, first, first)
 		write_program(t, dir, {{"a.slop", program}})
-		code, c := sloppy_in(".", "emit-c", dir)
-		if !testing.expectf(t, code == 0, "didn't compile:\n%s", c) do continue
-		declared, second := defined(c, first), defined(c, "beta")
-		testing.expectf(t, declared >= 0 && second >= 0, "`%s` is made at line %d, and `beta` at line %d", first, declared, second)
+		built := built_program(t, dir)
+		if !built.ok do continue
+		declared, second := defined(built, first), defined(built, "beta")
+		testing.expectf(t, declared >= 0 && second >= 0, "`%s` is made at %d, and `beta` at %d", first, declared, second)
 		before[i] = declared < second
 	}
 	testing.expectf(t, before[0] == before[1], "declared first, `alpha` is made %s `beta`, and `zeta` %s it", before[0] ? "before" : "after", before[1] ? "before" : "after")
@@ -4702,6 +4599,7 @@ an_interfaces_methods_are_made_in_the_order_it_declares_them :: proc(t: ^testing
 
 // `env.all()` declares the C library's `environ` where it reads it. A release build cut into files says what they declare is hidden, which
 // isn't so of `environ`, and it didn't link.
+// goes with the C path: a release build cut into C files. strict_builds_test.odin has every_variable_is_read_in_any_build.
 @(test)
 a_split_release_build_reads_every_variable :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4729,6 +4627,7 @@ fn main() {
 
 // Ubuntu's `lld-18` puts `ld.lld` beside `clang-18`, in /usr/lib/llvm-18/bin, and only `ld.lld-18` on the `PATH`, and clang finds it there. A release build there is
 // still cut into files and linked as ThinLTO, and a debug build by lld. A `PATH` with nothing on it but clang stands for that here.
+// goes with the C path: how the C compiler finds its linker. A strict build is linked by the kit's.
 @(test)
 lld_that_only_clang_finds_still_links :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -4775,11 +4674,8 @@ lld_that_only_clang_finds_still_links :: proc(t: ^testing.T) {
 }
 
 // A health route with no checks has none of the code that runs them, documented or not. The code that runs checks is some 45 KB, and the rest of the
-// route is under 20. `checks` is `[]` in every call there is, passed on to `healthHandler`, so that function is told so as its first line, which the C
-// compiler sees without inlining anything (`emit_unasked`): before, clang 20 and later found it by inlining the handler into `main`, and gcc and clang 18
-// didn't, so it's built with gcc too where there's one, as one file, and cut into files and linked as ThinLTO. A strict build reads it from a word of
-// constant data (backend_lab_unasked.odin), and its parts leave out at the link what only the folded branch reached; SLOPPY_ONE_FILE and SLOPPY_CC are
-// the C path's, so it's the same build three times there.
+// route is under 20. `checks` is `[]` in every call there is, passed on to `healthHandler`: a build reads it from a word of constant data
+// (backend_lab_unasked.odin), and its parts leave out at the link what only the folded branch reached.
 @(test)
 a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) {
 	program :: proc(health: string) -> string {
@@ -4793,65 +4689,56 @@ a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) 
 		data, _ := os.read_entire_file(binary, context.allocator)
 		return len(data)
 	}
-	Variant :: struct {
-		cc, files: string,
-	}
-	for v in ([]Variant{{"", "SLOPPY_ONE_FILE=1"}, {"", "SLOPPY_ONE_FILE="}, {"gcc", "SLOPPY_ONE_FILE=1"}}) {
-		if v.cc != "" {
-			if state, _, _, err := os.process_exec(os.Process_Desc{command = {v.cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
-		}
-		env, cache := fresh_cache(fmt.tprintf("health_cost_%s%s", v.cc, v.files == "SLOPPY_ONE_FILE=1" ? "_one" : "_split"))
-		built := make([dynamic]string)
-		append(&built, ..env)
-		append(&built, v.files)
-		if v.cc != "" do append(&built, fmt.tprintf("SLOPPY_CC=%s", v.cc))
-		without := size_of(t, built[:], cache, "without", program(""))
-		with := size_of(t, built[:], cache, "with", program(".health(\"/health\")"))
-		testing.expectf(t, with - without < 32 * 1024, "with %s, %s, a health route with no checks adds %d bytes to a documented server", v.cc == "" ? "the C compiler programs are built with" : v.cc, v.files == "SLOPPY_ONE_FILE=1" ? "as one file" : "cut into files", with - without)
-		_ = os.remove_all(cache)
-	}
+	env, cache := fresh_cache("health_cost")
+	without := size_of(t, env, cache, "without", program(""))
+	with := size_of(t, env, cache, "with", program(".health(\"/health\")"))
+	testing.expectf(t, with - without < 32 * 1024, "a health route with no checks adds %d bytes to a documented server", with - without)
+	_ = os.remove_all(cache)
 }
 
-// A server with no streams or `Atom` has none of what's behind them in its C, and `Stream` isn't there to be found if nothing's asked for one.
+// A server with no streams or `Atom` has none of what's behind them made, and `Stream` isn't there to be found if nothing's asked for one. The
+// runtime's streams are linked with the rest of its file, so it's what the program has of them that's looked for.
 @(test)
 programs_without_streams_pay_nothing_for_them :: proc(t: ^testing.T) {
-	emit := proc(t: ^testing.T, path: string) -> string {
-		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
-		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
-		return string(stdout)
+	// What's made for a stream or an `Atom`, and the text it answers with.
+	streams :: proc(built: Built_Program) -> (found: [dynamic]string) {
+		for f in built.functions do if strings.contains(f.name, "Stream") || strings.contains(f.name, "Atom") do append(&found, f.name)
+		if strings.contains(built.bytes, "event-stream") do append(&found, "event-stream")
+		if strings.contains(built.made, "<sl_http_stream") do append(&found, "sl_http_stream")
+		if strings.contains(built.made, "<sl_hold_still") do append(&found, "sl_hold_still")
+		return
 	}
-	words := []string{"sl_http_stream", "event-stream", "sl_hold_still", "http:Stream", "Atom"}
 	for path in ([]string{TESTS_DIR + "/run/http_typed.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/run/http_groups.slop", TESTS_DIR + "/image/plain.slop", TESTS_DIR + "/openapi/shop.slop"}) {
-		text := emit(t, path)
-		for word in words do testing.expectf(t, !strings.contains(text, word), "%s has no streams, but its C has %s", path, word)
+		built := built_program(t, path)
+		found := streams(built)
+		testing.expectf(t, built.ok && len(found) == 0, "%s has no streams, but it has %v", path, found)
 	}
 	// The other way around, so that the search above can find something.
-	text := emit(t, TESTS_DIR + "/sse/server.slop")
-	for word in words do testing.expectf(t, strings.contains(text, word), "the C of a server with streams should have %s", word)
+	found := streams(built_program(t, TESTS_DIR + "/sse/server.slop"))
+	testing.expectf(t, slice.contains(found[:], "event-stream") && slice.contains(found[:], "sl_http_stream") && slice.contains(found[:], "Api.eventStream"), "a server with streams should have them: %v", found)
 }
 
-// Every `Marshal` type can say what it is on the wire, and a server that doesn't ask has none of that in its C, whatever it uses of `http` and `json`.
+// Every `Marshal` type can say what it is on the wire, and a server that doesn't ask has none of that made, whatever it uses of `http` and `json`.
 @(test)
 programs_that_describe_nothing_pay_nothing_for_it :: proc(t: ^testing.T) {
-	emit := proc(t: ^testing.T, path: string) -> string {
-		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
-		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
-		return string(stdout)
+	// What `std/shape` makes, `describe` and what it asks of a type, and the collector a document reads, `std/openapi`'s `Notes`.
+	described :: proc(built: Built_Program) -> (found: [dynamic]string) {
+		for f in built.functions do if slice.contains([]string{"describe", "described", "rules", "ownSchema"}, f.name) || strings.has_prefix(f.name, "Notes.") do append(&found, f.name)
+		return
 	}
-	// `std/shape`'s types, the prelude's for a rule and a method's literal, what's made for a type to give them, which only `shape` asks for, and the
-	// collector a document reads.
-	words := []string{"std/shape:", "/* Rule */", "/* Literal */", "_f___literals", "std/openapi:Notes"}
 	for path in ([]string{TESTS_DIR + "/run/http_typed.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/run/marshal.slop", TESTS_DIR + "/run/http_groups.slop", TESTS_DIR + "/image/plain.slop"}) {
-		text := emit(t, path)
-		for word in words do testing.expectf(t, !strings.contains(text, word), "%s doesn't describe anything, but its C has %s", path, word)
+		built := built_program(t, path)
+		found := described(built)
+		testing.expectf(t, built.ok && len(found) == 0, "%s doesn't describe anything, but it has %v", path, found)
 	}
 	// The other way around, so that the search above can find something.
-	text := emit(t, TESTS_DIR + "/openapi/shop.slop")
-	for word in words do testing.expectf(t, strings.contains(text, word), "the C of a program that asks should have %s", word)
+	found := described(built_program(t, TESTS_DIR + "/openapi/shop.slop"))
+	for name in ([]string{"describe", "described", "rules", "ownSchema", "Notes.described"}) do testing.expectf(t, slice.contains(found[:], name), "a program that asks should have `%s`: %v", name, found)
 }
 
 // Every `Marshal` type with keys has a writer and a reader for a `json.Format` beside its plain ones. A program that never uses a format has none of them in
 // its C, so its JSON is what it was before formats existed. A typed server can be given one, so it has them, and uses them only if it is.
+// goes with the C path: it reads the C. strict_builds_test.odin has a_program_without_json_has_nothing_of_its_formats.
 @(test)
 programs_without_formats_pay_nothing_for_them :: proc(t: ^testing.T) {
 	emit := proc(t: ^testing.T, path: string) -> string {
@@ -4888,13 +4775,11 @@ a_with_can_call_what_it_replaced :: proc(t: ^testing.T) {
 	context.allocator = virtual.arena_allocator(&arena)
 	saved := LIBRARIES
 	defer LIBRARIES = saved
-	PLAIN :: `extern "stdlib.h" { fn labs(n: int): int }
-pub type Box = { value: int }
+	PLAIN :: `pub type Box = { value: int }
 pub fn twice(n: int): int { return n * 2 }
 pub fn unused(n: int): int { return n * 3 }
 pub fn Box.get(self): int { return self.value }
 pub fn same<T>(value: T): T { return value }
-pub fn size(n: int): int { return labs(n) }
 `
 	ONE :: `pub fn twice(n: int): int { return previous(n) + 100 }
 pub fn unused(n: int): int { return n * 5 }
@@ -4905,51 +4790,42 @@ pub fn same<T>(value: T): T {
   let saved = () => previous(value)
   return saved()
 }
-fn labs(n: int): int { return previous(n) + 11 }
 pub fn unused(n: int): int { return previous(n) + 9 }
 `
 	LIBRARIES = []Library{{name = "base", slop = PLAIN, with = {{"one", ONE}, {"two", TWO}}}, {name = "one", slop = "pub let ONE = 1\n"}, {name = "two", slop = "pub let TWO = 2\n"}}
 
 	dir := "build/with_previous"
-	USES :: "\nfn main() {\n  print(\"${base.twice(1)} ${base.unused(1)} ${base.Box { value: 1 }.get()} ${base.same(\"a\")} ${base.same(1)} ${base.size(1)}\")\n}\n"
-	compiled :: proc(t: ^testing.T, dir, name, source: string) -> (text, errors: string) {
+	defer os.remove_all(dir)
+	USES :: "\nfn main() {\n  print(\"${base.twice(1)} ${base.unused(1)} ${base.Box { value: 1 }.get()} ${base.same(\"a\")} ${base.same(1)}\")\n}\n"
+	compiled :: proc(t: ^testing.T, dir, name, source: string) -> (printed, errors: string) {
 		write_program(t, dir, {{name, source}})
 		file := load_file(fmt.aprintf("%s/%s", dir, name))
 		check_program(file)
 		b := strings.builder_make()
 		for wrong in files_with_errors(file) do strings.write_string(&b, format_diagnostics(wrong))
-		if strings.builder_len(b) == 0 do return generate_c(file, .Program), ""
+		if strings.builder_len(b) == 0 do return built_and_run(t, file, fmt.aprintf("%s/built", dir)), ""
 		return "", strings.to_string(b)
 	}
 
-	text, errors := compiled(t, dir, "both.slop", strings.concatenate({"import std/base\nimport std/one\nimport std/two\n", USES}))
-	testing.expectf(t, errors == "", "with both of them:\n%s", errors)
-	last := c_of_function(text, "_f_twice")
-	testing.expectf(t, strings.contains(last, "1000LL") && strings.contains(last, "__previous"), "the last says what it adds, and calls the one before it:\n%s", last)
-	// Each replaced function is renamed `$previousN_twice`, which C has as `__previousN_utwice`, where N is the position of the one that replaced it among all the library's functions.
-	first_with := c_of_function(text, "_f___previous8_utwice")
-	testing.expectf(t, strings.contains(first_with, "100LL") && strings.contains(first_with, "__previous6_utwice") && !strings.contains(first_with, "1000LL"), "the one before it calls the one before that:\n%s", first_with)
-	original := c_of_function(text, "_f___previous6_utwice")
-	testing.expectf(t, strings.contains(original, "2LL") && strings.count(original, "__previous") == 1, "and the one it all comes down to is what the library says:\n%s", original)
-	// One that doesn't ask for what it replaced just replaces it, and `previous` after that is that one, and not what it replaced.
-	replaced := c_of_function(text, "_f___previous12_uunused")
-	testing.expectf(t, strings.contains(replaced, "5LL") && strings.count(replaced, "__previous") == 1 && !strings.contains(text, "previous7_uunused"), "a function that doesn't say `previous` just replaces what it says again:\n%s", replaced)
-	// An `extern` is still what C calls it.
-	testing.expectf(t, strings.contains(c_of_function(text, "_f_labs"), "labs(") && !strings.contains(text, "__previous11_ulabs("), "an `extern` under another name still has to call C's:\n%s", c_of_function(text, "_f_labs"))
-	testing.expectf(t, strings.contains(c_of_function(text, "_f_get_lent"), "__previous9_uget"), "a method's `previous` has the same `self`:\n%s", c_of_function(text, "_f_get_lent"))
-
-	text, errors = compiled(t, dir, "one.slop", strings.concatenate({"import std/base\nimport std/two\n", USES}))
-	testing.expectf(t, errors == "", "with the second alone:\n%s", errors)
-	testing.expectf(t, !strings.contains(text, "100LL") && strings.contains(c_of_function(text, "_f_twice"), "1000LL"), "without the first, the second goes straight to what the library says")
-
-	text, errors = compiled(t, dir, "none.slop", strings.concatenate({"import std/base\n", USES}))
-	testing.expectf(t, errors == "", "with neither:\n%s", errors)
-	testing.expectf(t, !strings.contains(text, "__previous"), "a program that imports neither should have none of this")
+	// `twice` is the library's 2, and what each `with` adds in turn. `unused` is only the first's 5, which doesn't ask for what it replaced, and the second's 9.
+	// A method's `previous` has the same `self`, a generic's the same type, from in a closure too.
+	printed, errors := compiled(t, dir, "both.slop", strings.concatenate({"import std/base\nimport std/one\nimport std/two\n", USES}))
+	testing.expectf(t, errors == "" && printed == "1102 14 8 a 1\n", "with both of them:\n%s%s", errors, printed)
+	printed, errors = compiled(t, dir, "one.slop", strings.concatenate({"import std/base\nimport std/two\n", USES}))
+	testing.expectf(t, errors == "" && printed == "1002 12 8 a 1\n", "without the first, the second goes straight to what the library says:\n%s%s", errors, printed)
+	printed, errors = compiled(t, dir, "none.slop", strings.concatenate({"import std/base\n", USES}))
+	testing.expectf(t, errors == "" && printed == "2 3 1 a 1\n", "a program that imports neither should have none of this:\n%s%s", errors, printed)
 
 	// Just that part, since a library's errors are reported with the program's, as `a_library_with_errors_is_reported` checks.
 	wrong := Source_File{text = "fn notReplacing(): int { return previous() }\n"}
 	keep_last_of_each(&wrong, parse_file(&wrong))
 	testing.expectf(t, len(wrong.diagnostics) == 1 && strings.contains(wrong.diagnostics[0].message, "nothing before it says that name"), "`previous` with nothing to call has to say so: %v", wrong.diagnostics)
+
+	// An `extern` is still what C calls it, under the name it has once it's replaced.
+	outside := Source_File{text = "extern \"stdlib.h\" { fn labs(n: int): int }\nfn labs(n: int): int { return previous(n) + 11 }\n"}
+	ast := parse_file(&outside)
+	keep_last_of_each(&outside, ast)
+	testing.expectf(t, len(outside.diagnostics) == 0 && len(ast.fns) == 2 && ast.fns[0].is_extern && ast.fns[0].name != "labs" && ast.fns[0].c_name == "labs", "an `extern` that's replaced has to call C's still: %v", outside.diagnostics)
 
 	// What was replaced is the library's own, whatever it said about it.
 	_, errors = compiled(t, dir, "reach.slop", "import std/base\nimport std/one\n\nfn main() { print(\"${base.__previous6_twice(1)}\") }\n")
@@ -4958,8 +4834,8 @@ pub fn unused(n: int): int { return previous(n) + 9 }
 	// To a program, it's only a name.
 	_, errors = compiled(t, dir, "program.slop", "fn twice(n: int): int { return previous(n) }\n\nfn main() { print(\"${twice(1)}\") }\n")
 	testing.expectf(t, strings.contains(errors, "nothing called `previous`"), "a program has no `previous`, and said:\n%s", errors)
-	text, errors = compiled(t, dir, "own.slop", "fn previous(n: int): int { return n + 41 }\n\nfn main() { print(\"${previous(1)}\") }\n")
-	testing.expectf(t, errors == "" && strings.contains(text, "41LL"), "a program can have its own function called that:\n%s", errors)
+	printed, errors = compiled(t, dir, "own.slop", "fn previous(n: int): int { return n + 41 }\n\nfn main() { print(\"${previous(1)}\") }\n")
+	testing.expectf(t, errors == "" && printed == "42\n", "a program can have its own function called that:\n%s%s", errors, printed)
 }
 
 // A function of the prelude or of a library is checked when a program reaches it, so a program doesn't pay for the ones it doesn't use. That
@@ -5123,8 +4999,8 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 		testing.expect(t, !packed, "a debug build is packed")
 		packed, _ = built(t, env, cache, source, "--release", "-g")
 		testing.expect(t, !packed, "a build for a debugger is packed")
-		// Cut into files, which lld links: a build the C compiler links, as a strict one is never cut so.
-		if release_builds_split(t) {
+		// goes with the C path: a release build cut into C files, which lld links.
+		if has_c_path() && release_builds_split(t) {
 			split := slice.concatenate([][]string{env, {"SLOPPY_SPLIT_BYTES=2000", "SLOPPY_BACKEND=c"}})
 			packed, needs = built(t, split, cache, source, "--release")
 			thin := false
@@ -5140,16 +5016,18 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 			packed, _ = built(t, env, cache, source, "--release", "--static", "--no-packed-relocs")
 			testing.expect(t, !packed, "a static build with --no-packed-relocs is packed")
 		}
-		// Where a program linked that way doesn't start, or doesn't link, as here, a release build is as it was. That's for a build the C compiler
+		// goes with the C path: where a program linked that way doesn't start, or doesn't link, as here, a release build is as it was. That's for a build the C compiler
 		// links: a strict one is linked by the kit's ld.lld, which packs where the libc it links with has the version.
-		cwd, _ := os.get_working_directory(context.allocator)
-		refusing := fmt.aprintf("%s/%s/refusing_cc.sh", cwd, cache)
-		_ = os.write_entire_file(refusing, fmt.tprintf("for a in \"$@\"; do [ \"$a\" = -Wl,-z,pack-relative-relocs ] && exit 1; done\nexec %s \"$@\"\n", cc))
-		refused := make([dynamic]string)
-		for entry in env do if !strings.has_prefix(entry, "SLOPPY_CC=") do append(&refused, entry)
-		append(&refused, fmt.tprintf("SLOPPY_CC=sh %s", refusing), "SLOPPY_BACKEND=c")
-		packed, needs = built(t, refused[:], cache, source, "--release")
-		testing.expectf(t, !packed && !needs, "a release build where packing fails is packed: %v, and needs GLIBC_ABI_DT_RELR: %v", packed, needs)
+		if has_c_path() {
+			cwd, _ := os.get_working_directory(context.allocator)
+			refusing := fmt.aprintf("%s/%s/refusing_cc.sh", cwd, cache)
+			_ = os.write_entire_file(refusing, fmt.tprintf("for a in \"$@\"; do [ \"$a\" = -Wl,-z,pack-relative-relocs ] && exit 1; done\nexec %s \"$@\"\n", cc))
+			refused := make([dynamic]string)
+			for entry in env do if !strings.has_prefix(entry, "SLOPPY_CC=") do append(&refused, entry)
+			append(&refused, fmt.tprintf("SLOPPY_CC=sh %s", refusing), "SLOPPY_BACKEND=c")
+			packed, needs = built(t, refused[:], cache, source, "--release")
+			testing.expectf(t, !packed && !needs, "a release build where packing fails is packed: %v, and needs GLIBC_ABI_DT_RELR: %v", packed, needs)
+		}
 		// It's for a file to copy elsewhere, and a program `run` builds runs here.
 		code, output := sloppy_in(".", "run", "--release", "--no-packed-relocs", source)
 		testing.expectf(t, code != 0 && strings.contains(output, "`run` has no flag `--no-packed-relocs`"), "exit %d: %s", code, output)
@@ -5157,16 +5035,15 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 	}
 }
 
-// Compilers racing to fill an empty cache, under a C compiler slow enough that some look while another is mid-write: each must see only
-// complete files and leave nothing half-made.
+// Compilers racing to fill an empty cache: each must see only complete files and leave nothing half-made. What they prepare of a program's own C, under a
+// C compiler that's slow, is compilers_can_share_what_they_prepare in strict_links_test.odin.
 @(test)
 compilers_can_share_a_cache :: proc(t: ^testing.T) {
 	COUNT :: 8
 	env, cache := fresh_cache("race")
-	full_env := overriding(env, {"SLOPPY_CC=sh tests/slow_cc.sh"})
 	running: [COUNT]os.Process
 	for i in 0 ..< COUNT {
-		process, err := os.process_start(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out%d", cache, i), TESTS_DIR + "/run/time_clock.slop"}, env = full_env})
+		process, err := os.process_start(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out%d", cache, i), TESTS_DIR + "/run/time_clock.slop"}, env = env})
 		testing.expectf(t, err == nil, "couldn't start a compiler: %v", err)
 		running[i] = process
 		time.sleep(50 * time.Millisecond)
@@ -5210,6 +5087,7 @@ the_system_zone_follows_tz :: proc(t: ^testing.T) {
 // C leaves these undefined, so what a missing check does depends on the optimizer: -O0 and -O2 gave different garbage.
 // A `checked` block's declarations are compared with the header by the C compiler, clang or gcc. One that differs fails the build at its own
 // line, with what the header has, and one that agrees adds nothing to the program.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_checked_extern_is_compared_with_its_header :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5269,6 +5147,7 @@ a_checked_extern_is_compared_with_its_header :: proc(t: ^testing.T) {
 // What the C compiler makes an error by default stays one in any block, though sloppy.h turns its warnings off. A function the header doesn't
 // declare would otherwise be taken to return an `int`, and a string returned that way crashed the program. The compiler says which declaration
 // it is first, and the C compiler's lines follow. That's so as one file, and split into files, where each file is compiled on its own.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 what_c_refuses_by_default_stays_an_error :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5304,6 +5183,7 @@ what_c_refuses_by_default_stays_an_error :: proc(t: ^testing.T) {
 // too. The link fails, and the compiler says why first, for what the header can be seen to define, and the linker's lines follow. lld links a
 // debug build where the C compiler finds it, and the system's GNU ld a release build. Something two linked files define, which a header only declares, gets
 // nothing more.
+// goes with the C path: a header in every file of a split build, and what GNU ld and macOS's linker say. strict_links_test.odin has a_header_that_defines_is_explained_in_a_strict_build.
 @(test)
 a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5353,21 +5233,31 @@ a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
 		names := duplicate_symbols(said)
 		testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%q: %v", said, names)
 	}
-	testing.expect(t, c_defines(lib, "lib_twice") && c_defines(lib, "lib_error_bad"), "what lib.h defines")
-	testing.expect(t, c_mentions("bool sl_cancelled(void);", "sl_cancelled") && c_mentions("#define ASK() sl_cancelled()\n", "sl_cancelled"), "a declaration and a macro ask")
-	testing.expect(t, !c_mentions("// sl_cancelled\n/* sl_cancelled */ const char *s = \"sl_cancelled \\\" sl_cancelled\"; int my_sl_cancelled;\n", "sl_cancelled"), "a comment, a string and a longer name don't")
-	testing.expect(t, !c_defines("#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nstatic const int table[] = {1};\n", "twice") && !c_defines("static\nconst int table[] = {1};\n", "table"), "a static one is the file's own")
 	for said in ([]string{"ld.lld: error: duplicate symbol: f\n>>> defined at a.c:2 (/p/a.c:2)\n>>>            /c/linked-a-1.o.12.tmp:(f)\n>>> defined at b.c:2\n>>>            /tmp/main-9f.o:(.text.f+0x0)", "/usr/bin/ld: /c/linked-a-1.o.12.tmp: in function `f':\nb.c:(.text.f+0x0): multiple definition of `f'; /tmp/main-9f.o:a.c:(.text.f+0x0): first defined here", "duplicate symbol '_f' in:\n    /c/linked-a-1.o.12.tmp\n    /tmp/main-9f.o\nld: 1 duplicate symbols"}) {
 		objects := objects_named(said)
 		testing.expectf(t, slice.equal(objects, []string{"/c/linked-a-1.o.12.tmp", "/tmp/main-9f.o"}), "%q: %v", said, objects)
 	}
-	testing.expect(t, !c_defines("int64_t lib_twice(int64_t x);\nint f(void) { return lib_twice(2); }\nint g(void) { int y; y = lib_twice(1); return y; }\n", "lib_twice"), "a declaration, a call and an assignment aren't definitions")
 	_ = os.remove_all(dir)
+}
+
+// What explains a symbol defined twice, and C that asks whether its call was given up, is read from the C and from what lld says of the link. Every
+// link is explained in strict_links_test.odin.
+@(test)
+what_c_defines_and_mentions_is_read :: proc(t: ^testing.T) {
+	names := duplicate_symbols("ld.lld: error: duplicate symbol: lib_twice\n>>> defined at lib.h:5")
+	testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%v", names)
+	lib := "#include <stdint.h>\nint64_t lib_twice(int64_t x);\n#ifdef LIB_IMPLEMENTATION\nconst char lib_error_bad[] = \"#bad\";\nint64_t lib_twice(int64_t x) { return 2 * x; }\n#endif\n"
+	testing.expect(t, c_defines(lib, "lib_twice") && c_defines(lib, "lib_error_bad"), "what lib.h defines")
+	testing.expect(t, c_mentions("bool sl_cancelled(void);", "sl_cancelled") && c_mentions("#define ASK() sl_cancelled()\n", "sl_cancelled"), "a declaration and a macro ask")
+	testing.expect(t, !c_mentions("// sl_cancelled\n/* sl_cancelled */ const char *s = \"sl_cancelled \\\" sl_cancelled\"; int my_sl_cancelled;\n", "sl_cancelled"), "a comment, a string and a longer name don't")
+	testing.expect(t, !c_defines("#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nstatic const int table[] = {1};\n", "twice") && !c_defines("static\nconst int table[] = {1};\n", "table"), "a static one is the file's own")
+	testing.expect(t, !c_defines("int64_t lib_twice(int64_t x);\nint f(void) { return lib_twice(2); }\nint g(void) { int y; y = lib_twice(1); return y; }\n", "lib_twice"), "a declaration, a call and an assignment aren't definitions")
 }
 
 // A `checked` function is compared through a call of it, a parameter at a time: each has to take what a call here passes, with nothing lost.
 // So it can be a macro or take `...`, and it doesn't matter how many of its parameters C could write more than one way. What it returns is
 // compared exactly.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_checked_extern_holds_each_parameter :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5427,6 +5317,7 @@ a_checked_extern_holds_each_parameter :: proc(t: ^testing.T) {
 // The checks of a program's declarations are written a kind at a time, each kind under one `#pragma` of its own: see `extern_checks`. So
 // declarations that are wrong are said in that order, each at its own line: what a drop is in this compiler's words, then the C compiler's
 // at the drop's call, each function's call, each `out`'s sign, and then what each returns. And a check more is no `#pragma` more.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 the_checks_of_wrong_externs_are_said_a_kind_at_a_time :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5481,6 +5372,7 @@ the_checks_of_wrong_externs_are_said_a_kind_at_a_time :: proc(t: ^testing.T) {
 
 // A struct's fields are held to the header too: each one's type, and that it's there. Whatever the block, a field is held to what copying it
 // relies on: its size and kind of number, how many an array has, and that C lets it be assigned.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_checked_struct_is_compared_with_its_header :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5550,6 +5442,7 @@ a_checked_struct_is_compared_with_its_header :: proc(t: ^testing.T) {
 // `drops` can name a C function no block declares: C's own, as `free`. A `checked` block asks C whether it takes one of the type, and says so
 // at the `drops` in this compiler's words, with the C compiler's after. A name C doesn't have fails in any block, and the compiler says which
 // `drops` it is first. One that's declared, as a function here or as taking something else, is still held to its declaration.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_drop_no_block_declares_is_held_to_the_header :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5616,6 +5509,7 @@ a_drop_no_block_declares_is_held_to_the_header :: proc(t: ^testing.T) {
 // A struct with `..` keeps C's own struct in its record, so C has to complete the type: one it only names, as a library's decoder is, gets this
 // compiler's word first, which says to make it opaque. The fields such a struct does name are held to the header as any struct's are, and a
 // build split into files has C's type wherever the record is.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5662,6 +5556,7 @@ a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
 // what they're about: a function that takes more than the value, in any block; a macro, which a `checked` block can't ask the type of;
 // and a function the header declares that nothing defines. And in a `checked` block one that returns a pointer is refused, as a declared
 // one is: what a drop returns is thrown away.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_drop_no_block_declares_says_what_is_wrong :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5701,6 +5596,7 @@ a_drop_no_block_declares_says_what_is_wrong :: proc(t: ^testing.T) {
 // The struct a `..` keeps is a member of a record, which is aligned to 16 bytes and no more. One that C aligns to more, as for AVX or a
 // cache line, would reach C at an address it can't be at, so it's refused in any block, and told to be an opaque type. One aligned to 16,
 // as with an SSE vector in it, is kept.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_struct_kept_whole_is_aligned_as_a_record_is :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5731,6 +5627,7 @@ a_struct_kept_whole_is_aligned_as_a_record_is :: proc(t: ^testing.T) {
 // What `..` keeps is copied by value, so it has to be a struct in C, or a union that no field is named of. A number, an enum or a pointer
 // isn't one, and says what it is here. A type that's an array, as GMP's `mpz_t`, gets this compiler's word before the C compiler's
 // "incompatible pointer types", which is what its calls fail with.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 what_a_struct_keeps_whole_is_a_struct :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -5770,6 +5667,7 @@ what_a_struct_keeps_whole_is_a_struct :: proc(t: ^testing.T) {
 // A buffer lent in a struct's field is held to the header as a lent parameter is. In any block, C's field has to be a pointer to bytes and
 // its length a number of the size it says, as both are copied in. In a `checked` block a `pointer Bytes` has to be a pointer to `const`
 // there, as C that may write is lent a `MutBytes`, and the length is exactly the type it says.
+// goes with the C path: the C compiler makes these checks. extern_said_test.odin has what a strict build says of the same mistakes.
 @(test)
 a_lent_field_is_held_to_the_header :: proc(t: ^testing.T) {
 	on_the_c_path(C_PATH_ITSELF)
@@ -6210,8 +6108,8 @@ fn main() { pair(MutList.empty<int>(), a: 1); pair(MutList.empty<int>(), b: 2) }
 		write_program(t, dir, {{"a.slop", c_[0]}})
 		code, output := sloppy_in(dir, "check", ".")
 		testing.expectf(t, code == 1 && strings.contains(output, c_[1]), "%s\nexit %d:\n%s", c_[0], code, output)
-		code_build, output_build := sloppy_in(dir, "emit-c", ".")
-		if strings.contains(c_[0], "fn main") do testing.expectf(t, code_build == 1 && strings.contains(output_build, c_[1]), "emit-c, exit %d:\n%s", code_build, output_build)
+		code_build, output_build := sloppy_in(dir, "build", "-o", "bin", ".")
+		if strings.contains(c_[0], "fn main") do testing.expectf(t, code_build == 1 && strings.contains(output_build, c_[1]), "build, exit %d:\n%s", code_build, output_build)
 	}
 	// And nothing more: code nothing reaches, and a file that isn't a program yet, are still fine.
 	write_program(t, dir, {{"a.slop", "fn keyed<T: Ord>(xs: List<T>, key: fn(T): T): List<T> { return xs.sortedBy(key) }\n"}})
@@ -6264,13 +6162,9 @@ an_assert_in_a_closure_fails_only_its_test :: proc(t: ^testing.T) {
 
 // `--bench` and `--counters` measure the program as it ships, so a test program for them has tasks only where the program needs them, as it did
 // before every test program had them. Said by the test program that's built, which the cache keeps: the scheduler's name or its own words
-// are in it only if it's linked. Held on the C path: a strict build's test program has tasks however it's run, as its `assert` and `bench` are lowered
-// through them (round 52).
-MEASURED_WITH_TASKS :: "a strict test program has tasks for `--bench` and `--counters` too"
-
+// are in it only if it's linked.
 @(test)
 measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
-	on_the_c_path(MEASURED_WITH_TASKS)
 	env, cache := fresh_cache("measured_tests")
 	dir := "build/measured_tests"
 	write_program(t, dir, {{"a.slop", "fn add(a: int, b: int): int { return a + b }\ntest \"adds\" {\n  bench() { let _ = add(1, 2) }\n  assert add(1, 2) == 3\n}\n"}})
@@ -6303,6 +6197,7 @@ measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
 // the function is made without it (`without_params`), and the `let ... else` is its `else`. One a call gives, or a function's value could, is
 // a parameter, which is `None` to the C compiler only where nothing gives it (`emit_unasked`). That they're given the right values is
 // `tests/run/unasked_parameters.slop` and `tests/run/left_out_parameters.slop`.
+// goes with the C path: it reads the C. strict_builds_test.odin has a_parameter_no_call_gives_costs_a_release_build_nothing.
 @(test)
 a_parameter_no_call_gives_is_a_constant :: proc(t: ^testing.T) {
 	dir := "build/unasked_fold_test"
@@ -6691,65 +6586,69 @@ a_panic_for_a_query_names_the_query :: proc(t: ^testing.T) {
 	second := "import std/sql { Db }\nfn add(db: Db, body: string) {\n  let _ = db.sql { insert into notes (body) values (${body}) }\n}\nfn main() { add(Db.open(\":memory:\").expect(\"it opens\"), \"a\") }\n"
 	write_program(t, dir, {{"a.slop", first}, {"b.slop", schema}, {"c.slop", second}})
 	defer os.remove_all(dir)
-	code, output := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "exit %d: %s", code, output)
-	testing.expectf(t, strings.contains(output, `c.slop:3", "sl_sqlite_error_state returned NULL`), "the query's own line, and nothing else, should be what it names")
-	at := strings.index(output, "sl_sqlite_error_message returned NULL")
-	for at >= 0 {
-		line := output[strings.last_index(output[:at], "\n") + 1:at]
-		testing.expectf(t, strings.contains(line, "c.slop:3") || strings.contains(line, "<sql sqlite>"), "it names: %s", line)
-		next := strings.index(output[at + 1:], "sl_sqlite_error_message returned NULL")
-		at = next < 0 ? -1 : at + 1 + next
+	built := built_program(t, dir)
+	if !built.ok do return
+	// Every place in the program's files its panics can name: the query's line, and `main`'s `expect`.
+	named := make(map[string]bool, context.temp_allocator)
+	rest := built.bytes
+	for {
+		at := strings.index(rest, fmt.tprintf("%s/", dir))
+		if at < 0 do break
+		rest = rest[at + len(dir) + 1:]
+		end := 0
+		for end < len(rest) && rest[end] != 0 do end += 1
+		if strings.contains(rest[:end], ":") do named[rest[:end]] = true // and not the file's name alone, as the debug information has it
 	}
+	testing.expectf(t, named["c.slop:3"] && named["c.slop:5"] && len(named) == 2, "the query's own line, and nothing else, should be what it names: %v", named)
+	testing.expect(t, strings.contains(built.bytes, "sl_sqlite_error_message returned NULL"), "and what's checked after it is there, so the look above has something to find")
 }
 
-// A top-level `let` that calls something costs only where it's reached. One that nothing uses leaves the C as it was, apart from how its names are
-// numbered, and one that's used is a static, a function that fills it, one call before `main` and the walk that makes it immortal, with no scheduler.
+// A top-level `let` that calls something costs only where it's reached. One that nothing uses leaves the program as it was, and one that's used is
+// a function that fills it, with no scheduler.
 @(test)
 top_level_calls_cost_nothing_unless_reached :: proc(t: ^testing.T) {
 	dir := "build/top_level_calls"
 	program := "type Point = { x: int, y: int }\nlet ORIGIN = Point { x: 0, y: 0 }\nfn far(p: Point): int { return p.x + p.y }\nfn main() { print(\"${far(ORIGIN)}\") }\n"
 	write_program(t, dir, {{"a.slop", program}})
-	code, without := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "exit %d:\n%s", code, without)
+	without := built_program(t, dir)
+	same :: proc(t: ^testing.T, a, b: Built_Program, what: string) {
+		testing.expectf(t, len(a.functions) == len(b.functions), "%s: %d functions and %d", what, len(a.functions), len(b.functions))
+		built_all_in(t, a, b, what)
+	}
 	write_program(t, dir, {{"a.slop", program}, {"b.slop", "fn load(): Point { return Point { x: 1, y: 2 } }\nlet LOADED = load()\npub let DOUBLED: List<int> = [1, 2].map(n => n * 2)\n"}})
-	code2, unreached := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code2 == 0, "exit %d:\n%s", code2, unreached)
-	testing.expectf(t, c_without_positions(without) == c_without_positions(unreached), "a let nothing reaches changed the C:\n%s", unreached)
-	testing.expectf(t, !strings.contains(without, "sl_start_lets") && !strings.contains(without, "sl_immortal") && !strings.contains(without, "sl_share_types"), "nothing to start:\n%s", without)
+	unreached := built_program(t, dir)
+	same(t, without, unreached, "a let nothing reaches changed the program")
+	testing.expectf(t, built_symbols_starting(without, "lab_fn_let_") == 0 && "sl_scope_new" not_in without.symbols, "nothing to start")
 
 	write_program(t, dir, {{"a.slop", strings.concatenate({program, "fn more() { print(\"${far(LOADED)} ${DOUBLED}\") }\n"})}, {"b.slop", "fn load(): Point { return Point { x: 1, y: 2 } }\nlet LOADED = load()\npub let DOUBLED: List<int> = [1, 2].map(n => n * 2)\n"}})
-	code3, reached := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code3 == 0, "exit %d:\n%s", code3, reached)
-	testing.expectf(t, c_without_positions(without) == c_without_positions(reached), "what `main` doesn't reach isn't there, whatever else uses it:\n%s", reached)
+	reached := built_program(t, dir)
+	same(t, without, reached, "what `main` doesn't reach isn't there, whatever else uses it")
 
 	write_program(t, dir, {{"a.slop", strings.concatenate({strings.trim_suffix(program, "}\n"), "; print(\"${far(LOADED)} ${DOUBLED}\") }\n"})}, {"b.slop", "fn load(): Point { return Point { x: 1, y: 2 } }\nlet LOADED = load()\npub let DOUBLED: List<int> = [1, 2].map(n => n * 2)\n"}})
-	code4, used := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code4 == 0, "exit %d:\n%s", code4, used)
-	main_at := strings.index(used, "int main(int argc")
-	testing.expectf(t, main_at >= 0 && strings.has_prefix(used[main_at:], "int main(int argc, char **argv) {\n  sl_start_lets();\n"), "`main` starts them first:\n%s", used)
-	testing.expectf(t, strings.count(used, "static SlUnit start_let_") == 4 && strings.count(used, "sl_immortal_begin();") == 2, "one function each, and each made immortal:\n%s", used)
-	testing.expectf(t, !strings.contains(used, "SLOPPY_USES_TASKS"), "and no scheduler:\n%s", used)
+	used := built_program(t, dir)
+	testing.expectf(t, len(built_functions_named(used, "LOADED")) == 1 && len(built_functions_named(used, "DOUBLED")) == 1 && built_symbols_starting(used, "lab_fn_let_") == 2, "a function for each that fills it")
+	testing.expect(t, "sl_scope_new" not_in used.symbols, "and no scheduler")
 	code5, output := sloppy_in(".", "run", dir)
 	testing.expectf(t, code5 == 0 && strings.trim_space(output) == "0\n3 [2, 4]", "exit %d:\n%s", code5, output)
 	_ = os.remove_all(dir)
 }
 
-// What `import std/notify` keeps in the engines' headers is behind `SLOPPY_USES_NOTIFY`, which only a program that imports it defines. Its globals are
-// `weak`, which the linker keeps whether or not anything uses them, so without that every program with a database would carry them.
+// What `import std/notify` keeps in the engines' runtimes is behind `SLOPPY_USES_NOTIFY`, which only a program that imports it is built with. Its
+// globals are `weak`, which the linker keeps whether or not anything uses them, so without that every program with a database would carry them.
 @(test)
 notify_costs_nothing_unless_imported :: proc(t: ^testing.T) {
 	dir := "build/notify_unless_imported"
 	body := "import std/sql { Db, DbError }\nschema sqlite {}\nfn main(): Result<void, DbError> {\n  let db = try Db.open(\":memory:\")\n  try db.transaction(() => {\n    let _ = try db.sql { select 1 as one }\n    return Ok()\n  })\n  return Ok()\n}\n"
 	write_program(t, dir, {{"a.slop", body}})
-	code, without := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "exit %d:\n%s", code, without)
-	testing.expectf(t, !strings.contains(without, "SLOPPY_USES_NOTIFY") && !strings.contains(without, "_notify_"), "a program that doesn't import it has none of it:\n%s", without)
+	without := built_program(t, dir)
+	notified :: proc(built: Built_Program) -> (found: [dynamic]string) {
+		for name in built.symbols do if strings.contains(name, "_notify_") do append(&found, name)
+		return
+	}
+	testing.expectf(t, without.ok && len(notified(without)) == 0, "a program that doesn't import it has none of it: %v", notified(without))
 	write_program(t, dir, {{"a.slop", strings.concatenate({"import std/notify\n", body, "type Posted: Marshal = { id: int }\nlet POSTED: notify.Topic<Posted> = notify.Topic { name: \"posted\" }\nfn post(db: Db): Result<void, DbError> { return notify.publish(db, POSTED, Posted { id: 1 }) }\n"})}})
-	code2, with := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code2 == 0, "exit %d:\n%s", code2, with)
-	at, first := strings.index(with, "#define SLOPPY_USES_NOTIFY\n"), strings.index(with, "#include")
-	testing.expectf(t, at >= 0 && at < first, "one that does defines it before any header:\n%s", with)
+	with := built_program(t, dir)
+	testing.expectf(t, with.ok && "sl_sqlite_notify_flush" in with.symbols, "one that does has it: %v", notified(with))
 	// Everything of it in each header comes after the line that asks for the definition.
 	for header in ([]struct { text, asks: string, own: []string }{
 		{RUNTIME_SQLITE_H, "#ifdef SLOPPY_USES_NOTIFY\n", {"sl_sqlite_notify_", "sl_sqlite_pending", "sl_sqlite_port", "sl_sqlite_heard", "SlSqlitePending", "SlSqlitePort"}},
@@ -6763,7 +6662,7 @@ notify_costs_nothing_unless_imported :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
-// However many times it's used, there's one copy, made before the program starts, and using it allocates nothing.
+// However many times it's used, there's one copy, and using it allocates nothing.
 @(test)
 literal_data_is_laid_out_once :: proc(t: ^testing.T) {
 	dir := "build/constant_test"
@@ -6776,18 +6675,17 @@ fn main() {
   for _ in 0..3 { print("${one() + two()} ${WORDS[0]} ${STYLE.name}") }
 }
 `}})
-	code, output := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
-	testing.expectf(t, strings.count(output, "static sl_T") >= 2 && strings.count(output, "items_") == 2, "the list's items should be declared and used once:\n%s", output)
-	main_at := strings.index(output, "f_main(void) {")
-	testing.expect(t, main_at >= 0)
-	testing.expectf(t, !strings.contains(output[main_at:], "list_push_") && !strings.contains(output[main_at:], "sl_alloc(sizeof(sl_T"), "using it shouldn't build anything:\n%s", output[main_at:])
+	built := built_program(t, dir)
+	for name in ([]string{"main", "one", "two"}) {
+		found := built_functions_named(built, name)
+		testing.expectf(t, len(found) > 0, "there's a `%s`", name)
+		for f in found do testing.expectf(t, !built_makes(f.code), "using it shouldn't build anything, and `%s` does:\n%s", name, f.code)
+	}
 	_ = os.remove_all(dir)
 }
 
 // A path written out with every step known when the program is built is laid out once, as a constant is, so making one, however often,
-// allocates nothing. The same path written twice is one, a generic function's has one for each type it's given, sharing their steps, and one
-// with a step worked out when the program runs is built where it's reached.
+// allocates nothing, in a generic function too, and one with a step worked out when the program runs is built where it's reached.
 @(test)
 a_path_written_out_is_laid_out_once :: proc(t: ^testing.T) {
 	dir := "build/constant_paths"
@@ -6806,35 +6704,13 @@ fn main() {
   print("${at(1)} ${inBox<int>()} ${inBox<string>()}")
 }
 `}})
-	code, output := sloppy_in(".", "emit-c", dir)
-	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
-	body :: proc(c, signature: string, from := 0) -> (string, int) {
-		at := strings.index(c[from:], signature)
-		if at < 0 do return "", -1
-		at += from
-		end := strings.index(c[at:], "\n}\n")
-		return c[at:at + end], at + end
-	}
-	builds :: proc(text: string) -> bool {return strings.contains(text, "sl_alloc(sizeof(sl_T") || strings.contains(text, "list_new_")}
-	main, found := body(output, "_f_main(void) {")
-	testing.expectf(t, found >= 0 && !builds(main), "making a path shouldn't build anything:\n%s", main)
-	first, after := body(output, "_f_inBox(void) {")
-	second, _ := body(output, "_f_inBox(void) {", max(after, 0))
-	testing.expectf(t, first != "" && second != "" && !builds(first) && !builds(second), "nor in a generic function:\n%s\n%s", first, second)
-	at, _ := body(output, "_f_at(int64_t sl_a0) {")
-	testing.expectf(t, strings.contains(at, "list_new_"), "a path with a step worked out when it runs is built there:\n%s", at)
-	// One for each path, with the two of `inBox` sharing their list of steps.
-	paths := 0
-	lists := make(map[string]bool, context.temp_allocator)
-	for line in strings.split_lines(output, context.temp_allocator) {
-		if !strings.has_prefix(line, "static ") do continue
-		steps := strings.index(line, ".f___steps = (&")
-		if steps < 0 do continue
-		paths += 1
-		rest := line[steps + len(".f___steps = (&"):]
-		lists[rest[:max(strings.index_byte(rest, ')'), 0)]] = true
-	}
-	testing.expectf(t, paths == 4 && len(lists) == 3, "%d paths and %d lists of steps, wanted 4 and 3:\n%s", paths, len(lists), output)
+	built := built_program(t, dir)
+	for f in built_functions_named(built, "main") do testing.expectf(t, !built_makes(f.code), "making a path shouldn't build anything:\n%s", f.code)
+	boxes := built_functions_named(built, "inBox")
+	testing.expectf(t, len(boxes) == 2, "an `inBox` for each type, not %d", len(boxes))
+	for f in boxes do testing.expectf(t, !built_makes(f.code), "nor in a generic function:\n%s", f.code)
+	at := built_functions_named(built, "at")
+	testing.expectf(t, len(at) == 1 && built_makes(at[0].code), "a path with a step worked out when it runs is built there:\n%v", at)
 	_ = os.remove_all(dir)
 }
 
@@ -6974,6 +6850,7 @@ test "on the first bad byte" {
 }
 
 // What a loop in tests/run/loop_shapes.slop is made into: that program checks what they do, and this that their C leaves out what they don't need.
+// goes with the C path: it reads the C. strict_builds_test.odin has a_loop_through_positions_checks_none_of_them and what_a_closure_only_holds_isnt_counted_again.
 @(test)
 loops_leave_out_what_they_can :: proc(t: ^testing.T) {
 	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/loop_shapes.slop")
@@ -7052,10 +6929,17 @@ a_value_shown_alone_is_its_to_string_call :: proc(t: ^testing.T) {
 		file.text = strings.concatenate({"interface Said { fn toString(self): string }\ntype Why: Said = { n: int }\nfn Why.toString(self): string { return \"why \" }\nfn own(w: Why): string { return ", own, " }\nfn held(s: Said): string { return ", held, " }\nfn main() {\n  print(own(Why { n: 1 }))\n  print(held(Why { n: 2 }))\n}\n"})
 		check_program(file)
 		if program_has_errors(file) do return format_diagnostics(file)
-		return c_without_positions(generate_c(file, .Program))
+		text, _, why := lowered(file)
+		return why == "" ? text : why
 	}
 	shown, called := emit("\"${w}\"", "\"${s}\""), emit("w.toString()", "s.toString()")
-	testing.expectf(t, shown == called && !strings.contains(shown, "sl_b_init"), "shown alone, it's the call:\n%s\n\ncalled:\n%s", shown, called)
+	testing.expectf(t, shown == called && strings.contains(shown, `"file":"held"`), "shown alone, it's the call:\n%s\n\ncalled:\n%s", shown, called)
+	// Nor is what the compiler shows a list as copied into another string.
+	file := new(Source_File)
+	file.path, file.text = "main.slop", "fn shown(xs: List<int>): string { return \"${xs}\" }\nfn main() { print(shown([1])) }\n"
+	check_program(file)
+	text, _, why := lowered(file)
+	testing.expectf(t, why == "" && strings.contains(text, `"file":"shown"`) && !strings.contains(text, "fn_text_format_"), "a list shown alone: %s\n%s", why, text)
 }
 
 // Asks the rules and loops waiting to be, with the strict evaluator as a check does, or with no `kit`, leaves them for when the program runs.

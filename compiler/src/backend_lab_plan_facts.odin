@@ -66,7 +66,7 @@ lab_plan_named :: proc(res: Res_Call, caller_site := false) -> bool {
 	for arg, i in f.decl.args {
 		if arg.default == nil do continue
 		if g.ir_only == nil || i >= len(res.slots) do return false
-		if res.slots[i] != nil do continue
+		if res.slots[i] != nil || lab_default_anywhere(f) do continue
 		// lab_literal_default checks the concrete type in the caller.
 		if _, unit := arg.default.res.(Res_Unit); unit do continue
 		// The checker also inserts Some for an implicitly lifted literal.

@@ -121,7 +121,7 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 		whole := 0
 		if is_c_whole(t) {
 			use, known := lab_ir_struct_use(g.ir_only.facts, t)
-			if !known || use.facts.align > 8 do return false
+			if !known || use.facts.align > 16 do return false
 			whole = lab_mem_round(max(use.facts.size, 1), 8) / 8
 		}
 		ct.root = is_cycle_root(t)
@@ -409,25 +409,36 @@ lab_ir_tables :: proc(g: ^Gen, entries: ^[dynamic]Lab_Function) -> bool {
 	return true
 }
 
-// A Decimal wrapper shares the primitive comparator, including its name.
-lab_ir_order_id :: proc(t: ^Type) -> int {
-	return lab_ir_helper_id(lab_decimal_type(t) ? t_decimal : t)
+// A one-value type with no `compare` of its own has the order of what it holds, and shares its comparator, including the name.
+lab_ir_ordered :: proc(t: ^Type) -> ^Type {
+	t := prune(t)
+	for t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil && order_method(t) == nil do t = prune(subst(t.info.base, t.info.params, t.args))
+	return t
+}
+
+lab_ir_order_id :: proc(t: ^Type) -> int {return lab_ir_helper_id(lab_ir_ordered(t))}
+
+// Whether a value of this is one word, which a `compare` of its type's can be given.
+lab_ordered_word :: proc(ct: ^C_Type) -> bool {
+	_, word := lab_con_mask(ct)
+	return word
 }
 
 // Discover tuple comparisons recursively. The runtime has direct sorts
 // for int, float and string, but a tuple may need their scalar orders too.
 lab_ir_order :: proc(g: ^Gen, t: ^Type) -> string {
 	if !lab_ir_require(g, t) do return ""
+	t := lab_ir_ordered(t)
 	ct := lab_ir_layout(g, t)
 	id := lab_ir_order_id(t)
 	if fn := g.ir_only.orders[id]; fn != nil do return fn.name
 	if !lab_ir_may_write() do return ""
-	t := lab_canon(t)
-	if t.kind == .Variant || lab_decimal_type(t) do t = ct.type
+	t = lab_canon(t)
+	if t.kind == .Variant || lab_decimal_type(t) && order_method(t) == nil do t = ct.type
 	fn: ^Lab_Function
-	if t.kind == .Prim && t.prim != .Bool || lab_nominal_int(t) && order_method(t) == nil {
+	if t.kind == .Prim && t.prim != .Bool {
 		fn = lab_con_ordering(g, ct)
-	} else if method := order_method(t); method != nil && ct.heap && lab_ordinary_body(method) {
+	} else if method := order_method(t); method != nil && (lab_ordered_word(ct) || lab_decimal_type(t)) && lab_ordinary_body(method) {
 		inst := lab_ir_instance(method, own_params(method), t.args)
 		fn = lab_con_order_method(g, aprintf("cmp_v%d", id), ct, aprintf("lab_%s", inst.name), method)
 	} else if t.kind == .Named && t.info.is_tuple {

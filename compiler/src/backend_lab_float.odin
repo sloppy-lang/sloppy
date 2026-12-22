@@ -12,6 +12,9 @@ lab_float_type :: proc(t: ^Type) -> bool {
 	return t != nil && (t.kind == .Prim && t.prim == .Float || t.kind == .Var && t.literal == .Float)
 }
 
+// The same without a one-value type where this build mixes in stock C's functions, which have their own ways with those.
+lab_double_type :: proc(t: ^Type) -> bool {return lab_float_type(t) || ir_only_build && lab_float_word(t)}
+
 lab_float_option :: proc(t: ^Type) -> bool {
 	return lab_numeric_option(t) && lab_float_word(prune(t).args[0])
 }
@@ -74,7 +77,7 @@ lab_float_bridge :: proc(out: ^strings.Builder, call: Lab_Call, expr: string) {
 }
 
 lab_float_digits :: proc(e: ^Expr, l: ^Lab_Lowering = nil) -> string {
-	single := lab_f32_type(e.type)
+	single := lab_f32_type(e.type) || l != nil && l.gen.ir_only != nil && lab_f32_type(lab_body_type(l, e))
 	// A whole literal in T: Arithmetic takes the concrete operand's cast.
 	if !single && !lab_float_type(e.type) && (l == nil || !lab_float_word(lab_body_type(l, e))) do return ""
 	#partial switch v in e.v {
@@ -82,7 +85,7 @@ lab_float_digits :: proc(e: ^Expr, l: ^Lab_Lowering = nil) -> string {
 	case Int_Lit: return lab_float_literal(v.text, single)
 	case Unary:
 		if v.op != .Neg do return ""
-		if single && !lab_f32_type(v.value.type) do return ""
+		if single && !lab_f32_type(v.value.type) && (l == nil || l.gen.ir_only == nil || !lab_f32_type(lab_body_type(l, v.value))) do return ""
 		if !single && !lab_float_type(v.value.type) && (l == nil || !lab_float_word(lab_body_type(l, v.value))) do return ""
 		// Like gen_unary, cast after negation here: -0 differs from -0.0.
 		if lit, whole := v.value.v.(Int_Lit); whole do return lab_float_literal(lit.text, single, true)
@@ -273,7 +276,7 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 			return lab_list_index(l, slot.key, .I64, t, slot.holder, slot.index, e.pos), true
 		}
 		id, bound := l.floats[local.binding]
-		if !bound do return 0, false
+		if !bound do return lab_deferred_word(l, e)
 		if l.fn.code[id].op == .Slot do id = lab_add(l, {op = .Load, kind = .I64, a = id})
 		return id, true
 	case Unary:
@@ -348,24 +351,13 @@ lab_float_compare :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int
 	return lab_float_call(l, e.pos, name, expr, .Bool, {a, b}), true
 }
 
-lab_float_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int) -> bool {
+lab_float_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int, t: ^Type) -> bool {
 	if l.fn.code[slot].op != .Slot do return false
 	value, ok := lab_float_value(l, v.value)
 	if !ok do return false
 	if v.op != .Set {
-		op: Binary_Op
-		#partial switch v.op {
-		case .Add: op = .Add
-		case .Sub: op = .Sub
-		case .Mul: op = .Mul
-		case .Div: op = .Div
-		case .Rem: op = .Rem
-		case: return false
-		}
 		old := lab_add(l, {op = .Load, kind = .I64, a = slot})
-		name, format := lab_float_arithmetic(op)
-		value = lab_float_call(l, v.target.pos, name, format, .I64, {old, value})
-		value = lab_float_rule(l, v.target, lab_body_type(l, v.target), value) or_return
+		value = lab_updated(l, v, t, old, value) or_return
 	}
 	lab_add(l, {op = .Store, a = slot, b = value})
 	lab_end_expr(l)

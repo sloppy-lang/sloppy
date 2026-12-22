@@ -83,7 +83,7 @@ Lab_ABI_Module :: struct {
 	types: []Lab_ABI_Type,
 }
 
-when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+when LAB_HOST {
 	#assert(size_of(Lab_ABI_Sig) == 48 && size_of(Lab_ABI_Inst) == 72 && size_of(Lab_Op) == 72)
 	#assert(size_of(Lab_ABI_Fn) == 104 && size_of(Lab_ABI_Name) == 48 && size_of(Lab_ABI_Module) == 40)
 	#assert(size_of(Lab_ABI_Type) == 32 && size_of(Lab_ABI_Member) == 16)

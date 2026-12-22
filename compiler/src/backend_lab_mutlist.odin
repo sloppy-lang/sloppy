@@ -112,13 +112,14 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	if !floating && !lab_mutlist(list) || lab_kind(lab_body_type(l, target.index)) != .I64 do return false
 	item := floating ? .I64 : lab_collection_item(list.args[0])
 	if floating ? !types_equal(list.args[0], lab_body_type(l, v.value)) : !lab_list_matches(list, lab_body_type(l, v.value), item) do return false
-	if v.op != .Set && item != .I64 do return false
+	decimal := l.gen.ir_only != nil && lab_decimal_type(list.args[0])
+	if v.op != .Set && item != .I64 && !decimal do return false
 	// The C bridge of a mixed build swaps the item as a pointer: an option or a Result held in a box is the strict adapter's (lab_con_list).
 	if l.gen.ir_only == nil && (lab_held_option(list.args[0]) || lab_result_type(list.args[0])) do return false
 	key, known := lab_list_key(list)
 	if !known do return false
 	if once, read_once := lab_read_once_of(l, target.base); read_once && !deferred && item == .I64 && types_equal(list, lab_binding_type(l, once.list)) {
-		if _, word := lab_list_word_item(l, list, item); word do return lab_mutlist_put(l, v, target, list, key, once, floating)
+		if _, word := lab_list_word_item(l, list, item); word do return lab_mutlist_put(l, v, target, list, key, once)
 	}
 	base, found := -1, true
 	if !deferred do base, found = lab_expr(l, target.base)
@@ -129,13 +130,8 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(gf.file, pos)
 
 	if v.op != .Set {
-		// An item of a ruled float type isn't asked its rule here.
-		if lab_float_ruled(list.args[0]) do return false
-		value: int
-		ok: bool
-		if floating do value, ok = lab_float_value(l, v.value)
-		else do value, ok = lab_expr(l, v.value)
-		if !ok || l.fn.code[value].kind != .I64 do return false
+		value, ok := lab_update_value(l, v, list.args[0])
+		if !ok do return false
 		if deferred do base, found = lab_expr(l, target.base)
 		if !found do return false
 		// It's read and then written, so the read can't let go of the list.
@@ -145,35 +141,16 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 			append(&l.owned, base)
 		}
 		old := lab_list_index(l, key, item, list.args[0], base, index, pos)
-		op := Binary_Op.Add
-		#partial switch v.op {
-		case .Add: op = .Add
-		case .Sub: op = .Sub
-		case .Mul: op = .Mul
-		case .Div: op = .Div
-		case .Rem: op = .Rem
-		case .Bit_And: op = .Bit_And
-		case .Bit_Or: op = .Bit_Or
-		case .Bit_Xor: op = .Bit_Xor
-		case .Shl: op = .Shl
-		case .Shr: op = .Shr
-		case: return false
-		}
-		if floating {
-			name, format := lab_float_arithmetic(op)
-			if name == "" do return false
-			value = lab_float_call(l, pos, name, format, .I64, {old, value})
-		} else do #partial switch v.op {
-		case .Add, .Sub, .Mul:
-			name := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul
-			value = lab_add(l, {op = name, kind = .I64, a = old, b = value, line = int(pos.line)})
-		case:
-			value = lab_math_call(l, op, old, value, pos)
-		}
+		value, ok = lab_updated(l, v, list.args[0], old, value)
+		if !ok do return false
 		call := Lab_Call{
 			result = item, params = slice.clone([]Lab_Kind{.Obj, .I64, .I64}),
 			takes = make([]bool, 3), args = slice.clone([]int{base, index, value}),
 			records = slice.clone([]string{"", key, "", ""}),
+		}
+		if decimal {
+			call.params[2], call.records[3] = .Obj, lab_record_key(list.args[0])
+			call.records[0] = call.records[3]
 		}
 		call.instance = aprintf("fn_list_exchange_%s_%d", gf.fc.name, len(l.fn.calls))
 		lab_list_call(l, {.Exchange, key, location, list.args[0]}, call, int(pos.line))
@@ -211,42 +188,14 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 
 // `xs[i] = value` or `xs[i] += value` of a list of numbers a loop read once (lab_read_lists_once): through the address of its items, in
 // stock's order, the position, then the value, then the check.
-lab_mutlist_put :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr, list: ^Type, key: string, once: Lab_Read_Once, floating: bool) -> bool {
+lab_mutlist_put :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr, list: ^Type, key: string, once: Lab_Read_Once) -> bool {
 	index := lab_expr(l, target.index) or_return
 	pos := v.target.pos
-	value: int
-	ok: bool
-	if floating do value, ok = lab_float_value(l, v.value)
-	else do value, ok = lab_expr(l, v.value)
-	if !ok || l.fn.code[value].kind != .I64 do return false
+	value := lab_update_value(l, v, list.args[0]) or_return
 	known := lab_in_range(l, target.base, target.index)
 	if v.op != .Set {
 		old := lab_list_at(l, key, .I64, list.args[0], once, index, known, pos)
-		op := Binary_Op.Add
-		#partial switch v.op {
-		case .Add: op = .Add
-		case .Sub: op = .Sub
-		case .Mul: op = .Mul
-		case .Div: op = .Div
-		case .Rem: op = .Rem
-		case .Bit_And: op = .Bit_And
-		case .Bit_Or: op = .Bit_Or
-		case .Bit_Xor: op = .Bit_Xor
-		case .Shl: op = .Shl
-		case .Shr: op = .Shr
-		case: return false
-		}
-		if floating {
-			name, format := lab_float_arithmetic(op)
-			if name == "" do return false
-			value = lab_float_call(l, pos, name, format, .I64, {old, value})
-		} else do #partial switch v.op {
-		case .Add, .Sub, .Mul:
-			name := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul
-			value = lab_add(l, {op = name, kind = .I64, a = old, b = value, line = int(pos.line)})
-		case:
-			value = lab_math_call(l, op, old, value, pos)
-		}
+		value = lab_updated(l, v, list.args[0], old, value) or_return
 		known = true // the read checked it
 	}
 	lab_list_put(l, key, list.args[0], once, index, value, known, pos)

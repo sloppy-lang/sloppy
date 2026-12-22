@@ -2,8 +2,8 @@
 package sloppy
 
 // The mistakes in an `extern` block, said by a strict build at the declaration, in the compiler's words: the same programs as the tests that
-// pin C's words (check_test.odin), which go with the C path. Each wrong program's errors and helps are each a line of what's said, and a
-// right one runs, and `check` says what the build does. Nothing said names the C compiler, its flags, or another backend.
+// pin C's words (check_test.odin), which go with the C path. Each wrong program's errors are each a line of what's said, once, and are all of
+// them, and a right one runs, and `check` says what the build does. Nothing said names the C compiler, its flags, or another backend.
 
 import "core:fmt"
 import "core:os"
@@ -15,6 +15,8 @@ Extern_Said :: struct {
 	name, main: string,
 	files:      [][2]string,
 	run:        bool,
+	frees:      bool, // run again sanitized, with what's left at the end said, as a handle that nothing dropped is
+	release:    bool, // run again as a release build
 	wants:      []string, // each a whole line of what's said, or what a run prints
 }
 
@@ -29,6 +31,14 @@ externs_said :: proc(t: ^testing.T, group: string, cases: []Extern_Said) {
 		code, output := sloppy_in(dir, c.run ? "run" : "build", "main.slop")
 		// `check` says what `build` does, before anything's built.
 		checked, said := sloppy_in(dir, "check", "main.slop")
+		if c.frees {
+			sanitized, printed := sloppy_with_env(dir, {"SLOPPY_CHECK_LEAKS=1"}, "run", "--sanitize", "main.slop")
+			testing.expectf(t, sanitized == 0 && printed == c.wants[0], "%s runs sanitized and leaves nothing: exit %d:\n%s", c.name, sanitized, printed)
+		}
+		if c.release {
+			released, printed := sloppy_in(dir, "run", "--release", "main.slop")
+			testing.expectf(t, released == 0 && printed == c.wants[0], "%s runs as a release build: exit %d:\n%s", c.name, released, printed)
+		}
 		_ = os.remove_all(dir)
 		if c.run {
 			testing.expectf(t, code == 0 && output == c.wants[0], "%s runs: exit %d:\n%s", c.name, code, output)
@@ -36,18 +46,21 @@ externs_said :: proc(t: ^testing.T, group: string, cases: []Extern_Said) {
 			continue
 		}
 		testing.expectf(t, code == 1, "%s is refused: exit %d:\n%s", c.name, code, output)
-		lines := strings.split_lines(output, context.temp_allocator)
-		for want in c.wants {
-			found := false
-			for line in lines do found ||= line == want
-			testing.expectf(t, found, "%s says\n%s\nand it said:\n%s", c.name, want, output)
-		}
 		testing.expectf(t, checked == 1, "%s doesn't check: exit %d:\n%s", c.name, checked, said)
-		checked_lines := strings.split_lines(said, context.temp_allocator)
-		for want in c.wants {
-			found := false
-			for line in checked_lines do found ||= line == want
-			testing.expectf(t, found, "%s's check says\n%s\nand it said:\n%s", c.name, want, said)
+		errors := 0
+		for want in c.wants do if strings.contains(want, ": error: ") do errors += 1
+		for by in ([][2]string{{"build", output}, {"check", said}}) {
+			lines := strings.split_lines(by[1], context.temp_allocator)
+			for want in c.wants {
+				times := 0
+				for line in lines do if line == want do times += 1
+				// A help can be the same for two of them.
+				testing.expectf(t, times == 1 || times > 1 && strings.has_prefix(want, "  help: "), "%s's %s says once\n%s\nand it said:\n%s", c.name, by[0], want, by[1])
+			}
+			// And nothing of what's right: each that's wrong is in `wants`.
+			made := 0
+			for line in lines do if strings.contains(line, ": error: ") do made += 1
+			testing.expectf(t, made == errors, "%s's %s says %d errors, and there are %d:\n%s", c.name, by[0], made, errors, by[1])
 		}
 		for never in ([]string{"clang", "gcc", "--backend", "sl_extern", "SLOPPY_", "_Static_assert", "can't lower", "isn't supported yet"}) {
 			testing.expectf(t, !strings.contains(output, never), "%s says nothing of `%s`:\n%s", c.name, never, output)
@@ -67,6 +80,10 @@ a_checked_extern_is_compared_with_its_header_without_c :: proc(t: ^testing.T) {
 		{name = "box_unchecked", run = true, main = "extern \"box.h\" {\n  const LIMIT: int\n  type Box = \"char *\"\n  fn box_size(name: string, room: out clong): int\n  fn box_open(n: cint): Box?\n}\nfn main() {\n  let (size, room) = box_size(\"a\")\n  print(\"${LIMIT} ${size} ${room} ${box_open(1).isNone()}\")\n}\n",
 		 files = {{"box.h", "#define LIMIT 10\n#define MASK 0x80000000u\ntypedef void *box_t;\nstatic inline unsigned long box_size(const char *name, long *room) { *room = 4; return 2; }\nstatic inline box_t box_open(int n) { return 0; }\n"}},
 		 wants = {"10 2 4 true\n"}},
+		// A handle a checked block's call gives back that isn't optional, from a `void *` typedef, and dropped by C's own function.
+		{name = "box_handle", run = true, frees = true, main = "extern \"box.h\" checked {\n  type Box = \"box_t\" drops box_close\n  fn box_new(n: cint): Box\n  fn box_get(b: Box): cint\n}\nfn main() {\n  let b = box_new(7)\n  print(\"${box_get(b)}\")\n}\n",
+		 files = {{"box.h", "#include <stdlib.h>\ntypedef void *box_t;\nstatic inline box_t box_new(int n) { int *p = malloc(sizeof(int)); *p = n; return p; }\nstatic inline int box_get(box_t b) { return *(int *)b; }\nstatic inline void box_close(box_t b) { free(b); }\n"}},
+		 wants = {"7\n"}},
 		{name = "box_wrong_out", run = false, main = "extern \"box.h\" {\n  const LIMIT: int\n  type Box = \"char *\"\n  fn box_size(name: string, room: out i32): int\n  fn box_open(n: cint): Box?\n}\nfn main() {\n  let (size, room) = box_size(\"a\")\n  print(\"${LIMIT} ${size} ${room} ${box_open(1).isNone()}\")\n}\n",
 		 files = {{"box.h", "#define LIMIT 10\n#define MASK 0x80000000u\ntypedef void *box_t;\nstatic inline unsigned long box_size(const char *name, long *room) { *room = 4; return 2; }\nstatic inline box_t box_open(int n) { return 0; }\n"}},
 		 wants = {"main.slop:4:29: error: `box_size` takes `long *` for `room` in box.h:4, and this `out i32` gives it an `int32_t *`", "  help: Write `out clong` for it, C's `long`."}},
@@ -93,7 +110,7 @@ a_checked_extern_holds_each_parameter_without_c :: proc(t: ^testing.T) {
 		 wants = {"119 1 7 4 5 6 1 65535 682\n"}},
 		{name = "calls_wrong", run = false, main = "extern \"calls.h\" checked {\n  fn writes(room: pointer Bytes)\n  fn ufill(x: out cint)\n  fn narrow(n: clong): clong\n  fn vsum(n: string): cint\n  fn TWICE(x: cint): clong\n  fn missing(x: cint)\n  fn reads(data: string): cint\n  type Wide = int \"double\"\n}\nfn main() {\n  writes(Bytes.new([1]))\n  print(\"${ufill()} ${narrow(4)} ${vsum(\"a\")} ${TWICE(3)} ${reads(\"a\")}\")\n  missing(1)\n}\n",
 		 files = {{"calls.h", "enum shade { DARK, LIGHT };\ntypedef unsigned short narrow_t;\n#define TWICE(x) ((x) * 2)\nstatic inline void writes(char *room) { room[0] = 'w'; }\nstatic inline int reads(const char *data) { return data[0]; }\nstatic inline void ufill(unsigned int *x) { *x = 7; }\nstatic inline long narrow(int n) { return n; }\nstatic inline int vsum(int n, ...) { return n; }\nstatic inline enum shade other(enum shade s) { return s == DARK ? LIGHT : DARK; }\nstatic inline narrow_t narrowed(narrow_t n) { return n; }\nstatic inline int many(const char *a, char *b, const char *c, const char *d, const char *e, const char *f, const char *g, const void *h, const unsigned char *i, const signed char *j) { return a[0] + b[0] + c[0] + d[0] + e[0] + f[0] + g[0] + *(const char *)h + i[0] + j[0]; }\n"}},
-		 wants = {"main.slop:2:13: error: `writes` takes `char *` for `room` in calls.h:4, so C may write through it, and a `Bytes` can't change", "  help: Write `pointer MutBytes` for it, and lend a `MutBytes`: `data.toMut()` copies a `Bytes` into one.", "main.slop:3:12: error: `ufill` takes `unsigned int *` for `x` in calls.h:6, and this `out cint` gives it an `int *`", "  help: Write `out cuint` for it, C's `unsigned int`.", "main.slop:4:13: error: `narrow` takes `int` for `n` in calls.h:7, and this declares `clong`", "  help: Write `cint` for it, C's `int`.", "main.slop:7:6: error: `missing` isn't declared in calls.h, so there's nothing to call", "  help: Check the name against calls.h, or declare it there.", "main.slop:9:8: error: `Wide` is a whole number here, and `double` isn't one in calls.h", "  help: A number type here is for a C type that's an integer or an `enum`. Write `float` where C has a `double`."}},
+		 wants = {"main.slop:2:13: error: `writes` takes `char *` for `room` in calls.h:4, so C may write through it, and a `Bytes` can't change", "  help: Write `pointer MutBytes` for it, and lend a `MutBytes`: `data.toMut()` copies a `Bytes` into one.", "main.slop:3:12: error: `ufill` takes `unsigned int *` for `x` in calls.h:6, and this `out cint` gives it an `int *`", "  help: Write `out cuint` for it, C's `unsigned int`.", "main.slop:4:13: error: `narrow` takes `int` for `n` in calls.h:7, and this declares `clong`", "  help: Write `cint` for it, C's `int`.", "main.slop:5:11: error: `vsum` takes `int` for `n` in calls.h:8, and this declares `string`, which is `char *` in C", "main.slop:6:22: error: `TWICE` is a macro in calls.h that gives `int`, and this declares `clong`, which is `long` in C", "main.slop:7:6: error: `missing` isn't declared in calls.h, so there's nothing to call", "  help: Check the name against calls.h, or declare it there.", "main.slop:9:8: error: `Wide` is a whole number here, and `double` isn't one in calls.h", "  help: A number type here is for a C type that's an integer or an `enum`. Write `float` where C has a `double`."}},
 		{name = "calls_out_cint", run = false, main = "extern \"calls.h\" {\n  fn ufill(x: out cint)\n}\nfn main() {\n  print(debug(ufill()))\n}\n",
 		 files = {{"calls.h", "enum shade { DARK, LIGHT };\ntypedef unsigned short narrow_t;\n#define TWICE(x) ((x) * 2)\nstatic inline void writes(char *room) { room[0] = 'w'; }\nstatic inline int reads(const char *data) { return data[0]; }\nstatic inline void ufill(unsigned int *x) { *x = 7; }\nstatic inline long narrow(int n) { return n; }\nstatic inline int vsum(int n, ...) { return n; }\nstatic inline enum shade other(enum shade s) { return s == DARK ? LIGHT : DARK; }\nstatic inline narrow_t narrowed(narrow_t n) { return n; }\nstatic inline int many(const char *a, char *b, const char *c, const char *d, const char *e, const char *f, const char *g, const void *h, const unsigned char *i, const signed char *j) { return a[0] + b[0] + c[0] + d[0] + e[0] + f[0] + g[0] + *(const char *)h + i[0] + j[0]; }\n"}},
 		 wants = {"main.slop:2:12: error: `ufill` takes `unsigned int *` for `x` in calls.h:6, and this `out cint` gives it an `int *`", "  help: Write `out cuint` for it, C's `unsigned int`."}},
@@ -136,13 +153,13 @@ a_checked_struct_is_compared_with_its_header_without_c :: proc(t: ^testing.T) {
 @(test)
 a_drop_no_block_declares_is_held_to_the_header_without_c :: proc(t: ^testing.T) {
 	externs_said(t, "thing", {
-		{name = "thing_drops_free", run = true, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops free\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
+		{name = "thing_drops_free", run = true, frees = true, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops free\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
 		 wants = {"true true\n"}},
-		{name = "thing_drops_thing_close", run = true, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops thing_close\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
+		{name = "thing_drops_thing_close", run = true, frees = true, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops thing_close\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
 		 wants = {"true true\n"}},
-		{name = "thing_unchecked_free", run = true, main = "extern \"thing.h\" {\n  type Thing = \"thing_t *\" drops free\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
+		{name = "thing_unchecked_free", run = true, frees = true, main = "extern \"thing.h\" {\n  type Thing = \"thing_t *\" drops free\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
 		 wants = {"true true\n"}},
 		{name = "thing_drops_takes_number", run = false, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops takes_number\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
@@ -160,7 +177,7 @@ a_drop_no_block_declares_is_held_to_the_header_without_c :: proc(t: ^testing.T) 
 		{name = "thing_drops_gone_unchecked", run = false, main = "extern \"thing.h\" {\n  type Thing = \"thing_t *\" drops thing_gone\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
 		 wants = {"main.slop:2:34: error: `Thing` drops with `thing_gone`, which no `extern` block here declares, and thing.h doesn't declare either", "  help: Check the name against thing.h, or declare what drops a `Thing` in the block."}},
-		{name = "thing_macro_declared", run = true, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops THING_FREE\n  type Other = \"other_t *\" drops free\n  fn THING_FREE(thing: Thing)\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
+		{name = "thing_macro_declared", run = true, frees = true, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops THING_FREE\n  type Other = \"other_t *\" drops free\n  fn THING_FREE(thing: Thing)\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
 		 wants = {"true true\n"}},
 		{name = "thing_macro_undeclared", run = false, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops THING_FREE\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
@@ -187,10 +204,10 @@ a_struct_kept_whole_is_held_to_the_header_without_c :: proc(t: ^testing.T) {
 @(test)
 a_drop_no_block_declares_says_what_is_wrong_without_c :: proc(t: ^testing.T) {
 	externs_said(t, "d", {
-		{name = "d_thing_free_int_checked", run = true, main = "extern \"d.h\" checked {\n  type T = \"thing *\" drops thing_free_int\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}\nfn main() {\n  let t = thing_new() else { return }\n  print(\"${thing_n(t)}\")\n}\n",
+		{name = "d_thing_free_int_checked", run = true, frees = true, main = "extern \"d.h\" checked {\n  type T = \"thing *\" drops thing_free_int\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}\nfn main() {\n  let t = thing_new() else { return }\n  print(\"${thing_n(t)}\")\n}\n",
 		 files = {{"d.h", "#include <stdlib.h>\ntypedef struct thing { int n; } thing;\nstatic inline thing *thing_new(void) { return calloc(1, sizeof(thing)); }\nstatic inline int thing_n(const thing *t) { return t->n; }\nstatic inline void thing_free2(thing *t, int flags) { (void)flags; free(t); }\nstatic inline thing *thing_free_ret(thing *t) { free(t); return NULL; }\nstatic inline int thing_free_int(thing *t) { free(t); return 0; }\nvoid thing_free_missing(thing *t);\n#define thing_free_macro(t) free(t)\n"}},
 		 wants = {"0\n"}},
-		{name = "d_thing_free_macro", run = true, main = "extern \"d.h\" {\n  type T = \"thing *\" drops thing_free_macro\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}\nfn main() {\n  let t = thing_new() else { return }\n  print(\"${thing_n(t)}\")\n}\n",
+		{name = "d_thing_free_macro", run = true, frees = true, main = "extern \"d.h\" {\n  type T = \"thing *\" drops thing_free_macro\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}\nfn main() {\n  let t = thing_new() else { return }\n  print(\"${thing_n(t)}\")\n}\n",
 		 files = {{"d.h", "#include <stdlib.h>\ntypedef struct thing { int n; } thing;\nstatic inline thing *thing_new(void) { return calloc(1, sizeof(thing)); }\nstatic inline int thing_n(const thing *t) { return t->n; }\nstatic inline void thing_free2(thing *t, int flags) { (void)flags; free(t); }\nstatic inline thing *thing_free_ret(thing *t) { free(t); return NULL; }\nstatic inline int thing_free_int(thing *t) { free(t); return 0; }\nvoid thing_free_missing(thing *t);\n#define thing_free_macro(t) free(t)\n"}},
 		 wants = {"0\n"}},
 		{name = "d_thing_free2", run = false, main = "extern \"d.h\" {\n  type T = \"thing *\" drops thing_free2\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}\nfn main() {\n  let t = thing_new() else { return }\n  print(\"${thing_n(t)}\")\n}\n",
@@ -214,6 +231,13 @@ a_drop_no_block_declares_says_what_is_wrong_without_c :: proc(t: ^testing.T) {
 @(test)
 a_struct_kept_whole_is_aligned_as_a_record_is_without_c :: proc(t: ^testing.T) {
 	externs_said(t, "al", {
+		// Aligned to 16, as a record is, it's kept, and C gets it where it can be: `vec_hidden` counts how far off it is.
+		{name = "al_fits", run = true, release = true, main = "extern \"al.h\" {\n  type Vec = struct \"vec_t\" { x: i32, .. }\n  fn vec_fill(a: out Vec, v: cint)\n  fn vec_hidden(a: pointer Vec): cint\n}\nfn main() {\n  let kept: MutList<Vec> = MutList.empty()\n  for i in 0..9 { kept.push(vec_fill(i)) }\n  var sum = 0\n  for v in kept { sum += vec_hidden(v) + int(v.x) }\n  print(\"${sum}\")\n}\n",
+		 files = {{"al.h", "#include <stdint.h>\n#include <stdalign.h>\ntypedef struct { alignas(64) int32_t x; int32_t hidden; } line_t;\ntypedef struct { alignas(16) int32_t x; int32_t hidden; } vec_t;\nstatic inline void line_fill(line_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int line_hidden(const line_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(line_t)); }\nstatic inline void vec_fill(vec_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int vec_hidden(const vec_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(vec_t)); }\n"}},
+		 wants = {"108\n"}},
+		{name = "al_fits_checked", run = true, release = true, main = "extern \"al.h\" checked {\n  type Vec = struct \"vec_t\" { x: i32, .. }\n  fn vec_fill(a: out Vec, v: cint)\n  fn vec_hidden(a: pointer Vec): cint\n}\nfn main() {\n  let kept: MutList<Vec> = MutList.empty()\n  for i in 0..9 { kept.push(vec_fill(i)) }\n  var sum = 0\n  for v in kept { sum += vec_hidden(v) + int(v.x) }\n  print(\"${sum}\")\n}\n",
+		 files = {{"al.h", "#include <stdint.h>\n#include <stdalign.h>\ntypedef struct { alignas(64) int32_t x; int32_t hidden; } line_t;\ntypedef struct { alignas(16) int32_t x; int32_t hidden; } vec_t;\nstatic inline void line_fill(line_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int line_hidden(const line_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(line_t)); }\nstatic inline void vec_fill(vec_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int vec_hidden(const vec_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(vec_t)); }\n"}},
+		 wants = {"108\n"}},
 		{name = "al_over", run = false, main = "extern \"al.h\" {\n  type Line = struct \"line_t\" { x: i32, .. }\n  fn line_fill(a: out Line, v: cint)\n  fn line_hidden(a: pointer Line): cint\n}\nfn main() {\n  let kept: MutList<Line> = MutList.empty()\n  for i in 0..9 { kept.push(line_fill(i)) }\n  var sum = 0\n  for v in kept { sum += line_hidden(v) + int(v.x) }\n  print(\"${sum}\")\n}\n",
 		 files = {{"al.h", "#include <stdint.h>\n#include <stdalign.h>\ntypedef struct { alignas(64) int32_t x; int32_t hidden; } line_t;\ntypedef struct { alignas(16) int32_t x; int32_t hidden; } vec_t;\nstatic inline void line_fill(line_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int line_hidden(const line_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(line_t)); }\nstatic inline void vec_fill(vec_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int vec_hidden(const vec_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(vec_t)); }\n"}},
 		 wants = {"main.slop:2:8: error: al.h:3 aligns `line_t`, which `Line` keeps whole with `..`, to 64 bytes, more than a record here is aligned to, so C would get one at an address it can't be at", "  help: Make it an opaque type, `type Line = \"line_t *\"`, which C allocates where it has to be, with `drops` naming what frees one."}},
@@ -298,6 +322,11 @@ a_checked_macro_is_said_at_its_declaration :: proc(t: ^testing.T) {
 		{name = "mac_no_result", run = false, main = "extern \"m.h\" checked {\n  fn NAME(x: cint)\n}\nfn main() {\n  NAME(1)\n}\n",
 		 files = {{"m.h", "#define TWICE(x) ((x) * 2)\n#define NAME(x) ((x) ? \"y\" : \"n\")\n"}},
 		 wants = {"main.slop:2:6: error: `NAME` is a macro in m.h that gives `char *`, and this declares no result", "  help: In a `checked` block what C gives back is declared: declare a result that's C's `char *`."}},
+		// Each wrong one in a block is said, as stock's C compiler said them all, and not only the first.
+		{name = "mac_three_wrong", run = false, main = "extern \"m.h\" checked {\n  fn TWICE(x: cint): string\n  fn NAME(x: cint)\n  fn THRICE(x: string): cint\n}\nfn main() {\n  print(TWICE(2))\n  NAME(1)\n  print(\"${THRICE(\"a\")}\")\n}\n",
+		 files = {{"m.h", "#define TWICE(x) ((x) * 2)\n#define NAME(x) ((x) ? \"y\" : \"n\")\n#define THRICE(x) ((x) * 3)\n"}},
+		 wants = {"main.slop:2:22: error: `TWICE` is a macro in m.h that gives `int`, and this declares `string`, which is `const char *` in C", "main.slop:3:6: error: `NAME` is a macro in m.h that gives `char *`, and this declares no result",
+		          "main.slop:4:6: error: `THRICE` is a macro in m.h, and what it expands to doesn't take what this declares", "3 errors"}},
 		{name = "mac_right", run = true, main = "extern \"m.h\" checked {\n  fn TWICE(x: cint): cint\n  fn NAME(x: cint): string\n}\nfn main() {\n  print(\"${TWICE(4)} ${NAME(1)}\")\n}\n",
 		 files = {{"m.h", "#define TWICE(x) ((x) * 2)\n#define NAME(x) ((x) ? \"y\" : \"n\")\n"}},
 		 wants = {"8 y\n"}},

@@ -1,0 +1,53 @@
+// A struct C aligns to 16 is kept whole with `..` and goes to C where C would have it, as an `out`, an `inout`, behind a `pointer`, by value
+// and given back, in a list and given back in memory. A union is kept whole as a struct is, and goes by value in the registers C's calling
+// convention gives it, whatever its members are. The block is `checked`.
+extern "support/extern_aligned.h" checked {
+  type Vec = struct "al_vec" { x: i32, .. }
+  type Wide = struct "al_wide" { a: float, .. }
+  type Num = struct "al_num" { .. }
+  type Real = struct "al_real" { .. }
+  type Three = struct "al_three" { .. }
+  type Big = struct "al_big" { .. }
+
+  fn al_vec_fill(v: out Vec, n: cint)
+  fn al_vec_hidden(v: pointer Vec): cint
+  fn al_vec_grow(v: inout Vec)
+  fn al_vec_make(n: cint): Vec
+  fn al_vec_sum(v: Vec): cint
+  fn al_wide_make(a: float, hidden: int): Wide
+  fn al_wide_hidden(w: pointer Wide): int
+
+  fn al_num_int(i: i32): Num
+  fn al_num_float(f: f32): Num
+  fn al_num_bits(u: Num): i32
+  fn al_num_value(u: Num, isFloat: cint): float
+  fn al_real_of(d: float): Real
+  fn al_real_twice(u: Real): float
+  fn al_three_of(a: i32, b: i32, c: i32): Three
+  fn al_three_sum(u: Three): i32
+  fn al_big_of(a: int, b: int, c: int): Big
+  fn al_big_sum(u: pointer Big): int
+}
+
+type Kept = { name: string, vec: Vec }
+
+fn main() {
+  let kept: MutList<Vec> = MutList.empty()
+  for i in 0..4 { kept.push(al_vec_fill(i)) }
+  var sum = 0
+  for v in kept { sum += al_vec_hidden(v) + int(v.x) }
+  print("${sum}") // expect: 18
+  let grown = al_vec_grow(al_vec_fill(5))
+  print("${grown.x} ${al_vec_hidden(grown)}") // expect: 6 20
+  let made = al_vec_make(4)
+  print("${made.x} ${al_vec_sum(made)} ${al_vec_hidden(made)}") // expect: 4 16 12
+  let held = Kept { name: "held", vec: al_vec_make(7) }
+  print("${held.name} ${al_vec_sum(held.vec)} ${al_vec_hidden(held.vec)}") // expect: held 28 21
+  let wide = al_wide_make(1.5, 40)
+  print("${wide.a} ${al_wide_hidden(wide)}") // expect: 1.5 43
+
+  print("${al_num_bits(al_num_int(-7))} ${al_num_value(al_num_int(12), 0)} ${al_num_value(al_num_float(2.5), 1)}") // expect: -7 12.0 2.5
+  print("${al_real_twice(al_real_of(1.25))}") // expect: 2.5
+  print("${al_three_sum(al_three_of(1, 20, 300))}") // expect: 321
+  print("${al_big_sum(al_big_of(1, 2, 3))}") // expect: 6
+}

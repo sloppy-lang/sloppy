@@ -4,6 +4,7 @@ package sloppy
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: how much C is left out before lowered helpers take its place, which a strict build has none of.
 @(test)
 lab_drop_budget_counts_existing_omissions :: proc(t: ^testing.T) {
 	gen := Gen{lab_split_size = 100}

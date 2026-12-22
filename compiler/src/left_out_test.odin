@@ -21,6 +21,7 @@ left_out_c :: proc(name, side, text: string) -> (code: int, c: string) {
 // keeps its lines where they are, as the C says which line a panic is at. A parameter in the middle, with others of its type on both sides;
 // a generic function, made for two types; a method; one passed on to another function, and to itself, which is still left out there; and
 // `None` written out, which is what leaving it out gives.
+// goes with the C path: it reads the C. strict_builds_test.odin has what a parameter no call gives costs a strict build, and that a function called both ways is made once.
 @(test)
 a_parameter_no_call_gives_is_left_out_of_the_c :: proc(t: ^testing.T) {
 	cases := [][3]string{
@@ -55,6 +56,7 @@ a_parameter_no_call_gives_is_left_out_of_the_c :: proc(t: ^testing.T) {
 // A function called both with the parameter and without it is one C function with it, as a program would have two otherwise, and so is one
 // whose value is taken too: the next pass keeps the parameter for every call (`Called_Ways`). One that only ever leaves it out is the C
 // it'd be without it.
+// goes with the C path: it reads the C. strict_builds_test.odin has what a parameter no call gives costs a strict build, and that a function called both ways is made once.
 @(test)
 a_function_called_both_ways_is_one_function_with_the_parameter :: proc(t: ^testing.T) {
 	// The C of each function called `f`, by its first line.
@@ -80,6 +82,7 @@ a_function_called_both_ways_is_one_function_with_the_parameter :: proc(t: ^testi
 
 // What can be left out is the same whichever function the program reaches first: `f` folds `p` and hands it to `g`, which only hands it back,
 // and each is made without it, called in either order.
+// goes with the C path: it reads the C. strict_builds_test.odin has what a parameter no call gives costs a strict build, and that a function called both ways is made once.
 @(test)
 what_is_left_out_doesnt_depend_on_which_function_comes_first :: proc(t: ^testing.T) {
 	functions := "fn f(n: int, p: string? = None): string {\n  if n == 0 {\n    let s = p else { return \"none\" }\n    return s\n  }\n  return g(n - 1, p: p)\n}\nfn g(n: int, p: string? = None): string { return f(n, p: p) }\n"

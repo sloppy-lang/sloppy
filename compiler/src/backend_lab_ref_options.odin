@@ -22,7 +22,7 @@ lab_ref_option :: proc(t: ^Type) -> bool {
 	if item.kind != .Named || kind != .Obj do return false
 	return lab_bytes(item) || lab_mut_bytes(item) || lab_union(item) || lab_enum(item) || lab_list_item(item) != .Void || is_list(item.info) || lab_table(item) || lab_mutlist(item) || lab_json_out(item) ||
 	       lab_task_handle(item) || lab_channel(item) || lab_atom(item) || lab_weak(item) || lab_extern_handle(item) || lab_db_handle(item) ||
-	       lab_decoding_record(item) || lab_heap_record(item) && c_struct_of(item) == nil || lab_heap_wrapper(item)
+	       lab_decoding_record(item) || lab_heap_record(item) && (ir_only_build || c_struct_of(item) == nil) || lab_heap_wrapper(item)
 }
 
 // A distinct, non-opaque one-value type around a nullable option, as

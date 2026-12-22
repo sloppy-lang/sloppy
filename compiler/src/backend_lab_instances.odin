@@ -168,7 +168,8 @@ lab_instance_fits :: proc(inst: ^Instance, body := false, caller: ^Instance = ni
 	if self.kind != .Named || self.info != f.owner do return false
 	if lab_json_param(inst, 0) && lab_json_opaque(self) do return true
 	return result_tag || lab_instance_value(self) || lab_nominal_int(self) || lab_float_word(self) ||
-	       lab_held_wrapper(self) || lab_result_receiver(inst) || body && lab_option_tag_self(inst)
+	       lab_held_wrapper(self) || lab_result_receiver(inst) || body && lab_option_tag_self(inst) ||
+	       lab_option_held_self(inst)
 }
 
 // Only ordinary parameters: SlUnit widens to a word, but is neither
@@ -518,6 +519,17 @@ lab_never_as_void :: proc(f: ^Fn_Info, from, concrete: []^Type) {
 }
 
 lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
+	arg := lab_known_default(l, inst, i)
+	if arg != nil || l.early || inst == nil || !lab_default_anywhere(inst.f) do return arg
+	at := i - (inst.f.has_self ? 1 : 0)
+	return at < 0 || at >= len(inst.f.decl.args) ? nil : inst.f.decl.args[at].default
+}
+
+// Whether what a default of this function says is the same whoever calls: one with no type parameters can't name any, so in a strict build a
+// call that leaves the argument out lowers the default where it is, as if it were written there, whatever it's made of.
+lab_default_anywhere :: proc(f: ^Fn_Info) -> bool {return g.ir_only != nil && len(f.tparams) == 0 && len(f.owner_params) == 0}
+
+lab_known_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr {
 	if inst == nil do return nil
 	f := inst.f
 	at := i - (f.has_self ? 1 : 0)

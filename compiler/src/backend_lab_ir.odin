@@ -312,7 +312,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	defer lab_sanitizer, lab_sim = sanitizer, sim
 	// And for this machine, with its runtime, whatever the program is built for: it runs here, while the program builds.
 	target, static := lab_target, lab_static
-	if len(roots) > 0 do lab_target, lab_static = {}, false
+	if len(roots) > 0 do lab_target, lab_static = LAB_THIS_MACHINE, false
 	defer lab_target, lab_static = target, static
 	ask_runtime, ask_plugin := runtime, plugin
 	if lab_target.triple != "" do ask_runtime, ask_plugin = lab_target.host_runtime, lab_target.host_plugin
@@ -538,6 +538,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if release && libraries do append(&objects, "--as-needed")
 	for arg in archives do if !strings.has_prefix(arg, "-L") do append(&objects, arg)
 	if release && libraries do append(&objects, "--no-as-needed")
+	if lab_static do lab_ir_static_libraries(&objects)
 	if parts {
 		// The runtime as bitcode, when it was prepared so, lets an optimizing
 		// writer inline its small functions; the rest of the link says what
@@ -726,6 +727,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 			for name, sig in signatures {
 				// What OpenSSL does in crypto isn't in a target's kit, as kit/prepare.py has it.
 				if lab_target.triple != "" && name not_in prototypes && strings.has_prefix(name, CRYPTO_OPENSSL_PREFIX) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("What `import std/crypto` does with OpenSSL"))
+				if lab_target.triple != "" && name not_in prototypes && strings.contains(name, "_tls_") do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
 				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", abi, name, sig, prototypes[name])
 			}
 		}
@@ -872,10 +874,16 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	// Only checked, reached bundles enter the link, in library order.
 	// math is the system libm already in the link recipe, with no object of its own.
 	for lib in LIBRARIES {
-		// zstd's is an archive, so a program that only decodes links none of its encoder, as stock's compiles none of it.
-		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.%s", runtime, lib.name, lib.name == "zstd" ? "a" : "o"))
-		// And its level-dependent parts, for every level or without the match finders above 4: see lab_ir_zstd_all_levels.
-		if lib.name == "zstd" && lib.name in p.bundles do append(objects, aprintf("%s/zstd-%s.a", runtime, (lab_ir_walk_cheap && !evaluator ? lab_ir_walked_zstd : lab_ir_zstd_all_levels()) ? "all" : "low"))
+		if !(lib.name in p.bundles) || lib.name == "math" do continue
+		if lib.name != "zstd" {
+			append(objects, aprintf("%s/%s.o", runtime, lib.name))
+			continue
+		}
+		// zstd's is an archive, so a program that only decodes links none of its encoder, as stock's compiles none of it. And its
+		// level-dependent parts are another, for every level or without the match finders above 4: see lab_ir_zstd_all_levels. Each needs
+		// the other, which `ld` only looks for within a group, and `ld.lld` anyway.
+		levels := (lab_ir_walk_cheap && !evaluator ? lab_ir_walked_zstd : lab_ir_zstd_all_levels()) ? "all" : "low"
+		append(objects, "--start-group", aprintf("%s/zstd.a", runtime), aprintf("%s/zstd-%s.a", runtime, levels), "--end-group")
 	}
 	if "pgparse" in p.bundles do append(objects, aprintf("%s/libpg_query_runtime.a", runtime))
 	if "gooey" in p.bundles {
@@ -926,7 +934,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	if p.gen.tasks || "log" in p.bundles do append(objects, "-lpthread")
 	if why := lab_ir_test_objects(p, kit, objects); why != "" do return why
 	for path in objects^[first_runtime:] {
-		if strings.has_prefix(path, "-l") do continue
+		if strings.has_prefix(path, "-") do continue
 		name := path[len(runtime)+1:]
 		if digest, ok := lab_kit_file_digest(kit, path); !ok || digest != artifacts[name] do return aprintf("missing or stale %s; run prepare29.py", name)
 	}
@@ -934,6 +942,24 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	if why != "" do return aprintf("unsupported: %s", why)
 	append(objects, ..own)
 	return ""
+}
+
+// What the system's libraries among `objects` take besides when they're archives, for `--static`, as pkg-config says it, which the C path asks
+// too: a shared libpq names OpenSSL itself, and libpq.a leaves it to who links it.
+@(private = "file")
+lab_ir_static_libraries :: proc(objects: ^[dynamic]string) {
+	names := make([dynamic]string, context.temp_allocator)
+	for library in ([][2]string{{"-lpq", "libpq"}, {"-lsqlite3", "sqlite3"}, {"-lssl", "libssl"}, {"-lcrypto", "libcrypto"}}) {
+		if slice.contains(objects[:], library[0]) do append(&names, library[1])
+	}
+	for name in names {
+		// SQLite and OpenSSL link without what it says where they were built plainly, and libpq never does.
+		if name != "libpq" && !on_path("pkg-config") do continue
+		for arg in pkg_config({name}, pkg_config_needs(name)) {
+			if strings.has_prefix(arg, "-l") || strings.has_prefix(arg, "-L") do append(objects, arg)
+			else if arg == "-pthread" do append(objects, "-lpthread")
+		}
+	}
 }
 
 // Whether the libc.so.6 the link finds first on its -L paths has the version that packed relative relocations need.
@@ -948,8 +974,8 @@ lab_libc_packs :: proc(lines: []string) -> bool {
 
 // Links, as `exec` runs a command, and says why a link failed where that's the program's, in the compiler's words: C of the program's that
 // calls `sl_cancelled` from a library linked as it was built, an archive, which no C this build reads names, so nothing answers it. A strict
-// build links what answers it where the C it compiles has its name, as the C path does (see `asks_cancelled`). Anything else the linker says
-// is shown as it said it.
+// build links what answers it where the C it compiles has its name, as the C path does (see `asks_cancelled`). And what a header defines, that
+// a linked file defines again: see explain_strict_link. What the linker says is shown as it said it, after that.
 @(private = "file")
 lab_ir_link :: proc(command: []string) -> (said: string, linked: bool) {
 	run := run_child(command, capture = true)
@@ -972,6 +998,7 @@ lab_ir_link :: proc(command: []string) -> (said: string, linked: bool) {
 		return strings.concatenate({LAB_IR_WRONG, "C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n",
 		                            "  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names."}), false
 	}
+	if why := explain_strict_link(told); why != "" do fmt.eprint(why)
 	fmt.eprintfln("sloppy: %s failed:\n%s", command[0], told)
 	return "link failed", false
 }

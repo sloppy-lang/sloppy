@@ -1120,6 +1120,9 @@ Lambda_Extra :: struct {
 	// it. `bare_call` is the call it follows; the checker makes `instead` from it, with the block inside the brackets.
 	bare_call: string,
 	instead:   string,
+	// Written by lowering for part of a long list literal: `body` is a literal whose items go at the end of the list its one parameter is,
+	// which it returns. See `lab_list_part`.
+	appends: bool,
 }
 
 Lambda :: struct {
@@ -1133,6 +1136,7 @@ Lambda :: struct {
 
 lambda_bare_call :: proc(v: Lambda) -> string { return v.extra != nil ? v.extra.bare_call : "" }
 lambda_instead :: proc(v: Lambda) -> string { return v.extra != nil ? v.extra.instead : "" }
+lambda_appends :: proc(v: Lambda) -> bool { return v.extra != nil && v.extra.appends }
 lambda_extra_mut :: proc(v: ^Lambda) -> ^Lambda_Extra {
 	if v.extra == nil do v.extra = new(Lambda_Extra)
 	return v.extra

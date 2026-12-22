@@ -635,7 +635,7 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 			if l.early do return 0, false
 			// A default is checked in the declaring type's scope. Require
 			// expressions independent of the enclosing substitutions.
-			if len(t.args) != 0 || !lab_plain_default(l, field.value, ft) do #partial switch x in field.value.v {
+			if len(t.args) != 0 || l.gen.ir_only == nil && !lab_plain_default(l, field.value, ft) do #partial switch x in field.value.v {
 			case Int_Lit, Bool_Lit:
 			case Float_Lit:
 				// A decimal written out, as `rate: Decimal = 0.25`, is the same wherever it's used.
@@ -971,7 +971,9 @@ lab_exchange :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr) -> bo
 		if lab_interface_option(t) do lab_need_interface(l, t)
 		return lab_option_exchange(l, v, target, base, t, index)
 	}
+	if l.gen.ir_only != nil && (lab_decimal_type(t) || lab_result_type(t) || lab_reply_set(t) || lab_held_wrapper(t)) do return lab_held_exchange(l, v, target, base, t, index)
 	if lab_float_type(t) do return lab_float_exchange(l, v, target, base, index)
+	if lab_exchanged_word(l, v, t) do return lab_word_exchange(l, v, target, base, t, index)
 	if v.op == .Set && kind == .Obj && lab_stable_place(target.base) {
 		if e, field := lab_update_receiver(v); e != nil && field == "" && lab_moves_receiver(l, e, t) {
 			return lab_exchange_update(l, v, target, base, t, index, e)
@@ -1115,6 +1117,64 @@ lab_float_exchange :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr,
 		value = lab_float_call(l, v.target.pos, name, format, .I64, {old, value})
 	}
 	key := lab_record_key(base)
+	call := Lab_Call{
+		instance = aprintf("fn_exchange_%s_%d", key, index), result = .I64,
+		params = slice.clone([]Lab_Kind{.Obj, .I64}), takes = make([]bool, 2),
+		args = slice.clone([]int{owner, value}), records = slice.clone([]string{"", key, ""}),
+	}
+	lab_shape_call(l, {.Exchange, base, index, 0, "", nil}, call, int(v.target.pos.line))
+	lab_end_expr(l)
+	return true
+}
+
+// `r.total = y` and `r.total += y` of a field that's held in a box here and laid out in the record, as a `Decimal` and a `Result` are.
+lab_held_exchange :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr, base, t: ^Type, index: int) -> bool {
+	_, chain := target.base.v.(Field_Expr)
+	deferred := chain && lab_stable_place(target.base)
+	if v.op != .Set && chain && !deferred do return false // as in lab_word_exchange
+	owner := -1
+	if !deferred do owner = lab_expr(l, target.base) or_return
+	value := lab_update_value(l, v, t) or_return
+	if deferred do owner = lab_expr(l, target.base) or_return
+	append(&l.held_types, t)
+	if v.op != .Set do value = lab_updated(l, v, t, lab_option_projection(l, v.target.pos, owner, base, index, t), value) or_return
+	key := lab_record_key(base)
+	call := Lab_Call{
+		instance = aprintf("fn_option_store_%s_%d", key, index), result = .I64,
+		params = slice.clone([]Lab_Kind{.Obj, .Obj}), takes = make([]bool, 2),
+		args = slice.clone([]int{owner, value}), records = slice.clone([]string{"", key, lab_record_key(t)}),
+	}
+	lab_shape_call(l, {.OptionStoreHeld, base, index, 0, "", nil}, call, int(v.target.pos.line))
+	lab_end_expr(l)
+	return true
+}
+
+// Whether a field is set, or updated, by lab_word_exchange: in a strict build, a number that isn't an `int`, and an `int` by the operators
+// lab_exchange has no checked store for.
+lab_exchanged_word :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type) -> bool {
+	if l.gen.ir_only == nil do return false
+	if types_equal(t, t_int) do return v.op != .Set && v.op != .Add && v.op != .Sub && (v.op != .Mul || l.gen.tasks)
+	return lab_float_word(t) || lab_char_type(t) || lab_number_type(t) && !(v.op == .Set && lab_nominal_int(t) && types_equal(t, lab_body_type(l, v.value)))
+}
+
+// `r.a = y` and `r.a op= y` of a number's field that's a word here and as wide as its type in the record. What's checked is checked before the
+// field changes, so one that doesn't fit leaves it as it was.
+lab_word_exchange :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr, base, t: ^Type, index: int) -> bool {
+	_, chain := target.base.v.(Field_Expr)
+	deferred := chain && lab_stable_place(target.base)
+	// As in lab_exchange: the right side could redirect an unstable chain.
+	if v.op != .Set && chain && !deferred do return false
+	owner := -1
+	if !deferred do owner = lab_expr(l, target.base) or_return
+	value := lab_update_value(l, v, t) or_return
+	if deferred do owner = lab_expr(l, target.base) or_return
+	key := lab_record_key(base)
+	if v.op != .Set {
+		// The right side may have changed this field. Read it only now.
+		old := lab_float_word(t) || lab_f32_type(t) ? lab_option_projection(l, v.target.pos, owner, base, index, t) :
+		       lab_project(l, owner, {owner = key, member = lab_member(target.name), result = .I64, mutable = true})
+		value = lab_updated(l, v, t, old, value) or_return
+	}
 	call := Lab_Call{
 		instance = aprintf("fn_exchange_%s_%d", key, index), result = .I64,
 		params = slice.clone([]Lab_Kind{.Obj, .I64}), takes = make([]bool, 2),
@@ -1293,6 +1353,12 @@ lab_option_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, tag_only
 			owner := lab_expr(l, field.base) or_return
 			return lab_ref_cast(l, e, base, t, owner), true
 		}
+		// `Port?.v` of one over a `u8`, an `f32` or another number that isn't an `int`: both options are a tag and that number.
+		if l.gen.ir_only != nil && lab_held_option(base) && lab_held_option(t) && lab_number_type(prune(base.args[0])) &&
+		   reads_held(prune(base.args[0]), field.name) && types_equal(prune(t.args[0]), prune(lab_wrapper_base(prune(base.args[0])))) {
+			owner := lab_expr(l, field.base) or_return
+			return lab_ref_cast(l, e, base, t, owner), true
+		}
 		// `union?` with a field every member has, as `either(true)?.name`.
 		if lab_set_option(base) && lab_ref_option(t) {
 			if l.gen.ir_only != nil do return lab_set_field(l, e, field, base)
@@ -1435,7 +1501,7 @@ lab_known_field :: proc(g: ^Gen, owner, member: string, result: Lab_Kind) -> (at
 		case .Bool: return offsets[i], slot.ct.name == "bool"
 		case .I64: return offsets[i], slot.ct.name == "int64_t"
 		case .Obj, .Str: return offsets[i], slot.ct.heap
-		case .Void, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret:
+		case .Void, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
 		}
 	}
 	return

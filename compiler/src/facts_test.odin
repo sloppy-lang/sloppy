@@ -31,7 +31,8 @@ pub fn label(): string { return "archive" }
 		{"multi/data.slop", "schema Shop {}\nschema Session sqlite {}\n"},
 		{"importer/main.slop", "import archive\nfn main() { print(archive.label()) }\n"},
 	})
-	before, c1 := sloppy_in(dir, "emit-c", ".")
+	// What a program is when it's built, before `facts` and after it: what it reads and writes of the project mustn't change what's built.
+	before := built_program(t, dir)
 	code, pg := sloppy_in(dir, "facts", "sql", ".")
 	testing.expectf(t, code == 0 && strings.has_prefix(pg, "facts\tsql\t4\t.\tDb\tpostgres\t\t\tshop\nmigration\t1\t"), "%s", pg)
 	for line in ([]string{
@@ -45,8 +46,8 @@ pub fn label(): string { return "archive" }
 	}
 	_, again := sloppy_in(dir, "facts", "sql", ".", "Db")
 	testing.expect(t, again == pg)
-	after, c2 := sloppy_in(dir, "emit-c", ".")
-	testing.expectf(t, before == 0 && after == 0 && c1 == c2, "ordinary C changed or failed: %d, %d", before, after)
+	after := built_program(t, dir)
+	testing.expect(t, before.ok && after.ok && before.bytes == after.bytes, "the program built changed")
 	archive_code, archive := sloppy_in(dir, "facts", "sql", "archive")
 	testing.expectf(t, archive_code == 0 && strings.contains(archive, "archive\tDb\tsqlite\t\tarchive\tshop/archive\nmigration\t1\t") && strings.contains(archive, "relation\t1\tmain\tOld.Post\tpublic\told.post\ttable\tknown\t\n") &&
 	                   strings.contains(archive, "pending\tview\tunknown\t\n") && strings.contains(archive, "PostId\tpostid\tINTEGER\tint8\t\t") &&

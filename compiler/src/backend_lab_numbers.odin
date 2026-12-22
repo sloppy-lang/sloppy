@@ -15,6 +15,12 @@ lab_u64_type :: proc(t: ^Type) -> bool {
 	return t != nil && t.kind == .Prim && t.prim == .U64
 }
 
+// `i64`, a word as `int` is, but a type of its own, which only C's `int64_t` is declared as.
+lab_i64_type :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	return t != nil && t.kind == .Prim && t.prim == .I64
+}
+
 lab_nominal_int_base :: proc(t: ^Type) -> ^Type {
 	t := prune(t)
 	if t == nil || !is_one_value(t) do return nil
@@ -161,6 +167,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 			}
 		}
 		id, bound := l.numbers[local.binding]
+		if cell, deferred := lab_deferred_word(l, e); deferred do return cell, true
 		if bound && l.fn.code[id].op == .Slot do return lab_add(l, {op = .Load, kind = .I64, a = id}), true
 		if !bound && (lab_number_type(expected) || lab_kind(expected) == .I64) {
 			// Some, Ok and loop bindings already have ordinary scalar IDs.
@@ -210,7 +217,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 	case Unary:
 		if v.op == .Neg && lab_f32_type(expected) {
 			a := lab_number_value(l, v.value, expected) or_return
-			return lab_single_call(l, e, "neg", "-x0", {a}), true
+			return lab_decimal_rule(l, e, expected, lab_single_call(l, e, "neg", "-x0", {a}))
 		}
 		if v.op == .Bit_Not && math_type.kind == .Prim && is_int_prim(math_type.prim) {
 			a := lab_number_operand(l, v.value, expected) or_return
@@ -240,7 +247,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 			if name == "" do return 0, false
 			a := lab_number_operand(l, v.left, expected) or_return
 			b := lab_number_operand(l, v.right, expected) or_return
-			return lab_single_call(l, e, name, format, {a, b}), true
+			return lab_decimal_rule(l, e, expected, lab_single_call(l, e, name, format, {a, b}))
 		}
 		if math_type.kind != .Prim || !is_int_prim(math_type.prim) do return 0, false
 		#partial switch v.op {
@@ -268,7 +275,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 				}
 				return lab_extern_call(l, e, res)
 			}
-			if lab_narrow_int(expected) || lab_f32_type(expected) do return lab_extern_call(l, e, res)
+			if lab_narrow_int(expected) || lab_i64_type(expected) || lab_f32_type(expected) do return lab_extern_call(l, e, res)
 			return 0, false
 		}
 		if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil do lab_ir_callee(l, e, res)
@@ -276,6 +283,126 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		return lab_invoke(l, op), true
 	}
 	return 0, false
+}
+
+// A type whose values are kept as a word by a map of their own beside `locals`: an int of a width or a type of one's own, a float, a char.
+lab_word_number :: proc(t: ^Type) -> bool {return lab_number_type(t) || lab_duration(t) || lab_float_word(t) || lab_char_type(t)}
+
+// A binding of one that a defer reads, which is in a cell the defer has too.
+lab_deferred_word :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, found: bool) {
+	local := e.res.(Res_Local) or_return
+	cell := l.defer_ints[local.binding] or_return
+	return lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64,
+	    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
+	    takes = make([]bool, 1), args = slice.clone([]int{cell})}), true
+}
+
+// The `compare` that `<` and the others ask, for a type over a number or a text that has one of its own.
+lab_method_ordered :: proc(l: ^Lab_Lowering, v: Binary, t: ^Type) -> ^Fn_Info {
+	if v.op != .Lt && v.op != .Le && v.op != .Gt && v.op != .Ge do return nil
+	if lab_duration(t) do return nil // the prelude's own, whose order is its number's
+	return lab_word_number(t) || lab_string_wrapper(t) || lab_decimal_type(t) ? order_method(t) : nil
+}
+
+lab_method_compare :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary, t: ^Type, method: ^Fn_Info) -> (result: int, success: bool) {
+	// Beside the C path, C asks it, and so the whole function is C's.
+	if l.gen.ir_only == nil || l.early do return 0, false
+	read :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (int, bool) {
+		if lab_float_word(t) do return lab_float_value(l, e)
+		if lab_number_type(t) do return lab_number_operand(l, e, t)
+		return lab_expr(l, e)
+	}
+	if lab_assert_late_read(l, v) || !types_equal(t, lab_body_type(l, v.right)) do return 0, false
+	a := read(l, v.left, t) or_return
+	b := read(l, v.right, t) or_return
+	inst := lab_ir_instance(method, own_params(method), prune(t).args)
+	kind := l.fn.code[a].kind
+	if l.fn.code[b].kind != kind || len(inst.params) != 2 do return 0, false
+	call := Lab_Call{instance = inst.name, symbol = inst.name, result = .I64, params = slice.clone([]Lab_Kind{kind, kind}),
+	                 takes = make([]bool, 2), args = slice.clone([]int{a, b}), records = make([]string, 3)}
+	for id, i in call.args {
+		if kind == .Obj do call.records[i+1] = lab_record_key(t)
+		if !lab_reference(kind) || lab_decimal_type(t) || param_borrowed(method, i) do continue // a decimal's box is only lent
+		call.takes[i] = true
+		lab_add(l, {op = .Retain, a = id})
+		append(&l.temps, id)
+	}
+	call.no_release = !call.takes[0] && !call.takes[1]
+	append(&l.fn.calls, call)
+	order := lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(e.pos.line)})
+	op := v.op == .Lt ? Lab_Opcode.Lt : v.op == .Le ? .Le : v.op == .Gt ? .Gt : .Ge
+	return lab_add(l, {op = op, kind = .Bool, a = order, b = lab_add(l, {op = .Const, kind = .I64})}), true
+}
+
+// The operator of `op=`.
+lab_assign_op :: proc(v: Assign_Stmt) -> (op: Binary_Op, ok: bool) {
+	#partial switch v.op {
+	case .Add: return .Add, true
+	case .Sub: return .Sub, true
+	case .Mul: return .Mul, true
+	case .Div: return .Div, true
+	case .Rem: return .Rem, true
+	case .Bit_And: return .Bit_And, true
+	case .Bit_Or: return .Bit_Or, true
+	case .Bit_Xor: return .Bit_Xor, true
+	case .Shl: return .Shl, true
+	case .Shr: return .Shr, true
+	}
+	return .Add, false
+}
+
+// What `x op= y` makes, for an `x` of a type that's kept as a word, from what it was and what `y` is: checked at the edges of its own type and
+// not a word's, by its floats' arithmetic if it's one of those, and by its rule if it has one.
+lab_updated :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type, old, value: int) -> (result: int, ok: bool) {
+	op := lab_assign_op(v) or_return
+	t, pos := prune(t), v.target.pos
+	if t.kind == .Var && t.literal == .Int do t = t_int // `var x = 13`, which nothing else says the type of
+	if lab_decimal_type(t) {
+		if op != .Add && op != .Sub && op != .Mul && op != .Div && op != .Rem do return 0, false
+		return lab_decimal_rule(l, v.target, t, lab_decimal_call(l, v.target, {op = op}, {old, value}))
+	}
+	// Stock's C asks the rule here itself: see gen_rule_check.
+	if l.gen.ir_only == nil && t.kind == .Named && rule_of(t.info) != nil && gf.fc.lab_rules[v.target].why == "" do return 0, false
+	if lab_float_word(t) || lab_f32_type(t) {
+		name, format := lab_float_arithmetic(op)
+		if name == "" do return 0, false
+		made := lab_f32_type(t) ? lab_single_call(l, v.target, name, format, {old, value}) : lab_float_call(l, pos, name, format, .I64, {old, value})
+		return lab_decimal_rule(l, v.target, t, made)
+	}
+	if types_equal(t, t_int) {
+		#partial switch op {
+		case .Add, .Sub, .Mul:
+			name := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul
+			return lab_add(l, {op = name, kind = .I64, a = old, b = value, line = int(pos.line)}), true
+		}
+		return lab_math_call(l, op, old, value, pos), true
+	}
+	if !lab_number_type(t) do return 0, false
+	base := lab_nominal_int_base(t)
+	made := lab_math_call(l, op, old, value, pos, base != nil ? base : t)
+	if base == nil do return made, true
+	return lab_decimal_rule(l, v.target, t, made)
+}
+
+// What `y` is in `x = y` and `x op= y`, for the same types, and in `x = y` for one that's held in a box.
+lab_update_value :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type) -> (result: int, ok: bool) {
+	if lab_result_inner(t) {
+		if op, updates := lab_assign_op(v); updates {
+			if !lab_decimal_type(t) do return 0, false
+			return lab_decimal_rhs(l, op, v.value)
+		}
+		if lab_reply_set(t) do return lab_set_expr(l, v.value, t)
+		id := lab_expr(l, v.value) or_return
+		if lab_result_abi(t) do return lab_result_coerce(l, v.value, id, t)
+		return id, types_equal(t, lab_body_type(l, v.value)) && l.fn.code[id].kind == .Obj
+	}
+	switch {
+	case lab_float_word(t): result, ok = lab_float_value(l, v.value)
+	case lab_number_type(t): result, ok = lab_number_operand(l, v.value, prune(t))
+	case lab_char_type(t): result, ok = lab_char_value(l, v.value)
+	case: result, ok = lab_expr(l, v.value)
+	}
+	return result, ok && l.fn.code[result].kind == .I64
 }
 
 // A signed comparison orders all the narrower extended integers correctly.

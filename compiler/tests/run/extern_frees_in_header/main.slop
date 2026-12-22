@@ -1,0 +1,16 @@
+// What makes a value and the `frees` function that lets it go can both live in the header alone, with no C file to link.
+import std/tasks { catchPanic }
+
+extern "kept_text.h" checked {
+  fn kept_text(n: cint): string frees kept_text_free
+  fn kept_text_free(text: string?)
+  fn kept_text_live(): cint
+}
+
+fn text(n: int): string { return kept_text(n) }
+
+fn main() {
+  print(debug(catchPanic(() => text(3)))) // expect: Ok("kkk")
+  print(kept_text(1)) // expect: k
+  print("${kept_text_live()}") // expect: 0
+}

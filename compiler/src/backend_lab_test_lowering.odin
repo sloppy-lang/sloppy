@@ -24,11 +24,14 @@ lab_test_of :: proc(f: ^Fn_Info) -> ^Test_Decl {
 	return nil
 }
 
-// Starts a pass from the tests, as `lab_ir_pass` starts one from `main`. Every test program has tasks: a failed `assert` or a panic then
-// ends only the test it's in. Gives the entry the pass checks for, which is the first test's, or nothing.
+// Starts a pass from the tests, as `lab_ir_pass` starts one from `main`. A test program has tasks: a failed `assert` or a panic then
+// ends only the test it's in. One that measures, for `--bench` or `--counters`, has them only where what it measures needs them, or a
+// fixture, a `sim test` or a scenario does, as emit_test_main has it: there a failed `assert` in a test's body ends that test by returning,
+// and one in a function it calls ends the run. Gives the entry the pass checks for, which is the first test's, or nothing.
 lab_ir_test_seed :: proc(g: ^Gen) -> ^Instance {
 	g.testing = true
-	g.needs_tasks = true
+	if !test_measures() || c.fixtures_used do g.needs_tasks = true
+	for root in lab_test_roots do g.needs_tasks = g.needs_tasks || root.decl.is_sim || root.decl.from_feature
 	first: ^Instance
 	for &root in lab_test_roots {
 		root.inst = instance(root.f, nil, nil)
@@ -132,7 +135,7 @@ lab_test_case_show :: proc(l: ^Lab_Lowering, builder: int, cases: ^Lab_Test_Case
 // `x?` in a test's own body, as emit_try has it there: an error is said, `file:line: test failed with an error: ...`, and the test fails.
 lab_test_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (result: int, success: bool) {
 	t := lab_body_type(l, e)
-	if l.early || !l.gen.tasks || l.gen.ir_only == nil || !lab_result_type(t) do return 0, false
+	if l.early || l.gen.ir_only == nil || !lab_result_type(t) do return 0, false
 	err_t := lab_canon(t.args[1])
 	seen := make(map[^Type]bool, context.temp_allocator)
 	if !lab_ir_show(l.gen, err_t, &seen, true) do return 0, false
@@ -153,10 +156,17 @@ lab_test_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (res
 	failed := lab_result_part(l, e, .Error, box)
 	if !lab_test_show(l, e, builder, failed, err_t) do return 0, false
 	end := fmt.aprintf("fn_assert_end%s_%s_%d", held, gf.fc.name, len(l.fn.calls))
+	// Without tasks, which only a test program that measures can be (see lab_ir_test_seed), it's said, the test is failed, and it returns.
+	if !l.gen.tasks do end = "fn_assert_said"
 	lab_call_at(l, e.pos, {instance = end, result = .I64, records = slice.clone([]string{"", key}),
 	                       params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{builder})})
 	lab_release(l, l.temps[base:])
 	resize(&l.temps, base)
+	if !l.gen.tasks {
+		lab_release(l, l.temps[:])
+		lab_leave(l, 0, 0)
+		lab_add(l, {op = .Return, a = lab_add(l, {op = .Const, kind = .I64})})
+	}
 	l.fn.code[pass].target = len(l.fn.code)
 	if lab_unit_param(prune(t.args[0])) do return lab_add(l, {op = .Const, kind = .I64}), true
 	return lab_result_part(l, e, .Value, box), true

@@ -38,8 +38,8 @@ for flavour in ${SLOPPY_OIDC_FLAVOURS:-sanitize release}; do
 done
 
 # What a program pays: nothing without the import, and no sessions and no database for the login alone.
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'oidc' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'oidc' '$work/plain.carries'"
 cat >"$work/alone.slop" <<'EOF'
 import std/fetch
 import std/http
@@ -60,8 +60,8 @@ fn main(): Result<void> {
     .listen("127.0.0.1", 8000)
 }
 EOF
-build/sloppy emit-c "$work/alone.slop" >"$work/alone.c" 2>"$work/err" || fail "a program with the login alone doesn't build: $(head -5 "$work/err")"
-check "the login alone brings no sessions and no database with it" sh -c "! grep -q 'sl_sqlite_\|sl_pg_\|session_row\|Sessions' '$work/alone.c'"
+carried build/sloppy "$work/alone.slop" "$work/alone.carries" || fail "a program with the login alone doesn't build: $(head -5 "$work/alone.carries.err")"
+check "the login alone brings no sessions and no database with it" sh -c "! grep -q 'sl_sqlite_\|sl_pg_\|session_row\|Sessions' '$work/alone.carries'"
 
 # With sessions, what's refused is said on standard error, and in a program with `log`, to its logger.
 with_sessions() { # the imports before it
@@ -72,10 +72,10 @@ with_sessions() { # the imports before it
 }
 with_sessions >"$work/plainly.slop"
 with_sessions 'import std/log' >"$work/logged.slop"
-build/sloppy emit-c "$work/plainly.slop" >"$work/plainly.c" 2>"$work/err" || fail "a program with logins doesn't build: $(head -5 "$work/err")"
-build/sloppy emit-c "$work/logged.slop" >"$work/logged.c" 2>"$work/err" || fail "a program with logins and \`log\` doesn't build: $(head -5 "$work/err")"
-check "without \`log\`, none of it is there" sh -c "grep -q 'login refused' '$work/plainly.c' && ! grep -q 'sl_log_' '$work/plainly.c'"
-check "with it, a refusal goes to the logger \`oidc\`" sh -c "grep -q 'login refused' '$work/logged.c' && grep -q 'sl_log_' '$work/logged.c' && grep -q '\"oidc\"' '$work/logged.c'"
+carried build/sloppy "$work/plainly.slop" "$work/plainly.carries" || fail "a program with logins doesn't build: $(head -5 "$work/plainly.carries.err")"
+carried build/sloppy "$work/logged.slop" "$work/logged.carries" || fail "a program with logins and \`log\` doesn't build: $(head -5 "$work/logged.carries.err")"
+check "without \`log\`, none of it is there" sh -c "grep -q 'login refused' '$work/plainly.carries' && ! grep -q 'sl_log_' '$work/plainly.carries'"
+check "with it, a refusal goes to the logger \`oidc\`" sh -c "grep -q 'login refused' '$work/logged.carries' && grep -q 'sl_log_' '$work/logged.carries' && grep -qx 'text oidc' '$work/logged.carries'"
 
 if [ "$failures" -gt 0 ]; then
     echo "FAILED tests/oidc_library: $failures"

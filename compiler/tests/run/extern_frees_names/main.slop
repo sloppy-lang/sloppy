@@ -1,0 +1,38 @@
+// What `frees` names is called as C calls it: a function that's only in the header, one the header links by another name, and a macro. For a
+// string C returns and one it leaves in an `out`, on the task's thread and on the pool. Nothing here calls them by hand.
+link "names.c"
+
+extern "names.h" checked {
+  fn name_free(name: string)
+  fn name_let_go(name: string)
+  fn name_counted(name: string)
+  fn name_of(n: cint): string? frees name_free
+  fn name_into(n: cint, name: out string frees name_let_go): cint
+  blocking fn slow_of(n: cint): string frees name_let_go
+  blocking fn slow_into(n: cint, name: out string frees name_counted): cint
+}
+
+fn main() {
+  scope s {
+    s.spawn(() => print("a task")) // expect: a task
+  }
+  print(name_of(1) ?? "none")
+  // expect: frees no. 1
+  // expect: no. 1
+  print(name_of(0) ?? "none") // expect: none
+  let (twice, name) = name_into(2)
+  print("${twice} ${name ?? "none"}")
+  // expect: lets no. 2 go
+  // expect: 4 no. 2
+  print(slow_of(3))
+  // expect: lets no. 13 go
+  // expect: no. 13
+  for n in 4..6 {
+    let (again, slow) = slow_into(n)
+    print("${again} ${slow ?? "none"}")
+  }
+  // expect: frees no. 14, 1 so far
+  // expect: 28 no. 14
+  // expect: frees no. 15, 2 so far
+  // expect: 30 no. 15
+}

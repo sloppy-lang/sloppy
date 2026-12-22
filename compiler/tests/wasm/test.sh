@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The compiler as WebAssembly, under Node, says what the native one says: the same output and exit code from `check`, `fmt`, `emit-c`, `emit-c --tests`, `emit-ll`, `lint`, `doc` and what an
+# The compiler as WebAssembly, under Node, says what the native one says: the same output and exit code from `check`, `fmt`, `emit-ll`, `emit-ll --tests`, `lint`, `doc` and what an
 # editor asks, over the programs in tests/run, tests/ok and tests/sql, the mistakes in tests/err, the projects, and wide_ints.slop and wide_int_mistakes.slop
-# here, which are about whole numbers past the 32 bits its own `int` has. The C is the same to the byte, names and all.
+# here, which are about whole numbers past the 32 bits its own `int` has. The IR is the same to the byte, names and all.
 #
 # It doesn't fetch anything. Without Node, or before ./build_wasm.sh has been run once, it's skipped.
 set -u
@@ -69,21 +69,21 @@ asks_rules() { grep -qxF "$1" "$work/rule-programs"; }
 {
     for f in tests/run/*.slop tests/ok/*.slop tests/sql/*.slop tests/wasm/*.slop; do
         asks_rules "$f" || one check "" check "$f"
-        # Not the one that takes in a directory with links in it: WASI can't say where a link goes, so a link there is left out, and the files differ.
-        [ "$f" = tests/run/http_static_cache.slop ] || one emit-c "" emit-c "$f"
+        # goes with the C path: `emit-c`, though not of the one that takes in a directory with links in it: WASI can't say where a link goes, so a
+        # link there is left out, and the files differ.
+        ! has_c_path || [ "$f" = tests/run/http_static_cache.slop ] || one emit-c "" emit-c "$f"
         one fmt "$f" fmt -
         asks_rules "$f" || one lint "" lint --machine "$f"
     done
-    # The C of a file's tests, which is what `sloppy test` builds and a page runs, for the files that have any.
-    for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop tests/sql/*.slop); do
+    # goes with the C path: the C of a file's tests, for the files that have any.
+    ! has_c_path || for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop tests/sql/*.slop); do
         one "emit-c --tests" "" emit-c --tests "$f"
     done
-    # The LLVM IR the page compiles in place of C where it can (`emit-ll`, Run's other route), and a file's tests as IR: the same to the byte,
-    # or refused alike.
-    for f in tests/run/*.slop tests/ok/*.slop; do
+    # The LLVM IR the page compiles (`emit-ll`), and a file's tests as IR: the same to the byte, or refused alike.
+    for f in tests/run/*.slop tests/ok/*.slop tests/sql/*.slop tests/wasm/*.slop; do
         one emit-ll "" emit-ll --c-sigs build/wasm/c-sigs.ll "$f"
     done
-    for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop); do
+    for f in $(grep -lE '^(sim )?test |^(pub )?fixture ' tests/run/*.slop tests/ok/*.slop tests/sql/*.slop); do
         one "emit-ll --tests" "" emit-ll --c-sigs build/wasm/c-sigs.ll --tests "$f"
     done
     # The page's check once it has the table: its programs of rules are IR, as Run's are (`check --c-sigs`), and answered by the same key.
@@ -102,7 +102,9 @@ asks_rules() { grep -qxF "$1" "$work/rule-programs"; }
     for d in tests/run/*/ tests/err/*/ tests/sql/*/ tests/projects/*/; do
         [ "$d" = tests/projects/symlinked/ ] && continue
         one "check, of a directory" "" check "${d%/}"
-        one "emit-c, of a directory" "" emit-c "${d%/}"
+        one "emit-ll, of a directory" "" emit-ll --c-sigs build/wasm/c-sigs.ll "${d%/}"
+        # goes with the C path.
+        ! has_c_path || one "emit-c, of a directory" "" emit-c "${d%/}"
     done
     one doc "" doc
     one doc "" doc --machine
@@ -150,7 +152,7 @@ while IFS=$'\t' read -r _ kind command how; do
 done < <(grep "^differs"$'\t' "$work/said")
 [ -s "$work/said" ] || fail "nothing was compared"
 
-# The page's Run, through C and through IR, under this Node with the page's own program.ts: see site/tests/page/test.sh, which says what it
+# The page's Run under this Node with the page's own program.ts: see site/tests/page/test.sh, which says what it
 # needs besides what's here, and is skipped without it.
 bash ../site/tests/page/test.sh >"$work/page.log" 2>&1
 case $? in

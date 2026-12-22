@@ -52,21 +52,25 @@ else
     sed 's/^/  | /' "$work/err" | head -20
 fi
 # Valid JSON is read straight into a `Decimal`, from a number's text, with no tree in between.
-build/sloppy emit-c --tests tests/decimal/wire.slop >"$work/wire.c" 2>"$work/err"
-check "JSON is read into a Decimal directly" grep -q 'sl_json_in_number_or_text(' "$work/wire.c"
+{ cat tests/decimal/wire.slop; printf '\nfn main(args: List<string>) {\n  print("${json.decode<Order>(args.first() ?? "{}").isOk()}")\n}\n'; } >"$work/wire.slop"
+carried build/sloppy "$work/wire.slop" "$work/wire.carries"
+check "JSON is read into a Decimal directly" grep -qx 'fn $readJsonDecimal' "$work/wire.carries"
 
 # A function that only computes is lent a `MutList`'s items in place, with no count of their own: decimal.slop's test of it runs under --sanitize.
-build/sloppy emit-c tests/decimal/lend.slop >"$work/lend.c" 2>"$work/err"
-check "a function that only computes is lent a MutList's items" grep -q '_f_sizes_lent(sl_v[0-9]*->items\[sl_i[0-9]*\], sl_v[0-9]*->items\[sl_i[0-9]*\])' "$work/lend.c"
+# goes with the C path: a strict build counts each one for the call and lets it go after, so there's nothing to look for.
+if has_c_path; then
+    build/sloppy emit-c tests/decimal/lend.slop >"$work/lend.c" 2>"$work/err"
+    check "a function that only computes is lent a MutList's items" grep -q '_f_sizes_lent(sl_v[0-9]*->items\[sl_i[0-9]*\], sl_v[0-9]*->items\[sl_i[0-9]*\])' "$work/lend.c"
+fi
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program with no Decimal has none of it" [ -s "$work/plain.c" ] && check "not even its header" sh -c "! grep -q 'sl_decimal\|SlDecimal' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program with no Decimal has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -q 'sl_decimal\|Decimal' '$work/plain.carries'"
 # Settings and a tool's own arguments write a `Decimal` out in full before it's read, as an operator's is trusted, and only where one is read.
-build/sloppy emit-c tests/run/config.slop >"$work/config.c" 2>"$work/err"
-build/sloppy emit-c tests/run/cli.slop >"$work/cli.c" 2>>"$work/err"
-build/sloppy emit-c tests/decimal/settings.slop >"$work/settings.c" 2>>"$work/err"
-check "settings and arguments with no Decimal write none out" sh -c "[ -s '$work/config.c' ] && [ -s '$work/cli.c' ] && ! grep -q 'writtenOut' '$work/config.c' '$work/cli.c'"
-check "with one, they do" sh -c "[ \$(grep -c 'f___writtenOut(' '$work/settings.c') -ge 2 ] && grep -q 'f_widened' '$work/settings.c'"
+carried build/sloppy tests/run/config.slop "$work/config.carries"
+carried build/sloppy tests/run/cli.slop "$work/cli.carries"
+carried build/sloppy tests/decimal/settings.slop "$work/settings.carries"
+check "settings and arguments with no Decimal write none out" sh -c "[ -s '$work/config.carries' ] && [ -s '$work/cli.carries' ] && ! grep -q 'writtenOut' '$work/config.carries' '$work/cli.carries'"
+check "with one, they do" sh -c "grep -q '^fn .*writtenOut$' '$work/settings.carries' && grep -q '^fn widened$' '$work/settings.carries'"
 
 # SQLite's decimal extension is linked into a program whose schema has a decimal column, and into no other SQLite program.
 build/sloppy build -o "$work/sqlite_plain" tests/run/sqlite_where.slop >"$work/err" 2>&1

@@ -41,8 +41,8 @@ else
     skip "a Gooey daemon under UiTest: Gooey needs sdl3, sdl3-ttf and wayland-client, and pkg-config doesn't find them all here"
 fi
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'dbus' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'dbus' '$work/plain.carries'"
 
 # The real frame loop, on gallery's fake compositor. A socket's path has a limit, which /proc/self/cwd is a way around however deep the directory is.
 switches() { # every thread's context switches, which is how many times it woke

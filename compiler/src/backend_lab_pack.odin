@@ -18,6 +18,8 @@ lab_abi_kind :: proc(kind: Lab_Kind) -> Lab_ABI_Kind {
 	case .Stack:    return .Stack
 	case .Pair_F64: return .Pair_F64
 	case .Sret:     return .Sret
+	case .F64_I64:  return .F64_I64
+	case .F64_F64:  return .F64_F64
 	case .Slot, .Str_Slot, .Obj_Slot: return .Slot
 	}
 	panic("unknown lab type")
@@ -192,6 +194,7 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 		// NUL-terminated text once, without a formatted temporary per check.
 		last_line: int
 		place: cstring
+		check := -1 // the last call that says whether it failed: see lab_check_call
 		for &ins, pc in code {
 			// Read the whole instruction before overwriting its slot. No
 			// unused ABI fields may retain pointers or bits from the IR.
@@ -236,6 +239,7 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 					break
 				}
 				dst.op, dst.callee = .Call, calls[ins.a]
+				if lab_check_call(f.calls[ins.a].instance) do check = pc
 				if dst.callee.name == "" do dst.op, expands = .Indirect, true // the closure is its first argument
 				args := f.calls[ins.a].args
 				if len(args) > len(dst.few) do many = make([^]u16, len(args))
@@ -245,6 +249,11 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 				}
 			case .Guard:
 				dst.op, dst.callee = .Guard, &lab_helpers.guard
+				if pc > 0 && check == pc - 1 {
+					// The check says whether it failed.
+					dst.op, dst.callee, dst.a = .When, nil, u16(check)
+					break
+				}
 				// What a body does itself can't have failed.
 				if pc > 0 do #partial switch fn.code[pc-1].op {
 				case .Read, .Read_Kept, .Exchange, .Const, .Symbol:

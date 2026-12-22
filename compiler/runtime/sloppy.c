@@ -5215,3 +5215,24 @@ __attribute__((always_inline)) void sl_b_bytes(SlBuilder *b, const char *bytes, 
 }
 __attribute__((always_inline)) void sl_b_string(SlBuilder *b, const SlString *s) { sl_b_bytes(b, s->bytes, s->len); }
 #endif
+
+#if defined(__aarch64__) && defined(__linux__)
+/* Calls a C function that gives back a struct of two to four floats or doubles, which AAPCS64 puts in v0 to v3, a register each, and which a
+ * strict build's IR has no result for. Everything the function takes is where C has it, on the stack too, so this has no frame: x8, which
+ * such a function isn't given anything in, is the address of the function, two words to keep x19 and the return address in, and four for
+ * what comes back. See floats_back in src/backend_lab_outside.odin, which reads the address below rather than naming the function: its
+ * calls pass different things to it, and LLVM would make a call to a function it can see agree with it. */
+void sl_call_floats(void);
+__attribute__((naked)) void sl_call_floats(void) {
+    __asm__("stp x19, x30, [x8, #8]\n"
+            "mov x19, x8\n"
+            "ldr x9, [x8]\n"
+            "blr x9\n"
+            "stp d0, d1, [x19, #24]\n"
+            "stp d2, d3, [x19, #40]\n"
+            "ldp x19, x30, [x19, #8]\n"
+            "ret\n");
+}
+extern void (*sl_call_floats_at)(void);
+void (*sl_call_floats_at)(void) = sl_call_floats;
+#endif

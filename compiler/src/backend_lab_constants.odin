@@ -227,7 +227,7 @@ lab_const_settle :: proc(g: ^Gen) -> map[string]Lab_Datum {
 }
 
 lab_data_object :: proc(data: []Lab_Datum) -> []u8 {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		o := CC_Object{tag = "constants"}
 		append(&o.ro, 0)
 		for d in data {

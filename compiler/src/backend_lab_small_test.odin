@@ -4,6 +4,7 @@ package sloppy
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: the small program linked in place of C's object.
 @(test)
 lab_small_requires_closed_imports_and_plain_entry :: proc(t: ^testing.T) {
 	old, early := lab_enabled, lab_early

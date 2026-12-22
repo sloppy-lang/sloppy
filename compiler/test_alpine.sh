@@ -87,8 +87,9 @@ echo "plain server, FROM scratch: $size bytes"
 # 144000 since the watchdog: its thread, and the static libc that starts one, are a page. 160000 since 2026-11-19 (154848 then): hearing a stop
 # through the scheduler, refusals answered as problem+json, and the check that refuses writes from other sites. 164000 since 2026-11-29 (163072 then, a page
 # over 158976): a channel keeping an item for the receiver it wakes, and kept stacks giving their pages back. 174976 since 2026-11-30, raised as much as
-# hello_world_stays_small's glibc limit, not measured here: a panic for a route that one added before it already takes, and a `detail` on the parser's 400s.
-if [ "$size" -le 174976 ]; then pass "a plain server is small"; else fail "a plain server is $size bytes, and it should be at most 174976"; fi
+# hello_world_stays_small's glibc limit, not measured here: a panic for a route that one added before it already takes, and a `detail` on the parser's 400s. 190720 since 2026-12-21
+# (186632 then), a page over: the kit builds it rather than gcc, which made 167312 of it then, and clang 195640.
+if [ "$size" -le 190720 ]; then pass "a plain server is small"; else fail "a plain server is $size bytes, and it should be at most 190720"; fi
 start plain -p 127.0.0.1::8080 "$plain"
 expect "plain, as nobody, with no /etc/passwd" "hello" "$(ask "http://127.0.0.1:$(port_of plain 8080)/")"
 stop_clean plain 5

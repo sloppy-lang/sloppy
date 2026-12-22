@@ -229,24 +229,26 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	info, _ := os.stat(base + "/pruned", context.temp_allocator)
 	testing.expect(t, time.since(info.modification_time) < time.Hour, "and it didn't say when it had")
 
-	// A program is the same program however its path is written, and so has one directory, and one set of objects. Those are the C path's: a
-	// strict build keeps nothing for one program, and needs nowhere to keep it, so these two go with the C generator.
-	c_path := []string{env[0], env[1], "SLOPPY_BACKEND=c"}
-	for written in ([]string{fmt.tprintf("%s/%s/hello.slop", here, root), root + "/./hello.slop", "build/../" + root + "/hello.slop"}) {
-		state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", written}, env = c_path})
-		testing.expectf(t, state.exit_code == 0, "%s: exit %d:\n%s%s", written, state.exit_code, stdout, stderr)
-	}
-	programs := 0
-	compilers, _ := os.read_all_directory_by_path(base, context.temp_allocator)
-	for each in compilers {
-		built, _ := os.read_all_directory_by_path(fmt.tprintf("%s/programs", each.fullpath), context.temp_allocator)
-		for program in built do if strings.has_prefix(program.name, "hello-") do programs += 1
-	}
-	testing.expectf(t, programs == 1, "%d directories for one program", programs)
+	// goes with the C path: a program is the same program however its path is written, and so has one directory, and one set of objects. A strict build
+	// keeps nothing for one program, and needs nowhere to keep it unless it has C of its own: see what_a_programs_own_c_needs_is_named.
+	if has_c_path() {
+		c_path := []string{env[0], env[1], "SLOPPY_BACKEND=c"}
+		for written in ([]string{fmt.tprintf("%s/%s/hello.slop", here, root), root + "/./hello.slop", "build/../" + root + "/hello.slop"}) {
+			state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", written}, env = c_path})
+			testing.expectf(t, state.exit_code == 0, "%s: exit %d:\n%s%s", written, state.exit_code, stdout, stderr)
+		}
+		programs := 0
+		compilers, _ := os.read_all_directory_by_path(base, context.temp_allocator)
+		for each in compilers {
+			built, _ := os.read_all_directory_by_path(fmt.tprintf("%s/programs", each.fullpath), context.temp_allocator)
+			for program in built do if strings.has_prefix(program.name, "hello-") do programs += 1
+		}
+		testing.expectf(t, programs == 1, "%d directories for one program", programs)
 
-	// With nowhere to keep anything, it says so, and what to set.
-	state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", root + "/hello.slop"}, env = {c_path[0], c_path[2]}})
-	testing.expectf(t, state.exit_code == 1 && strings.contains(string(stderr), "neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
+		// With nowhere to keep anything, it says so, and what to set.
+		state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {sloppy, "build", "-o", root + "/hello", root + "/hello.slop"}, env = {c_path[0], c_path[2]}})
+		testing.expectf(t, state.exit_code == 1 && strings.contains(string(stderr), "neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
+	}
 	_ = os.remove_all(root)
 }
 

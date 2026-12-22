@@ -95,7 +95,8 @@ if $counting; then
     cores=$(awk -F'\t' '$1 == "counters" && $2 == "on other cores" { for (i = 3; i <= NF; i++) if ($i ~ /^instructions=/) { sub(/instructions=/, "", $i); print int($i) } }' "$work/shapes")
     check "work on other cores is counted ($cores instructions)" [ "${cores:-0}" -gt 24000000 ]
     child=$(awk -F'\t' '$1 == "counters" && $2 == "in a child" { for (i = 3; i <= NF; i++) if ($i ~ /^instructions=/) { sub(/instructions=/, "", $i); print int($i) } }' "$work/shapes")
-    check "and so is a test's child ($child instructions)" [ "${child:-0}" -gt 1000000 ]
+    # Its work takes some 20 ms: the counters are in groups that take turns, and in less than 1 ms, as a million turns of its loop are, some never get one.
+    check "and so is a test's child ($child instructions)" [ "${child:-0}" -gt 20000000 ]
 
     build/sloppy test --counters "$here/shapes.slop" >"$work/plain" 2>&1
     check "for a person, a line under each test" awk '
@@ -148,9 +149,10 @@ is "a test with a library's own C links and runs with --counters" 0 "$?"
 build/sloppy test --bench "$here/library.slop" >"$work/library-bench" 2>&1
 is "and with --bench" 0 "$?"
 
-# Nothing of it anywhere else, by what each program links, which is the same whichever backend built it: the default, and the C path. A strict
-# test runner refers to the counters weakly, which nm lists too, so only what's defined counts.
-for backend in default c; do
+# Nothing of it anywhere else, by what each program links. A test runner refers to the counters weakly, which nm lists too, so only what's defined
+# counts.
+# goes with the C path: `c`, which links the same.
+for backend in default $(has_c_path && echo c); do
     tests=$(built_test_program build/sloppy $backend "$here/sums.slop" "$work/symbols-$backend")
     check "a test program built without either has none of it ($backend)" sh -c "[ -n '$tests' ] && nm --defined-only '$tests' | grep -q ' T main\$' && ! nm --defined-only '$tests' | grep -q 'perf_event\|sl_bench_start\|sl_counters'"
     flag=(--backend "$backend")

@@ -190,7 +190,7 @@ lab_ir_c_refuses :: proc(ours, theirs: string, how: Lab_IR_Compared, checked: bo
 	if how != .Param do return true
 	// A parameter takes what's passed if nothing's lost: a wider one of a sign that holds it, or a `double` for a `float`.
 	switch {
-	case their_kind == .Bool: return our_kind != .Bool
+	case their_kind == .Bool: return our_kind == .Floating // C takes any whole number as whether it's 0
 	case our_kind == .Bool: return false
 	case our_kind == .Floating && their_kind == .Floating: return our.wide > their.wide
 	case our_kind == .Floating: return true
@@ -267,6 +267,8 @@ lab_ir_lent_mistake :: proc(problem, takes_what, written: string) -> (mistake, h
 
 // A C type with `a` or `an` before it, as a message says it: an `int *`, a `long *`.
 lab_ir_a :: proc(c_type: string) -> string {
-	if len(c_type) > 0 && strings.index_byte("aeiou", c_type[0]) >= 0 do return tprintf("an `%s`", c_type)
+	// `union` and `uint8_t` start with a "you", which takes "a", as `unsigned` doesn't.
+	you := strings.has_prefix(c_type, "union") || strings.has_prefix(c_type, "uint")
+	if len(c_type) > 0 && strings.index_byte("aeiou", c_type[0]) >= 0 && !you do return tprintf("an `%s`", c_type)
 	return tprintf("a `%s`", c_type)
 }

@@ -79,7 +79,12 @@ if ! $which; then
 	# or SLOPPY_CC asks for a C compiler, the run takes the C path and says so; where it can, it has to build.
 	kit_tools=true
 	for tool in python3 clang "${CXX:-c++}" "${LLVM_CONFIG:-llvm-config}"; do command -v "$tool" >/dev/null || kit_tools=false; done
-	if [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! $kit_tools || [ -n "${SLOPPY_CC:-}" ]; then
+	if [ "${SLOPPY_NO_C:-}" = 1 ] && { [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! $kit_tools; }; then
+		echo "SLOPPY_NO_C=1 builds everything with the kit, and the kit can't be built here: it takes Linux x86-64, python3, clang, a C++ compiler and llvm-config" >&2
+		exit 1
+	elif [ "${SLOPPY_NO_C:-}" = 1 ]; then
+		kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
+	elif [ "$(uname -s)-$(uname -m)" != Linux-x86_64 ] || ! $kit_tools || [ -n "${SLOPPY_CC:-}" ]; then
 		echo "note: this run takes the C path, as SLOPPY_CC is set or the kit can't be built here: it takes Linux x86-64, python3, clang, a C++ compiler and llvm-config" >&2
 		export SLOPPY_BACKEND=c
 	else
@@ -96,14 +101,10 @@ fi
 report=()
 failed=()
 # The steps that take the default, a strict build, for what they build without `--backend`, as a user's build does: each was run that way and
-# passed. The rest are held on the C path, with SLOPPY_BACKEND=c, until one is. Round 44 ran every step strictly (history/speed-lab-flip-round44.md
-# and history/speed-lab-libs-round44.md and history/speed-lab-behave-round44.md in sloppy-dev say which failed and why): what's left here
-# checks what the C path's code does (loops: in a program with tasks, a strict build looks at
-# the task's flag after a checked index whether it passed or not, where C looks only when it failed, so five loops of tests/loops/tasks.slop
-# that C vectorizes aren't; and C inlines a print into known.slop's withCall, whose loop is then looked at as a call's; see
-# history/speed-lab-loops-round46.md in sloppy-dev). A step moves here when it passes strictly.
+# passed. All of them are here now, `loops` last (history/speed-lab-lowering-round56.md in sloppy-dev), and a step that isn't is held on the C
+# path, with SLOPPY_BACKEND=c. With SLOPPY_NO_C=1, as once the C generator is gone, every step is strict.
 # The compiler's own tests pin what's about the C path in the test itself (`on_the_c_path`).
-STRICT_STEPS="|SQL analyzer|JWT|zstd|WebSocket|xml shapes|fetch|gRPC|OpenAPI|gallery|fixtures|deflate|brotli|mail|xsd|drops|money|html|decimal|snapshots|HTTP errors|csv|unicode|OIDC|s3|gherkin|compiler|site lists|VS Code grammar|crash|bytes|paths|system|random|semver|toml|yaml|binary|time|cache|notify|counters|generated inputs|url|sim|xml|zip|tar|select|since|LSP|chat|mutate.sh|lib.sh|changed|container|install|layers|processes|repeat|TLS|JSON arrays|SSE|bodies|chunked|multipart|queue/admin as a user's package|h2|DNS|proto|sendfile|session|sql pull|vector|net|workers|cross|log|FIFOs|stall|term|window|watch|crypto|shutdown|otel|parallel|D-Bus|debug|wasm|"
+STRICT_STEPS="|SQL analyzer|JWT|zstd|WebSocket|xml shapes|fetch|gRPC|OpenAPI|gallery|fixtures|deflate|brotli|mail|xsd|drops|package C|money|html|decimal|snapshots|HTTP errors|csv|unicode|OIDC|s3|gherkin|compiler|site lists|VS Code grammar|crash|bytes|paths|system|random|semver|toml|yaml|binary|time|cache|notify|counters|generated inputs|url|sim|xml|zip|tar|select|since|LSP|chat|mutate.sh|lib.sh|changed|container|install|layers|processes|repeat|TLS|JSON arrays|SSE|bodies|chunked|multipart|queue/admin as a user's package|h2|DNS|proto|sendfile|session|sql pull|vector|net|workers|cross|log|FIFOs|stall|term|window|watch|crypto|shutdown|otel|parallel|D-Bus|debug|wasm|loops|"
 # Each step's output goes to a log of its own, and a line says how it went as it finishes, so steps can run alongside each other without their output mixing.
 step() { # what to call it, then what to run
 	local name=$1 started=$SECONDS code log
@@ -118,7 +119,7 @@ step() { # what to call it, then what to run
 	if [[ $1 == *.sh ]] && ! bash -n "$1" >"$log" 2>&1; then
 		code=1
 	else
-		if [[ $STRICT_STEPS == *"|$name|"* ]]; then
+		if [[ $STRICT_STEPS == *"|$name|"* || ${SLOPPY_NO_C:-} == 1 ]]; then
 			SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
 		else
 			SLOPPY_BACKEND=c SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
@@ -263,6 +264,7 @@ archives_lane() {
 	step "brotli" tests/brotli/test.sh
 	step "s3" tests/s3/test.sh
 	step "drops" tests/drops/test.sh
+	step "package C" tests/package_c/test.sh
 	step "bytes" tests/bytes/test.sh
 	step "counters" tests/counters/test.sh
 	step "loops" tests/loops/test.sh
@@ -364,6 +366,7 @@ CHANGED=(
 	"compiler/lib/brotli/* = compiler, uses brotli"
 	"compiler/lib/zstd/* = compiler, uses zstd"
 	"compiler/tests/idle.sh = watch, processes, SSE, WebSocket"
+	"compiler/tests/target_kit.sh = cross, vector"
 	"compiler/tests/mutate.sh = mutate.sh"
 	"compiler/tests/dbus/* = D-Bus"
 	"examples/gallery/tests/* = gallery, D-Bus"

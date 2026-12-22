@@ -37,6 +37,7 @@ fn main() {
 
 // The parent builds requests against the ordinary C. A native pass must
 // answer those same names and still see the build-time side of the prelude.
+// goes with the C path: the evaluator written in C. lab_ir_rules_answer_only_checked_pure_expressions and rules_in_a_build_test.odin have a strict build's.
 @(test)
 lab_rules_keep_dispatch_and_build_context :: proc(t: ^testing.T) {
 	old, apart, layout := lab_enabled, positions_apart, c_layout

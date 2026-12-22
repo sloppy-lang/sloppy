@@ -27,9 +27,10 @@ import "core:sys/posix"
 // A system header (`extern "stdlib.h"`, with no such file in the package) gets facts.txt and manifest.txt only, for this machine's headers and C library.
 
 // Where a build with the kit keeps prepared C: `prepared-c` in the cache, apart for each sanitizer and the simulation, as each compiles it differently,
-// and for another target, under its triple.
+// and for another target, under its triple. Nothing where there's no cache.
 kit_prepared_root :: proc() -> string {
 	base := cache_dir(context.temp_allocator)
+	if base == "" do return ""
 	variant := lab_kit_variant()
 	if variant == "" do variant = "plain"
 	if lab_target.triple != "" do return aprintf("%s/prepared-c/%s/%s", base, lab_target.triple, variant)
@@ -41,7 +42,7 @@ kit_prepared_root :: proc() -> string {
 KIT_PRELUDE :: "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n"
 
 // Where clang comes from, for a machine without one.
-KIT_CLANG_FROM :: "It comes with `clang` on Debian, Ubuntu, Fedora and Arch."
+KIT_CLANG_FROM :: "It comes with `clang` on Debian, Ubuntu, Fedora, Arch and Alpine."
 
 @(private = "file")
 Kit_Prep :: struct {
@@ -52,14 +53,40 @@ Kit_Prep :: struct {
 	headers: string, // the compiler's own runtime and library headers, written out
 	problem: string,
 	archived: map[string][dynamic]Kit_Archive_Member, // what each archive it writes holds so far
+	read:     ^map[string]string, // what each file the last try read held before this one: see kit_prepare_source
+	saved:    string, // a file that changed while it was read, so nothing was kept
 }
 
+KIT_PREPARE_TRIES :: 5
+
 // Prepares a link of a package's: `source` with `headers`, the package's headers that go with it. Returns "" or why it couldn't.
+//
+// The manifest says what each file it read held, which is asked once the C compiler has read them. One saved meanwhile would be written down as
+// what it holds now, beside an object of what it held, and every later build would take that object as made from it. So where one changed since the
+// preparation began, it's done again, and what's kept is of files that held still.
 kit_prepare_source :: proc(prepared, source: string, headers: []string, package_dir, root: string, defines, cflags: []string) -> string {
-	k, why := kit_prep_begin(prepared)
-	if why != "" do return why
-	defer kit_prep_end(&k)
-	return kit_prep_source(&k, prepared, source, headers, package_dir, root, defines, cflags)
+	read := make(map[string]string)
+	saved := ""
+	for _ in 0 ..< KIT_PREPARE_TRIES {
+		for path in read do read[path] = strings.clone(kit_sha(path))
+		k, why := kit_prep_begin(prepared)
+		if why != "" do return why
+		k.read = &read
+		append(&k.flags, ..lab_ir_prepared_symbols())
+		problem := kit_prep_source(&k, prepared, source, headers, package_dir, root, defines, cflags)
+		kit_prep_end(&k)
+		if k.saved == "" do return problem
+		saved = k.saved
+	}
+	return fmt.aprintf("`%s` was saved each time it was prepared, %d times", saved, KIT_PREPARE_TRIES)
+}
+
+// When a file was last written or moved to where it is, by the clock its file system goes by.
+@(private = "file")
+kit_changed_at :: proc(path: string) -> (at: posix.timespec, ok: bool) {
+	stat: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &stat) != .OK do return
+	return stat.st_ctim, true
 }
 
 // Prepares a system header's facts.
@@ -73,6 +100,7 @@ kit_prepare_system :: proc(prepared, header: string) -> string {
 
 @(private = "file")
 kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
+	if prepared == "" do return k, "there's nowhere to keep what's made of it, as neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME to a directory for it."
 	no_clang: string
 	k.clang, no_clang = kit_clang()
 	if k.clang == "" do return k, fmt.tprintf("preparing a package's own C for `--backend` takes clang, once, and %s", no_clang)
@@ -80,8 +108,8 @@ kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
 	machine := strings.trim_space(string(run.stdout))
 	// wasm32's facts, for the page's table, are prepared by wasi-sdk's clang, which is for that machine: see page_facts.odin.
 	wasm := strings.has_prefix(lab_target.triple, "wasm32-") && strings.has_prefix(machine, "wasm32-")
-	if run.code != 0 || !wasm && (!strings.has_prefix(machine, "x86_64-") || !strings.contains(machine, "linux")) {
-		return k, fmt.aprintf("preparing a package's own C needs a Linux x86-64 clang, and %s is %s", k.clang, machine)
+	if run.code != 0 || !wasm && (!strings.has_prefix(machine, KIT_GCC_ARCH) || !strings.contains(machine, "linux")) {
+		return k, fmt.aprintf("preparing a package's own C needs a clang for Linux on %s, and %s is %s", LAB_HOST_ARCH == .X86_64 ? "x86-64" : "ARM64", k.clang, machine)
 	}
 	if err := make_directories(prepared); err != nil do return k, fmt.aprintf("can't make %s: %s", prepared, os.error_string(err))
 	template := strings.clone_to_cstring(fmt.tprintf("%s/.prepare-XXXXXX", prepared), context.temp_allocator)
@@ -654,16 +682,16 @@ Kit_Row :: struct {
 	fields:              []Kit_Field,
 }
 
-// One struct's row and its probes, and then one for each struct with no name that's defined in it for a field, as `struct { ... } impl;`,
-// which is known by the field's type and laid out through the field. As prepare31.py has it.
+// A struct with no name that's defined in another for a field.
 @(private = "file")
-kit_struct_row :: proc(k: ^Kit_Prep, node: Kit_JSON, key, probe, at: string, typedefs: map[string]string, rows: ^[dynamic]Kit_Row, probes: ^[dynamic]string, depth := 0) {
-	Nested :: struct {
-		node: Kit_JSON,
-		key, field: string,
-	}
-	fields := make([dynamic]Kit_Field, context.temp_allocator)
-	nested := make([dynamic]Nested, context.temp_allocator)
+Kit_Nested :: struct {
+	node: Kit_JSON,
+	key, field: string,
+}
+
+// A struct's fields, and the structs with no name defined for them.
+@(private = "file")
+kit_struct_fields :: proc(k: ^Kit_Prep, node: Kit_JSON, typedefs: map[string]string, fields: ^[dynamic]Kit_Field, nested: ^[dynamic]Kit_Nested, depth: int) {
 	last: Kit_JSON
 	has_last := false
 	node_inner, _ := kit_get(node, "inner")
@@ -683,12 +711,30 @@ kit_struct_row :: proc(k: ^Kit_Prep, node: Kit_JSON, key, probe, at: string, typ
 		}
 		name := kit_str(f, "name")
 		field_kind := kit_true(f, "isBitfield") ? "bits" : name == "" ? "anonymous" : "field"
-		append(&fields, Kit_Field{name, qual, plain, bound, field_kind})
+		if has_last && field_kind == "anonymous" && depth < 8 {
+			// The members of `struct { int x; };` and `union { ... };` are the struct's own by name. A union's share their bytes, so what's there
+			// is still said to be something with no name, which how it's passed by value goes by.
+			kit_struct_fields(k, last, typedefs, fields, nested, depth + 1)
+			if kit_str(last, "tagUsed") != "union" {
+				has_last = false
+				continue
+			}
+		}
+		append(fields, Kit_Field{name, qual, plain, bound, field_kind})
 		if has_last && field_kind == "field" && bound == "0" && depth < 8 && (strings.contains(qual, "(unnamed at ") || strings.contains(qual, "(anonymous at ")) {
-			append(&nested, Nested{last, kit_canonical(k, plain, typedefs), name})
+			append(nested, Kit_Nested{last, kit_canonical(k, plain, typedefs), name})
 		}
 		has_last = false
 	}
+}
+
+// One struct's row and its probes, and then one for each struct with no name that's defined in it for a field, as `struct { ... } impl;`,
+// which is known by the field's type and laid out through the field. As prepare31.py has it.
+@(private = "file")
+kit_struct_row :: proc(k: ^Kit_Prep, node: Kit_JSON, key, probe, at: string, typedefs: map[string]string, rows: ^[dynamic]Kit_Row, probes: ^[dynamic]string, depth := 0) {
+	fields := make([dynamic]Kit_Field, context.temp_allocator)
+	nested := make([dynamic]Kit_Nested, context.temp_allocator)
+	kit_struct_fields(k, node, typedefs, &fields, &nested, depth)
 	append(rows, Kit_Row{key, probe, at, kit_str(node, "tagUsed"), fields[:]})
 	append(probes, fmt.tprintf("printf(\"%%zu %%zu\\n\", sizeof(%s), _Alignof(%s));", probe, probe))
 	for f in fields {
@@ -1201,6 +1247,8 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	// As the build names them, which is what it looks the preparation up by; what clang read is named by its real path.
 	source, headers, package_dir, root := source_in, headers_in, package_in, root_in
 	if !path_exists(source) do return fmt.tprintf("there's no %s", source_in)
+	started := fmt.tprintf("%s/started", k.work)
+	if os.write_entire_file(started, "") != nil do return fmt.tprintf("can't write %s", started)
 	source_real, package_real := kit_realpath(source), kit_realpath(package_dir)
 	flags := make([dynamic]string)
 	append(&flags, ..k.flags[:])
@@ -1291,7 +1339,9 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	for f in found {
 		row, ok := kit_describe(k, f, typedefs, package_real)
 		if k.problem != "" do return fail(k)
-		if !ok do return fmt.tprintf("%s:%s: can't read the type of `%s`", f.file_at, f.line, kit_str(f.node, "name"))
+		// One declared with a typedef of its whole type, `handler on_quit;`, or giving back a function: C knows its types, as it does those of one
+		// with no prototype.
+		if !ok do row = slice.clone([]string{kit_str(f.node, "name"), fmt.aprintf("%s:%s", kit_shown(f.file_at, package_real), f.line != "" ? f.line : "None"), kit_str(f.node, "storageClass") == "static" ? "static" : kit_true(f.node, "inline") ? "inline" : "extern", "fixed", "?|?", "?"})
 		name := row[0]
 		if before, known := seen[name]; known {
 			same := slice.equal(before[2:], row[2:]) || before[2] == "extern" && row[2] == "extern" && slice.equal(before[3:], row[3:])
@@ -1317,7 +1367,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		row, ok := kit_describe(k, f, stypedefs, package_real)
 		name := kit_str(f.node, "name")
 		declared, known := seen[name]
-		if !known || !ok || declared[2] != "extern" || name not_in defined do continue
+		if !known || !ok || declared[2] != "extern" || name not_in defined || declared[len(declared) - 1] == "?" do continue
 		want := make([dynamic]string)
 		got := make([dynamic]string)
 		for t in declared[4:] do append(&want, t[strings.last_index_byte(t, '|') + 1:])
@@ -1480,6 +1530,22 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	dirs, dirs_ok := kit_search_dirs(k, with_includes[:])
 	if !dirs_ok do return fail(k)
 	append(&order, ..dirs[:])
+	// Nothing reads them after this. A file's time alone isn't believed twice, as a clock can be ahead: one that holds what it did before this try is whole.
+	reads := make([dynamic]string)
+	append(&reads, source)
+	append(&reads, ..headers)
+	for l in local do if l.kind == "dep" do append(&reads, l.path)
+	began, _ := kit_changed_at(started)
+	for path in reads {
+		changed, there := kit_changed_at(path)
+		if there && (changed.tv_sec < began.tv_sec || changed.tv_sec == began.tv_sec && changed.tv_nsec < began.tv_nsec) do continue
+		if before, known := k.read[path]; known && there && before == kit_sha(path) do continue
+		k.saved = strings.clone(path, os.heap_allocator())
+	}
+	if k.saved != "" {
+		for path in reads do if path not_in k.read do k.read[strings.clone(path, os.heap_allocator())] = ""
+		return "a file changed while it was prepared"
+	}
 	for a in kit_absent(kit_sorted_keys(read_set), order[:], beside[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
 	for f in flags do append(&manifest, fmt.tprintf("flag\t%s", f))
 	append(&manifest, fmt.tprintf("archive\tobject.a\t%s", kit_sha(fmt.tprintf("%s/object.a", work))), fmt.tprintf("facts\tfacts.txt\t%s", kit_sha(fmt.tprintf("%s/facts.txt", work))))
@@ -1523,7 +1589,9 @@ kit_c_libraries :: proc(k: ^Kit_Prep) -> (found: [dynamic]string, defined: map[s
 		for name in strings.split_lines(string(text), context.temp_allocator) do if name != "" do defined[strings.clone(name)] = true
 		return found, defined, true
 	}
-	for name in ([]string{"libc.so.6", "libm.so.6"}) {
+	// musl's libc.so is the whole of it, and the loader.
+	names := lab_host_musl() ? []string{"libc.so"} : []string{"libc.so.6", "libm.so.6"}
+	for name in names {
 		said := kit_run(k, {k.clang, fmt.tprintf("-print-file-name=%s", name)}) or_return
 		path := strings.trim_space(said)
 		if !strings.has_prefix(path, "/") {
@@ -1641,6 +1709,7 @@ kit_prepared_headers :: proc(dir: string) -> []string {
 
 // One preparation at a time for a link, whichever build asks for it.
 kit_hold_preparation :: proc(prepared, key: string) -> posix.FD {
+	if prepared == "" do return -1
 	_ = make_directories(prepared)
 	return hold_exclusively(fmt.tprintf("%s/.%s.lock", prepared, key))
 }
@@ -1748,13 +1817,15 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 		names[d] = symbol
 		append(&u.entries, symbol)
 		result, _ := lab_ir_macro_spelling(sig.ret_resolved, sig.ret_c_type, u.p.typedefs, true)
+		struct_back := c_struct_of(sig.ret_resolved)
+		if struct_back != nil do result = struct_back.c_name
 		results[i] = result
 		formal := make([dynamic]string, context.temp_allocator)
 		actual := make([dynamic]string, context.temp_allocator)
 		for x, n in sig.params {
-			spelled, _ := lab_ir_macro_spelling(x.resolved, x.c_type, u.p.typedefs, false)
+			spelled, by_address, _ := lab_ir_entry_param(x, u.p.typedefs, sig.checked)
 			append(&formal, fmt.tprintf("%s sl_a%d", spelled, n))
-			append(&actual, fmt.tprintf("sl_a%d", n))
+			append(&actual, fmt.tprintf("%ssl_a%d", by_address ? "*" : "", n))
 		}
 		line := extern_check_line(m.pkg, d.pos)
 		call := fmt.tprintf("%s(%s)", name, strings.join(actual[:], ", ", context.temp_allocator))
@@ -1767,7 +1838,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 				if result == "const char *" do append(&returns, "char *")
 				extern_const_check(&u.text, line, i, name, sig.header, returns[:])
 			}
-		} else if sig.checked {
+		} else if sig.checked && !m.agreed {
 			// As stock's: each argument held to taking what's passed with nothing lost, and the result to being what's declared.
 			takes := make([dynamic]string, context.temp_allocator)
 			append(&takes, ..formal[:])
@@ -1783,6 +1854,12 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 			extern_returns_check(&returned, line, i, takes_text, call, name, sig.header, returns[:])
 			fmt.sbprintf(&u.text, "#pragma GCC diagnostic push\n%s#pragma GCC diagnostic ignored \"-Wpointer-sign\"\n%s%s%s#pragma GCC diagnostic pop\n",
 			             STRICT_CALL, strings.to_string(check), QUIET_CALL, strings.to_string(returned))
+		}
+		if struct_back != nil {
+			// Into the room it's given, by `memcpy`, as C won't assign a struct that has a `const` member.
+			inject_at(&formal, 0, fmt.tprintf("%s *sl_back", result))
+			fmt.sbprintf(&u.text, "%s%s *%s(%s) {{ %s sl_got = %s; return __builtin_memcpy(sl_back, &sl_got, sizeof sl_got); }}\n", line, result, symbol, strings.join(formal[:], ", ", context.temp_allocator), result, call)
+			continue
 		}
 		formal_text := len(formal) > 0 ? strings.join(formal[:], ", ", context.temp_allocator) : "void"
 		fmt.sbprintf(&u.text, "%s%s %s(%s) {{ %s%s; }}\n", line, result, symbol, formal_text, result == "void" ? "" : "return ", call)
@@ -1847,10 +1924,17 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 			defer os.remove(source)
 			object := fmt.tprintf("%s/macros-%d-%d.o", k.work, j, n)
 			extra: []string = n == 1 && u.p.runtime ? {"-DSLOPPY_USES_TASKS"} : {}
-			if !kit_compile(&k, k.flags[:], u.flags[:], extra, {fmt.tprintf("-I%s", k.headers), "-c", source, "-o", object}) {
+			// Run here rather than by kit_compile, which keeps only the first lines of what clang says: each declaration that's wrong is said,
+			// as stock's C compiler said them all.
+			command := slice.concatenate([][]string{{k.clang}, k.flags[:], u.flags[:], extra, {fmt.tprintf("-I%s", k.headers), "-c", source, "-o", object}}, context.temp_allocator)
+			run := run_child(command, capture = true)
+			if run.cant_start != "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, fmt.tprintf("can't compile the program's macro entries: can't run %s: %s", k.clang, run.cant_start))
+			if run.code != 0 {
 				// What stock's C compiler says of the same call: the declaration is wrong for every backend.
-				said := strings.trim_prefix(k.problem, "clang failed:\n")
+				said := strings.trim_space(string(run.stderr))
 				if kit_macro_said(macros, results, said) do return made, LAB_IR_REPORTED
+				lines := strings.split_lines(said, context.temp_allocator)
+				if len(lines) > 12 do said = strings.join(lines[:12], "\n", context.temp_allocator)
 				return made, fmt.aprintf("%sthe C compiler refuses the program's call of a C macro:\n%s", LAB_IR_WRONG, said)
 			}
 			bytes, read_err := os.read_entire_file(object, context.temp_allocator)

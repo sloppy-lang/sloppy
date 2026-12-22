@@ -1,0 +1,38 @@
+// C functions that aren't called straight from here: C the build compiles calls each, as it does a macro. One with no prototype, one whose struct
+// C passes or gives back in a way of its own, one with more words of arguments than a call here has, a `blocking` one that takes `...`, and
+// one whose numbers C converts.
+link "calls.c"
+
+extern "calls.h" checked {
+  type Packed = struct { kind: cchar, at: float }
+  type Nine = struct { v: clong[9] }
+  fn old_style(a: cint, b: cint): cint
+  fn typed(a: cint): cint
+  fn packed_next(p: Packed): Packed
+  fn nine_sum(a: Nine, b: Nine, c: Nine, d: Nine): clong
+  blocking fn sum(n: cint, a: cint, b: cint): clong
+  fn wide(x: float): float
+  fn is_set(b: cint): cint
+  fn NINE_AT(n: Nine, i: cint): clong
+  fn PACKED(k: cchar, at: float): Packed
+}
+
+extern "calls.h" {
+  fn low(c: int, s: int): float
+  fn halved(x: int): int
+}
+
+fn nine(from: int): Nine { return Nine { v: [from, 1, 2, 3, 4, 5, 6, 7, 8] } }
+
+fn main() {
+  print("${old_style(4, 2)} ${typed(4)}") // expect: 42 5
+  let p = packed_next(Packed { kind: 65, at: 1.25 })
+  print("${p.kind} ${p.at}") // expect: 66 2.5
+  let made = PACKED(7, 0.5)
+  print("${made.kind} ${packed_next(packed_next(made)).at}") // expect: 7 2.0
+  print("${nine_sum(nine(1), nine(2), nine(3), nine(4))} ${NINE_AT(nine(9), 0)} ${NINE_AT(nine(9), 8)}") // expect: 1663898 9 8
+  print("${sum(2, 30, 12)}") // expect: 42
+  print("${wide(1.5)} ${is_set(256)} ${is_set(0)}") // expect: 3.0 1 0
+  // Outside a `checked` block a number is what C makes of it: 255 is -1 as a `signed char`, and 65537 is 1 as an `unsigned short`.
+  print("${low(3, 4)} ${low(255, 65537)} ${halved(5)}") // expect: 300004.0 -99999.0 2
+}

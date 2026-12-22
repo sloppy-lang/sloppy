@@ -35,9 +35,35 @@ kit_target_dir :: proc(kit, triple: string) -> string {
 	return ""
 }
 
+// Whether a kit can hold a runtime for `triple` at all: one of KIT_TARGETS.
+kit_can_hold :: proc(triple: string) -> bool {
+	for t in KIT_TARGETS do if t.triple == triple do return true
+	return false
+}
+
+// The targets a kit can hold, as a message lists them: "x86_64-linux-musl, aarch64-linux-musl and aarch64-linux-gnu".
+kit_targets_said :: proc() -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for t, i in KIT_TARGETS {
+		if i > 0 do strings.write_string(&b, i == len(KIT_TARGETS) - 1 ? " and " : ", ")
+		strings.write_string(&b, t.triple)
+	}
+	return strings.to_string(b)
+}
+
+// Which of them the kit holds, as the end of a sentence about one it doesn't: ": it has one for aarch64-linux-gnu", or "" where it holds none.
+kit_targets_held :: proc(kit: string) -> string {
+	held := make([dynamic]string, context.temp_allocator)
+	for t in KIT_TARGETS do if kit_target_dir(kit, t.triple) != "" do append(&held, t.triple)
+	if len(held) == 0 do return ""
+	if len(held) == 1 do return fmt.tprintf(": it has one for %s", held[0])
+	return fmt.tprintf(": it has them for %s and %s", strings.join(held[:len(held) - 1], ", ", context.temp_allocator), held[len(held) - 1])
+}
+
+// This machine's, for "".
 kit_target_arch :: proc(triple: string) -> Lab_Arch {
 	for t in KIT_TARGETS do if t.triple == triple do return t.arch
-	return .X86_64
+	return LAB_HOST_ARCH
 }
 
 // Whether this machine's kit links statically: `--static`.
@@ -47,7 +73,9 @@ kit_has_static :: proc(kit: string) -> bool {
 
 // The runtime's stamp names the target it was prepared for, so a runtime for one is never taken for another's.
 lab_runtime_prefix :: proc() -> string {
-	return lab_target.triple == "" ? "linux-amd64-v4" : fmt.tprintf("%s-v4", lab_target.triple)
+	if lab_target.triple != "" do return fmt.tprintf("%s-v4", lab_target.triple)
+	if lab_host_musl() do return LAB_HOST_ARCH == .AArch64 ? "linux-arm64-musl-v4" : "linux-amd64-musl-v4"
+	return LAB_HOST_ARCH == .AArch64 ? "linux-arm64-v4" : "linux-amd64-v4"
 }
 
 // What a writer is told of the target, through its optional `lab_target` entry (kit/lab.h), each time it's loaded: the triple, or "" for
@@ -73,7 +101,7 @@ lab_target_lacks :: proc(name: string) -> string {
 }
 
 // What a package's own C is compiled for the target with, after the flags it's always prepared with: the kit's runtime/cflags.txt, which
-// names the target and the kit's headers for it (kit/prepare.py), with @INCLUDE@ the kit's include/. Nothing for this machine.
+// names the target and the kit's headers for it (kit/prepare.py), with @INCLUDE@ the kit's include/. For this machine, nothing.
 lab_ir_target_flags :: proc() -> (flags: []string, problem: string) {
 	if lab_target.triple == "" do return nil, ""
 	path := fmt.tprintf("%s/runtime/cflags.txt", lab_target.dir)

@@ -297,57 +297,18 @@ fmt_survives_comments_anywhere :: proc(t: ^testing.T) {
 	testing.expectf(t, done > 40, "only %d of the samples took comments everywhere", done)
 }
 
-// The C, without where in the source each part came from, the spaces in the text an `assert` shows, and how its names happen to be
-// numbered (that follows the order of things in a map, and costs nothing).
-c_without_positions :: proc(source: string) -> string {
-	is_word :: proc(c: u8) -> bool {
-		return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-	}
-	numbered := make(map[string]int)
-	b := strings.builder_make()
-	i := 0
-	for i < len(source) {
-		// A position in the prelude is written `<prelude>:2040`, and moves when the prelude does, as when part of it is cut out.
-		for place in ([]string{".slop:", "<prelude>:"}) {
-			if !strings.has_prefix(source[i:], place) do continue
-			strings.write_string(&b, place)
-			i += len(place)
-			for i < len(source) && source[i] >= '0' && source[i] <= '9' do i += 1
-			break
-		}
-		if i >= len(source) do break
-		c := source[i]
-		if is_word(c) {
-			from := i
-			for i < len(source) && is_word(source[i]) do i += 1
-			word := source[from:i]
-			stem := strings.trim_right(word, "0123456789")
-			if stem == "" || stem == word {
-				strings.write_string(&b, word)
-			} else {
-				if word not_in numbered do numbered[word] = len(numbered)
-				fmt.sbprintf(&b, "%s#%d", stem, numbered[word])
-			}
-			continue
-		}
-		if c != ' ' && c != '\n' && c != '\t' do strings.write_byte(&b, c)
-		i += 1
-	}
-	return strings.to_string(b)
-}
-
-// A program gives the same C with every file formatted: that's the point of touching only the space between tokens. The corpus is shared out over the
+// A program is built as the same with every file formatted: that's the point of touching only the space between tokens. The corpus is shared out over the
 // tests below, as one of it would hold a shard of the suite to itself for most of its run.
 @(private = "file")
-fmt_keeps_the_c_of :: proc(t: ^testing.T, paths: []string, least: int) {
+fmt_keeps_what_is_built_of :: proc(t: ^testing.T, paths: []string, least: int) {
 	arena: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
 	defer virtual.arena_destroy(&arena)
 	emit :: proc(file: ^Source_File) -> (string, bool) {
 		check_program(file)
 		if program_has_errors(file) do return "", false
-		c_source := generate_c(file, .Program)
-		return c_without_positions(c_source), !program_has_errors(file)
+		text, _, why := lowered(file)
+		return text, why == ""
 	}
 
 	compared := 0
@@ -369,11 +330,11 @@ fmt_keeps_the_c_of :: proc(t: ^testing.T, paths: []string, least: int) {
 			if ok do formatted = with_text(formatted, part_named(formatted, part.path), out)
 		}
 		after, after_ok := emit(formatted)
-		testing.expectf(t, after_ok && before == after, "%s generates different C once it's formatted", path)
+		testing.expectf(t, after_ok && before == after, "%s is built differently once it's formatted", path)
 		compared += 1
 	}
 	testing.expectf(t, compared > least, "only compared %d programs", compared)
-	fmt.printfln("compared the C of %d programs", compared)
+	fmt.printfln("compared what %d programs are built as", compared)
 }
 
 @(test)
@@ -383,19 +344,19 @@ fmt_doesnt_change_what_the_samples_do :: proc(t: ^testing.T) {
 	paths := make([dynamic]string)
 	append(&paths, ..list_slop(TESTS_DIR + "/ok"))
 	for app in ([]string{"../examples/gallery", "../examples/chat", "../examples/spa/src", "../examples/events/demo", "../benchmarks/http/sloppy"}) do append(&paths, app)
-	fmt_keeps_the_c_of(t, paths[:], 5)
+	fmt_keeps_what_is_built_of(t, paths[:], 5)
 }
 
 @(test)
 fmt_doesnt_change_what_the_run_programs_do :: proc(t: ^testing.T) {
 	paths := list_slop(TESTS_DIR + "/run")
-	fmt_keeps_the_c_of(t, paths[:len(paths) / 2], 80)
+	fmt_keeps_what_is_built_of(t, paths[:len(paths) / 2], 80)
 }
 
 @(test)
 fmt_doesnt_change_what_the_rest_of_the_run_programs_do :: proc(t: ^testing.T) {
 	paths := list_slop(TESTS_DIR + "/run")
-	fmt_keeps_the_c_of(t, paths[len(paths) / 2:], 80)
+	fmt_keeps_what_is_built_of(t, paths[len(paths) / 2:], 80)
 }
 
 @(private = "file")

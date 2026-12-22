@@ -97,7 +97,7 @@ build/sloppy check tests/err/mut_bytes.slop >"$work/refused" 2>&1
 check "a MutBytes can't be made from a string, read as one, or shared" bash -c "grep -q 'only the prelude can make one' '$work/refused' && grep -q 'only the prelude.s to see' '$work/refused' && grep -q 'an .Atom. can.t hold .MutBytes.' '$work/refused'"
 
 # A program that doesn't pass `Bytes` to C or use a `MutBytes` has none of it.
-build/sloppy emit-c tests/run/basics.slop >"$work/basics.c"
-check "and a program that uses neither has nothing of them" bash -c "! grep -q 'SlBytes\|sl_bytes_adopt\|sl_mutbytes' '$work/basics.c'"
+carried build/sloppy tests/run/basics.slop "$work/basics.carries"
+check "and a program that uses neither has nothing of them" bash -c "[ -s '$work/basics.carries' ] && ! grep -q 'MutBytes\|sl_bytes_adopt\|sl_mutbytes' '$work/basics.carries'"
 
 finish_tests

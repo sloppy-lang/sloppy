@@ -9,16 +9,18 @@ import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 
-// `sloppy loops`: which of a program's loops clang made work on several items at once, why it didn't for the rest, and how what each reads is laid out.
+// `sloppy loops`: which of a program's loops LLVM made work on several items at once, why it didn't for the rest, and how what each reads is laid out.
 //
-// It's a `--release` build with each function's lines in its C, as for a debugger, and clang's remarks from its loop vectorizer saved as YAML: one file, or
-// one for each of ThinLTO's files, as that's where a big program's loops are optimised. Each remark is at a line of a `.slop` file, so it's matched to the
-// loop the tree has there. Clang's reasons say what the C does, so each is turned into what the Sloppy does by looking at the C of the line it points at:
-// `sl_index_unfit` is a bounds check, `SL_ADD` a check for overflow, `fn_..._f_name` a call of `name`. Some come from how Sloppy writes C rather than from
+// It's a `--release` build. A strict one gives LLVM each function's lines, and the kit's writer saves the remarks of LLVM's loop vectorizer, one file for
+// each part it optimizes. Through C, each function's lines are in its C, as for a debugger, and clang, which has the same vectorizer, saves them as YAML:
+// one file, or one for each of ThinLTO's files, as that's where a big program's loops are optimised. Each remark is at a line of a `.slop` file, so it's
+// matched to the loop the tree has there. The reasons say what the code LLVM was given does, so each is turned into what the Sloppy does by looking at the
+// C of the line it points at, which for a strict build is written from the IR in `loops_text_of_ir`:
+// `sl_index_unfit` is a bounds check, `SL_ADD` a check for overflow, `fn_..._f_name` a call of `name`. Some come from how Sloppy builds a program rather than from
 // the program, which are marked so, for whoever works on the compiler.
 //
-// Clang's own words change between versions, so what's printed comes from the remark's name, which changes less, and a name it doesn't know is passed on
-// as clang put it. tests/loops checks the reasons by their codes, which are what `--machine` gives.
+// LLVM's own words change between versions, so what's printed comes from the remark's name, which changes less, and a name it doesn't know is passed on
+// as LLVM put it. tests/loops checks the reasons by their codes, which are what `--machine` gives.
 
 // Where the build's remarks go, set by `start_loop_remarks`: see `compile`.
 loop_remarks: string
@@ -164,7 +166,7 @@ report_loops :: proc(c_source: string) -> int {
 	for &l in st.loops do l.in_program = key_of(l.path, l.line) in st.chunks
 	remarks := read_remarks()
 	if len(remarks) == 0 {
-		fmt.eprintln("sloppy: clang said nothing about any loop, so there's nothing to report. It may not be a clang that saves remarks.")
+		fmt.eprintfln("sloppy: LLVM said nothing about any loop, so there's nothing to report.%s", ir_only_build ? "" : " It may be that this clang doesn't save remarks.")
 		return 1
 	}
 	assign(remarks[:])
@@ -178,7 +180,7 @@ report_loops :: proc(c_source: string) -> int {
 clean_loops_dir :: proc() {
 	if loops_dir == "" do return
 	if os.get_env("SLOPPY_LOOPS_KEEP", context.temp_allocator) != "" {
-		fmt.eprintfln("sloppy: clang's remarks are in %s", loops_dir)
+		fmt.eprintfln("sloppy: LLVM's remarks are in %s", loops_dir)
 		return
 	}
 	if entries, err := os.read_all_directory_by_path(loops_dir, context.temp_allocator); err == nil {
@@ -1067,9 +1069,9 @@ call_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, line: int, calls: C_Calls,
 	if calls.builds do add_reason(out, "builds-string", .Code, line, fmt.tprintf("it builds a string%s", where_))
 	if calls.table do add_reason(out, "uses-map", .Code, line, fmt.tprintf("it looks up or changes a map or a set%s", where_))
 	if calls.counts do add_reason(out, "counts", .Code, line, fmt.tprintf("it keeps or lets go of an object%s each time round, which counts references to it", where_))
-	if calls.closure do add_reason(out, "calls-closure", .Code, line, fmt.tprintf("it calls a function it was given%s, which clang can't see into", where_))
-	if calls.method do add_reason(out, "calls-method", .Code, line, fmt.tprintf("it calls a method through an interface%s, which clang can't see into", where_))
-	if len(calls.fns) > 0 do add_reason(out, "calls", .Code, line, fmt.tprintf("<call> <names><call,>%s stays a call, which clang can't make for several items at once", where_), calls.fns[:])
+	if calls.closure do add_reason(out, "calls-closure", .Code, line, fmt.tprintf("it calls a function it was given%s, which LLVM can't see into", where_))
+	if calls.method do add_reason(out, "calls-method", .Code, line, fmt.tprintf("it calls a method through an interface%s, which LLVM can't see into", where_))
+	if len(calls.fns) > 0 do add_reason(out, "calls", .Code, line, fmt.tprintf("<call> <names><call,>%s stays a call, which LLVM can't make for several items at once", where_), calls.fns[:])
 	if len(out) == before && len(calls.runtime) > 0 do add_reason(out, "calls-runtime", .Code, line, fmt.tprintf("it calls the runtime's <names>%s", where_), calls.runtime[:], "and")
 	return len(out) > before
 }
@@ -1085,7 +1087,7 @@ copy_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, cp: ^Copy) {
 		at := path == l.path && a.line != l.line ? a.line : 0
 		switch {
 		case a.name == "CantReorderFPOps":
-			add_reason(out, "float-order", .Code, 0, "it adds or multiplies floats, and clang keeps them in the order written, as another order can round differently")
+			add_reason(out, "float-order", .Code, 0, "it adds or multiplies floats, and LLVM keeps them in the order written, as another order can round differently")
 			found_specific = true
 		case slice.contains(CALLS, a.name):
 			generic = true
@@ -1114,24 +1116,24 @@ copy_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, cp: ^Copy) {
 			add_reason(out, "switch", .Code, at, "it has a `match`, or `if`s on one value, that became a switch")
 			found_specific = true
 		case strings.contains(a.name, "MemDep") || strings.contains(a.name, "UnsafeDep") || strings.contains(a.name, "ArrayBounds") || strings.contains(a.name, "RuntimeCheck") || a.kind == "AnalysisAliasing":
-			add_reason(out, "may-overlap", .Code, at, "it writes to memory it might also read, as far as clang can tell, such as two lists that could be the same list, so it can't do several at once")
+			add_reason(out, "may-overlap", .Code, at, "it writes to memory it might also read, as far as LLVM can tell, such as two lists that could be the same list, so it can't do several at once")
 			found_specific = true
 		case a.name == "CFGNotUnderstood" || a.name == "UnsupportedLoopShape":
-			add_reason(out, "shape", .Code, 0, "its branches are a shape clang can't vectorize: more than one way round, or a way out in the middle")
+			add_reason(out, "shape", .Code, 0, "its branches are a shape LLVM can't vectorize: more than one way round, or a way out in the middle")
 			found_specific = true
 		case:
-			add_reason(out, fmt.aprintf("clang:%s", a.name), .Code, at, fmt.aprintf("clang says: %s", strings.trim_prefix(a.text, "loop not vectorized: ")))
+			add_reason(out, fmt.aprintf("llvm:%s", a.name), .Code, at, fmt.aprintf("LLVM says: %s", strings.trim_prefix(a.text, "loop not vectorized: ")))
 			found_specific = true
 		}
 	}
 	if count_unknown {
 		switch {
 		case l.is_while:
-			add_reason(out, "unknown-count", .Code, 0, "it's a `while`, and clang can't tell from its condition how many times it goes round")
+			add_reason(out, "unknown-count", .Code, 0, "it's a `while`, and LLVM can't tell from its condition how many times it goes round")
 		case strings.contains(header, "->f_length; i"):
-			add_reason(out, "length-read-each-time", .Code, 0, "it's over a `MutList`, which the loop could change, so its length is read again each time round, and clang can't tell that nothing in the body changes it. A `List` is read once")
+			add_reason(out, "length-read-each-time", .Code, 0, "it's over a `MutList`, which the loop could change, so its length is read again each time round, and LLVM can't tell that nothing in the body changes it. A `List` is read once")
 		case:
-			add_reason(out, "unknown-count", .Code, 0, "clang can't tell how many times it goes round")
+			add_reason(out, "unknown-count", .Code, 0, "LLVM can't tell how many times it goes round")
 		}
 	}
 	if early || cp.orphan && !found_specific {
@@ -1140,17 +1142,20 @@ copy_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, cp: ^Copy) {
 		for line in l.line ..= l.last do strings.write_string(&body, st.chunks[key_of(l.path, line)] or_else "")
 		panics := false
 		for r in out do panics = panics || slice.contains(PANICS, r.code)
-		if strings.contains(strings.to_string(body), "sl_unwinding") do add_reason(out, "task-check", .Generator, 0, "in a program with tasks, the C looks after each call to see whether its task is being stopped, and leaves the loop if so")
-		else if l.leaves == 0 && !panics do add_reason(out, "leaves-early", .Code, 0, "it can leave before the end, as far as clang can tell: at a check that panics, or in something it calls")
+		if strings.contains(strings.to_string(body), "sl_unwinding") do add_reason(out, "task-check", .Generator, 0, "in a program with tasks, the caller looks after each call that can fail to see whether its task is being stopped, and leaves the loop if so")
+		else if l.leaves == 0 && !panics do add_reason(out, "leaves-early", .Code, 0, "it can leave before the end, as far as LLVM can tell: at a check that panics, or in something it calls")
 	}
 	if cp.headline.name == "VectorizationNotBeneficial" {
 		found_specific = true
 		layout_reason(out, l)
 	}
 	if !found_specific && len(out) == 0 {
-		if value_after do add_reason(out, "value-after", .Code, 0, "something it works out is used after it, and isn't a running total clang knows how to split, such as the last item it saw")
-		else if generic do add_reason(out, "instruction", .Code, 0, "something in it can't be done for several items at once, and clang didn't say what")
-		else do add_reason(out, "no-reason", .Code, 0, "clang didn't say why")
+		if value_after do add_reason(out, "value-after", .Code, 0, "something it works out is used after it, and isn't a running total LLVM knows how to split, such as the last item it saw")
+		else if generic {
+			// What's said is at the loop's own line when what it's about was copied in from a call.
+			if names := loop_calls(l); len(names) > 0 do add_reason(out, "calls", .Code, 0, "LLVM said only that something in it can't be done for several items at once, most likely in its call of <names>", names)
+			else do add_reason(out, "instruction", .Code, 0, "something in it can't be done for several items at once, and LLVM didn't say what")
+		} else do add_reason(out, "no-reason", .Code, 0, "LLVM didn't say why")
 	}
 }
 
@@ -1158,18 +1163,28 @@ copy_reasons :: proc(out: ^[dynamic]Reason, l: ^Loop, cp: ^Copy) {
 @(private = "file")
 layout_reason :: proc(out: ^[dynamic]Reason, l: ^Loop) {
 	if l.item == nil {
-		add_reason(out, "not-worth-it", .Code, 0, "clang could have, and worked out it would be no faster")
+		add_reason(out, "not-worth-it", .Code, 0, "LLVM could have, and worked out it would be no faster")
 		return
 	}
 	item := type_layout(l.item)
 	switch {
 	case item.object:
-		add_reason(out, "pointer-per-item", .Code, 0, "clang could have, and worked out it would be no faster: each item of the list is a pointer to an object of its own, so reading several at once means fetching each from wherever it is")
+		add_reason(out, "pointer-per-item", .Code, 0, "LLVM could have, and worked out it would be no faster: each item of the list is a pointer to an object of its own, so reading several at once means fetching each from wherever it is")
 	case len(l.reads) > 0 || item.padding > 0:
-		add_reason(out, "spread-out", .Code, 0, fmt.tprintf("clang could have, and worked out it would be no faster: each `%s` takes %d bytes in the list, so what the loop reads of several isn't side by side", item.name, item.size))
+		add_reason(out, "spread-out", .Code, 0, fmt.tprintf("LLVM could have, and worked out it would be no faster: each `%s` takes %d bytes in the list, so what the loop reads of several isn't side by side", item.name, item.size))
 	case:
-		add_reason(out, "not-worth-it", .Code, 0, "clang could have, and worked out it would be no faster")
+		add_reason(out, "not-worth-it", .Code, 0, "LLVM could have, and worked out it would be no faster")
 	}
+}
+
+// The functions called on a loop's lines, by name.
+@(private = "file")
+loop_calls :: proc(l: ^Loop) -> []string {
+	calls := make([dynamic]string, context.temp_allocator)
+	for line in l.line ..= l.last {
+		for name in calls_in(chunk_at(l, l.path, line)).fns do if !slice.contains(calls[:], name) do append(&calls, name)
+	}
+	return calls[:]
 }
 
 // The reasons for all of a loop's copies, each once. A reason from how Sloppy writes C is only worth fixing for a loop that would then be left with nothing in
@@ -1180,14 +1195,11 @@ loop_reasons :: proc(l: ^Loop) -> []Reason {
 	if len(l.copies) == 0 {
 		switch {
 		case l.inner:
-			add_reason(&out, "has-inner-loop", .Code, 0, "it has a loop inside it, and clang only vectorizes the innermost")
+			add_reason(&out, "has-inner-loop", .Code, 0, "it has a loop inside it, and LLVM only vectorizes the innermost")
 		case:
-			calls := make([dynamic]string, context.temp_allocator)
-			for line in l.line ..= l.last {
-				for name in calls_in(chunk_at(l, l.path, line)).fns do if !slice.contains(calls[:], name) do append(&calls, name)
-			}
-			if len(calls) > 0 do add_reason(&out, "has-inner-loop", .Code, 0, "clang said nothing of it, most likely because a call in it, of <names>, has a loop that was copied in, and clang only vectorizes the innermost", calls[:])
-			else do add_reason(&out, "no-remark", .Code, 0, "clang said nothing of it: it may have been unrolled or folded away")
+			calls := loop_calls(l)
+			if len(calls) > 0 do add_reason(&out, "has-inner-loop", .Code, 0, "LLVM said nothing of it, most likely because a call in it, of <names>, has a loop that was copied in, and LLVM only vectorizes the innermost", calls)
+			else do add_reason(&out, "no-remark", .Code, 0, "LLVM said nothing of it: it may have been unrolled or folded away")
 		}
 		return out[:]
 	}
@@ -1230,15 +1242,15 @@ outcome_code :: proc(l: ^Loop) -> string {
 @(private = "file")
 outcome_text :: proc(l: ^Loop) -> string {
 	vectorized, widest, interleave, interleaved := vectorized_copies(l)
-	several := len(l.copies) > 1 ? fmt.tprintf(" (in %d of the %d places clang compiled it)", vectorized, len(l.copies)) : ""
+	several := len(l.copies) > 1 ? fmt.tprintf(" (in %d of the %d places LLVM compiled it)", vectorized, len(l.copies)) : ""
 	at_once := interleave > 1 ? fmt.tprintf(", and %d such steps each time round", interleave) : ""
 	switch outcome_code(l) {
 	case "not-looked-at": return "not looked at"
-	case "vectorized": return fmt.tprintf("vectorized: %d items at a time%s%s", widest, at_once, len(l.copies) > 1 ? fmt.tprintf(", in each of the %d places clang compiled it", len(l.copies)) : "")
+	case "vectorized": return fmt.tprintf("vectorized: %d items at a time%s%s", widest, at_once, len(l.copies) > 1 ? fmt.tprintf(", in each of the %d places LLVM compiled it", len(l.copies)) : "")
 	case "vectorized-in-some": return fmt.tprintf("vectorized: %d items at a time%s%s", widest, at_once, several)
-	case "interleaved": return fmt.tprintf("not vectorized, though clang goes round several times at once%s", interleaved < len(l.copies) ? fmt.tprintf(" in %d of the %d places it compiled it", interleaved, len(l.copies)) : "")
+	case "interleaved": return fmt.tprintf("not vectorized, though LLVM goes round several times at once%s", interleaved < len(l.copies) ? fmt.tprintf(" in %d of the %d places it compiled it", interleaved, len(l.copies)) : "")
 	}
-	return len(l.copies) > 1 ? fmt.tprintf("not vectorized, in any of the %d places clang compiled it", len(l.copies)) : "not vectorized"
+	return len(l.copies) > 1 ? fmt.tprintf("not vectorized, in any of the %d places LLVM compiled it", len(l.copies)) : "not vectorized"
 }
 
 // What a loop reads of each item, in memory.
@@ -1330,7 +1342,7 @@ print_report :: proc() {
 		for r in loop_reasons(l) {
 			if r.secondary do continue
 			often[r.code] += 1
-			fmt.printfln("  - %s%s%s", lines_text(r, l), reason_text(r), r.whose == .Generator ? " (from how Sloppy writes C)" : "")
+			fmt.printfln("  - %s%s%s", lines_text(r, l), reason_text(r), r.whose == .Generator ? " (from how Sloppy builds a program)" : "")
 			if r.whose == .Generator {
 				list := generator[r.code] or_else make([dynamic]string)
 				place := fmt.aprintf("%s:%d", l.shown, l.line)
@@ -1350,7 +1362,7 @@ print_report :: proc() {
 		fmt.println()
 	}
 	if shown == 0 {
-		fmt.println("no loops in this program's own code that clang compiled")
+		fmt.println("no loops in this program's own code that LLVM compiled")
 		return
 	}
 	if len(types) > 0 {
@@ -1374,7 +1386,7 @@ print_report :: proc() {
 		fmt.println()
 	}
 	if len(generator) > 0 {
-		fmt.println("From how Sloppy writes C, not from this program")
+		fmt.println("From how Sloppy builds a program, not from this one")
 		codes := make([dynamic]string, context.temp_allocator)
 		for code in generator do append(&codes, code)
 		slice.sort(codes[:])
@@ -1520,7 +1532,10 @@ loops_op_text :: proc(b: ^strings.Builder, f: ^Lab_Function, pc: int, by_name: m
 	case .Call_Ptr: call = op.b
 	case .Retain: strings.write_string(b, "sl_retain(x); ")
 	case .Release: strings.write_string(b, "sl_release(x); ")
-	case .Guard: strings.write_string(b, "sl_unwinding; ")
+	case .Guard:
+		// After a check that says whether it failed, it's that it goes by, and only where the check failed is the task stopping.
+		if pc > 0 && f.code[pc-1].op == .Call && lab_check_call(f.calls[f.code[pc-1].a].instance) do break
+		strings.write_string(b, "sl_unwinding; ")
 	case .Add, .Sub, .Mul:
 		// The step of a loop's counter, on its first line, which C's `i++` doesn't check.
 		if op.target == 0 || step do break
@@ -1559,7 +1574,7 @@ loops_op_text :: proc(b: ^strings.Builder, f: ^Lab_Function, pc: int, by_name: m
 			strings.write_string(b, "SL_FLOAT_TO_INT(x); ")
 			return
 		}
-	case strings.has_prefix(name, "fn_list_index_"), strings.has_prefix(name, "fn_list_lend_index_"), strings.has_prefix(name, "fn_list_exchange_"),
+	case lab_check_call(name), strings.has_prefix(name, "fn_list_index_"), strings.has_prefix(name, "fn_list_lend_index_"), strings.has_prefix(name, "fn_list_exchange_"),
 	     strings.has_prefix(name, "fn_list_at_") && !strings.has_prefix(name, "fn_list_at_known_"),
 	     strings.has_prefix(name, "fn_list_put_") && !strings.has_prefix(name, "fn_list_put_known_"):
 		strings.write_string(b, "sl_index_unfit(x); ")

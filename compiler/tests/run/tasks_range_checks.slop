@@ -1,0 +1,128 @@
+import std/tasks { catchPanic }
+
+// In a program with tasks a position out of range is a panic that returns, so what's held at the read is let go of on the way out, and nothing is read. In a
+// release build the check is a call apart from the read. Each kind of item, of a list a loop reads once and one it doesn't, and of `Bytes`.
+type Point = { x: int, name: string }
+
+fn sum(xs: List<int>, n: int): int {
+  var total = 0
+  for i in 0..n { total = total +% xs[i] }
+  return total
+}
+
+fn saxpy(k: float, x: List<float>, y: MutList<float>) {
+  for i in 0..x.length { y[i] = k * x[i] + y[i] }
+}
+
+fn fill(xs: MutList<int>, n: int) {
+  for i in 0..n { xs[i] = i * 2 }
+}
+
+fn bump(xs: MutList<int>, n: int) {
+  for i in 0..n { xs[i] += 1 }
+}
+
+fn joined(words: List<string>, n: int): string {
+  var out = ""
+  for i in 0..n { out = "${out}${words[i]}," }
+  return out
+}
+
+fn made(n: int): List<Point> {
+  var points: List<Point> = []
+  for i in 0..n { points = points.add(Point { x: i, name: "p${i}" }) }
+  return points
+}
+
+fn named(p: Point): string { return "${p.name}@${p.x}" }
+
+fn total(b: Bytes, n: int): int {
+  var out = 0
+  for i in 0..n { out += b.at(i) }
+  return out
+}
+
+// The same of a `MutBytes`, in one program with `Bytes`.
+fn changing(b: MutBytes, n: int): int {
+  var out = 0
+  for i in 0..n { out += b.at(i) }
+  return out
+}
+
+fn said<T>(what: string, run: mutable fn(): T) {
+  match catchPanic(run) {
+    Ok(_) => print("${what}: fine")
+    Err(why) => print("${what}: ${why}")
+  }
+}
+
+fn main(args: List<string>) {
+  let n = args.length + 4
+  let xs = [1, 2, 3, 4]
+  print("${sum(xs, n)}")
+  // expect: 10
+  said("ints", () => sum(xs, n + 1))
+  // expect: ints: index 4 is out of range for a list of 4 items
+  said("below", () => xs[n - 5])
+  // expect: below: index -1 is out of range for a list of 4 items
+
+  let y = [1.0, 2.0, 3.0].toMut()
+  saxpy(2.0, [1.0, 1.0, 1.0], y)
+  print("${y}")
+  // expect: [3.0, 4.0, 5.0]
+  said("floats", () => saxpy(2.0, [1.0, 1.0, 1.0, 1.0], y))
+  // expect: floats: index 3 is out of range for a list of 3 items
+  print("${y}")
+  // expect: [5.0, 6.0, 7.0]
+
+  let zs = xs.toMut()
+  fill(zs, n)
+  bump(zs, n)
+  print("${zs}")
+  // expect: [1, 3, 5, 7]
+  said("put", () => fill(zs, n + 1))
+  // expect: put: index 4 is out of range for a list of 4 items
+  said("bump", () => bump(zs, n + 1))
+  // expect: bump: index 4 is out of range for a list of 4 items
+  print("${zs}")
+  // expect: [1, 3, 5, 7]
+
+  let words = ["a${n}", "b${n}"]
+  print(joined(words, 2))
+  // expect: a4,b4,
+  said("strings", () => joined(words, 3))
+  // expect: strings: index 2 is out of range for a list of 2 items
+
+  // The list is one that nothing else holds, and an earlier item is held while a later one fails.
+  print(named(made(3)[2]))
+  // expect: p2@2
+  said("records", () => named(made(3)[n]))
+  // expect: records: index 4 is out of range for a list of 3 items
+  said("held", () => ["kept ${n}", named(made(2)[1]), made(2)[n].name])
+  // expect: held: index 4 is out of range for a list of 2 items
+  let maybe: List<string?> = ["x${n}", None]
+  print("${maybe[1] ?? "none"} ${debug(catchPanic(() => maybe[n] ?? "none"))}")
+  // expect: none Err("index 4 is out of range for a list of 2 items")
+
+  let bytes = "abc".toBytes()
+  print("${total(bytes, 3)}")
+  // expect: 294
+  said("bytes", () => total(bytes, n))
+  // expect: bytes: byte 3 is out of range for 3 bytes
+  said("bytes nothing holds", () => "z${n}".toBytes().at(n))
+  // expect: bytes nothing holds: byte 4 is out of range for 2 bytes
+  let growing = MutBytes.empty()
+  for b in [1, 2, 4] { growing.push(b) }
+  print("${changing(growing, 3)}")
+  // expect: 7
+  said("bytes that change", () => changing(growing, n))
+  // expect: bytes that change: byte 3 is out of range for 3 bytes
+
+  // A task's own, which comes out of the scope.
+  said("a task", () => {
+    scope s {
+      s.spawn(() => { print("${words[n]}") })
+    }
+  })
+  // expect: a task: index 4 is out of range for a list of 2 items
+}

@@ -63,8 +63,10 @@ for i in "${!builds[@]}"; do
     fail "${builds[$i]} doesn't build:"$'\n'"$(head -30 "$work/build-${builds[$i]}.log")"
     finish_tests
 done
+# goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
 if find "$plain_cache" -name 'http_h2*' -o -name 'hpack*' -o -name 'h2.*' | grep -q .; then fail "a plain server builds HTTP/2"; else pass "a plain server doesn't build HTTP/2, or HPACK"; fi
-if build/sloppy emit-c tests/image/plain.slop | grep -q -E 'sl_http_h2|serveStreams'; then fail "a plain server's C mentions HTTP/2"; else pass "a plain server's C doesn't mention HTTP/2"; fi
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+if [ -s "$work/plain.carries" ] && ! grep -q -E 'sl_http_h2|serveStreams' "$work/plain.carries"; then pass "a plain server has nothing of HTTP/2"; else fail "a plain server has something of HTTP/2"; fi
 if LC_ALL=C grep -qaP 'Date: %s\r\nTransfer-Encoding' "$work/plain"; then fail "a plain server has trailers in it"; else pass "nor does it have trailers"; fi
 if nm "$work/server" 2>/dev/null | grep -q hpack_decode; then pass "a server that asks for HTTP/2 has it"; else fail "a server that asks for HTTP/2 has it"; fi
 

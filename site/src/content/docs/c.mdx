@@ -434,7 +434,7 @@ main.slop:2:43: error: `write` takes `size_t`, which is `unsigned long` for `siz
   help: Write `csize` for it, C's `size_t`.
 ```
 
-- **A number** passes where every value of its type reaches C as it is. So `cint` passes for a `long`, and `clong` doesn't pass for an `int`, nor `cint` for an `unsigned int`.
+- **A number** passes where every value of its type reaches C as it is. So `cint` passes for a `long`, and `clong` doesn't pass for an `int`, nor `cint` for an `unsigned int`. Any whole number passes for a `bool`, and all but 0 is `true`.
 - **A `string`** passes for a pointer to `char`, `unsigned char` or `void`, `const` or not.
 - **`pointer Bytes`** passes for the same, but only `const`. C that takes a plain `char *` may write there, and a `Bytes` can't change. What C writes into is `pointer MutBytes`, which passes for either.
 - **An `out` or an `inout`** passes for a pointer to its own type, of the same sign.

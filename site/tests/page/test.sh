@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The playground's Run, without a browser: every sample in src/samples built as the page builds it, through C (`emit-c`) and through LLVM IR
-# (`emit-ll`, Run's other route), with wasi-sdk's clang in place of the page's and the page's own objects (objects.sh), and run under Node by
-# the page's own src/program.ts (run.mjs), with JavaScript Promise Integration for tasks and the page's broker for a file of tests. A sample
-# that `emit-ll` writes has to print what it prints through C, both streams and the exit code, or else what the native compiler's
-# `sloppy run` or `sloppy test` prints, and how many print what the native one does is counted too. What `emit-ll` refuses, Run says it
-# can't build, in the compiler's words, so it's counted and not failed.
+# The playground's Run, without a browser: every sample in src/samples built as the page builds it, as LLVM IR (`emit-ll`), with wasi-sdk's
+# clang in place of the page's and the page's own objects (objects.sh), and run under Node by the page's own src/program.ts (run.mjs), with
+# JavaScript Promise Integration for tasks and the page's broker for a file of tests. A sample that `emit-ll` writes has to print what the
+# native compiler's `sloppy run` or `sloppy test` prints, both streams and the exit code, but for the few in not_as_natively, which use what a
+# page hasn't got and have to say so in those words. One with a mistake in it, which some samples are to show, has to be told of it alike.
+# What uses a library or a `sim test` that a page can't have, Run says it can't build, in the compiler's words, so it's counted and not failed.
+# Anything else `emit-ll` can't write is a sample Run fell over, and fails.
 #
 #   site/tests/page/test.sh              every sample
 #   site/tests/page/test.sh NAME...      only these, as src/samples/NAME.slop
@@ -42,7 +43,16 @@ pass "objects.sh built the page's objects and its table"
 
 names=("$@")
 [ ${#names[@]} -gt 0 ] || for f in "$site"/src/samples/*.slop; do names+=("$(basename "$f" .slop)"); done
-alike=0 native_too=0 righter=0 refused=0 neither=0
+# The samples that end otherwise in a page than natively, for what a page hasn't got: what each says there, and it exits with.
+not_as_natively() { # the sample
+    case $1 in
+    cores | cores_shared) echo "101 sloppy: WebAssembly has no threads for other cores, so \`parallel\` and \`parallelMap\` can't run there yet" ;;
+    zones) echo "1 error: there's no time zone called \`Europe/Oslo\`" ;;
+    zoned_sql) echo "1 error: \"there's no time zone called \`Europe/Oslo\`\"" ;;
+    esac
+}
+
+alike=0 lacking=0 refused=0 mistaken=0
 for name in "${names[@]}"; do
     sample=$site/src/samples/$name.slop
     dir=$work/samples/$name
@@ -54,37 +64,42 @@ for name in "${names[@]}"; do
         beside=(--beside "$site/src/samples/$name.files")
     fi
     case $name in
-    *_test) native=(test) c=(emit-c --tests) ll=(emit-ll --c-sigs "$work/objects/c-sigs.ll" --tests) ;;
-    *) native=(run) c=(emit-c) ll=(emit-ll --c-sigs "$work/objects/c-sigs.ll") ;;
+    *_test) native=(test) ll=(emit-ll --c-sigs "$work/objects/c-sigs.ll" --tests) ;;
+    *) native=(run) ll=(emit-ll --c-sigs "$work/objects/c-sigs.ll") ;;
     esac
-    # A route: built as the page builds it, then run as the page runs it. Nothing is said if it didn't compile or link.
-    page() { # ROUTE SOURCE
-        "$site/tests/page/build.sh" "$sdk" "$work/objects" "$2" "$dir/$1.wasm" >"$dir/$1.build" 2>&1 || return 1
-        (cd "$dir/home" && node --no-warnings "$site/tests/page/run.mjs" "$dir/$1.wasm" "${beside[@]}" >"$dir/$1.out" 2>&1 </dev/null; echo $? >"$dir/$1.exit")
+    natively() {
+        (cd "$dir/src" && env -i HOME="$dir/home" TMPDIR="$dir/home" PATH=/usr/bin:/bin ${SLOPPY_NO_C:+SLOPPY_NO_C="$SLOPPY_NO_C"} "$sloppy" "${native[@]}" "$name.slop" >"$dir/native.out" 2>&1 </dev/null
+            echo $? >"$dir/native.exit")
     }
     if ! (cd "$dir/src" && "$sloppy" "${ll[@]}" "$name.slop" >"$dir/ll.ll" 2>"$dir/ll.err"); then
-        if grep -q -e unsupported -e "isn't available in a build for WebAssembly" "$dir/ll.err"; then refused=$((refused + 1)); else neither=$((neither + 1)); fi
+        if grep -q "isn't available in a build for WebAssembly" "$dir/ll.err"; then
+            refused=$((refused + 1))
+            continue
+        fi
+        natively
+        if [ "$(cat "$dir/native.exit")" != 0 ] && cmp -s "$dir/native.out" "$dir/ll.err"; then
+            mistaken=$((mistaken + 1))
+        else
+            fail "src/samples/$name.slop: emit-ll says $(head -2 "$dir/ll.err" | tr '\n' ' ' | cut -c1-300), and natively it ended with $(cat "$dir/native.exit") and said $(head -2 "$dir/native.out" | tr '\n' ' ' | cut -c1-300)"
+        fi
         continue
     fi
-    if ! page ll "$dir/ll.ll"; then
+    # Built as the page builds it, then run as the page runs it.
+    if ! "$site/tests/page/build.sh" "$sdk" "$work/objects" "$dir/ll.ll" "$dir/ll.wasm" >"$dir/ll.build" 2>&1; then
         fail "src/samples/$name.slop: its IR didn't link: $(grep -m 2 error "$dir/ll.build" | cut -c1-300)"
         continue
     fi
-    (cd "$dir/src" && "$sloppy" "${c[@]}" "$name.slop" >"$dir/c.c" 2>/dev/null) && page c "$dir/c.c" || { echo "C failed" >"$dir/c.out"; echo 1 >"$dir/c.exit"; }
-    (cd "$dir/src" && env -i HOME="$dir/home" TMPDIR="$dir/home" PATH=/usr/bin:/bin "$sloppy" "${native[@]}" "$name.slop" >"$dir/native.out" 2>&1 </dev/null
-        echo $? >"$dir/native.exit")
-    as_native=false
-    cmp -s "$dir/native.out" "$dir/ll.out" && cmp -s "$dir/native.exit" "$dir/ll.exit" && as_native=true
-    if ! cmp -s "$dir/c.out" "$dir/ll.out" || ! cmp -s "$dir/c.exit" "$dir/ll.exit"; then
-        if $as_native; then
-            righter=$((righter + 1))
-            continue
-        fi
-        fail "src/samples/$name.slop: through IR it ended with $(cat "$dir/ll.exit") and through C with $(cat "$dir/c.exit"), and printed $(diff "$dir/c.out" "$dir/ll.out" | head -4 | tr '\n' ' ' | cut -c1-300)"
-        continue
+    (cd "$dir/home" && node --no-warnings "$site/tests/page/run.mjs" "$dir/ll.wasm" "${beside[@]}" >"$dir/ll.out" 2>&1 </dev/null; echo $? >"$dir/ll.exit")
+    natively
+    lacks=$(not_as_natively "$name")
+    if cmp -s "$dir/native.out" "$dir/ll.out" && cmp -s "$dir/native.exit" "$dir/ll.exit"; then
+        alike=$((alike + 1))
+        [ -z "$lacks" ] || fail "src/samples/$name.slop: it's in not_as_natively, and it does what it does natively, so it can go from there"
+    elif [ -n "$lacks" ] && [ "$(cat "$dir/ll.exit") $(cat "$dir/ll.out")" = "$lacks" ]; then
+        lacking=$((lacking + 1))
+    else
+        fail "src/samples/$name.slop: in the page it ended with $(cat "$dir/ll.exit") and natively with $(cat "$dir/native.exit"), and printed $(diff "$dir/native.out" "$dir/ll.out" | head -4 | tr '\n' ' ' | cut -c1-300)"
     fi
-    alike=$((alike + 1))
-    $as_native && native_too=$((native_too + 1))
 done
-[ "$failures" -gt 0 ] || pass "through IR and through C alike for $alike samples, $native_too of them as natively, and through IR as natively where C isn't for $righter; $refused refused by emit-ll, which Run says it can't build, and $neither stopped by the compiler either way"
+[ "$failures" -gt 0 ] || pass "of ${#names[@]} samples, $alike do in the page what they do natively, $lacking say what a page hasn't got, $refused use what a page can't have, which Run says it can't build, and $mistaken have a mistake that both say alike"
 finish_tests

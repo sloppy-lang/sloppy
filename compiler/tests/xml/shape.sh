@@ -103,14 +103,14 @@ said "a list of lists" 'tests/xml/bad_types.slop:11:14: error: xml.shape for `Wi
 is "and that's all it says" "2 errors" "$(tail -1 "$work/bad")"
 
 # What a program pays: nothing without the import, and a server with typed routes and no `xml` has none of it either.
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a server that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'xml' '$work/plain.c'"
-build/sloppy emit-c tests/csv/server.slop >"$work/typed.c" 2>"$work/err"
-check "nor has one with typed routes" [ -s "$work/typed.c" ] && check "not even a name there" sh -c "! grep -qi 'xml' '$work/typed.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a server that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'xml' '$work/plain.carries'"
+carried build/sloppy tests/csv/server.slop "$work/typed.carries"
+check "nor has one with typed routes" [ -s "$work/typed.carries" ] && check "not even a name there" sh -c "! grep -qi 'xml' '$work/typed.carries'"
 # A server that reads XML and answers in something else has the reader and not the writer, which only `http.xml` and a route's `answer` reach.
-build/sloppy emit-c tests/xml/reads_only.slop >"$work/reads.c" 2>"$work/err"
-check "a server that reads XML and never answers in it has the reader" grep -q 'isn.t an entity XML has' "$work/reads.c"
-check "and no writer" sh -c "! grep -q 'can.t be written in XML\|xml version=' '$work/reads.c'"
+carried build/sloppy tests/xml/reads_only.slop "$work/reads.carries"
+check "a server that reads XML and never answers in it has the reader" grep -q 'isn.t an entity XML has' "$work/reads.carries"
+check "and no writer" sh -c "! grep -q 'can.t be written in XML\|xml version=' '$work/reads.carries'"
 # The same in bytes: the one that also answers with its document is bigger by the writer, about 40 KB. Were the writer always there, both would be the same.
 sed 's|\.get("/", |.get("/doc", req => http.xml(doc)).get("/", |' tests/xml/reads_only.slop >"$work/answers.slop"
 build/sloppy build --release -o "$work/reads" tests/xml/reads_only.slop || exit 1
@@ -122,10 +122,10 @@ sed 's|//.*||; /^import std\/shape as described *$/d' lib/xml_shape.slop >"$work
 check "the library reaches no file, socket, process or C" sh -c "! grep -nE '(^|[^A-Za-z.])(fs|env|stdin|stdout|stderr|program)\.|^import |^extern |blocking fn' '$work/code'"
 # A format's reader and writer are only in a program that gives a field one: the same server with dates and no format has none of it. `json.Format`'s own rule is a `__where_Format` too, so that name isn't looked for.
 sed 's/, format: "[^"]*"//' tests/xml/server.slop >"$work/unformatted.slop"
-build/sloppy emit-c tests/xml/server.slop >"$work/formatted.c" 2>"$work/err"
-check "a server with a format has its reader" grep -q 'f_readFields' "$work/formatted.c"
-build/sloppy emit-c "$work/unformatted.slop" >"$work/unformatted.c" 2>"$work/err"
-check "and one with dates and no format hasn't" sh -c "[ -s '$work/unformatted.c' ] && ! grep -q 'f_readFields\|f_unread\|__readProblem' '$work/unformatted.c'"
+carried build/sloppy tests/xml/server.slop "$work/formatted.carries"
+check "a server with a format has its reader" grep -q '^fn readFields$' "$work/formatted.carries"
+carried build/sloppy "$work/unformatted.slop" "$work/unformatted.carries"
+check "and one with dates and no format hasn't" sh -c "[ -s '$work/unformatted.carries' ] && ! grep -q '^fn .*\(readFields\|unread\|readProblem\)$' '$work/unformatted.carries'"
 
 # XML over `http`, from outside.
 server=$work/server

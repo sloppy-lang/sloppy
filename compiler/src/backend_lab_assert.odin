@@ -17,9 +17,9 @@ lab_assert :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Assert_Stmt) -> bool {
 	// Test bodies can return false or continue a table loop; helpers in
 	// test builds need a quiet panic. Leave those exits to the test driver.
 	// A strict test program has tasks, and a failed assert panics quietly, having said why, wherever it is: a test fails by panicking. Only
-	// one directly in a test's `for`, which goes on to the next item, isn't that yet.
+	// one directly in a test's `for`, which goes on to the next item, isn't that yet. One that measures may have none: see lab_ir_test_seed.
 	testing := g.testing || gf.fc.in_test
-	if testing && (g.ir_only == nil || !g.tasks) do return false
+	if testing && g.ir_only == nil do return false
 	// Directly in a test's `for`, it says which item each `for` around it is on, and goes on to the next item: see lab_test_loop_names.
 	cases := lab_test_loop_names(l)
 	if l.early || gf.fc.callers_place || gf.written_at != nil || l.assert_values != nil do return false
@@ -81,7 +81,9 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 	for line in lines do if !lab_assert_show(l, builder, line) do return lab_assert_gap(l, line.expr, aprintf("showing `%s`, a `%s`", strings.trim_space(line.label), type_name(line.type)))
 	if cases != nil && !lab_test_case_show(l, builder, cases) do return false
 	end := l.gen.tasks ? aprintf("fn_assert_end_%s_%d", gf.fc.name, len(l.fn.calls)) : "fn_assert_end"
-	if cases != nil do end = "fn_assert_said"
+	// Without tasks, one in a test's own body is said and fails the test, which then returns, as emit_assert_check has it.
+	returns := !l.gen.tasks && gf.fc.in_test
+	if cases != nil || returns do end = "fn_assert_said"
 	lab_call_at(l, pos, {instance = end, result = .I64, records = slice.clone([]string{"", key}),
 	                     params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{builder})})
 	lab_release(l, l.temps[base:])
@@ -95,6 +97,12 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^
 		lab_leave(l, l.loop.owned, l.loop.pending)
 		lab_add(l, {op = .Jump, target = l.loop.head})
 		append(&l.temps, ..kept)
+	} else if returns {
+		// Its defers run and what it owns is let go on this edge only, as for the exit below.
+		lab_release(l, l.temps[:])
+		lab_leave(l, 0, 0)
+		lab_add(l, {op = .Return, a = lab_add(l, {op = .Const, kind = .I64})})
+		resize(&l.temps, base)
 	} else if !l.gen.tasks {
 		// Without tasks this is an exit, not a panic. Run the defers and
 		// discharge owners only on this edge. The typed return is unreachable.

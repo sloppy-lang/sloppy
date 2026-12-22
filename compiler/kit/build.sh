@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the kit that `--backend native` and `--backend llvm` build programs with, into build/kit, where a compiler in build/ finds it:
 #
-#   native.so   the native writer, for debug builds
+#   native.so   the native writer, for debug builds, on x86-64: on ARM64 those are LLVM's too, unoptimized
 #   llvm.so     the LLVM writer, for `--release`, `--backend llvm`, `-g` and the sanitizers
 #   runtime/    the runtime and the libraries' C, compiled for this machine, with their stamps and a manifest (prepare.py), and again
 #               with the simulation in runtime/sim, for a test program with a `sim test`
@@ -16,12 +16,14 @@
 #   KIT_OUT=DIR kit/build.sh        into DIR instead
 #   KIT_PG_QUERY=FILE kit/build.sh  with FILE as the libpg_query a program that imports `pgparse` links, which must be the one the compiler
 #                                   holds: release.sh names the one it builds the compiler for another machine with
-#   KIT_LLVM=DIR kit/build.sh       a kit that can be carried to another Linux x86-64 machine, as a release carries it: LLVM and lld from
-#                                   DIR, an LLVM 22 with its static libraries (LLVM's own release for Linux x86-64 has them), linked into
+#   KIT_LLVM=DIR kit/build.sh       a kit that can be carried to another Linux machine of this one's kind, as a release carries it: LLVM and lld from
+#                                   DIR, an LLVM 22 with its static libraries (LLVM's own releases for Linux have them), linked into
 #                                   llvm.so, and the kit's own ld.lld beside it, which the link recipe names with nothing else of this
 #                                   machine's: a build finds the C library's and GCC's startup files where it links (src/backend_kit_link.odin)
+#   KIT_PORTABLE=1 kit/build.sh     a kit that can be carried to another machine that has the same LLVM's shared library and a linker, as the
+#                                   Alpine image and archive have it (the Dockerfile): only the link recipe differs from a plain one's
 #
-# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux x86-64, a C++ compiler,
+# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, a C++ compiler,
 # clang, python3, pkg-config with libpq's headers, and for llvm.so `llvm-config` of the same LLVM version as clang. Without llvm-config,
 # only `--backend native` works. A program built with the kit never starts any of these, but for a package's own C (`link "x.c"`), which
 # the compiler prepares with clang on the first build that links it.
@@ -43,13 +45,18 @@ done
 say() { echo "kit: $*"; }
 fail() { echo "kit/build.sh: $*" >&2; exit 1; }
 
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || fail "the kit is for Linux x86-64 for now, and this is $(uname -s)-$(uname -m); \`--backend c\` is the way to build here"
+machine=$(uname -s)-$(uname -m)
+case "$machine" in
+Linux-x86_64 | Linux-aarch64) ;;
+*) fail "the kit is for Linux on x86-64 and ARM64 for now, and this is $machine; \`--backend c\` is the way to build here" ;;
+esac
 command -v python3 >/dev/null || fail "preparing the runtime needs python3"
 command -v clang >/dev/null || fail "preparing the runtime needs clang"
 cxx=${CXX:-c++}
 command -v "$cxx" >/dev/null || fail "the writers need a C++ compiler: there's no $cxx (CXX says which)"
 llvm_config=${LLVM_CONFIG:-llvm-config}
 kit_llvm=${KIT_LLVM:-}
+portable=${KIT_PORTABLE:+1}
 if [ -n "$kit_llvm" ]; then
 	kit_llvm=$(readlink -f "$kit_llvm")
 	llvm_config=$kit_llvm/bin/llvm-config
@@ -64,6 +71,8 @@ if command -v "$llvm_config" >/dev/null; then
 	# The release runtime is clang's bitcode, which only an LLVM at least as new can read: the same version keeps it simple.
 	[ "$llvm_major" = "$clang_major" ] || fail "llvm-config is LLVM $llvm_major and clang is $clang_major; the runtime's bitcode needs them the same (LLVM_CONFIG says which llvm-config)"
 else
+	# The native writer writes x86-64 alone.
+	[ "$machine" = Linux-x86_64 ] || fail "the kit for $machine is LLVM's writer, which needs llvm-config of clang's version, $clang_major (LLVM_CONFIG says which)"
 	llvm_config=
 	say "no llvm-config here, so no llvm.so: \`--backend llvm\`, \`--release\`, \`-g\` and the sanitizers will be refused"
 fi
@@ -78,7 +87,9 @@ native_flags=(-std=c++17 -O3 -DNDEBUG -fPIC -shared -pthread)
 [ -z "$kit_llvm" ] || native_flags+=(-static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
 extra=("$($cxx --version | head -1)" "${native_flags[*]}")
 native=$(digest kit/native.cpp kit/lab.h)
-if fresh native.so "$native"; then
+if [ "$machine" != Linux-x86_64 ]; then
+	say "no native.so: it writes x86-64, and debug builds here are LLVM's, unoptimized"
+elif fresh native.so "$native"; then
 	say "native.so is up to date"
 else
 	say "building native.so"
@@ -160,7 +171,8 @@ pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
 mapfile -t inputs < <(find runtime lib -type f; ls src/prelude*.slop kit/prepare.py "$pg_query")
 extra=("$(clang --version | head -1)" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
-	"$(pkg-config --modversion libpq sdl3 sdl3-ttf wayland-client 2>&1 | tr '\n' ' ')")
+	${portable:+portable}
+	"$({ pkg-config --modversion libpq sdl3 sdl3-ttf wayland-client 2>&1 || true; } | tr '\n' ' ')")
 runtime=$(digest "${inputs[@]}")
 if fresh runtime "$runtime"; then
 	say "runtime is up to date"
@@ -168,7 +180,7 @@ else
 	say "preparing the runtime${sanitizers:+, with $sanitizers}"
 	rm -rf "$out/runtime.new" "$out/runtime.old"
 	python3 -B kit/prepare.py "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${sanitizers:+--sanitizers "$sanitizers"} \
-		${KIT_PG_QUERY:+--pg-query "$KIT_PG_QUERY"}
+		${portable:+--portable} ${KIT_PG_QUERY:+--pg-query "$KIT_PG_QUERY"}
 	[ ! -e "$out/runtime" ] || mv "$out/runtime" "$out/runtime.old"
 	mv "$out/runtime.new" "$out/runtime"
 	rm -rf "$out/runtime.old"

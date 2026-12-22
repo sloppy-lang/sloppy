@@ -8,6 +8,7 @@ import "core:strings"
 import "core:testing"
 
 // Every body is lowered in the check, so a body that's found under its key and comes out different is one whose key left something out.
+// goes with the C path: the bodies kept between builds are read by the C generator alone.
 @(test)
 a_kept_body_is_what_lowering_it_again_gives :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux do return
@@ -100,6 +101,7 @@ generate_keeping :: proc(t: ^testing.T, text: string, keep: Lab_Keep_Mode) -> (m
 }
 
 // Builds from kept bodies and gives what lowering all of them does, whatever changed, whatever's in the file and whoever has which number.
+// goes with the C path: the bodies kept between builds are read by the C generator alone.
 @(test)
 kept_bodies_give_what_lowering_them_all_does :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux do return

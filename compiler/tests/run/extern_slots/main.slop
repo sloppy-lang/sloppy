@@ -1,0 +1,39 @@
+// What C writes through a pointer: floats, narrow numbers and how long a buffer is, `out` and `inout`, on the task's thread and on the pool.
+link "slots.c"
+
+extern "slots.h" checked {
+  fn split(x: float, whole: out float, part: out f32): float
+  fn turn(x: inout f32, y: inout float): f32
+  fn count(n: inout int, half: out i16, odd: out bool): i8
+  fn name_free(name: string)
+  // C only reads it, and still takes its address.
+  fn same(a: inout cint, b: int): bool
+  blocking fn weigh(text: string, n: csize = lengthOf text): int
+  blocking fn trim(data: pointer MutBytes, n: inout cint = lengthOf data, share: out float): cint
+  blocking fn name_of(n: cint, score: out float): string? frees name_free
+}
+
+fn main() {
+  let (minus, whole, part) = split(6.75)
+  print("${minus} ${whole} ${part}") // expect: -6.75 6.0 0.75
+  let (sum, x, y) = turn(1.5, -0.25)
+  print("${sum} ${x} ${y}") // expect: 1.25 -0.25 1.5
+  for n in [7, -4] {
+    let (code, back, half, odd) = count(n)
+    print("${code} ${back} ${half} ${odd}")
+  }
+  // expect: -8 -7 3 true
+  // expect: -8 4 -2 false
+  let (yes, a) = same(5, 5)
+  print("${yes} ${a}") // expect: true 5
+  print("${weigh("abc")} ${weigh("")}") // expect: 1266 0
+  let data = "abc\u{0}\u{0}\u{0}".toBytes().toMut()
+  let (was, left, share) = trim(data)
+  print("${was} ${left} ${share} ${data.at(0)}") // expect: 6 3 0.5 9
+  let (name, score) = name_of(3)
+  print("${name ?? "none"} ${score}")
+  // expect: frees no. 3
+  // expect: no. 3 0.75
+  let (none, zero) = name_of(0)
+  print("${none ?? "none"} ${zero}") // expect: none 0.0
+}

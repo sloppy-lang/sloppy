@@ -95,6 +95,7 @@ lab_box_value :: proc(l: ^Lab_Lowering, e: ^Expr, meta: Lab_Box) -> (result: int
 			id, read := lab_box_get(l, e, local.binding)
 			return id, read && l.fn.code[id].kind == .Obj
 		}
+		if lab_decimal_type(meta.type) do return lab_box_value_direct(l, e, meta)
 		return lab_field_value(l, e)
 	}
 	return lab_box_value_direct(l, e, meta)
@@ -214,13 +215,16 @@ lab_box_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, b: ^Binding) -> bool {
 		return true
 	}
 	if v.op != .Set {
-		if meta.kind != .I64 do return false
-		value, valid := lab_box_value(l, v.value, meta)
+		if meta.kind != .I64 && (l.gen.ir_only == nil || !lab_decimal_type(meta.type)) do return false
+		value: int
+		valid: bool
+		if meta.kind == .Obj do value, valid = lab_update_value(l, v, meta.type)
+		else do value, valid = lab_box_value(l, v.value, meta)
 		if !valid do return false
 		old, read := lab_box_get(l, v.target, b)
 		if !read do return false
 		if l.gen.ir_only != nil && (!types_equal(meta.type, t_int) || v.op != .Add && v.op != .Sub && v.op != .Mul) {
-			value, valid = lab_ir_box_update(l, v, meta.type, old, value)
+			value, valid = lab_updated(l, v, meta.type, old, value)
 			if !valid do return false
 			lab_box_set(l, v.target.pos, local, value)
 			lab_end_expr(l)

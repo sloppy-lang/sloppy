@@ -63,7 +63,8 @@ lab_ir_test_build :: proc(file: ^Source_File, path, runtime: string, options: Op
 	return output
 }
 
-// The kit's runner, which a strict test program links in place of a `main` of its own, runtime/counters.c with it where it measures, and
+// The kit's runner, which a strict test program links in place of a `main` of its own (without tasks, its build of SL_TESTS_ALONE),
+// runtime/counters.c with it where it measures, and
 // runtime/any.c where something reached calls `any`.
 lab_ir_test_objects :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, objects: ^[dynamic]string) -> string {
 	if !lab_testing do return ""
@@ -72,7 +73,8 @@ lab_ir_test_objects :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, objects: ^[dynami
 		                        sha256_hex(transmute([]u8)SNAPSHOT_C))
 		if !lab_kit_stamp_right(kit, "tests.id", stamp, expected) do return "missing or stale tests runtime; run prepare29.py"
 	}
-	append(objects, fmt.aprintf("%s/tests.o", kit.runtime))
+	// One that measures may have no tasks (see lab_ir_test_seed), and its runner then has nothing of them.
+	append(objects, fmt.aprintf("%s/%s", kit.runtime, p.gen.tasks ? "tests.o" : "tests-alone.o"))
 	// `--bench` and `--counters` measure with runtime/counters.c, which no other program has.
 	if test_bench || test_counters {
 		if stamp, known := lab_kit_stamp(kit, "counters.id"); !known {

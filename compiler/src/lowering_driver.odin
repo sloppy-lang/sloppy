@@ -436,6 +436,11 @@ not_built_what :: proc(reason, detail: string) -> string {
 lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, roots: []Rule_Root) -> string {
 	main := c.root.fns["main"]
 	if len(roots) > 0 do main = roots[0].f
+	// A program with no `main` to run is the program's mistake, said as the C path says it, and not something the compiler can't build yet.
+	if !lab_testing && len(roots) == 0 && (main == nil || main.decl.body == nil || main.owner != nil) {
+		report(file, Pos{0, 1, 1}, 1, "this program needs a `fn main()` to run", "`sloppy check` only checks it, and `sloppy test` runs its tests.")
+		return LAB_IR_REPORTED
+	}
 	if !lab_testing && (main == nil || main.decl.body == nil || main.owner != nil || len(main.params) > 1) do return "expected a main function"
 	g = Gen{no_text = true, ir_only = program, lab_ref_runtime = .Shared, tasks = tasks}
 	// Only the last pass's are what `build` would refuse.

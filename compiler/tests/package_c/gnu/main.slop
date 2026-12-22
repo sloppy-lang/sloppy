@@ -1,0 +1,12 @@
+link "gnu.c"
+
+extern "gnu.h" checked {
+  fn asked(): cint
+  fn credentials(): clong
+  fn reason(error: cint): string
+  fn last(path: string): string
+}
+
+fn main() {
+  print("${asked()} ${credentials()} ${reason(2)} ${last("a/b/c.txt")}")
+}

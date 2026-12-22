@@ -103,8 +103,8 @@ lab_variant_load :: proc(l: ^Lab_Lowering, owner: int, base: ^Type, i: int, t: ^
 		kind = .Obj
 	}
 	if lab_ref_option(t) do kind = .Obj
-	if lab_char_type(t) || lab_float_type(t) || lab_number_type(t) do kind = .I64
-	if kind == .Void || c_struct_of(t) != nil do return 0, false
+	if lab_char_type(t) || lab_double_type(t) || lab_number_type(t) do kind = .I64
+	if kind == .Void || !ir_only_build && c_struct_of(t) != nil do return 0, false
 	key := lab_record_key(base)
 	call := Lab_Call{instance = aprintf("fn_variant_field_%s_%d_%d", key, base.variant, i),
 	                 result = kind, params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),

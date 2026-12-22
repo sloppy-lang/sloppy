@@ -1,0 +1,14 @@
+import std/sql { Db }
+import server { fortyTwo }
+
+schema {
+  create table t (id bigint primary key);
+}
+
+fn main() {
+  print("${fortyTwo()}")
+  match Db.connect("postgresql://nobody@127.0.0.1:1/none?connect_timeout=1") {
+    Ok(_) => print("connected")
+    Err(e) => print(e.state)
+  }
+}

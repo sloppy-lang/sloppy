@@ -156,6 +156,7 @@ lab_shared_checks_keep_their_locations :: proc(t: ^testing.T) {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_adapters_carry_their_declarations :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator

@@ -716,6 +716,11 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		helper = lab_con_end(&c)
 	} else if strings.has_prefix(name, "fn_bytes_at_") {
 		helper = lab_con_byte_at(p.gen, call, lab_ir_job_site(job))
+	} else if strings.has_prefix(name, LAB_BYTES_CHECK) {
+		c: Lab_Con
+		if len(call.params) != 2 || !lab_con_adapter(&c, p.gen, call) || c.fn.params[0] != .Obj do return "invalid check of a position in Bytes"
+		lab_con_check(&c, "sl_bytes_index_unfit", lab_ir_job_site(job), 1, lab_mem_op(&c.b, .Read, .I64, 0, value = 16, width = 8))
+		helper = lab_con_end(&c)
 	} else if strings.has_prefix(name, "fn_bytes_set_") {
 		helper = lab_con_byte_set(p.gen, call, lab_ir_job_site(job))
 	} else if strings.has_prefix(name, "fn_bytes_length_") {
@@ -725,7 +730,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 	          strings.has_prefix(name, "fn_sl_json_") || strings.has_prefix(name, "fn_sl_bytes_") ||
 	          strings.has_prefix(name, "fn_caller_") || name == "fn_str_none" ||
 	          name == "fn_scope_new" || name == "fn_scope_wait" || name == "fn_fixture_scope_end" || name == "fn_atom_panic_held" ||
-	          name == "fn_bytes_wrap" || name == "fn_bytes_equal" || name == "fn_bytes_byte" ||
+	          name == "fn_bytes_wrap" || name == "fn_bytes_equal" || strings.has_prefix(name, "fn_bytes_byte_") ||
 	          name == "fn_bytes_raw" || name == "fn_option_recast" || name == "fn_duration_scale" ||
 	          name == "fn_peek_char" || name == "fn_char_width" || name == "fn_grapheme_end" || strings.has_prefix(name, "fn_box_") ||
 	          name == "fn_bool_equal" || name == "fn_option_equal" ||

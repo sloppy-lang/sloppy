@@ -41,8 +41,8 @@ for flavour in sanitize release; do
 done
 
 # None of it in a program that doesn't call it: a plain server reaches no case change or trim, neither the prelude's own respelling nor http's.
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "plain has none of it" [ -s "$work/plain.c" ] && check "plain has not even a name" sh -c "! grep -q 'sl_unicode\|sl_grapheme' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "plain has none of it" [ -s "$work/plain.carries" ] && check "plain has not even a name" sh -c "! grep -q 'sl_unicode\|sl_grapheme' '$work/plain.carries'"
 # And none in one that asks for `ascii:` only, even though the one function both ask of is generated whole: the parameter is a constant at the
 # call, and a release build's one C file holds the runtime and the program together, so the C compiler leaves the other branch out.
 build/sloppy build --release -g -o "$work/hello" tests/unicode/hello.slop >"$work/err" 2>&1 || { cat "$work/err"; exit 1; }

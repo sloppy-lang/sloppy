@@ -25,6 +25,7 @@
 #include <llvm/Object/ELFObjectFile.h>
 #include <llvm/Object/ObjectFile.h>
 #include <llvm/Passes/PassBuilder.h>
+#include <llvm/Remarks/RemarkStreamer.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/Support/BLAKE3.h>
 #include <llvm/Support/CommandLine.h>
@@ -60,10 +61,28 @@
 
 using namespace llvm;
 
+// Builds with LLVM 20 too, which Alpine 3.22 has (the Dockerfile): until 21, a module and the target registry took a triple as text.
+#if LLVM_VERSION_MAJOR >= 21
+#define TRIPLE_ARG(triple) (triple)
+#else
+#define TRIPLE_ARG(triple) ((triple).str())
+#endif
+
+// What it writes for when it's told nothing: the machine it was built for. kit/prepare.py's HOST_TRIPLE is the same.
+#if defined(__aarch64__) && defined(__GLIBC__)
+#define HOST_TRIPLE "aarch64-unknown-linux-gnu"
+#elif defined(__aarch64__)
+#define HOST_TRIPLE "aarch64-unknown-linux-musl"
+#elif defined(__GLIBC__)
+#define HOST_TRIPLE "x86_64-pc-linux-gnu"
+#else
+#define HOST_TRIPLE "x86_64-unknown-linux-musl"
+#endif
+
 namespace {
 
 // What this writer writes for, as the compiler last said through lab_target: a target's triple, as `--target` names it, or empty for this
-// machine's, x86-64 Linux with glibc. Emits on several threads read it, and the compiler says it each time it loads the writer.
+// machine's. Emits on several threads read it, and the compiler says it each time it loads the writer.
 std::mutex target_lock;
 std::string target_name;
 
@@ -76,7 +95,7 @@ std::string current_target() {
 // for each other. Making one takes well under a millisecond. x86-64 as
 // clang's `x86-64`, and AArch64 as clang's for Linux, `generic` with NEON.
 struct X86 {
-    Triple triple{"x86_64-pc-linux-gnu"};
+    Triple triple{HOST_TRIPLE};
     std::string error;
     std::unique_ptr<TargetMachine> machine;
 
@@ -101,7 +120,7 @@ struct X86 {
             error = "no target " + name;
             return;
         }
-        const Target *target = TargetRegistry::lookupTarget(triple, error);
+        const Target *target = TargetRegistry::lookupTarget(TRIPLE_ARG(triple), error);
         if (!target)
             return;
         TargetOptions options;
@@ -109,7 +128,7 @@ struct X86 {
         // As clang has it on Linux: a constructor, such as the runtime's that reports a fatal signal, goes in .init_array, which glibc runs;
         // LLVM's default is .ctors, which it doesn't.
         options.UseInitArray = true;
-        machine.reset(target->createTargetMachine(triple, arm ? "generic" : "x86-64", arm ? "+v8a,+fp-armv8,+neon" : "", options,
+        machine.reset(target->createTargetMachine(TRIPLE_ARG(triple), arm ? "generic" : "x86-64", arm ? "+v8a,+fp-armv8,+neon" : "", options,
             Reloc::PIC_, std::nullopt, level));
         if (!machine)
             error = "cannot create a target machine for " + triple.str();
@@ -1092,7 +1111,11 @@ static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pw
                   std::string &error, double *optimizing, function_ref<void(Module &)> optimized = nullptr,
                   StringRef object = "") {
     auto clock = std::chrono::steady_clock::now();
+#if LLVM_VERSION_MAJOR >= 22
     LLVMRemarkFileHandle remarks;
+#else
+    std::unique_ptr<ToolOutputFile> remarks;
+#endif
     if (std::string file = lab_file("LAB_LLVM_REMARKS", object, ".remarks.yaml"); !file.empty() && mode != "none") {
         const char *passes = std::getenv("LAB_LLVM_REMARKS_PASSES");
         auto made = setupLLVMOptimizationRemarks(module.getContext(), file, passes && *passes ? passes : "loop-vectorize", "yaml", false);
@@ -1144,7 +1167,13 @@ static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pw
     }
     if (remarks) {
         remarks->keep();
+#if LLVM_VERSION_MAJOR >= 22
         remarks.finalize();
+#else
+        module.getContext().setLLVMRemarkStreamer(nullptr);
+        module.getContext().setMainRemarkStreamer(nullptr);
+        remarks->os().flush();
+#endif
     }
     if (std::string file = lab_file("LAB_LLVM_DUMP", object, ".opt.bc"); !file.empty()) {
         std::error_code dumped;
@@ -1185,7 +1214,7 @@ static int emitModule(const LabModule *input, const char *path, char *error, siz
         return fail(target.error);
     Writer writer;
     writer.narrowed = optimized;
-    writer.module.setTargetTriple(target.triple);
+    writer.module.setTargetTriple(TRIPLE_ARG(target.triple));
     writer.module.setDataLayout(target.machine->createDataLayout());
     std::vector<uint32_t> all(input->count);
     for (size_t i = 0; i < input->count; ++i)
@@ -2619,7 +2648,7 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
         return;
     }
     Writer writer;
-    writer.module.setTargetTriple(target.triple);
+    writer.module.setTargetTriple(TRIPLE_ARG(target.triple));
     writer.module.setDataLayout(target.machine->createDataLayout());
     writer.nounwind = setting("LAB_LLVM_NOUNWIND", 1) != 0;
     writer.unwind = mode.unwind;

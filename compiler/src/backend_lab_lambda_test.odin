@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_callback_call_plan :: proc(t: ^testing.T) {
 	if !lab_forward_native_supported() do return
@@ -66,6 +67,7 @@ fn main() {
 	testing.expect(t, ir == lab_json(after))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_callback_task_exits :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
@@ -138,6 +140,7 @@ fn main() {
 	testing.expect(t, strings.contains(local, "sl_release(sl_t8);\nif (fn_0_end3(sl_t9, sl_t10, sl_t11))"))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_closure_captures :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -193,6 +196,7 @@ fn main() {
 	testing.expect(t, strings.contains(split, "fn_0_rel4(sl_v5, sl_v4, sl_v2, sl_v1);"))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_lambda_entries :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -260,9 +264,6 @@ fn main() {
 
 @(test)
 lab_lambda_f32_and_void :: proc(t: ^testing.T) {
-	old, early, layout := lab_enabled, lab_early, c_layout
-	defer lab_enabled, lab_early, c_layout = old, early, layout
-	lab_enabled, lab_early = true, false
 	file := new(Source_File)
 	file.path, file.text = "f32void.slop", `
 fn adjust(bias: f32): fn(f32): f32 { return x => x + bias }
@@ -278,25 +279,24 @@ fn main() {
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
 	if program_has_errors(file) do return
-	generate_c(file, .Program)
-	module, _, _ := lab_module()
-	testing.expect_value(t, lab_verify(module), "")
-	bodies, total, _ := lab_lambda_counts()
-	testing.expect_value(t, total, 2)
-	testing.expect_value(t, bodies, 2)
-	for fn in module.functions {
+	p: Lab_IR_Program
+	if !testing.expect_value(t, lab_ir_program(file, &p), "") do return
+	defer p.gen^ = {}
+	entries: [dynamic]Lab_Function
+	if !testing.expect_value(t, lab_ir_resolve(&p, &entries), "") do return
+	testing.expect_value(t, lab_verify(p.module), "")
+	bodies := 0
+	for fn in p.module.functions {
 		if !strings.has_prefix(fn.name, "lab_fn_lambda_") do continue
-		testing.expect_value(t, len(fn.params), strings.contains(fn.name, "_f_adjust_") ? 2 : 1)
+		bodies += 1
+		testing.expect_value(t, len(fn.params), fn.display == "closure in adjust" ? 2 : 1)
 		for kind, i in fn.params do testing.expect(t, kind == .I64 && !fn.takes[i])
 		testing.expect_value(t, fn.result, .I64)
 	}
-	ir := lab_json(module)
-	lab_early = true
-	generate_c(file, .Program)
-	module, _, _ = lab_module()
-	testing.expect(t, ir == lab_json(module))
+	testing.expect_value(t, bodies, 2)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_wide_capture_entries :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout

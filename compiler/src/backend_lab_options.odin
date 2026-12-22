@@ -833,7 +833,7 @@ lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Lo
 	if !valid || falls do return false
 	l.fn.code[skip].target = len(l.fn.code)
 	if slotted {
-		if l.defer_vars[b] do return false
+		if l.defer_vars[b] do return l.gen.ir_only != nil && lab_defer_cell(l, b, v.value, opt.value)
 		id := lab_add(l, {op = .Slot, kind = .Slot, a = opt.value})
 		if lab_char_type(bound_type) do l.chars[b] = id
 		else if lab_number_type(bound_type) do l.numbers[b] = id

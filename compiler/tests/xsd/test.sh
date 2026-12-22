@@ -91,11 +91,11 @@ for flavour in ${XSD_FLAVOURS:---sanitize --release}; do
     fi
 done
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'xsd' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'xsd' '$work/plain.carries'"
 printf 'import std/xml\n\nfn main() {\n  let doc = xml.parse("<a><b/></a>").expect("it reads")\n  print("${doc.root.name}")\n}\n' >"$work/reads.slop"
-build/sloppy emit-c "$work/reads.slop" >"$work/reads.c" 2>"$work/err"
-check "nor has one that only reads XML" [ -s "$work/reads.c" ] && check "not even a name there" sh -c "! grep -v sl_where '$work/reads.c' | grep -qi 'xsd'"
+carried build/sloppy "$work/reads.slop" "$work/reads.carries"
+check "nor has one that only reads XML" [ -s "$work/reads.carries" ] && check "not even a name there" sh -c "! grep -qi 'xsd' '$work/reads.carries'"
 # A schema is only ever read from what it's handed, or from files under one directory: nothing here opens a socket or runs anything.
 sed 's|//.*||' lib/xsd.slop >"$work/code"
 check "the library reaches no socket, process or C" sh -c "! grep -nE '(^|[^A-Za-z.])(env|stdin|stdout|stderr|program|net|fetch|process)\.|^extern |blocking fn' '$work/code'"
