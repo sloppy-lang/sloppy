@@ -357,6 +357,9 @@ lab_mem_loop :: proc(b: ^Lab_Mem_Builder, object: int, shape: Lab_Mem_Shape, off
 	lab_mem_land(b, done)
 }
 
+// Whether a call that gives this gives two words, the second read by the PAYLOAD after it.
+lab_two_words :: proc(kind: Lab_Kind) -> bool {return kind == .Optional || kind == .Pair_F64 || kind == .F64_I64 || kind == .F64_F64}
+
 // Every operand is a value made on all ways to here, and of the kind that's wanted.
 lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 	n := len(f.code)
@@ -449,7 +452,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 				// A variadic one's value is 1 + how many of its parameters come before the `...`.
 				ok = lab_verify_name(call.symbol, "") && len(call.args) == len(call.params) && len(call.args) <= LAB_MAX_PARAMS && op.value >= 0 && op.value <= 1 + i64(len(call.params))
 				kind = call.result
-				if kind == .Optional || kind == .Pair_F64 {
+				if lab_two_words(kind) {
 					kind = .I64
 					ok = ok && pc+1 < n && f.code[pc+1].op == .Payload
 				} else if kind == .F64 do kind = .I64
@@ -479,7 +482,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 				call := &f.calls[op.b]
 				ok = len(call.args) == len(call.params) && len(call.args) <= LAB_MAX_PARAMS
 				kind = call.result
-				if kind == .Optional || kind == .Pair_F64 {
+				if lab_two_words(kind) {
 					kind = .I64
 					ok = ok && pc+1 < n && f.code[pc+1].op == .Payload
 				} else if kind == .F64 do kind = .I64
@@ -498,7 +501,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 			ok, kind = op.a == pc-1 && pc > 0 && (f.code[pc-1].op == .Call || f.code[pc-1].op == .Call_Ptr), .I64
 			if ok {
 				result := f.calls[f.code[pc-1].op == .Call ? f.code[pc-1].a : f.code[pc-1].b].result
-				ok = result == .Optional || result == .Pair_F64
+				ok = lab_two_words(result)
 			}
 		case op.op == .Room: ok, kind = op.value > 0 && op.value <= 1 << 20 && op.value % 8 == 0, .Obj
 		case op.op == .Pair: falls, ok = false, (f.result == .Optional || f.result == .Pair_F64) && (want(f, at, op.a, .I64) || want(f, at, op.a, .Obj)) && want(f, at, op.b, .I64)

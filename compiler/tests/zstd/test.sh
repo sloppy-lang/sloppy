@@ -280,7 +280,8 @@ fn main() {
     sed 's/http.zstd()/http.zstd(level: 19)/' "$work/served.slop" >"$work/served19.slop"
     build/sloppy build -o "$work/served19" "$work/served19.slop" >"$work/served19.err" 2>&1 || fail "served19 doesn't build: $(head -3 "$work/served19.err")"
 
-    check "a program that only decodes has no encoder" sh -c "build/sloppy emit-c '$work/decodes.slop' | grep -q sl_zstd_decompress && ! build/sloppy emit-c '$work/decodes.slop' | grep -q sl_zstd_enc_"
+    carried build/sloppy "$work/decodes.slop" "$work/decodes.carries"
+    check "a program that only decodes has no encoder" sh -c "grep -q sl_zstd_decompress '$work/decodes.carries' && ! grep -q sl_zstd_enc_ '$work/decodes.carries'"
     check "nor links one" sh -c "nm '$work/decodes' | grep -q ' ZSTD_decompressStream\$' && ! nm '$work/decodes' | grep -q ' ZSTD_compress2\$'"
     for name in level3 defaults wrapped constant valued asked level9 served served19; do
         case $name in level3 | defaults | constant | served) all=no ;; *) all=yes ;; esac
@@ -292,7 +293,7 @@ fn main() {
             fail "$name: every level built should be $all"
         fi
     done
-    # One that only decodes compiles none of the encoder, in a cache of its own. A strict build compiles none of zstd: it links what it reaches
+    # goes with the C path: one that only decodes compiles none of the encoder, in a cache of its own. A strict build compiles none of zstd: it links what it reaches
     # of the kit's archive, which "nor links one" checks.
     if [ "${SLOPPY_BACKEND:-}" = c ]; then
         XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes-fresh" "$work/decodes.slop" >/dev/null 2>&1
@@ -300,8 +301,8 @@ fn main() {
         rm -rf "$work/cache"
     fi
     # A program that doesn't import it has none of it, and `http.zstd` without it says what to import.
-    build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/sizes.err"
-    check "a plain server has no zstd in it" sh -c "[ -s '$work/plain.c' ] && ! grep -qi 'zstd' '$work/plain.c'"
+    carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+    check "a plain server has no zstd in it" sh -c "[ -s '$work/plain.carries' ] && ! grep -qi 'zstd' '$work/plain.carries'"
     printf 'import std/http\n\nfn main() {\n  let _ = http.zstd()\n}\n' >"$work/unimported.slop"
     check "http.zstd without import zstd says to import it" sh -c "build/sloppy check '$work/unimported.slop' 2>&1 | grep -q 'help: \`http.zstd\` comes with \`import std/zstd\`.'"
 }

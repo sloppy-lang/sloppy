@@ -13,7 +13,7 @@ lab_decimal_type :: proc(t: ^Type) -> bool {
 	if is_decimal(t) do return true
 	return t != nil && is_one_value(t) && !t.info.is_opaque && !t.info.is_mutable &&
 	       t.info.type_decl != nil && t.info.literal_checker == nil &&
-	       len(t.args) == 0 && is_decimal(t.info.base) && (says_arithmetic(t.info) || lab_marshal_only(t.info))
+	       len(t.args) == 0 && is_decimal(t.info.base) && (ir_only_build || says_arithmetic(t.info) || lab_marshal_only(t.info))
 }
 
 lab_decimal_builtin :: proc(f: ^Fn_Info) -> bool {

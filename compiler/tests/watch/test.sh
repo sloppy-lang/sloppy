@@ -379,19 +379,23 @@ stop_watcher "SIGTERM: nothing's left"
 check "SIGTERM: the program got to stop properly" says "stopped s17"
 check "and the port's free" refuses
 
-# A compiler that says when it has started, and waits to be let go, so that edits can land exactly while it's going. It's the C compiler, so
-# these builds take the C path: a strict build of a program with no C of its own runs none, and refuses a SLOPPY_CC that isn't a clang.
-cat >"$work/held_cc.sh" <<EOF
+# A compiler that says when it has started, and waits to be let go, so that edits can land exactly while it's going. It's the C compiler, which
+# a build runs to prepare the program's own C again when that has changed, as its header has below.
+mkdir -p "$work/held"
+cat >"$work/held/clang" <<EOF
+#!/bin/sh
 : >"$work/compiling"
 until [ -e "$work/go" ]; do sleep 0.01; done
-exec clang "\$@"
+exec "$(command -v clang)" "\$@"
 EOF
+chmod +x "$work/held/clang"
 write_main r1
 : >"$work/go"
-watch_in "$project" SLOPPY_BACKEND=c SLOPPY_CC="sh $work/held_cc.sh" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-held" -- run --watch app
+watch_in "$project" SLOPPY_CC="$work/held/clang" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-held" -- run --watch app
 wait_for "with a slow compiler: it starts" "$limit" find_port
 wait_for "with a slow compiler: it serves" "$limit" serves "r1 another 31"
 rm -f "$work/go" "$work/compiling"
+echo "// changed" >>"$project/app/native.h"
 write_main r2
 wait_for "the next build has started" "$limit" test -e "$work/compiling"
 write_main r3
@@ -463,13 +467,16 @@ kill -TERM "$watcher"
 expect_clean "asked a second time, it doesn't wait for a program that ignores SIGTERM" 4
 : >"$out"
 
+# The program's own C is prepared by a compiler that never finishes, into a cache that has nothing of it.
+mkdir -p "$work/hanging"
+ln -sf "$fixtures/hanging_cc.sh" "$work/hanging/clang"
 rm -f "$work/ready"
-watch_in "$hang_project" SLOPPY_BACKEND=c SLOPPY_CC="sh $fixtures/hanging_cc.sh" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
+watch_in "$hang_project" SLOPPY_CC="$work/hanging/clang" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
 within "$limit" is_ready
 kill -KILL "$watcher"
 expect_clean "SIGKILL to the watcher during a build: the compiler goes, and what it started"
 rm -f "$work/ready"
-watch_in "$hang_project" SLOPPY_BACKEND=c SLOPPY_CC="sh $fixtures/hanging_cc.sh" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
+watch_in "$hang_project" SLOPPY_CC="$work/hanging/clang" PROC_READY="$work/ready" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}/sloppy-watch-hanging" -- run --watch hang.slop
 within "$limit" is_ready
 kill -TERM "$watcher"
 expect_clean "SIGTERM to the watcher during a build: the same"
@@ -515,18 +522,18 @@ printf 'pub fn word(): string { return "came along" }\n' >"$nested/a/b/c/c.slop"
 wait_for "and it runs when it's made, through directories that weren't there" "$limit" says '^came along$'
 stop_watcher "that: nothing's left"
 
-# An `extern` header's own includes, in a build split into files, where each file's object is kept while what it's made from is the same. The watcher
-# and that cache go by the same files, so the build a change starts compiles it again.
+# An `extern` header's own includes: what's prepared of a header is kept while what it's made from is the same. The watcher and that cache go by the
+# same files, so the build a change starts prepares it again.
 headers=$work/headers
 mkdir -p "$headers/defs"
 printf 'import std/io { stdout }\nextern "api.h" {\n  fn level(): int\n}\nfn main() {\n  print("level ${level()}")\n  stdout.flush()\n}\n' >"$headers/headers.slop"
 printf '#include <stdint.h>\n#include "defs/level.h"\nstatic int64_t level(void) { return LEVEL + BASE; }\n' >"$headers/api.h"
 printf '#include "base.h"\n#define LEVEL 1\n' >"$headers/defs/level.h"
 printf '#define BASE 10\n' >"$headers/base.h"
-watch_in "$headers" SLOPPY_SPLIT_BYTES=100 -- run --watch headers.slop
-wait_for "split into files, a program with an extern header runs" "$limit" says '^level 11$'
+watch_in "$headers" -- run --watch headers.slop
+wait_for "a program with an extern header runs" "$limit" says '^level 11$'
 printf '#include "base.h"\n#define LEVEL 2\n' >"$headers/defs/level.h"
-wait_for "an edit to what that header includes is compiled again" "$limit" says '^level 12$'
+wait_for "an edit to what that header includes is prepared again" "$limit" says '^level 12$'
 printf '#define BASE 20\n' >"$headers/base.h"
 wait_for "and to what that includes from the program's directory" "$limit" says '^level 22$'
 printf '#define BASE 30\n' >"$headers/defs/base.h"

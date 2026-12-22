@@ -1,4 +1,4 @@
-"""The runtime of the kit that `--backend native` and `--backend llvm` build with, prepared for this machine (Linux x86-64).
+"""The runtime of the kit that `--backend native` and `--backend llvm` build with, prepared for this machine (Linux, x86-64 or ARM64, with glibc or musl).
 
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
@@ -33,8 +33,27 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 
+# This machine: its architecture, whether its C library is musl, as Alpine's is, and the triple the writer built here writes for, which
+# must equal HOST_TRIPLE in kit/llvm.cpp.
+ARCH = platform.machine()
+
+
+def host_musl():
+    try:
+        return not os.confstr("CS_GNU_LIBC_VERSION")
+    except (OSError, ValueError):
+        return True
+
+
+HOST_TRIPLE = {("x86_64", False): "x86_64-pc-linux-gnu", ("x86_64", True): "x86_64-unknown-linux-musl",
+               ("aarch64", False): "aarch64-unknown-linux-gnu", ("aarch64", True): "aarch64-unknown-linux-musl"}.get((ARCH, host_musl()))
+# What the runtime's stamp starts with: lab_runtime_prefix in the compiler.
+HOST_STAMP = f"linux-{'arm64' if ARCH == 'aarch64' else 'amd64'}{'-musl' if host_musl() else ''}-v4"
+
 # The kit's own ld.lld, with --lld: the link recipe is then one for other machines too (portable_recipe).
 KIT_LLD = None
+# With --lld or --portable, the link recipe is for other machines too: with --portable, they have a linker of their own.
+PORTABLE = False
 # With --pg-query, the libpg_query a program that imports `pgparse` links: the one the compiler holds, which a compiler built for another
 # machine (release.sh) has built for that machine, and a kit checks against.
 PG_QUERY = None
@@ -113,11 +132,11 @@ def link_recipe(clang, work, sanitize=None, static=False):
         raise SystemExit(f"expected ld.lld or ld, got {args[0]}")
     args[0] = linker
     names = {Path(arg).name for arg in args}
-    if (not {"elf_x86_64", "-lc", "-lm", "--no-dynamic-linker" if static else "-dynamic-linker", "crti.o", "crtn.o"} <= names
+    if (not {"aarch64linux" if ARCH == "aarch64" else "elf_x86_64", "-lc", "-lm", "--no-dynamic-linker" if static else "-dynamic-linker", "crti.o", "crtn.o"} <= names
             or not names.intersection(("rcrt1.o",) if static else ("crt1.o", "Scrt1.o"))
             or args.count(obj) != 1 or args.count(output) != 1
             or args.count("-o") != 1 or args[args.index(output) - 1] != "-o"):
-        raise SystemExit(f"unexpected Linux x86-64 link command: {args}")
+        raise SystemExit(f"unexpected Linux link command: {args}")
     for arg in args:
         if not arg or arg.startswith(("@", "-Wl,")) or "\n" in arg or "\r" in arg:
             raise SystemExit(f"unsupported linker argument: {arg!r}")
@@ -127,7 +146,7 @@ def link_recipe(clang, work, sanitize=None, static=False):
     args[args.index(output)] = "@OUTPUT@"
     if sanitize:
         args = sanitizer_runtime(clang, work, args)
-    if KIT_LLD:
+    if PORTABLE:
         args = portable_recipe(args)
     return "\n".join(args) + "\n"
 
@@ -180,9 +199,8 @@ def target_libc(work):
             defined |= {w[0].split("@")[0] for w in map(str.split, text.splitlines()) if len(w) > 1 and w[1] in ("T", "W", "i")}
     (work / "libc.functions").write_text("".join(f"{name}\n" for name in sorted(defined)))
     # What a package's own C is prepared with for the target, with @INCLUDE@ for the kit's headers, wherever it is (lab_ir_target_flags).
-    # And _GNU_SOURCE, as stock compiles it with: glibc's headers declare most of what it adds without it, and musl's don't.
     include = str(TARGET["include_dir"])
-    (work / "cflags.txt").write_text("".join(flag.replace(include, "@INCLUDE@") + "\n" for flag in [*TARGET["flags"], "-D_GNU_SOURCE"]))
+    (work / "cflags.txt").write_text("".join(flag.replace(include, "@INCLUDE@") + "\n" for flag in TARGET["flags"]))
     return [*names, "libc.functions", "cflags.txt"]
 
 
@@ -192,10 +210,10 @@ GCC_FILES = {"crtbeginS.o", "crtendS.o", "crtbegin.o", "crtend.o"}
 
 
 def portable_recipe(args):
-    """The recipe with nothing of this machine's in it, for a kit carried to others: the kit's own linker as @LLD@, the C library's and
+    """The recipe with nothing of this machine's in it, for a kit carried to others: the kit's own linker as @LLD@, or the machine's as @LD@, the C library's and
     GCC's startup files as @LIBC@/NAME and @GCC@/NAME, and the -L directories as one @LIBDIRS@, which a build finds where it links, as
     a C compiler's driver does. The program interpreter is the ABI's, and stays."""
-    out = ["@LLD@"]
+    out = ["@LLD@" if KIT_LLD else "@LD@"]
     for i, arg in enumerate(args[1:], 1):
         if arg.startswith("-L"):
             if "@LIBDIRS@" not in out:
@@ -495,15 +513,14 @@ def prepare_codecs(compiler, work, clang, flags, digests, tasks):
     brobjs = []
     src = lib / "sl_brotli.c"
     obj = parts / "sl_brotli.o"
-    # sl_brotli.c includes "brotli/decode.h", which this machine's compile finds in /usr/include when brotli is installed, and a target's
-    # finds among the copies.
-    compile_obj(src, obj, [*ON_TASKS, "-I", gen, "-I", sources, *(["-I", gen / "brotli"] if TARGET else [])])
+    # sl_brotli.c includes "brotli/decode.h", which is found among the copies, whatever brotli this machine has.
+    compile_obj(src, obj, [*ON_TASKS, "-I", gen, "-I", sources, "-I", gen / "brotli"])
     brobjs.append(obj)
     for rel in BROTLI_DECODER_C:
         src = gen / "brotli" / f"{rel}.c"
         copy_c(lib / "brotli" / f"{rel}.c", src)
         obj = parts / f"brotli_{rel.replace('/', '_')}.o"
-        compile_obj(src, obj, [*BROTLI_FLAGS, "-I", gen, *(["-I", gen / "brotli"] if TARGET else [])])
+        compile_obj(src, obj, [*BROTLI_FLAGS, "-I", gen, "-I", gen / "brotli"])
         brobjs.append(obj)
     # Put the bytes and their x86-64 size_t directly in read-only data.
     shutil.copyfile(lib / "brotli" / "dictionary.gz", gen / "dictionary.gz")
@@ -518,7 +535,7 @@ sl_brotli_dictionary_gz:
 sl_brotli_dictionary_gz_size:
 .quad .Lend - sl_brotli_dictionary_gz
 .section .note.GNU-stack,"",@progbits
-""".replace("@progbits", "%progbits" if TARGET and TARGET["arch"] == "aarch64" else "@progbits"))
+""".replace("@progbits", "%progbits" if (TARGET["arch"] if TARGET else ARCH) == "aarch64" else "@progbits"))
     brobjs.append(obj)
     subprocess.run([linker, "-r", "-o", "brotli.o", *map(str, brobjs)], cwd=work, check=True)
     brotli_digest = hashlib.sha256()
@@ -623,9 +640,9 @@ def prepare_gooey(compiler, work, clang, flags, digests, tasks):
 def promote_runtime(llvm, clang, flags, source, work):
     """The release runtime as bitcode a writer can inline from, and its object made from that."""
     import ctypes
-    # For this machine, the triple the writer writes for, which a clang configured for another vendor (LLVM's own release says `unknown`)
-    # doesn't default to: otherwise linking the two warns on every release build. A target's flags name its own.
-    triple = [] if TARGET else ["--target=x86_64-pc-linux-gnu"]
+    # For this machine, the triple the writer writes for, which a clang configured for another vendor (LLVM's own release says `unknown`,
+    # and Alpine's `alpine`) doesn't default to: otherwise linking the two warns on every release build. A target's flags name its own.
+    triple = [] if TARGET else [f"--target={HOST_TRIPLE}"]
     subprocess.run([clang, *flags, *triple, "-emit-llvm", "-c", source, "-o", "runtime-release.clang.bc"], cwd=work, check=True)
     writer = ctypes.CDLL(str(llvm))
     if TARGET:
@@ -741,12 +758,12 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
     those variants in OUT/KIND, covered by this runtime's manifest."""
     sanitize, sim = variant_parts(variant)
     clang = shutil.which("clang")
-    if not clang or platform.system() != "Linux" or platform.machine() != "x86_64":
-        raise SystemExit("preparation requires clang on Linux x86-64")
+    if not clang or platform.system() != "Linux" or not HOST_TRIPLE:
+        raise SystemExit("preparation requires clang on Linux, x86-64 or ARM64")
     version = subprocess.check_output([clang, "--version"], text=True)
     if "Configuration file:" in version or not any(
-            line.startswith("Target: x86_64-") and "linux" in line for line in version.splitlines()):
-        raise SystemExit(f"expected an unconfigured Linux x86-64 clang:\n{version}")
+            line.startswith(f"Target: {ARCH}-") and "linux" in line for line in version.splitlines()):
+        raise SystemExit(f"expected an unconfigured clang for Linux on {ARCH}:\n{version}")
     if not out.is_absolute():
         raise SystemExit("supply an absolute output directory")
     out.mkdir(parents=True, exist_ok=True)
@@ -759,7 +776,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
         sources = compiler / "runtime"
         names = ("sloppy.c", "sloppy.h", "sloppy_vector.h", "sl_unicode.c", "sl_unicode.h")
         digests = [hashlib.sha256((sources / name).read_bytes()).hexdigest() for name in names]
-        (work / "runtime.id").write_text((f"{TARGET['triple']}-v4:" if TARGET else "linux-amd64-v4:") + ":".join(digests))
+        (work / "runtime.id").write_text((f"{TARGET['triple']}-v4:" if TARGET else f"{HOST_STAMP}:") + ":".join(digests))
         tasks = [hashlib.sha256((sources / name).read_bytes()).hexdigest()
                  for name in ("tasks.c", "tasks.h")]
         (work / "tasks.id").write_text(":".join([*digests[:3], *tasks]))
@@ -799,7 +816,10 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
                                                 for name in ("sloppy.h", "tasks.h", "sl_tests.c", "snapshot.c")))
         subprocess.run([clang, *flags, "-DSLOPPY_USES_TASKS", "-I", sources, "-c", sources / "sl_tests.c", "-o", "tests.o"],
                        cwd=work, check=True)
-        prepared.extend(("tests.id", "tests.o"))
+        # The same for a program that measures, `--bench` or `--counters`, which has tasks only where what it measures needs them.
+        subprocess.run([clang, *flags, "-DSL_TESTS_ALONE", "-I", sources, "-c", sources / "sl_tests.c", "-o", "tests-alone.o"],
+                       cwd=work, check=True)
+        prepared.extend(("tests.id", "tests.o", "tests-alone.o"))
         if sim:
             # What `any<T>()` draws from and how a failing seed's choices are shrunk, which stock writes into a test program that calls it.
             (work / "any.id").write_text(":".join(hashlib.sha256((sources / name).read_bytes()).hexdigest()
@@ -904,6 +924,8 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
 
 
 if __name__ == "__main__":
+    # Alpine's clang has a configuration file, with -fstack-clash-protection for everything. The runtime is compiled with these flags alone.
+    os.environ["CLANG_NO_DEFAULT_CONFIG"] = "1"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("output", type=Path)
@@ -911,11 +933,13 @@ if __name__ == "__main__":
     parser.add_argument("--sanitizers", default="", help="asan,tsan: prepare those sanitized runtimes too, as OUTPUT/asan and OUTPUT/tsan")
     parser.add_argument("--no-sim", action="store_true", help="leave out the runtimes for a `sim test`, OUTPUT/sim and OUTPUT/KIND-sim")
     parser.add_argument("--lld", type=Path, help="the kit's own ld.lld: the link recipe names it, and this machine's files by where a build finds them")
+    parser.add_argument("--portable", action="store_true", help="as with --lld, for a kit carried to machines that have a linker")
     parser.add_argument("--target", choices=sorted(TARGETS), help="prepare the runtime for this target, with --zig's C library for it")
     parser.add_argument("--zig", type=Path, help="with --target, the zig whose C library and headers the target's kit is made with")
     parser.add_argument("--pg-query", type=Path, help="the libpg_query the compiler holds, when not sql/lib/libpg_query_runtime.a")
     args = parser.parse_args()
     KIT_LLD = args.lld and args.lld.resolve()
+    PORTABLE = args.portable or bool(KIT_LLD)
     PG_QUERY = args.pg_query and args.pg_query.resolve()
     if args.target:
         if not args.zig or args.sanitizers:

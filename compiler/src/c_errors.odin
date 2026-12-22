@@ -47,6 +47,14 @@ explain_c_errors :: proc(said: string) -> string {
 	return strings.to_string(out)
 }
 
+// What the compiler can say of a strict build's link that failed: what a header an `extern` block names defines, which the build compiles for what it
+// calls of the header, and a linked C file that includes it defines again.
+explain_strict_link :: proc(said: string) -> string {
+	out := strings.builder_make(context.temp_allocator)
+	if defined := duplicate_symbols(said); len(defined) > 0 do defined_in_extern_header(&out, defined, nil, strict = true)
+	return strings.to_string(out)
+}
+
 // Whether a C compiler's line is about a file of the program's own C, as `path:line:column: ...` says: one in its directory that isn't a linked file's.
 @(private = "file")
 in_programs_c :: proc(line: string) -> bool {
@@ -274,7 +282,7 @@ array_structs :: proc(out: ^strings.Builder, said: string) {
 // program's C includes them, in order, with `#ifdef` and the like followed. So a symbol two linked files both define, which a header only defines
 // when they ask, gets nothing.
 @(private = "file")
-defined_in_extern_header :: proc(out: ^strings.Builder, names: []string, objects: []string) {
+defined_in_extern_header :: proc(out: ^strings.Builder, names: []string, objects: []string, strict := false) {
 	root := root_package_dir()
 	pre := C_Preprocessed{defined = make(map[string]bool, context.temp_allocator), seen = make(map[string]int, context.temp_allocator)}
 	said_once := false
@@ -309,12 +317,13 @@ defined_in_extern_header :: proc(out: ^strings.Builder, names: []string, objects
 				for name, i in found[:min(len(found), 3)] do fmt.sbprintf(&listed, "%s`%s`", i == 0 ? "" : i == len(found) - 1 ? " and " : ", ", name)
 				if len(found) > 3 do fmt.sbprintf(&listed, " and %d more", len(found) - 3)
 				shown := file.path == whole ? header : fmt.tprintf("%s, which %s includes", shown_path(file.path), header)
-				fmt.sbprintf(out, "sloppy: %s%s %s defined in %s, and `extern \"%s\"` puts that in every file of the program's C.\n", extern_block_at(pkg, header), strings.to_string(listed), len(found) == 1 ? "is" : "are", shown, header)
+				fmt.sbprintf(out, "sloppy: %s%s %s defined in %s, and `extern \"%s\"` %s.\n", extern_block_at(pkg, header), strings.to_string(listed), len(found) == 1 ? "is" : "are", shown, header, strict ? "compiles that beside the C that's linked" : "puts that in every file of the program's C")
 			}
 		}
 	}
 	if said_once {
-		strings.write_string(out, "  Each file of the program's C includes it, so it's defined once in each. A header should only declare. Define it in a `.c` file that `link` names. A library in one header is linked with its define, as `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`.\n")
+		strings.write_string(out, strict ? "  Each C file that includes it defines it again." : "  Each file of the program's C includes it, so it's defined once in each.")
+		strings.write_string(out, " A header should only declare. Define it in a `.c` file that `link` names. A library in one header is linked with its define, as `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`.\n")
 	}
 }
 

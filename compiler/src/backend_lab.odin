@@ -329,7 +329,8 @@ Lab_Opcode :: enum u8 {
 // What an instruction's value, a parameter or a result is. `lab_kind_names` has the text each is written as, as for `Lab_Opcode`.
 // Sret: where a result C writes goes, as C's call passes it, which on AArch64 is in x8 and not the first argument's register. Only an
 // AArch64 target's calls to C and from it have one, and its value is an Obj.
-Lab_Kind :: enum u8 {Void, I64, Bool, Str, Obj, Slot, Str_Slot, Obj_Slot, Optional, F64, Stack, Pair_F64, Sret}
+// F64_I64 and F64_F64 are only what a call to C gives: two words as Pair_F64's, the first or both of which are in float registers.
+Lab_Kind :: enum u8 {Void, I64, Bool, Str, Obj, Slot, Str_Slot, Obj_Slot, Optional, F64, Stack, Pair_F64, Sret, F64_I64, F64_F64}
 
 @(rodata)
 lab_kind_names := [Lab_Kind]string{
@@ -346,6 +347,8 @@ lab_kind_names := [Lab_Kind]string{
 	.Stack = "stack",
 	.Pair_F64 = "pair_f64",
 	.Sret = "sret",
+	.F64_I64 = "f64_i64",
+	.F64_F64 = "f64_f64",
 }
 
 @(rodata)
@@ -592,6 +595,8 @@ Lab_Lowering :: struct {
 	// Read through `lab_moves`. One at a time is all there is, as what's lent is a local's name, which lends nothing more while it's lowered.
 	lent_now: [4]^Expr,
 	lent_count: int,
+	onto: ^Expr, // the list literal whose items go at the end of the list that's this body's one parameter: see `lab_list_part`
+	onto_list: int, // that list
 	captures: []^Binding, // a closure's, which a debugger is shown together as its environment: see `lab_record_names`
 	// Lowered, and waiting in the function's log to be published (`lab_ir_lowered`), which gives its storage back then: see `Lab_Fn_Log`.
 	logged: bool,
@@ -985,19 +990,23 @@ lab_bridge_place :: proc(name: string, lists: map[string]Lab_List, externs: map[
 // run Sloppy, so these need no guard after them, as stock's C has no check there. Nor do the list reads and writes that check nothing, a
 // list's length and items and `+%`, `-%` and `*%`, which stock's C does in place: a guard after a write to a list's items is a read of
 // the task's flag that LLVM can't move out of the loop, as the write might be to it, so a loop that writes a list in a program with tasks
-// was never vectorized.
+// was never vectorized. Nor does arithmetic on floats, which has no checks.
+// Nor does putting a list literal's items in it, all worked out by then: a guard after each few would have an exit that lets go of all the rest,
+// and none of those exits share any of it.
 lab_cannot_unwind :: proc(instance: string) -> bool {
 	// Every call a program with tasks lowers asks, and its verifier asks again: most names are told apart by their fourth byte.
-	if len(instance) < len("fn_text_f32") do return false
+	if len(instance) < len("fn_f64_eq") do return false
 	switch instance[3] {
 	case 'l':
 		if !strings.has_prefix(instance, "fn_list_") do return false
 		rest := instance[len("fn_list_"):]
-		for unchecked in ([]string{"at_known_", "put_known_", "items_", "length_", "item_", "lend_"}) do if strings.has_prefix(rest, unchecked) {
+		for unchecked in ([]string{"at_known_", "put_known_", "items_", "length_", "item_", "lend_", "reserve_", "append_"}) do if strings.has_prefix(rest, unchecked) {
 			return !strings.has_prefix(rest, "lend_index_")
 		}
 		return false
 	case 'w': return strings.has_prefix(instance, "fn_wrap_")
+	case 'b': return strings.has_prefix(instance, "fn_bytes_byte") // a byte read where it's known to be one
+	case 'f': return strings.has_prefix(instance, "fn_f64_") || strings.has_prefix(instance, "fn_f32_") // a float written out, `+` and the like, and `==` and the like
 	case 't', 's':
 	case: return false
 	}
@@ -1430,7 +1439,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		}
 		if !l.early && !deferred && lab_aggregate_arg(t) &&
 		   (lab_boxed_number(t) || lab_reply_set(t) || lab_held_wrapper(t) ||
-		    i == 0 && (expect || debug_value || lab_result_receiver(inst)) ||
+		    i == 0 && (expect || debug_value || lab_result_receiver(inst) || offset == 1 && lab_option_held_self(inst)) ||
 		    i >= offset && (res.f.decl.body != nil || lab_interface(t) || i == 1 && lab_channel(params[0]) && lab_builtin_call(res.f) ||
 		                    lab_mutlist_builtin(res.f) || lab_map_put_builtin(res.f))) {
 			actual := lab_body_type(l, arg)
@@ -2191,6 +2200,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if v.op == .Coalesce && (kind == .I64 || kind == .Bool) do return lab_coalesce(l, v)
 		if l.assert_values != nil && kind == .Bool && lab_assert_late_read(l, v) do return 0, false
 		left := lab_body_type(l, v.left)
+		if own := lab_method_ordered(l, v, left); own != nil do return lab_method_compare(l, e, v, left, own)
 		if kind == .Bool && (lab_float_word(left) || lab_f32_type(left)) do return lab_float_compare(l, e, v)
 		if !l.early && kind == .Bool && lab_decimal_type(left) do return lab_decimal_binary(l, e, v, .Bool)
 		if lab_char_type(left) {
@@ -2217,7 +2227,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		   (lab_kind(left) == .Obj || lab_ref_option(left) || lab_result_abi(left) || lab_interface(left)) {
 			return lab_object_equal(l, e, v)
 		}
-		if lab_string_wrapper(left) && (l.early || v.op != .Eq && v.op != .Ne) do return 0, false
+		if lab_string_wrapper(left) && (l.early || l.gen.ir_only == nil && v.op != .Eq && v.op != .Ne) do return 0, false
 		a, b: int
 		if kind == .Bool && lab_number_type(left) {
 			a, b = lab_integer_pair(l, v, left) or_return
@@ -3793,7 +3803,7 @@ lab_scan_defer_vars :: proc(l: ^Lab_Lowering, block: ^Block) {
 				if !ok || local.binding == nil || !local.binding.is_var || local.binding.boxed do continue
 				t := lab_binding_type(l, local.binding)
 				if lab_kind(t) == .I64 && !lab_number_type(t) && !lab_duration(t) && !lab_char_type(t) ||
-				   l.gen.ir_only != nil && (types_equal(t, t_bool) || types_equal(t, t_string) ||
+				   l.gen.ir_only != nil && (types_equal(t, t_bool) || types_equal(t, t_string) || lab_word_number(t) || lab_string_wrapper(t) || lab_deferred_ref(l, t) ||
 				                            lab_option_type(t) || lab_ref_option(t)) {
 					l.defer_vars[local.binding] = true
 				}

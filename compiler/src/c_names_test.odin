@@ -20,6 +20,7 @@ generator_sources := [?]string {
 
 // Each prefix codegen.odin numbers a name of its own with is one an `extern` is refused: a local's, from `local_name("t")`, and the rest's,
 // from a format such as `"show_%d"` or `", %s sl_a%d"`. So a new one can't be added and forgotten here.
+// goes with the C path: the names it lists are the ones the generator writes.
 @(test)
 c_names_follow_the_generator :: proc(t: ^testing.T) {
 	text := strings.concatenate(generator_sources[:], context.temp_allocator)
@@ -136,6 +137,7 @@ int shown_instead(void);
 // that between them reach each kind the generator writes, and each that looks like the runtime's in what codegen.odin writes, which has the
 // test builds' kinds these programs don't ask for, as `--machine`'s and `--cover`'s. Each is the runtime's, a library header's, or listed in
 // c_names.odin. A name with nothing like `sl_` in front, as `frames_for_core`, is only found in the programs' C.
+// goes with the C path: the names it lists are the ones the generator writes.
 @(test)
 generated_c_is_all_listed :: proc(t: ^testing.T) {
 	known := make(map[string]bool, context.temp_allocator)

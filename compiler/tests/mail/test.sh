@@ -89,6 +89,8 @@ clean_up
 plain_cache=$work/plain-cache
 XDG_CACHE_HOME=$plain_cache build/sloppy build -o "$work/plain" tests/mail/plain.slop || exit 1
 if ldd "$work/plain" | grep -q libssl; then fail "a client with no TLS links OpenSSL"; else pass "a client with no TLS doesn't link OpenSSL"; fi
+# goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
 if find "$plain_cache" -name 'sl_net_tls*' | grep -q .; then fail "a client with no TLS builds sl_net_tls.c"; else pass "a client with no TLS doesn't build sl_net_tls.c"; fi
-if build/sloppy emit-c tests/mail/plain.slop | grep -q sl_net_tls_config; then fail "a client with no TLS mentions certificates"; else pass "a client with no TLS doesn't mention certificates"; fi
+carried build/sloppy tests/mail/plain.slop "$work/plain.carries"
+if [ -s "$work/plain.carries" ] && ! grep -q sl_net_tls_config "$work/plain.carries"; then pass "a client with no TLS has nothing of certificates"; else fail "a client with no TLS has something of certificates"; fi
 finish_tests

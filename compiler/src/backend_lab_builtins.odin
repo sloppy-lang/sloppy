@@ -90,12 +90,12 @@ lab_table :: proc(t: ^Type) -> bool {
 	key := t.args[0]
 	switch t.info.name {
 	case "Map", "MutMap", "MapEntry":
-		return len(t.args) == 2 && (lab_collection_item(key) != .Void || lab_string_wrapper(key) || t.info.name != "MapEntry" && lab_float_type(key)) &&
-		       (lab_collection_item(t.args[1]) != .Void || t.info.name != "MapEntry" && lab_float_type(t.args[1]))
+		return len(t.args) == 2 && (lab_collection_item(key) != .Void || lab_string_wrapper(key) || t.info.name != "MapEntry" && lab_double_type(key)) &&
+		       (lab_collection_item(t.args[1]) != .Void || t.info.name != "MapEntry" && lab_double_type(t.args[1]))
 	case "SharedMap":
 		return len(t.args) == 2 && lab_collection_item(key) != .Void && lab_collection_item(t.args[1]) != .Void
 	case "Set", "MutSet":
-		return len(t.args) == 1 && (lab_collection_item(key) != .Void || lab_float_type(key))
+		return len(t.args) == 1 && (lab_collection_item(key) != .Void || lab_double_type(key))
 	}
 	return false
 }
@@ -117,8 +117,8 @@ lab_direct_item :: proc(t: ^Type) -> Lab_Kind {
 	item := prune(t)
 	if lab_char_type(item) do return .I64
 	if lab_nominal_int(item) do return .I64
-	// A one-value type over `f32`, in a strict build, is its `f32`'s bits in a word, as a float word is.
-	if lab_f32_type(item) && !lab_f32_prim(item) do return .I64
+	// An `f32`, and a one-value type over one, is its bits in a word, as a float word is. Mixed with C, a plain one's collections are C's.
+	if lab_f32_type(item) && (ir_only_build || !lab_f32_prim(item)) do return .I64
 	if item.kind == .Prim && is_int_prim(item.prim) do return .I64
 	if item.kind == .Never || item.kind == .Void do return .I64
 	if lab_string_wrapper(item) do return .Str

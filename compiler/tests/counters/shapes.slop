@@ -19,7 +19,7 @@ test "on other cores" {
 }
 
 test "in a child" (timeout: "60s") {
-  assert spin(1000000) != 0
+  assert spin(20000000) != 0
 }
 
 test "fails" {

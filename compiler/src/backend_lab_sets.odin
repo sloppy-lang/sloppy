@@ -12,7 +12,7 @@ lab_reply_set :: proc(t: ^Type) -> bool {
 		simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_held_option(m) || lab_option_type(m) || lab_result_type(m) ||
 		          lab_number_type(m) || lab_decimal_type(m) || lab_string_wrapper(m) || lab_float_word(m) || lab_char_type(m) || lab_f32_type(m)
 		if simple do continue
-		if !lab_reference(lab_kind(m)) || c_struct_of(m) != nil do return false
+		if !lab_reference(lab_kind(m)) || !ir_only_build && c_struct_of(m) != nil do return false
 	}
 	// Distinct variants can collapse to a single pointer in canon_in.
 	return len(lab_result_members(t)) > 1

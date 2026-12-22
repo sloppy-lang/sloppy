@@ -38,6 +38,7 @@ Tree_Visit :: struct {
 	expr: proc(v: ^Tree_Visit, e: ^Expr),
 	stmt: proc(v: ^Tree_Visit, s: ^Stmt),
 	data: rawptr,
+	lambdas: int, // how many lambdas what's visited is in
 }
 
 tree_visit_block :: proc(v: ^Tree_Visit, b: ^Block) {
@@ -106,7 +107,9 @@ tree_visit_expr :: proc(v: ^Tree_Visit, e: ^Expr) {
 		tree_visit_expr(v, x.base)
 		for field in x.fields do tree_visit_expr(v, field.value)
 	case Lambda:
+		v.lambdas += 1
 		tree_visit_expr(v, x.body)
+		v.lambdas -= 1
 	case Binary:
 		tree_visit_expr(v, x.left)
 		tree_visit_expr(v, x.right)

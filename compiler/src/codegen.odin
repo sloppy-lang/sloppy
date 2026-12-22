@@ -6940,7 +6940,7 @@ gen_comparison_sides :: proc(e: ^Expr, v: Binary) -> (answer, left, right: strin
 	result: string
 	can_panic := false
 	switch {
-	case ct.type.kind == .Prim && ct.type.prim == .Decimal:
+	case ct.type.kind == .Prim && ct.type.prim == .Decimal && (v.op == .Eq || v.op == .Ne || order_method(left_type) == nil):
 		result = v.op == .Eq || v.op == .Ne ? tprintf("%ssl_dec_eq(%s, %s)", v.op == .Ne ? "!" : "", left, right) : tprintf("sl_dec_cmp(%s, %s) %s 0", left, right, symbol)
 	case v.op == .Eq || v.op == .Ne:
 		if ct.type.kind == .Prim && !is_string_ct(ct) {
@@ -6949,7 +6949,7 @@ gen_comparison_sides :: proc(e: ^Expr, v: Binary) -> (answer, left, right: strin
 			need_eq(ct)
 			result = tprintf("%seq_%d(%s, %s)", v.op == .Ne ? "!" : "", ct.id, left, right)
 		}
-	case is_string_ct(ct):
+	case is_string_ct(ct) && order_method(left_type) == nil:
 		result = tprintf("sl_string_cmp(%s, %s) %s 0", left, right, symbol)
 	case ct.type.kind != .Prim || order_method(left_type) != nil:
 		result = tprintf("%s(%s, %s) %s 0", cmp_fn(left_type), left, right, symbol)
@@ -8238,10 +8238,12 @@ builtin_body :: proc(inst: ^Instance, choice: ^Builtin_Choice) -> (string, bool)
 		compare := cmp_fn(inst.to[len(inst.to) - 1])
 		if compare == "" do return "  return sl_a0;\n", true // already reported where it's called
 		item := ctype(self_type.args[0])
+		// The numbers after the keys start on a multiple of 8, where narrow keys may not end.
 		return aprintf(`  int64_t n = sl_a0->f_length;
-  %s *keys = sl_buf_alloc((sizeof(%s) + 2 * sizeof(int64_t)) * (size_t)(n + 1));
+  size_t words = (sizeof(%s) * (size_t)(n + 1) + 7) & ~(size_t)7;
+  %s *keys = sl_buf_alloc(words + 2 * sizeof(int64_t) * (size_t)(n + 1));
   if (!keys) abort();
-  int64_t *order = (int64_t *)(keys + n + 1);
+  int64_t *order = (int64_t *)((char *)keys + words);
   int64_t *scratch = order + n + 1;
   for (int64_t i = 0; i < n; i++) {{
     %s

@@ -923,6 +923,15 @@ lab_con_propagated :: proc(g: ^Gen, name: string, err, ct: ^C_Type, convert: str
 	return lab_con_end(&c)
 }
 
+// Whether a position is out of range, having said so: see lab_check_call.
+lab_con_check :: proc(c: ^Lab_Con, unfit, at: string, index, length: int) {
+	outside := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Ult, .Bool, index, length))
+	lab_con_zero(c)
+	lab_mem_land(&c.b, outside)
+	lab_con_words(c, unfit, {lab_con_location(c, at), index, length})
+	lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 1))
+}
+
 // The same as lab_list_body.
 lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) -> ^Lab_Function {
 	if list.op == .Checked do return lab_con_checked(g, call, list.key, list.at)
@@ -977,6 +986,10 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 	case .Reserve:
 		made := lab_con_new_list(&c, layout.owner, 0)
 		lab_mem_op(&c.b, .Return, a = made)
+	case .Check:
+		if len(c.fn.params) != 2 || call.result != .Bool do return nil
+		length := c.fn.params[0] == .Obj ? lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = 8) : 0
+		lab_con_check(&c, "sl_index_unfit", list.at, 1, length)
 	case .Items:
 		if len(c.fn.params) != 1 do return nil
 		lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at + 16), width = 8))

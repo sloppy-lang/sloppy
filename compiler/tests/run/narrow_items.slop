@@ -1,0 +1,95 @@
+// A narrow integer, an `i64`, a `u64` and an `f32` wherever a value can be kept and read back: an item of each list, set and map, an option,
+// a field, a tuple, a variant, a Result, what a closure captured, a task's answer, an `Atom` and JSON.
+import std/collections { Map, MutMap, Set, MutSet }
+import std/json
+import std/tasks { Atom }
+
+type Row = { a: f32, b: u8, c: List<i16>, d: u32? }
+mutable type Cell = { var a: f32, var b: u8, var c: i16? }
+type Shape = | Point | Circle(f32) | Box { w: u16, h: i8 }
+
+fn first<T>(l: List<T>): T { return l[0] }
+fn pick(l: List<f32>, i: int): f32 { return l[i] }
+
+fn main(args: List<string>) {
+  let i = args.length
+  let fs: List<f32> = [f32(1.5), f32(-2.25), f32(0.1)]
+  let x = fs[i]
+  let y: f32 = fs[i + 1]
+  print("${x} ${y} ${pick(fs, 2)} ${first(fs)} ${fs[i] == f32(1.5)} ${fs[i] < fs[i + 1]}") // expect: 1.5 -2.25 0.1 1.5 true false
+  var total = f32(0.0)
+  for f in fs { total += f }
+  for n, f in fs { total -= f * f32(n) }
+  print("${total} ${fs.sum()} ${debug(fs.max())} ${debug(fs.min())} ${fs.sorted()} ${fs.contains(f32(0.1))}") // expect: 1.4 -0.65 Some(1.5) Some(-2.25) [-2.25, 0.1, 1.5] true
+  print("${fs.map(f => f * f32(2.0))} ${fs.get(9) ?? f32(7.0)} ${debug(fs.last())} ${fs.reverse()} ${fs.fold(f32(1.0), (a, b) => a * b)}") // expect: [3.0, -4.5, 0.2] 7.0 Some(0.1) [0.1, -2.25, 1.5] -0.3375
+
+  let m: MutList<f32> = MutList.empty()
+  for f in fs { m.push(f) }
+  m[0] = f32(4.0)
+  m[1] *= f32(2.0)
+  m.set(2, m[0] + m[1])
+  for f in m { print("${f}") }
+  // expect: 4.0
+  // expect: -4.5
+  // expect: -0.5
+  print("${debug(m.pop())} ${m.remove(0)} ${m.length} ${m.freeze()}") // expect: Some(-0.5) 4.0 1 [-4.5]
+  let small: MutList<i8> = MutList.empty()
+  small.push(i8(100))
+  small[0] += i8(27)
+  small.insert(0, i8(-1))
+  print("${small.freeze()} ${small[1]}") // expect: [-1, 127] 127
+
+  var byName: Map<string, f32> = Map.empty()
+  byName = byName.put("a", fs[0])
+  let ids: MutMap<u32, u64> = MutMap.empty()
+  ids.put(u32(4000000000), u64(18446744073709551615))
+  for e in ids.entries() { print("${e.key} ${e.value} ${debug(byName.get("a"))} ${debug(byName.get("b"))}") } // expect: 4000000000 18446744073709551615 Some(1.5) None
+  var keys: Set<f32> = Set.empty()
+  for f in fs { keys = keys.add(f).add(f) }
+  let seen: MutSet<i16> = MutSet.empty()
+  seen.add(i16(-7))
+  for f in keys { print("${f}") }
+  // expect: 1.5
+  // expect: -2.25
+  // expect: 0.1
+  for n in seen { print("${n} ${seen.has(i16(-7))} ${keys.length}") } // expect: -7 true 3
+
+  let row = Row { a: fs[1], b: u8(255), c: [i16(-3), i16(3)], d: Some(u32(9)) }
+  let text = json.encode(row)
+  print("${text} ${json.decode<Row>(text) == Ok(row)}") // expect: {"a":-2.25,"b":255,"c":[-3,3],"d":9} true
+  print(debug(row with { a: fs[0], d: None })) // expect: Row { a: 1.5, b: 255, c: [-3, 3], d: None }
+  let cell = Cell { a: f32(0.5), b: u8(1), c: None }
+  cell.a = fs[0]
+  cell.a += f32(1.0)
+  cell.b = u8(200)
+  cell.b -= u8(1)
+  cell.c = Some(row.c[0])
+  print("${cell.a} ${cell.b} ${debug(cell.c)}") // expect: 2.5 199 Some(-3)
+  let shapes: List<Shape> = [.Circle(fs[0]), .Box { w: u16(65535), h: i8(-128) }, .Point]
+  for s in shapes {
+    match s {
+      .Circle(r) => print("circle ${r}") // expect: circle 1.5
+      .Box { w, h } => print("box ${w} ${h}") // expect: box 65535 -128
+      .Point => print("point") // expect: point
+    }
+  }
+  let (p, q, r) = (fs[1], u64(3), i64(-4))
+  print("${p} ${q} ${r}") // expect: -2.25 3 -4
+
+  var kept = fs[0]
+  let grow = (by: f32) => {
+    kept += by
+    return kept
+  }
+  let _ = grow(f32(1.0))
+  print("${grow(f32(2.0))} ${kept}") // expect: 4.5 4.5
+  let held: Atom<f32> = Atom.new(fs[0])
+  held.update(v => v + f32(1.0))
+  held.set(held.get() * f32(2.0))
+  let count: Atom<u16> = Atom.new(u16(1))
+  count.update(v => v + u16(4))
+  scope s {
+    let t = s.parallel(() => fs[1])
+    print("${held.get()} ${count.get()} ${t.wait()} ${fs.parallelMap(v => v + v)}") // expect: 5.0 5 -2.25 [3.0, -4.5, 0.2]
+  }
+}

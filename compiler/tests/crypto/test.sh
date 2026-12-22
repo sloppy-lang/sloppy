@@ -200,16 +200,18 @@ fi
 linked() { ldd "$1" | grep -qE "lib$2\."; }
 XDG_CACHE_HOME=$work/cache-plain build/sloppy build --release -o "$work/plain" tests/crypto/plain.slop || exit 1
 if linked "$work/plain" crypto; then fail "plain.slop links libcrypto"; else pass "plain.slop doesn't link libcrypto"; fi
+# goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
 if find "$work/cache-plain" -name 'sl_crypto_openssl.o' | grep -q .; then fail "plain.slop builds sl_crypto_openssl.c"; else pass "plain.slop doesn't build sl_crypto_openssl.c"; fi
-if build/sloppy emit-c tests/crypto/plain.slop | grep -q sl_openssl_; then fail "plain.slop's C mentions it"; else pass "plain.slop's C doesn't mention it"; fi
+carried build/sloppy tests/crypto/plain.slop "$work/plain.carries"
+if [ -s "$work/plain.carries" ] && ! grep -q sl_openssl_ "$work/plain.carries"; then pass "plain.slop has nothing that calls it"; else fail "plain.slop has something that calls it"; fi
 is "plain.slop works there" "$(sed -n 's|.*// expect: ||p' tests/crypto/plain.slop)" "$("$work/plain")"
 if linked "$work/use-release" crypto && ! linked "$work/use-release" ssl; then pass "use.slop links libcrypto and not libssl"; else fail "use.slop should link libcrypto and not libssl"; fi
 # Nor does one that signs and seals pay for passwords, which is what lets it build with OpenSSL 3.0, and one with passwords alone has none of the rest.
 XDG_CACHE_HOME=$work/cache-use build/sloppy build -o "$work/use-alone" tests/crypto/use.slop || exit 1
-if find "$work/cache-use" -name 'sl_crypto_argon2.o' | grep -q .; then fail "use.slop builds sl_crypto_argon2.c"; else pass "use.slop doesn't build sl_crypto_argon2.c"; fi
+if nm "$work/use-alone" | grep -q ' sl_openssl_sign$' && ! nm "$work/use-alone" | grep -q 'argon2\|EVP_KDF_'; then pass "use.slop has nothing of passwords"; else fail "use.slop has something of passwords"; fi
 if $argon2; then
     XDG_CACHE_HOME=$work/cache-passwords build/sloppy build -o "$work/passwords-alone" tests/crypto/passwords.slop || exit 1
-    if find "$work/cache-passwords" -name 'sl_crypto_openssl.o' | grep -q .; then fail "passwords.slop builds sl_crypto_openssl.c"; else pass "passwords.slop doesn't build sl_crypto_openssl.c"; fi
+    if nm "$work/passwords-alone" | grep -q ' sl_openssl_argon2_hash$' && ! nm "$work/passwords-alone" | grep 'sl_openssl_' | grep -v argon2 | grep -q .; then pass "passwords.slop has nothing that signs or seals"; else fail "passwords.slop has something that signs or seals"; fi
 fi
 # Nor does a program pay for a hash it doesn't take. plain.slop has SHA-256 alone, so it has neither SHA-512's first round constant in it nor the five words SHA-1
 # starts from, which a program with every hash has both of.

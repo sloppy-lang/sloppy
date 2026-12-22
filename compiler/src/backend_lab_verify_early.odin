@@ -28,7 +28,7 @@ Lab_Early_Job :: struct {
 // Starts verifying `module`'s bodies, unless there are too few to split, as lab_write would, or one is out of the bounds lab_verify
 // checks before any body.
 lab_verify_early_start :: proc(e: ^Lab_Early_Verify, module: Lab_Module) {
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		buf: [LAB_PARTS - 1]int
 		cuts := lab_cuts(module.functions, buf[:])
 		if len(cuts) == 0 do return

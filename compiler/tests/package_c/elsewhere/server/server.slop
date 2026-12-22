@@ -1,0 +1,7 @@
+link "server.c"
+
+extern "server.h" {
+  fn more(): cint
+}
+
+pub fn fortyTwo(): int { return more() }

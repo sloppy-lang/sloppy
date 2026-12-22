@@ -57,19 +57,21 @@ for flavour in --sanitize --release; do
     fi
 done
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import gzip or binary has no CRC" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'crc' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import gzip or binary has no CRC" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'crc' '$work/plain.carries'"
 
-if command -v zig >/dev/null; then
-    for target in aarch64-linux-musl aarch64-macos; do
-        if XDG_CACHE_HOME=$work/cross build/sloppy build --release --target "$target" -o "$work/uses-$target" "$here/uses.slop" >"$work/cross.out" 2>&1; then
-            pass "it builds for $target"
-        else
-            fail "it doesn't build for $target: $(head -8 "$work/cross.out")"
-        fi
-    done
-else
-    skip "building for ARM64: there's no zig to build with"
+. tests/target_kit.sh
+builds_for() { # the target
+    if XDG_CACHE_HOME=$work/cross build/sloppy build --release --target "$1" -o "$work/uses-$1" "$here/uses.slop" >"$work/cross.out" 2>&1; then
+        pass "it builds for $1"
+    else
+        fail "it doesn't build for $1: $(head -8 "$work/cross.out")"
+    fi
+}
+if target_kit aarch64-linux-musl; then builds_for aarch64-linux-musl; else no_target_kit "building for ARM64"; fi
+# goes with the C path: a Mac, whose NEON code is the same file's. The kit has no runtime for one.
+if has_c_path; then
+    if command -v zig >/dev/null; then builds_for aarch64-macos; else skip "building for a Mac: there's no zig to build with"; fi
 fi
 
 if [ "${1:-}" = --bench ]; then

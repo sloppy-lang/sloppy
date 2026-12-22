@@ -1,0 +1,71 @@
+// A C struct in every place a value goes: an option of one, out of a list and a map, a union's payload, a Result's error, what a task and a
+// channel give, an `Atom` and what a closure changes.
+import std/collections { Map }
+import std/tasks { Atom }
+
+link "shape.c"
+
+extern "shape.h" checked {
+  type Mark = struct { x: f32, y: f32, n: cint, tag: cchar[3] }
+  type Spot = struct { id: clong, at: float }
+  fn mark_next(a: Mark): Mark
+  fn mark_split(a: Mark, half: out Mark): cint
+  blocking fn spot_slow(a: Spot): Spot
+}
+
+type Seen = | Nothing | At(Spot) | Both { mark: Mark, spot: Spot? }
+mutable type Last = { var mark: Mark?, var spot: Spot }
+
+fn mark(n: int): Mark { return Mark { x: 1.5, y: -2.0, n, tag: [65, 66, 67] } }
+fn find(n: int): Spot? { return if n > 0 { Some(Spot { id: n, at: 0.5 }) } else { None } }
+fn checked(n: int): Result<int, Mark> { return if n > 0 { Ok(n) } else { Err(mark(n)) } }
+
+fn say(s: Seen) {
+  match s {
+    .Nothing => print("nothing")
+    .At(spot) => print("at ${spot.id}")
+    .Both { mark, spot } => print("${mark.tag} ${debug(spot)}")
+  }
+}
+
+fn main() {
+  print("${debug(find(0))} ${debug(find(3))} ${(find(0) ?? Spot { id: 9, at: 1.0 }).id}") // expect: None Some(Spot { id: 3, at: 0.5 }) 9
+  if let s = find(4) { print("${s.id} ${s.at}") } // expect: 4 0.5
+  let marks = [mark(1), mark_next(mark(1))]
+  print("${debug(marks.last())} ${marks.first().expect("one").n} ${debug(marks.get(5))}") // expect: Some(Mark { x: 1.5, y: -2.0, n: 2, tag: [66, 66, 67] }) 1 None
+  var named: Map<string, Spot> = Map.empty()
+  named = named.put("a", Spot { id: 1, at: 2.5 })
+  print("${debug(named.get("a"))} ${debug(named.get("b"))}") // expect: Some(Spot { id: 1, at: 2.5 }) None
+  say(.Nothing) // expect: nothing
+  say(.At(Spot { id: 7, at: 0.0 })) // expect: at 7
+  say(.Both { mark: marks[1], spot: find(2) }) // expect: [66, 66, 67] Some(Spot { id: 2, at: 0.5 })
+  match checked(0) {
+    Ok(n) => print("${n}")
+    Err(m) => print("${m.x} ${m.tag}") // expect: 1.5 [65, 66, 67]
+  }
+  let last = Last { mark: None, spot: Spot { id: 0, at: 0.0 } }
+  last.mark = Some(marks[0])
+  last.spot = find(6) ?? last.spot
+  let (n, half) = mark_split(marks[1])
+  print("${debug(last.mark)} ${last.spot.id} ${n} ${half.x} ${half.y}") // expect: Some(Mark { x: 1.5, y: -2.0, n: 1, tag: [65, 66, 67] }) 6 2 0.75 -1.0
+  let pushed: MutList<Spot> = MutList.empty()
+  pushed.push(last.spot)
+  print("${debug(pushed.pop())} ${debug(pushed.pop())}") // expect: Some(Spot { id: 6, at: 0.5 }) None
+  var kept: Spot? = None
+  let keep = (s: Spot) => { kept = Some(s) }
+  keep(last.spot)
+  print(debug(kept)) // expect: Some(Spot { id: 6, at: 0.5 })
+  let spot = last.spot
+  let held: Atom<Mark> = Atom.new(marks[0])
+  held.update(m => mark_next(m))
+  let through: Channel<Spot> = Channel.bounded(2)
+  scope s {
+    let slow = s.parallel(() => spot_slow(spot))
+    s.spawn(() => {
+      through.send(Spot { id: 11, at: 0.0 })
+      through.close()
+    })
+    while let got = through.recv() { print("${got.id} ${slow.wait().id} ${held.get().n}") } // expect: 11 -6 2
+  }
+  print(debug([1, 2].parallelMap(n => Spot { id: n, at: 0.5 }))) // expect: [Spot { id: 1, at: 0.5 }, Spot { id: 2, at: 0.5 }]
+}

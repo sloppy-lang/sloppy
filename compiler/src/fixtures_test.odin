@@ -143,8 +143,11 @@ fixtures_cross_packages_and_stay_out_of_programs :: proc(t: ^testing.T) {
 	code, output := sloppy_in(dir, "test", "main.slop")
 	testing.expectf(t, code == 0 && strings.contains(output, "ok      uses it\n"), "exit %d:\n%s", code, output)
 
-	code, output = sloppy_in(dir, "emit-c", "main.slop")
-	testing.expectf(t, code == 0 && !strings.contains(output, "SlFixture") && !strings.contains(output, "sl_chan_new") && !strings.contains(output, "sl_fixture_ask") && !strings.contains(output, "__fixture"), "exit %d, %d bytes of C mention fixtures", code, len(output))
+	built := built_program(t, strings.concatenate({dir, "/main.slop"}))
+	fixtures := make([dynamic]string)
+	for f in built.functions do if strings.contains(f.name, "fixture") || strings.contains(f.name, "thing") || strings.contains(f.name, "shared_by_the_run") do append(&fixtures, f.name)
+	for name in ([]string{"sl_fixture_ask", "sl_chan_new"}) do if built_refers_to(built, name) do append(&fixtures, name)
+	testing.expectf(t, built.ok && len(fixtures) == 0, "the program has %v of fixtures", fixtures)
 	_ = os.remove_all(dir)
 }
 

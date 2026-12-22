@@ -7,6 +7,7 @@ import "core:testing"
 
 // A line added above native code changes only where it says it is, which no C file says. A call added in one function leaves the C of the
 // rest alone, with the wrappers they share.
+// goes with the C path: how the C of a split build is cut into files. A strict build has no C files.
 @(test)
 an_edit_changes_only_its_own_c :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout

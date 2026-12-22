@@ -1,0 +1,29 @@
+// Sloppy's `i64` is C's `int64_t` in an `extern` block, as `int` is: passed and given back, `inout` and `out`, as a struct's field, and to
+// and from a macro, to the least there is. The block is `checked`.
+extern "support/extern_i64.h" checked {
+  type Pair = struct "i64_pair" { big: i64, ubig: u64, small: i32 }
+
+  fn i64_twice(x: i64): i64
+  fn i64_least(): i64
+  fn i64_sum(p: Pair): i64
+  fn i64_bump(x: inout i64)
+  fn i64_fill(x: out i64, n: i64)
+  fn i64_pair_of(big: i64): Pair
+  fn I64_HALF(x: i64): i64
+}
+
+fn main() {
+  print("${i64_twice(i64(21))}") // expect: 42
+  print("${i64_least()}") // expect: -9223372036854775808
+  print("${i64_sum(Pair { big: i64(1), ubig: u64(2), small: i32(3) })}") // expect: 6
+  let bumped = i64_bump(i64(41))
+  print("${bumped}") // expect: 42
+  let filled = i64_fill(i64(5))
+  print("${filled}") // expect: -5
+  let pair = i64_pair_of(i64(-9000000000))
+  print("${pair.big} ${pair.ubig} ${pair.small}") // expect: -9000000000 7 -3
+  print("${I64_HALF(i64(-9000000000))}") // expect: -4500000000
+  if i64_twice(i64(1) << 40) == i64(2199023255552) {
+    print("wide") // expect: wide
+  }
+}

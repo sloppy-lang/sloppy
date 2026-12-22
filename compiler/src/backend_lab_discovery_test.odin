@@ -4,6 +4,7 @@ package sloppy
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_scalar_checked_sites :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
@@ -40,10 +41,7 @@ fn main() { print(debug(total(5))) }
 }
 
 @(test)
-lab_direct_arithmetic_keeps_the_rule :: proc(t: ^testing.T) {
-	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
-	defer lab_enabled, lab_early, positions_apart, c_layout = old, early, apart, layout
-	lab_enabled, positions_apart = true, true
+lab_arithmetic_keeps_the_rule :: proc(t: ^testing.T) {
 	file := new(Source_File)
 	file.path, file.text = "quantity.slop", `
 type Quantity(int): Arithmetic where self > 0
@@ -51,46 +49,37 @@ fn scaled(q: Quantity, by: int): Quantity { return q * by }
 fn main() { print(debug(scaled(Quantity(3), 0).value)) }
 `
 	check_program(file)
-	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-	if program_has_errors(file) do return
-	// Multiplication by zero doesn't overflow, but its result is not a
-	// Quantity. A map-free walk used to lose the call to the rule.
-	lab_early = false
-	generate_c(file, .Program)
-	late, _, _ := lab_module()
-	ir := lab_json(late)
-	lab_early = true
-	generate_c(file, .Program)
-	direct, _, _ := lab_module()
-	testing.expect(t, lab_json(direct) == ir)
-	for fn in direct.functions {
-		if !strings.has_suffix(fn.name, "_f_scaled") do continue
-		for call in fn.calls do if strings.has_suffix(call.instance, "_where_uQuantity") do return
+	if !testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file)) do return
+	// Multiplication by zero doesn't overflow, but its result is not a Quantity.
+	p: Lab_IR_Program
+	if !testing.expect_value(t, lab_ir_program(file, &p), "") do return
+	defer p.gen^ = {}
+	rule := ""
+	for fn in p.module.functions do if fn.display == "$where_Quantity" do rule = strings.trim_prefix(fn.name, "lab_")
+	testing.expect(t, rule != "", "the rule isn't in the program")
+	for fn in p.module.functions {
+		if fn.display != "scaled" do continue
+		for call in fn.calls do if call.instance == rule do return
 	}
 	testing.expect(t, false, "missing Quantity rule in scaled")
 }
 
 @(test)
-lab_direct_growth :: proc(t: ^testing.T) {
-	old, early := lab_enabled, lab_early
-	defer lab_enabled, lab_early = old, early
-	diagnostic :: proc(enabled, early: bool) -> string {
-		lab_enabled, lab_early = enabled, early
+a_type_that_grows_without_end_is_said :: proc(t: ^testing.T) {
+	for each in ([][2]string{
+		{"fn grow<T>(x: T) { grow([x]) }\nfn main() { grow(1) }\n", "`grow` is given a type 49 deep"},
+		{"fn nest<T>(x: T, n: int): string {\n  if n == 0 { return \"${x}\" }\n  return nest([x], n - 1)\n}\nfn main() { print(nest(1, 3)) }\n", "`nest` is given a type 49 deep"},
+	}) {
 		file := new(Source_File)
-		file.path = "nested.slop"
-		file.text = `
-fn grow<T>(x: T) { grow([x]) }
-fn main() { grow(1) }
-`
+		file.path, file.text = "nested.slop", each[0]
 		check_program(file)
-		generate_c(file, .Program)
-		return format_diagnostics(file)
+		testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+		lower_to_check(file)
+		testing.expectf(t, strings.contains(format_diagnostics(file), each[1]), "%s", format_diagnostics(file))
 	}
-	stock := diagnostic(false, false)
-	testing.expect(t, strings.contains(stock, "`grow` is given a type 49 deep"))
-	testing.expect_value(t, diagnostic(true, true), stock)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_direct_call_plan :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
@@ -121,6 +110,7 @@ fn main() {
 	testing.expect_value(t, lab_skipped(), 9)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_direct_loop_moves_and_sites :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
@@ -151,6 +141,7 @@ fn main() {
 	testing.expect(t, program_uses_tasks() && lab_skipped() >= 2)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_direct_branch_results :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout

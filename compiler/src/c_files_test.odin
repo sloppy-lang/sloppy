@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_declarations_follow_each_files_uses :: proc(t: ^testing.T) {
 	old := c_layout
@@ -41,6 +42,7 @@ split_declarations_follow_each_files_uses :: proc(t: ^testing.T) {
 	testing.expect_value(t, part_text(s, 0, scratch = &part), header + forward + said + peek + first)
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_lab_reaches_through_live_declarations :: proc(t: ^testing.T) {
 	old := c_layout
@@ -67,6 +69,7 @@ split_lab_reaches_through_live_declarations :: proc(t: ^testing.T) {
 	testing.expect(t, part_key(build("other", "unused"), 0, 42) != key)
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_lab_opaque_heap_uses :: proc(t: ^testing.T) {
 	old := c_layout
@@ -118,6 +121,7 @@ static void anon(sl_T3 *);
 	}
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_lab_combines_only_unused_forwards :: proc(t: ^testing.T) {
 	old := c_layout
@@ -144,6 +148,7 @@ split_lab_combines_only_unused_forwards :: proc(t: ^testing.T) {
 	}
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_lab_clusters_only_small_type_groups :: proc(t: ^testing.T) {
 	old := c_layout
@@ -166,6 +171,7 @@ split_lab_clusters_only_small_type_groups :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(large.files[1]), 1)
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_lab_definition_is_not_a_call :: proc(t: ^testing.T) {
 	old := c_layout
@@ -184,6 +190,7 @@ static int other(int x) { return x; }
 	testing.expect(t, strings.contains(text, "int caller(void) { return step(1); }"))
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_lab_later_calls_see_earlier_definitions :: proc(t: ^testing.T) {
 	old := c_layout
@@ -208,6 +215,7 @@ static int peek(int x) { return step(x); }
 	testing.expect(t, strings.contains(part_text(build(step, "int run(void) { return peek(2); }\n"), 0), "int step(int x);"))
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_lab_keeps_only_reachable_c_entries :: proc(t: ^testing.T) {
 	old := c_layout
@@ -263,6 +271,7 @@ static int dead_lent(void);
 	testing.expect(t, strings.contains(part_text(s, 0), "int main(void)"))
 }
 
+// goes with the C path: how the C is cut into files.
 @(test)
 split_edits_keep_closures_and_private_data_with_their_user :: proc(t: ^testing.T) {
 	old := c_layout

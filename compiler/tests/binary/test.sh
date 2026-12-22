@@ -54,6 +54,6 @@ for flavour in ${SLOPPY_BINARY_FLAVOURS:---sanitize --release}; do
     fi
 done
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -q 'sl_binary\|varint' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -q 'sl_binary\|varint' '$work/plain.carries'"
 finish_tests

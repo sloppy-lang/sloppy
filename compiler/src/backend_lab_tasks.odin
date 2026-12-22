@@ -13,7 +13,7 @@ lab_atom :: proc(t: ^Type) -> bool {
 	item := prune(t.args[0])
 	if lab_direct_item(item) != .Void do return true
 	return lab_result_closed(item) && (lab_closure_type(item) || lab_ref_option(item) || lab_option_type(item) ||
-	       lab_result_option(item) || lab_set_option(item) || lab_float_type(item))
+	       lab_result_option(item) || lab_set_option(item) || lab_double_type(item) || ir_only_build && (lab_decimal_type(item) || lab_result_type(item)))
 }
 
 lab_shared_map :: proc(t: ^Type) -> bool {
@@ -107,7 +107,7 @@ lab_task_held :: proc(t: ^Type) -> bool {
 lab_task_entry :: proc(inst: ^Instance) -> bool {
 	if !inst.f.has_self || inst.f.name != "wait" || !lab_task(inst.params[0]) do return false
 	t := inst.ret
-	return t.kind == .Never || t.kind == .Named && t.info == list_info || lab_task_held(t) || lab_float_type(t) || lab_number_type(t)
+	return t.kind == .Never || t.kind == .Named && t.info == list_info || lab_task_held(t) || lab_double_type(t) || lab_number_type(t)
 }
 
 lab_parallel_map :: proc(inst: ^Instance) -> bool {
@@ -308,7 +308,7 @@ lab_atom_write :: proc(inst: ^Instance) -> bool {
 	case "update": return lab_callback(inst.params[1]) && inst.ret.kind == .Void
 	case "modify":
 		return lab_callback(inst.params[1]) &&
-		       (lab_instance_type(inst.ret) || lab_float_type(inst.ret) || lab_f32_type(inst.ret) ||
+		       (lab_instance_type(inst.ret) || lab_double_type(inst.ret) || lab_f32_type(inst.ret) || ir_only_build && lab_decimal_type(inst.ret) ||
 		        lab_number_type(inst.ret) || lab_char_type(inst.ret) || lab_unit_param(inst.ret) ||
 		        lab_option_type(inst.ret) || lab_ref_option(inst.ret))
 	}
@@ -337,8 +337,11 @@ lab_atom_store :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr, bas
 	} else if lab_float_type(t) {
 		call.params[1] = .I64
 		call.args[1], ok = lab_float_value(l, v.value)
+	} else if l.gen.ir_only != nil && lab_word_number(t) {
+		call.params[1] = .I64
+		call.args[1], ok = lab_update_value(l, v, t)
 	} else {
-		if !lab_ref_option(t) && !lab_result_option(t) && !lab_set_option(t) do return false
+		if !lab_ref_option(t) && !lab_result_option(t) && !lab_set_option(t) && !(l.gen.ir_only != nil && (lab_decimal_type(t) || lab_result_type(t))) {return false}
 		call.params[1], call.records[2], call.takes[1] = .Obj, lab_record_key(t), lab_ref_option(t)
 		call.args[1], ok = lab_expr(l, v.value)
 	}
@@ -487,7 +490,7 @@ lab_atom_hold_bridge :: proc(out: ^strings.Builder, env: Lab_Closure, call: Lab_
 			if inner.rc do sbprintf(out, "%s ", lab_box_retain(lab_box_ctype(env.atom_option), "r->v"))
 			strings.write_string(out, "return r; }\n")
 		} else do strings.write_string(out, "return out.v.tag ? NULL : out.v.as.v_f_Some.sl_p0; }\n")
-	case .Void, .Bool, .Str, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64, .Sret:
+	case .Void, .Bool, .Str, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
 	}
 }
 

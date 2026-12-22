@@ -9,7 +9,7 @@ lab_ir_box_pointer := C_Type{heap = true, rc = true}
 lab_ir_box :: proc(g: ^Gen, raw: ^Type) -> (box: Lab_Box, ok: bool) {
 	t := lab_canon(raw)
 	option := lab_option_type(t) || lab_ref_option(t)
-	held := !option && lab_held_option(t)
+	held := !option && (lab_held_option(t) || lab_decimal_type(t))
 	if option || held {
 		if !lab_ir_require(g, t) do return
 	} else if !lab_ir_closure_word(g, t) do return
@@ -30,7 +30,7 @@ lab_ir_box :: proc(g: ^Gen, raw: ^Type) -> (box: Lab_Box, ok: bool) {
 	// A nested option has two independent tags. Store it inline in the
 	// mutable cell and transfer counted, held copies across its accessors.
 	if held do box.rep = .Held
-	if held || ct.heap && !types_equal(t, t_string) {
+	if held || ct.heap && box.kind != .Str {
 		box.kind, box.layout = .Obj, ct.lab_id
 		box.root = reaches_anything(t)
 		g.has_roots ||= box.root
@@ -39,32 +39,6 @@ lab_ir_box :: proc(g: ^Gen, raw: ^Type) -> (box: Lab_Box, ok: bool) {
 	if lab_float_word(t) do box.kind, box.rep = .I64, .Float
 	g.lab_boxes[box.name] = box
 	return box, true
-}
-
-lab_ir_box_update :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type, old, value: int) -> (int, bool) {
-	op: Binary_Op
-	#partial switch v.op {
-	case .Add: op = .Add
-	case .Sub: op = .Sub
-	case .Mul: op = .Mul
-	case .Div: op = .Div
-	case .Rem: op = .Rem
-	case .Bit_And: op = .Bit_And
-	case .Bit_Or: op = .Bit_Or
-	case .Bit_Xor: op = .Bit_Xor
-	case .Shl: op = .Shl
-	case .Shr: op = .Shr
-	case: return 0, false
-	}
-	if lab_float_word(t) || lab_f32_type(t) {
-		// What a closure changes isn't asked its rule here.
-		if lab_float_ruled(t) do return 0, false
-		name, _ := lab_float_arithmetic(op)
-		if name == "" do return 0, false
-		if lab_f32_type(t) do return lab_single_call(l, v.target, name, "", {old, value}), true
-		return lab_float_call(l, v.target.pos, name, "", .I64, {old, value}), true
-	}
-	return lab_math_call(l, op, old, value, v.target.pos, types_equal(t, t_int) ? nil : t), true
 }
 
 // The maker, drop and entry share the same sequence of checked capture

@@ -17,7 +17,7 @@ lab_pattern_subject :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (id, tag: i
 	}
 	if lab_number_type(t) {
 		id = lab_number_value(l, e, t) or_return
-	} else if lab_float_type(t) {
+	} else if lab_double_type(t) {
 		id = lab_pattern_float(l, e) or_return
 	} else if lab_char_type(t) {
 		id = lab_char_value(l, e) or_return
@@ -73,18 +73,18 @@ lab_pattern_part :: proc(l: ^Lab_Lowering, owner: int, t: ^Type, i: int, pos: Po
 		if !ok do return false
 	} else if lab_option_type(item) || lab_ref_option(item) || lab_result_inner(item) {
 		id = lab_option_projection(l, pos, owner, t, i, item)
-	} else if !variant && (lab_float_type(item) || lab_f32_type(item)) && lab_heap_record(t) && c_struct_of(t) == nil {
+	} else if !variant && (lab_double_type(item) || lab_f32_type(item)) && lab_heap_record(t) && c_struct_of(t) == nil {
 		key := lab_record_key(t)
 		call := Lab_Call{instance = aprintf("fn_float_field_%s_%d", key, i), result = .I64,
 		                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		                 records = slice.clone([]string{"", key}), args = slice.clone([]int{owner})}
 		id = lab_shape_call(l, {.FloatField, t, i, 0, "", nil}, call, int(pos.line))
-	} else if t.info == c.prelude.types["MapEntry"] && (lab_interface(item) || lab_json_box(item) || lab_float_type(item) || lab_f32_type(item)) {
+	} else if t.info == c.prelude.types["MapEntry"] && (lab_interface(item) || lab_json_box(item) || lab_double_type(item) || lab_f32_type(item)) {
 		if lab_interface(item) || lab_json_box(item) do append(&l.held_types, item)
 		id = lab_option_projection(l, pos, owner, t, i, item)
 	} else {
 		kind := lab_kind(item)
-		if lab_char_type(item) || lab_nominal_int(item) || lab_narrow_int(item) do kind = .I64
+		if lab_char_type(item) || lab_nominal_int(item) || lab_narrow_int(item) || l.gen.ir_only != nil && lab_number_type(item) do kind = .I64
 		if t.info == c.prelude.types["MapEntry"] {
 			if lab_json_opaque(item) do kind = .Obj
 			if lab_number_prim(item) do kind = .I64
@@ -236,7 +236,7 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 		if kind == .Optional {
 			present, kind = lab_join_slot(l, .Bool), .I64
 		} else if lab_nullable(item) || lab_aggregate_arg(item) do kind = .Obj
-		else if lab_number_type(item) || lab_char_type(item) || lab_float_type(item) do kind = .I64
+		else if lab_number_type(item) || lab_char_type(item) || lab_double_type(item) do kind = .I64
 		if kind == .Void do return false
 		append(&slots, Slot{b, kind, lab_join_slot(l, kind), present})
 	}
@@ -261,7 +261,7 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 				value, found = opt.value, true
 			} else if !found {
 				item := lab_binding_type(l, b)
-				if lab_float_type(item) do value, found = l.floats[b]
+				if lab_double_type(item) do value, found = l.floats[b]
 				else if lab_char_type(item) do value, found = l.chars[b]
 				else if lab_number_type(item) do value, found = l.numbers[b]
 			}

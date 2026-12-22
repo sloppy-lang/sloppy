@@ -73,10 +73,11 @@ run --layer integration --layer unit
 is "two layers, in the order they're listed and not the order asked" "== unit: src/app == integration: tests/integration/orders " "$(headings)"
 
 # The program is the same whichever tests it's asked for, so nothing's compiled for another layer, or another `--only`.
+# goes with the C path: this, so that there's more than one file of C to leave alone.
 export SLOPPY_SPLIT_BYTES=1000
 run --time --layer unit
 run --time --layer ui
-# The C path compiles the program's C in parts and keeps them. A strict build compiles no C for it at all: it writes the program from what it
+# goes with the C path: it compiles the program's C in parts and keeps them. A strict build compiles no C for it at all: it writes the program from what it
 # checked, every time, so there it's that nothing says it compiled any.
 compiled_nothing() {
     if [ "${SLOPPY_BACKEND:-}" = c ]; then

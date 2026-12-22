@@ -7,6 +7,7 @@ import "core:strings"
 import "core:testing"
 
 // Builds on what the last one found, and gives what making every pass gives, whatever was remembered.
+// goes with the C path: what it remembers is `generate_c`'s passes. A strict build remembers its own.
 @(test)
 a_remembered_pass_gives_what_every_pass_gives :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux do return

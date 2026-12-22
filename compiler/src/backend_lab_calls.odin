@@ -869,7 +869,7 @@ sorted_by :: proc(c: ^Lab_Con, inst: ^Instance, ret: ^C_Type, self: int) -> bool
 	else if order := c.g.ir_only.orders[lab_ir_order_id(by)]; order != nil do compare = order.name
 	for t, i in ([3]^Type{t_int, t_float, t_string}) {
 		base := lab_box_ctype(t)
-		if c.g.ir_only != nil ? key_ct == base : compare == tprintf("cmp_%d", base.id) do kind = i
+		if c.g.ir_only != nil ? key_ct == base && order_method(by) == nil : compare == tprintf("cmp_%d", base.id) do kind = i
 	}
 	list := list_of(c, self)
 	layout, fits := lab_mem_layout(c.g, key_ct)
@@ -991,7 +991,7 @@ lab_con_arms :: proc(c: ^Lab_Con, choice: Builtin_Choice, ret: ^C_Type) -> ^Lab_
 
 // `bench(label) { work }`: in a test, `work` once. In `sloppy test --bench`'s program, runtime/counters.c's loop, as the C backend writes it:
 // `while (sl_bench_more(b)) { run once }`, with sl_bench_more's look at the runs left before the clock written here, so a run costs what it
-// does there. A run that panics ends it, and the test then fails.
+// does there. A run that panics ends it, and the test then fails; without tasks it ends the run, as the C backend's does.
 @(private = "file")
 lab_con_bench :: proc(c: ^Lab_Con, inst: ^Instance, label, work: int) -> bool {
 	held := lab_box_ctype(canon(inst.params[1]).ret)
@@ -1017,14 +1017,18 @@ lab_con_bench :: proc(c: ^Lab_Con, inst: ^Instance, label, work: int) -> bool {
 		done := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, more, 0))
 		lab_mem_land(&c.b, running)
 		run(c, work, held) or_return
-		fine := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, lab_con_unwinding(c), 0))
-		lab_mem_op(&c.b, .Store, .Void, finished, num(c, 0))
-		cut := lab_mem_op(&c.b, .Jump)
-		lab_mem_land(&c.b, fine)
+		// Without tasks, which only a test program that measures can be, a panic ends the run, so there's no unwinding to look for.
+		cut := -1
+		if c.g.tasks {
+			fine := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, lab_con_unwinding(c), 0))
+			lab_mem_op(&c.b, .Store, .Void, finished, num(c, 0))
+			cut = lab_mem_op(&c.b, .Jump)
+			lab_mem_land(&c.b, fine)
+		}
 		back := lab_mem_op(&c.b, .Jump)
 		c.fn.code[back].target = head
 		lab_mem_land(&c.b, done)
-		lab_mem_land(&c.b, cut)
+		if cut >= 0 do lab_mem_land(&c.b, cut)
 		lab_con_words(c, "sl_bench_end", {b, lab_mem_op(&c.b, .Load, .I64, finished)})
 	}
 	free(c, work)

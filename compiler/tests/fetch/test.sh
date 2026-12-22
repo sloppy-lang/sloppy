@@ -196,21 +196,27 @@ linked() {
     local plain_cache=$work/plain-cache server_cache=$work/server-cache
     XDG_CACHE_HOME=$plain_cache build/sloppy build -o "$work/plain" tests/image/fetch_plain.slop || exit 1
     if linked_to_ssl "$work/plain"; then fail "an http:// client links OpenSSL"; else pass "an http:// client doesn't link OpenSSL"; fi
+    # goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
     if find "$plain_cache" -name 'fetch_tls*' | grep -q .; then fail "an http:// client builds fetch_tls.c"; else pass "an http:// client doesn't build fetch_tls.c"; fi
+    # goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
     if find "$plain_cache" -name 'fetch_h2*' -o -name 'hpack*' -o -name 'h2.*' | grep -q .; then fail "an http:// client builds HTTP/2"; else pass "an http:// client doesn't build HTTP/2, or HPACK"; fi
     if nm "$work/plain" 2>/dev/null | grep -q -E 'hpack_|h2_next_frame'; then fail "an http:// client has HTTP/2 in it"; else pass "and has none of it in it"; fi
     if nm "$work/client" 2>/dev/null | grep -q hpack_decode; then pass "a program that says what it trusts has HTTP/2"; else fail "a program that says what it trusts has HTTP/2"; fi
-    if build/sloppy emit-c tests/image/fetch_plain.slop | grep -q sl_fetch_tls_config; then fail "an http:// client's C mentions certificates"; else pass "an http:// client's C doesn't mention certificates"; fi
-    if build/sloppy emit-c tests/image/fetch_plain.slop | grep -q 'sl_log'; then fail "a client pulls in \`log\`"; else pass "a client doesn't pull in \`log\`"; fi
-    if build/sloppy emit-c tests/image/fetch_plain.slop | grep -q 'sl_gzip_'; then fail "an http:// client's C mentions gzip"; else pass "a client that doesn't ask for gzip doesn't carry it"; fi
-    if build/sloppy emit-c tests/image/fetch_plain.slop | grep -q 'exchangeFollowing'; then fail "an http:// client's C has redirects in it"; else pass "a client that doesn't ask to follow redirects doesn't carry them"; fi
+    local carries=$work/fetch_plain.carries
+    carried build/sloppy tests/image/fetch_plain.slop "$carries" || fail "an http:// client doesn't build in --release -g: $(head -3 "$carries.err")"
+    if [ -s "$carries" ] && ! grep -q sl_fetch_tls_config "$carries"; then pass "an http:// client has nothing of certificates"; else fail "an http:// client has something of certificates"; fi
+    if [ -s "$carries" ] && ! grep -q 'sl_log' "$carries"; then pass "a client doesn't pull in \`log\`"; else fail "a client pulls in \`log\`"; fi
+    if [ -s "$carries" ] && ! grep -q 'sl_gzip_' "$carries"; then pass "a client that doesn't ask for gzip doesn't carry it"; else fail "an http:// client carries gzip"; fi
+    if [ -s "$carries" ] && ! grep -q 'exchangeFollowing' "$carries"; then pass "a client that doesn't ask to follow redirects doesn't carry them"; else fail "an http:// client carries redirects"; fi
     if linked_to_ssl "$work/client"; then pass "a program that says what it trusts does link OpenSSL, which is what those need to mean anything"; else fail "a program that says what it trusts is linked to OpenSSL"; fi
     XDG_CACHE_HOME=$server_cache build/sloppy build -o "$work/plain-server" tests/image/plain.slop || exit 1
+    # goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
     if find "$server_cache" -name 'fetch*' | grep -q .; then fail "a plain server builds the client"; else pass "a plain server doesn't build the client"; fi
-    if build/sloppy emit-c tests/image/plain.slop | grep -q sl_fetch; then fail "a plain server's C mentions the client"; else pass "a plain server's C doesn't mention the client"; fi
+    carried build/sloppy tests/image/plain.slop "$work/plain-server.carries"
+    if [ -s "$work/plain-server.carries" ] && ! grep -q sl_fetch "$work/plain-server.carries"; then pass "a plain server has nothing of the client"; else fail "a plain server has something of the client"; fi
     # Nor does a client that only sends what's in memory carry what sends a file or pieces.
-    # Its C doesn't mention them, and in a release build, where what nothing reaches is left out, neither of their own messages is there.
-    if build/sloppy emit-c tests/image/fetch_plain.slop | grep -q -E 'sl_fetch_begin|sl_fetch_add_file|sl_fetch_pieces'; then fail "a client with bodies in memory has streamed ones in its C"; else pass "a client with bodies in memory has nothing of streamed ones in its C"; fi
+    # It has none of their functions, and in a release build, where what nothing reaches is left out, neither of their own messages is there.
+    if [ -s "$carries" ] && ! grep -q -E 'sl_fetch_begin|sl_fetch_add_file|sl_fetch_pieces' "$carries"; then pass "a client with bodies in memory has none of what streams them"; else fail "a client with bodies in memory has what streams them"; fi
     XDG_CACHE_HOME=$plain_cache build/sloppy build --release -o "$work/plain-release" tests/image/fetch_plain.slop || exit 1
     if LC_ALL=C grep -qa -e 'got shorter while it was being sent' -e 'a body made in pieces is' "$work/plain-release"; then fail "a client with bodies in memory has streamed ones in it"; else pass "and in release it has none of what sends them"; fi
 }

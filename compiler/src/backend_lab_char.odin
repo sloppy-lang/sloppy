@@ -83,6 +83,7 @@ lab_char_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: boo
 		}
 	}
 	id, bound := l.chars[local.binding]
+	if !bound do return lab_deferred_word(l, e)
 	if bound && l.fn.code[id].op == .Slot do id = lab_add(l, {op = .Load, kind = .I64, a = id})
 	return id, bound
 }

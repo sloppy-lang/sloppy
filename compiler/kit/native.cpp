@@ -15,6 +15,10 @@
 #include <sched.h>
 #include <unistd.h>
 
+#ifndef SHT_X86_64_UNWIND // musl's elf.h has no name for it
+#define SHT_X86_64_UNWIND 0x70000001
+#endif
+
 namespace {
 
 // The sections every object has come first. The debugging sections follow when the module has lines, and then

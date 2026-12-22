@@ -6,31 +6,6 @@ import "core:strings"
 import "core:testing"
 
 @(test)
-lab_keeps_growing_instance_diagnostic :: proc(t: ^testing.T) {
-	old, early := lab_enabled, lab_early
-	defer lab_enabled, lab_early = old, early
-	diagnostic :: proc(enabled, early: bool) -> string {
-		lab_enabled, lab_early = enabled, early
-		file := new(Source_File)
-		file.path = "main.slop"
-		file.text = `
-fn nest<T>(x: T, n: int): string {
-  if n == 0 { return "${x}" }
-  return nest([x], n - 1)
-}
-fn main() { print(nest(1, 3)) }
-`
-		check_program(file)
-		generate_c(file, .Program)
-		return format_diagnostics(file)
-	}
-	stock := diagnostic(false, false)
-	testing.expect(t, strings.contains(stock, "`nest` is given a type 49 deep"))
-	testing.expect_value(t, diagnostic(true, false), stock)
-	testing.expect_value(t, diagnostic(true, true), stock)
-}
-
-@(test)
 lab_settles_substitutions_once :: proc(t: ^testing.T) {
 	// A generated rule can name a parameter by another object. Its
 	// replacement may itself name a parameter of the caller.
@@ -98,11 +73,13 @@ fn main() {
 @(test)
 lab_variant_layout_boundary :: proc(t: ^testing.T) {
 	// A ninth distinct variant has the same layout as the eighth.
-	// Both paths must choose one parent and the same ordered members.
+	// They must have one parent and the same ordered members.
 	file := new(Source_File)
 	file.path, file.text = "layout.slop", "fn main() {}"
 	check_program(file)
-	generate_c(file, .Program)
+	p: Lab_IR_Program
+	if !testing.expect_value(t, lab_ir_program(file, &p), "") do return
+	defer p.gen^ = {}
 	info := new(Named_Info)
 	info.kind, info.name = .Union, "Choice"
 	members := make([]^Type, 9)
@@ -127,6 +104,7 @@ lab_variant_layout_boundary :: proc(t: ^testing.T) {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_direct_generic_leaves :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
@@ -171,6 +149,7 @@ fn main() {
 	for _, i in parts.files do testing.expect(t, part_text(parts, i) == part_text(direct, i))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_direct_list_callbacks :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
@@ -218,6 +197,7 @@ fn main() {
 	for _, i in parts.files do testing.expect(t, part_text(parts, i) == part_text(direct, i))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_direct_record_computations :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout
@@ -268,10 +248,7 @@ fn main() {
 }
 
 @(test)
-lab_publication_keeps_cleanup_signatures :: proc(t: ^testing.T) {
-	old, early := lab_enabled, lab_early
-	defer lab_enabled, lab_early = old, early
-	lab_enabled, lab_early = true, true
+lab_keeps_cleanup_signatures :: proc(t: ^testing.T) {
 	file := new(Source_File)
 	file.path = "cleanup.slop"
 	file.text = `
@@ -287,20 +264,24 @@ fn main() { print(debug(saved("ok", yes: true))) }
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
 	if program_has_errors(file) do return
-	generate_c(file, .Program)
-	module, _, _ := lab_module()
-	testing.expect_value(t, lab_verify(module), "")
+	p: Lab_IR_Program
+	if !testing.expect_value(t, lab_ir_program(file, &p), "") do return
+	defer p.gen^ = {}
+	entries: [dynamic]Lab_Function
+	if !testing.expect_value(t, lab_ir_resolve(&p, &entries), "") do return
+	testing.expect_value(t, lab_verify(p.module), "")
 	parent, cleanup := false, false
-	for &f in module.functions {
+	for &f in p.module.functions {
 		if strings.has_prefix(f.name, "lab_fn_cleanup_") {
 			cleanup = len(f.params) == 2 && f.params[0] == .Bool && f.params[1] == .Str
-		} else if strings.has_suffix(f.name, "_f_saved") {
+		} else if f.display == "saved" {
 			parent = len(f.params) == 2 && f.params[0] == .Str && f.params[1] == .Bool
 		}
 	}
 	testing.expect(t, parent && cleanup)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_literals_share_c_identity :: proc(t: ^testing.T) {
 	old_enabled, old_early, old_layout := lab_enabled, lab_early, c_layout
@@ -361,6 +342,7 @@ fn main() {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_lists_keep_counted_items_apart_from_values :: proc(t: ^testing.T) {
 	old_enabled, old_layout := lab_enabled, c_layout
@@ -412,6 +394,7 @@ fn main() {
 	testing.expect(t, strings.contains(split, "int64_t lab_call_fn_list_index_"))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_reference_list_literals :: proc(t: ^testing.T) {
 	old_enabled, old_layout := lab_enabled, c_layout
@@ -475,6 +458,7 @@ fn main() {
 	testing.expect(t, strings.contains(split, "_6(void * sl_a0") && strings.contains(split, "sl_a0, int64_t sl_a1"))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_union_lifetimes_only_use_live_pair_entries :: proc(t: ^testing.T) {
 	if !lab_forward_native_supported() do return
@@ -520,6 +504,7 @@ fn main() {
 	testing.expect(t, strings.contains(many, "    rel_"))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_lifecycle_helpers_follow_c_callers :: proc(t: ^testing.T) {
 	old_enabled, old_early, old_layout := lab_enabled, lab_early, c_layout
@@ -551,6 +536,7 @@ fn main() {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_split_makers_keep_conversions_in_c :: proc(t: ^testing.T) {
 	old_enabled, old_early, old_layout := lab_enabled, lab_early, c_layout
@@ -610,6 +596,7 @@ fn main() {
 	testing.expect(t, wide)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_indirect_split_keeps_shared_calls_and_widening :: proc(t: ^testing.T) {
 	old_enabled, old_early, old_layout := lab_enabled, lab_early, c_layout
@@ -671,6 +658,7 @@ fn main() {
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_scalar_entries_wait_for_c_callers :: proc(t: ^testing.T) {
 	old_enabled, old_early, old_layout := lab_enabled, lab_early, c_layout
@@ -748,6 +736,7 @@ fn main() { print(debug(wide(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 
 	}
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_fallback_keeps_declarations_and_releases :: proc(t: ^testing.T) {
 	old_enabled, old_early := lab_enabled, lab_early

@@ -62,10 +62,10 @@ if [ -z "${SLOPPY_CACHE_FLAVOURS:-}" ]; then
     fi
 fi
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'cache' '$work/plain.c'"
-build/sloppy emit-c tests/run/cache.slop >"$work/used.c" 2>"$work/err"
-check "and one that does has no telemetry in it" sh -c "[ -s '$work/used.c' ] && ! grep -qi 'otel' '$work/used.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'cache' '$work/plain.carries'"
+carried build/sloppy tests/run/cache.slop "$work/used.carries"
+check "and one that does has no telemetry in it" sh -c "[ -s '$work/used.carries' ] && ! grep -qi 'otel' '$work/used.carries'"
 
 # One cache behind four workers, from outside.
 server=$work/server

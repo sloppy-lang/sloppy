@@ -76,7 +76,7 @@ built :: proc(c: ^Lab_Con, b: int) -> ^Lab_Function {return give(c, lab_con_word
 
 // One, or nothing for what stays in C.
 lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, placed: bool) -> ^Lab_Function {
-	name := call.instance
+	name := strings.has_prefix(call.instance, "fn_bytes_byte_") ? "fn_bytes_byte" : call.instance // one for each layout
 	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
 	if call.deferred do return lab_con_little_defer(g, call)
 	c: Lab_Con

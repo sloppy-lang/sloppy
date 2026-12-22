@@ -52,12 +52,12 @@ lab_verify_module :: proc(module: Lab_Module, bodies_clean: bool, cuts: []int) -
 	// body, but not over a bad instruction in an earlier function.
 	end, first := len(module.functions), ""
 	agreed := false
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 do agreed = len(cuts) > 0 && lab_verify_tables_parts(module.functions, definitions, cuts)
+	when LAB_HOST do agreed = len(cuts) > 0 && lab_verify_tables_parts(module.functions, definitions, cuts)
 	if !agreed do end, first = lab_verify_tables(module.functions, definitions)
 	if bodies_clean do return first
 	module := module
 	module.functions = module.functions[:end]
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+	when LAB_HOST {
 		// Never repeat a large frame's quadratic scratch allocation. Bound
 		// the additional ownership workspace to about eight MiB.
 		total, most := 0, 0

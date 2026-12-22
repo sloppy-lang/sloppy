@@ -46,6 +46,10 @@ main :: proc() {
 	if is_query_command(command) do os.exit(run_query(command, args[1:]))
 	if command == "emit-ll" do os.exit(run_emit_ll(args[1:]))
 	if command != "check" && command != "emit-c" do usage()
+	if command == "emit-c" && without_c() {
+		fmt.eprintln(NO_C_EMIT)
+		os.exit(2)
+	}
 	path := ""
 	show_time := false
 	tests := false

@@ -34,10 +34,10 @@ done
 
 # A program with `net` that doesn't call `lookup` has none of it, and one with no `net` has none of `net`.
 printf 'import std/net\n\nfn main(): Result<void> {\n  let u = try net.udp()\n  try u.sendTo("x", "127.0.0.1", 9)\n  return Ok()\n}\n' >"$work/udp.slop"
-build/sloppy emit-c "$work/udp.slop" >"$work/udp.c" 2>"$work/err"
-check "a program with \`net\` and no \`lookup\` has none of it" sh -c "[ -s '$work/udp.c' ] && ! grep -q 'in-addr\\|sl_net_random\\|SLOPPY_RESOLV_CONF' '$work/udp.c'"
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "and one without \`net\` has none of \`net\`" sh -c "[ -s '$work/plain.c' ] && ! grep -q 'sl_net_\\|resolv' '$work/plain.c'"
+carried build/sloppy "$work/udp.slop" "$work/udp.carries"
+check "a program with \`net\` and no \`lookup\` has none of it" sh -c "[ -s '$work/udp.carries' ] && ! grep -q 'in-addr\\|sl_net_random\\|SLOPPY_RESOLV_CONF' '$work/udp.carries'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "and one without \`net\` has none of \`net\`" sh -c "[ -s '$work/plain.carries' ] && ! grep -q 'sl_net_\\|resolv' '$work/plain.carries'"
 
 rm -rf "$work"
 if [ "$failures" -gt 0 ]; then

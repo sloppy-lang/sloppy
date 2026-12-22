@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Kinds of object that share a drop, which is what the runtime knows an object's kind by: that the ones that may go to another core, are refused there, or
 # are on a cycle still each get theirs, under ASan with leak checking, in --release, and under ThreadSanitizer, in a program with a few kinds and in one
-# with hundreds. And that a build for a debugger keeps one for each. Closures whose C is the same share a function in a build that keeps no names. Then hundreds of types that hold themselves through value types, lists and maps, which
-# compile in whatever order they're reached and drop all they hold.
+# with hundreds. What each of a hundred more types or closures of one shape costs a release build. Then hundreds of types that hold themselves through
+# value types, lists and maps, which compile in whatever order they're reached and drop all they hold.
 set -u
 guard_seconds=900
 . "$(dirname "$0")/../guard.sh"
@@ -39,33 +39,36 @@ for flavour in --sanitize --release; do
     check "$flavour: what each closure does, by its own function or one it shares" as_expected tests/drops/closures.slop
 done
 
-# Closures whose C is the same are one function in a build that keeps no names, and each is its own in one that does, for a backtrace.
-build/sloppy emit-c --release tests/drops/closures.slop >"$work/closures.c"
-build/sloppy emit-c tests/drops/closures.slop >"$work/closures_named.c"
-# The functions the closures a function makes have, in some C, in the order it makes them.
-lambdas_in() { # the C, then the function's name
-    sed -n "/^static [^;]*_f_$2\\(_lent\\)\\?(.*) {\$/,/^\$/p" "$1" | grep -o '(void \*)lambda_[0-9A-Za-z_]*' | sed 's/(void \*)//'
-}
-same_lambda() { # the C, then two functions
-    local one
-    one=$(lambdas_in "$1" "$2")
-    [ -n "$one" ] && [ "$one" = "$(lambdas_in "$1" "$3")" ]
-}
-other_lambda() { # the C, then two functions, which each make one
-    local one other
-    one=$(lambdas_in "$1" "$2")
-    other=$(lambdas_in "$1" "$3")
-    [ -n "$one" ] && [ -n "$other" ] && [ "$one" != "$other" ]
-}
-check "the same lambda in two functions is one" same_lambda "$work/closures.c" above over
-check "and so is one that does nothing" same_lambda "$work/closures.c" quiet still
-check "and one that makes another, which is then one too" same_lambda "$work/closures.c" flipper toggle
-check "but not one that captures an i32 where the other has an int" other_lambda "$work/closures.c" atLeast smallAtLeast
-check "a generic function's lambda is one for the types that are the same in C" test "$(lambdas_in "$work/closures.c" names | sort -u | wc -l)" = 2
-shared=$(lambdas_in "$work/closures.c" above)
-check "and a shared one is written once" test "$(grep -c "^static bool $shared(SlClosure \*self, int64_t sl_a0) {" "$work/closures.c")" = 1
-check "a build that keeps names keeps each" test "$(lambdas_in "$work/closures_named.c" names | sort -u | wc -l)" = 3 -a "$(grep -c '^static [^;]* lambda_[0-9A-Za-z_]*(.*) {$' "$work/closures_named.c")" = 16
-check "with the function it's in in its name" other_lambda "$work/closures_named.c" above over
+# goes with the C path: it says in the C which closures share a function. A strict build has one for each, and what each costs is looked at below.
+if has_c_path; then
+    # Closures whose C is the same are one function in a build that keeps no names, and each is its own in one that does, for a backtrace.
+    build/sloppy emit-c --release tests/drops/closures.slop >"$work/closures.c"
+    build/sloppy emit-c tests/drops/closures.slop >"$work/closures_named.c"
+    # The functions the closures a function makes have, in some C, in the order it makes them.
+    lambdas_in() { # the C, then the function's name
+        sed -n "/^static [^;]*_f_$2\\(_lent\\)\\?(.*) {\$/,/^\$/p" "$1" | grep -o '(void \*)lambda_[0-9A-Za-z_]*' | sed 's/(void \*)//'
+    }
+    same_lambda() { # the C, then two functions
+        local one
+        one=$(lambdas_in "$1" "$2")
+        [ -n "$one" ] && [ "$one" = "$(lambdas_in "$1" "$3")" ]
+    }
+    other_lambda() { # the C, then two functions, which each make one
+        local one other
+        one=$(lambdas_in "$1" "$2")
+        other=$(lambdas_in "$1" "$3")
+        [ -n "$one" ] && [ -n "$other" ] && [ "$one" != "$other" ]
+    }
+    check "the same lambda in two functions is one" same_lambda "$work/closures.c" above over
+    check "and so is one that does nothing" same_lambda "$work/closures.c" quiet still
+    check "and one that makes another, which is then one too" same_lambda "$work/closures.c" flipper toggle
+    check "but not one that captures an i32 where the other has an int" other_lambda "$work/closures.c" atLeast smallAtLeast
+    check "a generic function's lambda is one for the types that are the same in C" test "$(lambdas_in "$work/closures.c" names | sort -u | wc -l)" = 2
+    shared=$(lambdas_in "$work/closures.c" above)
+    check "and a shared one is written once" test "$(grep -c "^static bool $shared(SlClosure \*self, int64_t sl_a0) {" "$work/closures.c")" = 1
+    check "a build that keeps names keeps each" test "$(lambdas_in "$work/closures_named.c" names | sort -u | wc -l)" = 3 -a "$(grep -c '^static [^;]* lambda_[0-9A-Za-z_]*(.*) {$' "$work/closures_named.c")" = 16
+    check "with the function it's in in its name" other_lambda "$work/closures_named.c" above over
+fi
 
 # ThreadSanitizer needs glibc, so a musl build has nothing to run this with.
 if build/sloppy build --tsan -o "$work/tsan" tests/drops/kinds.slop 2>"$work/tsan.build"; then
@@ -76,30 +79,34 @@ else
     skip "ThreadSanitizer isn't available here: $(head -1 "$work/tsan.build")"
 fi
 
-# Which drop a type's objects are made with, in some C: the type is named in a comment where it's declared.
-drop_of() { # the C, then the type
-    local id
-    id=$(sed -n "s|^typedef struct \(sl_T[0-9]*\) sl_T[0-9]*; /\* $2 \*/\$|\1|p" "$1" | head -1)
-    [ -n "$id" ] && grep -o "sl_alloc(sizeof($id), drop_[0-9a-z_]*)" "$1" | head -1 | sed 's/.*, //; s/)$//'
-}
-build/sloppy emit-c tests/drops/kinds.slop >"$work/kinds.c"
-build/sloppy emit-c -g tests/drops/kinds.slop >"$work/kinds_g.c"
-holding=$(drop_of "$work/kinds.c" Holding)
-keeping=$(drop_of "$work/kinds.c" Keeping)
-pointing=$(drop_of "$work/kinds.c" Pointing)
-check "two records the same but for their names have one drop" test -n "$holding" -a "$holding" = "$keeping"
-check "one refused on another core has its own" test -n "$pointing" -a "$pointing" != "$holding"
-check "which is refused, by its own name" grep -q "{$pointing, NULL, \"\`Pointing\`\"}," "$work/kinds.c"
-check "and the other isn't" grep -q "{$holding, share_[0-9]*, NULL}," "$work/kinds.c"
-check "a drop is written once" test "$(grep -c "^static void $holding(SlObj \*o) {" "$work/kinds.c")" = 1
-check "a build for a debugger keeps one for each" test "$(drop_of "$work/kinds_g.c" Holding)" != "$(drop_of "$work/kinds_g.c" Keeping)"
-# How many functions of a kind a table names.
-rows() { # the C, the table, and the kind of function
-    sed -n "/^static const $2 /,/^};/p" "$1" | grep -o "$3_[0-9a-z_]*" | sort -u | wc -l
-}
-check "rows of kinds with the same C share a trace_" test "$(rows "$work/kinds.c" SlCycleType trace)" -lt "$(rows "$work/kinds.c" SlCycleType drop)"
-check "and a share_" test "$(rows "$work/kinds.c" SlShareType share)" -lt "$(rows "$work/kinds.c" SlShareType drop)"
-check "but not in a build for a debugger" test "$(rows "$work/kinds_g.c" SlCycleType trace)" = "$(rows "$work/kinds_g.c" SlCycleType drop)" -a "$(rows "$work/kinds_g.c" SlShareType share)" -gt "$(rows "$work/kinds.c" SlShareType share)"
+# goes with the C path: it says in the C which kinds share a drop, a trace_ and a share_. A strict build writes one for each type; what each does is run above, and what each
+# costs is looked at below.
+if has_c_path; then
+    # Which drop a type's objects are made with, in some C: the type is named in a comment where it's declared.
+    drop_of() { # the C, then the type
+        local id
+        id=$(sed -n "s|^typedef struct \(sl_T[0-9]*\) sl_T[0-9]*; /\* $2 \*/\$|\1|p" "$1" | head -1)
+        [ -n "$id" ] && grep -o "sl_alloc(sizeof($id), drop_[0-9a-z_]*)" "$1" | head -1 | sed 's/.*, //; s/)$//'
+    }
+    build/sloppy emit-c tests/drops/kinds.slop >"$work/kinds.c"
+    build/sloppy emit-c -g tests/drops/kinds.slop >"$work/kinds_g.c"
+    holding=$(drop_of "$work/kinds.c" Holding)
+    keeping=$(drop_of "$work/kinds.c" Keeping)
+    pointing=$(drop_of "$work/kinds.c" Pointing)
+    check "two records the same but for their names have one drop" test -n "$holding" -a "$holding" = "$keeping"
+    check "one refused on another core has its own" test -n "$pointing" -a "$pointing" != "$holding"
+    check "which is refused, by its own name" grep -q "{$pointing, NULL, \"\`Pointing\`\"}," "$work/kinds.c"
+    check "and the other isn't" grep -q "{$holding, share_[0-9]*, NULL}," "$work/kinds.c"
+    check "a drop is written once" test "$(grep -c "^static void $holding(SlObj \*o) {" "$work/kinds.c")" = 1
+    check "a build for a debugger keeps one for each" test "$(drop_of "$work/kinds_g.c" Holding)" != "$(drop_of "$work/kinds_g.c" Keeping)"
+    # How many functions of a kind a table names.
+    rows() { # the C, the table, and the kind of function
+        sed -n "/^static const $2 /,/^};/p" "$1" | grep -o "$3_[0-9a-z_]*" | sort -u | wc -l
+    }
+    check "rows of kinds with the same C share a trace_" test "$(rows "$work/kinds.c" SlCycleType trace)" -lt "$(rows "$work/kinds.c" SlCycleType drop)"
+    check "and a share_" test "$(rows "$work/kinds.c" SlShareType share)" -lt "$(rows "$work/kinds.c" SlShareType drop)"
+    check "but not in a build for a debugger" test "$(rows "$work/kinds_g.c" SlCycleType trace)" = "$(rows "$work/kinds_g.c" SlCycleType drop)" -a "$(rows "$work/kinds_g.c" SlShareType share)" -gt "$(rows "$work/kinds.c" SlShareType share)"
+fi
 
 # Hundreds of kinds: records, unions and closures whose drops are the same, ones refused on another core that differ only in their names, which each
 # have to keep, and mutable ones on cycles, which each have to be collected.
@@ -152,17 +159,69 @@ runs --sanitize "$many"
 check "$n kinds of each: what each does, under ASan with leak checking" as_expected "$many"
 runs --release "$many"
 check "and in --release" as_expected "$many"
-build/sloppy emit-c "$many" >"$work/many.c"
-build/sloppy emit-c -g "$many" >"$work/many_g.c"
-# A build for a debugger marks what's generated, so that it's stepped over.
-drops=$(grep -c '^static .*void drop_[0-9a-z_]*(SlObj \*o) {' "$work/many.c")
-drops_g=$(grep -c '^static .*void drop_[0-9a-z_]*(SlObj \*o) {' "$work/many_g.c")
-# Each `W` and each `M` keeps its own, as their rows name them, and each `M?` is a C type of its own. The rest are a handful.
-check "$drops drops, where a build for a debugger has $drops_g" test "$drops" -lt $((2 * n + 40)) -a "$drops_g" -gt $((4 * n))
-r1=$(drop_of "$work/many.c" R1)
-check "the records share one" test -n "$r1" -a "$r1" = "$(drop_of "$work/many.c" R$n)"
-check "and so do the unions" test "$(drop_of "$work/many.c" U1)" = "$(drop_of "$work/many.c" U$n)"
-check "and a drop is written once" test "$(grep -c "^static void $r1(SlObj \*o) {" "$work/many.c")" = 1
+# goes with the C path: the same of hundreds.
+if has_c_path; then
+    build/sloppy emit-c "$many" >"$work/many.c"
+    build/sloppy emit-c -g "$many" >"$work/many_g.c"
+    # A build for a debugger marks what's generated, so that it's stepped over.
+    drops=$(grep -c '^static .*void drop_[0-9a-z_]*(SlObj \*o) {' "$work/many.c")
+    drops_g=$(grep -c '^static .*void drop_[0-9a-z_]*(SlObj \*o) {' "$work/many_g.c")
+    # Each `W` and each `M` keeps its own, as their rows name them, and each `M?` is a C type of its own. The rest are a handful.
+    check "$drops drops, where a build for a debugger has $drops_g" test "$drops" -lt $((2 * n + 40)) -a "$drops_g" -gt $((4 * n))
+    r1=$(drop_of "$work/many.c" R1)
+    check "the records share one" test -n "$r1" -a "$r1" = "$(drop_of "$work/many.c" R$n)"
+    check "and so do the unions" test "$(drop_of "$work/many.c" U1)" = "$(drop_of "$work/many.c" U$n)"
+    check "and a drop is written once" test "$(grep -c "^static void $r1(SlObj \*o) {" "$work/many.c")" = 1
+fi
+
+# What one more type, or closure, of a shape the program already has costs a release build: its drop, what makes one and what's written of its own, and
+# nothing that grows with how many there are. A type with a text, a list and a number took 613 bytes when this was written, a union 553, a closure 173, and one
+# that captures a text 342.
+of_a_shape() { # which, and how many
+    local i kept
+    for i in $(seq 1 "$2"); do
+        case $1 in
+        record)
+            echo "type R$i = { name$i: string, items$i: List<string>, n$i: int }"
+            echo "fn make$i(s: string): R$i { return R$i { name$i: \"\${s}x\", items$i: [s], n$i: 1 } }"
+            ;;
+        union)
+            echo "type U$i = | A$i { s$i: string } | B$i(int) | C$i"
+            echo "fn make$i(s: string): U$i { return U$i.A$i { s$i: \"\${s}x\" } }"
+            ;;
+        closure) echo "fn make$i(s: string): fn(int): bool { return x => x > 2 }" ;;
+        captures) echo "fn make$i(s: string): fn(int): bool { return x => x > s.length }" ;;
+        esac
+    done
+    echo "fn main(args: List<string>) {"
+    echo "  let s = args.first() ?? \"a\""
+    echo "  var kept = 0"
+    for i in $(seq 1 "$2"); do
+        case $1 in
+        record | union) kept="[make$i(s)].length > args.length" ;;
+        *) kept="make$i(s)(kept)" ;;
+        esac
+        echo "  if $kept { kept += 1 }"
+    done
+    echo "  print(\"\${kept}\")"
+    echo "}"
+}
+code_and_data() { # which, and how many: the size of that program, without its symbols and the like
+    of_a_shape "$1" "$2" >"$work/shape.slop"
+    rm -f "$work/shape"
+    build/sloppy build --release -o "$work/shape" "$work/shape.slop" 2>"$work/err" || return 1
+    size "$work/shape" | awk 'NR == 2 { print $1 + $2 }'
+}
+for each in record:770 union:700 closure:220 captures:430; do
+    what=${each%:*} most=${each#*:}
+    few=$(code_and_data "$what" 10) many_more=$(code_and_data "$what" 110)
+    cost=$(((${many_more:-0} - ${few:-0}) / 100))
+    if [ -n "$few" ] && [ "$cost" -gt 0 ] && [ "$cost" -lt "$most" ]; then
+        pass "one more $what of a shape there is costs a release build $cost bytes, under $most"
+    else
+        fail "one more $what of a shape there is costs a release build $cost bytes, and it should be under $most: $(head -3 "$work/err")"
+    fi
+done
 
 # Types that hold themselves through value types nested in each other, lists and maps, as a record's field or a variant's value, with the program reaching
 # the outer type first or the type that holds it. Whatever a C definition holds by value has to be defined before it, at any depth, whichever is

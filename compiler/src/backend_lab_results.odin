@@ -60,14 +60,14 @@ lab_result_type :: proc(t: ^Type) -> bool {
 			// Strict enums use the same tagged heap layout as other
 			// unions, including when held by an error set.
 			if simple || ir_only_build && lab_enum(m) || lab_result_type(m) do continue
-			if m.kind != .Named || !lab_reference(lab_kind(m)) || lab_enum(m) || c_struct_of(m) != nil do return false
+			if m.kind != .Named || !lab_reference(lab_kind(m)) || lab_enum(m) || !ir_only_build && c_struct_of(m) != nil do return false
 		}
 		return len(type_members(err)) > 1
 	}
 	// A Result or a held option as the error, as `Result<int, Result<int, string>>`, is held in a box of its own, as one as the value is: asked
 	// last, as this is asked of every Result and the rest answer for most.
 	if !lab_simple_type(err) && !lab_reference(lab_kind(err)) && !lab_held_wrapper(err) && !lab_float_type(err) && !lab_float_word(err) && !lab_ref_option(err) &&
-	   !lab_result_type(err) && !lab_held_option(err) {return false}
+	   !lab_result_type(err) && !lab_held_option(err) && !(ir_only_build && (lab_word_number(err) || lab_decimal_type(err))) {return false}
 	return true
 }
 
@@ -200,7 +200,7 @@ lab_result_helper :: proc(call: ^Lab_Call) -> string {
 		case .Str: return "lab_result_get_str"
 		case .Obj: return "lab_result_get_obj"
 		case .I64: return "lab_result_get_i64"
-		case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret:
+		case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
 		}
 	}
 	return ""
@@ -214,7 +214,7 @@ lab_result_word :: proc(item: ^Type, kind: Lab_Kind, key: string) -> bool {
 	case .Obj:
 		return item.kind == .Named && c_struct_of(item) == nil && (lab_heap_record(item) || is_list(item.info) || lab_union(item)) &&
 		       ct.heap && ct.rc && ct.name == tprintf("sl_%s *", key)
-	case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret:
+	case .Void, .Bool, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64, .Sret, .F64_I64, .F64_F64:
 	}
 	return false
 }
@@ -664,6 +664,10 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 				payload = lab_result_members(payload)[member]
 			}
 		}
+		if res.index == 1 && l.gen.ir_only != nil && lab_char_type(payload) {
+			id := lab_char_value(l, arg) or_return
+			return lab_result_part(l, e, .Err, id, member), true
+		}
 		if lab_closure_type(payload) {
 			actual := lab_body_type(l, arg)
 			if !lab_closure_type(actual) do return 0, false
@@ -870,7 +874,7 @@ lab_result_default :: proc(l: ^Lab_Lowering, v: Binary, kind: Lab_Kind) -> (resu
 	t := lab_body_type(l, v.left)
 	if !lab_result_type(t) && !lab_held_option(t) do return 0, false
 	payload, fallback := t.args[0], lab_body_type(l, v.right)
-	word := lab_float_type(payload) || lab_number_type(payload) || lab_char_type(payload)
+	word := lab_float_type(payload) || lab_number_type(payload) || lab_char_type(payload) || l.gen.ir_only != nil && lab_duration(payload)
 	if word {
 		if kind != .I64 || !types_equal(payload, fallback) do return 0, false
 	} else if lab_decimal_type(payload) {

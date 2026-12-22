@@ -1,0 +1,19 @@
+// Members of a struct or a union with no name are the struct's own in C, and here.
+link "sample.c"
+
+extern "sample.h" checked {
+  type Sample = struct { kind: cint, x: cshort, y: cshort, level: cuchar, at: clong, .. }
+  fn sample_same(a: Sample, b: pointer Sample): cint
+  fn sample_next(e: pointer Sample): Sample
+}
+
+extern "sample.h" {
+  type Coded = struct "Sample" { code: cint, at: clong, .. }
+}
+
+fn main() {
+  let e = Sample { kind: 1, x: 2, y: -3, level: 4, at: 5 }
+  let next = sample_next(e)
+  print("${next.kind} ${next.x} ${next.y} ${next.level} ${next.at}") // expect: 2 -3 2 5 -5
+  print("${sample_same(e, e)} ${sample_same(e, next)} ${sample_same(sample_next(next), next)}") // expect: 1 0 0
+}

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Puts in DIR what `KIT_LLVM=DIR kit/build.sh` and the kit's preparation need of LLVM's own release of LLVM 22 for Linux x86-64, and nothing
-# else, for CI to keep between runs: about 560 MB of the release's 14 GB.
+# Puts in DIR what `KIT_LLVM=DIR kit/build.sh` and the kit's preparation need of LLVM's own release of LLVM 22 for Linux, x86-64 or
+# ARM64 as this machine is, and nothing else, for CI to keep between runs: about 560 MB of the release's 14 GB.
 #
-#   kit/llvm.sh DIR                     fetches the release (1.9 GB), checks its SHA-256 and keeps the part
+#   kit/llvm.sh DIR                     fetches the release (1.9 GB, and 1.7 GB for ARM64), checks its SHA-256 and keeps the part
 #   KIT_LLVM_ARCHIVE=FILE kit/llvm.sh DIR   from that archive, already fetched, checked the same
 #
 # What's kept: llvm-config; the static libraries of the components kit/build.sh links into llvm.so, and lld's; LLVM's, LLVM-C's and lld's
@@ -11,15 +11,17 @@
 # A DIR that already holds this version is left alone.
 set -euo pipefail
 VERSION=22.1.8
-NAME=LLVM-$VERSION-Linux-X64
+case "$(uname -s)-$(uname -m)" in
+Linux-x86_64) NAME=LLVM-$VERSION-Linux-X64 ARCH=x86_64 SHA256=df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384 ;;
+Linux-aarch64) NAME=LLVM-$VERSION-Linux-ARM64 ARCH=aarch64 SHA256=805efad2bb91cb4967fa569e0881d10c0f69c04461cf671cccbae19f547acc34 ;;
+*) echo "kit/llvm.sh: LLVM's release here is for Linux, x86-64 and ARM64" >&2; exit 1 ;;
+esac
 URL=https://github.com/llvm/llvm-project/releases/download/llvmorg-$VERSION/$NAME.tar.xz
-SHA256=df0e1ecf16caf3489a272a5eea4eec9b0d82878f6477fa309504f918a0006384
 # kit/build.sh's components, and lld's ELF driver's own.
 COMPONENTS="core bitreader bitwriter linker object passes instrumentation x86 aarch64 lto dtlto option debuginfodwarf"
-RT=lib/clang/${VERSION%%.*}/lib/x86_64-unknown-linux-gnu
+RT=lib/clang/${VERSION%%.*}/lib/$ARCH-unknown-linux-gnu
 
 dir=${1:?"kit/llvm.sh DIR: where to put LLVM $VERSION's part the kit needs"}
-[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] || { echo "kit/llvm.sh: LLVM's release here is for Linux x86-64" >&2; exit 1; }
 if [ "$(cat "$dir/VERSION" 2>/dev/null)" = "$VERSION" ] && [ -x "$dir/bin/llvm-config" ]; then
 	echo "kit/llvm.sh: $dir has LLVM $VERSION"
 	exit 0

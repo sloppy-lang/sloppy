@@ -1,0 +1,2 @@
+// Marks the root of this project. Import paths start here.
+source: "."

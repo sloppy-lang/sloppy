@@ -42,7 +42,10 @@ SLOP
 
 "$sloppy" build -o "$work/plain" "$work/plain.slop" >"$work/build.out" 2>&1 && "$sloppy" build -o "$work/tasks" "$work/tasks.slop" >>"$work/build.out" 2>&1
 is "both build" 0 "$?"
-check "and one has tasks while the other doesn't" sh -c "'$sloppy' emit-c '$work/tasks.slop' | grep -q SLOPPY_USES_TASKS && ! '$sloppy' emit-c '$work/plain.slop' | grep -q SLOPPY_USES_TASKS"
+# A program with tasks has the scheduler's task for `main`.
+carried "$sloppy" "$work/tasks.slop" "$work/tasks.carries"
+carried "$sloppy" "$work/plain.slop" "$work/plain.carries"
+check "and one has tasks while the other doesn't" sh -c "grep -qx 'sym main_task' '$work/tasks.carries' && [ -s '$work/plain.carries' ] && ! grep -qx 'sym main_task' '$work/plain.carries'"
 
 for program in plain tasks; do
     rm -f "$work/in" "$work/out" "$work/got"

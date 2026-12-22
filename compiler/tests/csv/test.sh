@@ -35,8 +35,8 @@ said "a list, to a decoder" 'tests/csv/bad_types.slop:12:15: error: a row is rea
 said "a union, to an encoder" 'tests/csv/bad_types.slop:13:15: error: a row is read into a record and written from one, which this isn'"'"'t'
 is "and that's all it says" "4 errors" "$(tail -1 "$work/bad")"
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'csv' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'csv' '$work/plain.carries'"
 
 # `.csv` from outside, with curl: an export going out as it's made.
 server=$work/server

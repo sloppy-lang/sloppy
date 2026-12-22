@@ -55,8 +55,10 @@ pays_nothing() { # a name, and a program that shouldn't have any of this
     local name=$1 source=$2 cache=$work/cache-$1
     XDG_CACHE_HOME=$cache build/sloppy build --release -o "$work/$name" "$source" || exit 1
     if linked "$work/$name" crypto; then fail "$name links libcrypto"; else pass "$name doesn't link libcrypto"; fi
+    # goes with the C path: only it compiles these into the cache. What a strict build links is looked at below.
     if find "$cache" -name 'sl_crypto_openssl.o' | grep -q .; then fail "$name builds sl_crypto_openssl.c"; else pass "$name doesn't build sl_crypto_openssl.c"; fi
-    if build/sloppy emit-c "$source" | grep -q sl_openssl_; then fail "$name's C mentions it"; else pass "$name's C doesn't mention it"; fi
+    carried build/sloppy "$source" "$work/$name.carries"
+    if [ -s "$work/$name.carries" ] && ! grep -q sl_openssl_ "$work/$name.carries"; then pass "$name has nothing that calls it"; else fail "$name has something that calls it"; fi
 }
 pays_nothing "sha256" tests/jwt/only_sha256.slop
 pays_nothing "unused" tests/jwt/only_imported.slop
@@ -67,7 +69,8 @@ if [ "$(cat "$work/sha256.out")" = "ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0"
 build/sloppy build --release -o "$work/fixed" tests/image/jwt.slop || exit 1
 if linked "$work/fixed" crypto; then pass "a program that verifies links libcrypto"; else fail "a program that verifies doesn't link libcrypto"; fi
 if linked "$work/fixed" ssl; then fail "a program that verifies links libssl"; else pass "a program that verifies doesn't link libssl"; fi
-if build/sloppy emit-c tests/image/jwt.slop | grep -q 'sl_fetch_'; then fail "fixed keys pull in \`fetch\`"; else pass "fixed keys don't pull in \`fetch\`"; fi
+carried build/sloppy tests/image/jwt.slop "$work/fixed.carries"
+if [ -s "$work/fixed.carries" ] && ! grep -q 'sl_fetch_' "$work/fixed.carries"; then pass "fixed keys don't pull in \`fetch\`"; else fail "fixed keys pull in \`fetch\`"; fi
 if "$work/fixed" "$(cat tests/jwt/keys/issuer.jwks)" "$(cat tests/jwt/keys/sample.token)" >"$work/fixed.out" 2>&1 && [ "$(cat "$work/fixed.out")" = ada ]; then pass "and they work there"; else fail "fixed keys said $(cat "$work/fixed.out")"; fi
 
 if [ "$failures" -gt 0 ]; then

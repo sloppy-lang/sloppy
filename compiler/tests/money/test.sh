@@ -47,17 +47,20 @@ check "OpenAPI: Money is the object it's written as" grep -q '"\$ref": "#/compon
 check "OpenAPI: the amount is decimal text" sh -c "grep -A3 '\"amount\"' '$work/openapi.json' | grep -q '\"format\": \"decimal\"'"
 check "OpenAPI: the currency is one of 165 codes" [ "$(sed -n '/"Currency": {/,/]/p' "$work/openapi.json" | grep -c '"[A-Z][A-Z][A-Z]"')" -eq 165 ]
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -q 'MoneyOnWire\|CurrencyMismatch\|_f_byCode' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -q 'MoneyOnWire\|CurrencyMismatch\|byCode' '$work/plain.carries'"
 # The table of codes is built only for a program that reads a code.
-build/sloppy emit-c tests/money/literal.slop >"$work/literal.c" 2>"$work/err"
-check "a program that reads no code has no table of them" sh -c "[ -s '$work/literal.c' ] && ! grep -q '_f_byCode' '$work/literal.c'"
-build/sloppy emit-c --tests tests/money/sql.slop >"$work/reads.c" 2>"$work/err"
-check "one that reads a code has it" grep -q '_f_byCode' "$work/reads.c"
+carried build/sloppy tests/money/literal.slop "$work/literal.carries"
+check "a program that reads no code has no table of them" sh -c "[ -s '$work/literal.carries' ] && ! grep -q '^fn byCode$' '$work/literal.carries'"
+# These two are test files, each made a program here by a `main` that reads what its tests read.
+{ cat tests/money/sql.slop; printf '\nfn main() {\n  let db = Db.open(":memory:").expect("open")\n  db.migrate().expect("migrate")\n  print("${load(db).isOk()}")\n}\n'; } >"$work/reads.slop"
+carried build/sloppy "$work/reads.slop" "$work/reads.carries"
+check "one that reads a code has it" grep -qx 'fn byCode' "$work/reads.carries"
 # And the table by number only for one that reads a number, as columns.slop does from an `integer` column.
-check "one that reads only codes has no table of numbers" sh -c "! grep -q '_f_byNumber' '$work/reads.c'"
-build/sloppy emit-c --tests tests/money/columns.slop >"$work/numbers.c" 2>"$work/err"
-check "one that reads a number has it" grep -q '_f_byNumber' "$work/numbers.c"
+check "one that reads only codes has no table of numbers" sh -c "[ -s '$work/reads.carries' ] && ! grep -qx 'fn byNumber' '$work/reads.carries'"
+{ cat tests/money/columns.slop; printf '\nfn main() {\n  let db = opened()\n  print(failure(db.sql { select num from cc_prices where id = 2 }))\n}\n'; } >"$work/numbers.slop"
+carried build/sloppy "$work/numbers.slop" "$work/numbers.carries"
+check "one that reads a number has it" grep -qx 'fn byNumber' "$work/numbers.carries"
 
 rm -rf "$work"
 if [ "$failures" -gt 0 ]; then

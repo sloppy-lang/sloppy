@@ -1,0 +1,32 @@
+// A parameter's and a field's default is any expression, and it's worked out at each call that leaves it out.
+import std/decimal { Decimal }
+
+let BASE = 21
+type Size(n: int)
+
+fn next(n: int): int {
+  print("asked ${n}")
+  return n + 1
+}
+fn a(x: string = "ab".upper(), n: int = BASE * 2, f: float = 1.5 * 2.0): string { return "${x} ${n} ${f}" }
+fn b(first: int, x: int = next(4) * 2, l: List<int> = [next(1), 2], s: Size = Size(BASE)): string { return "${first} ${x} ${l} ${s}" }
+fn c(small: u8 = u8(200), price: Decimal = 1.50, o: string? = Some("x".repeat(3)), f: fn(int): int = n => n + BASE): string {
+  return "${small} ${price} ${debug(o)} ${f(1)}"
+}
+type Options = { name: string = "opt".upper(), limit: int = BASE + 1, tags: List<string> = ["a", "b".upper()], ratio: float = 1.0 / 4.0, small: i16 = i16(-5) }
+
+fn main() {
+  print(a()) // expect: AB 42 3.0
+  print(a(n: 1)) // expect: AB 1 3.0
+  print(b(1))
+  // expect: asked 4
+  // expect: asked 1
+  // expect: 1 10 [2, 2] 21
+  print(b(2, l: []))
+  // expect: asked 4
+  // expect: 2 10 [] 21
+  print(c()) // expect: 200 1.50 Some("xxx") 22
+  print("${c(o: None, small: u8(1))}") // expect: 1 1.50 None 22
+  print("${Options {}}") // expect: Options { name: "OPT", limit: 22, tags: ["a", "B"], ratio: 0.25, small: -5 }
+  print("${Options { limit: 3, tags: [] }}") // expect: Options { name: "OPT", limit: 3, tags: [], ratio: 0.25, small: -5 }
+}

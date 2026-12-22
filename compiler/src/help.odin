@@ -76,7 +76,7 @@ COMMANDS := []Command_Help {
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
 			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl or aarch64-linux-gnu with the kit's runtime for it where `kit/build.sh --target TRIPLE` prepared one, and otherwise with `zig cc`, as aarch64-macos is"},
-			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, C for a C compiler. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release or for AArch64, on Linux x86-64 with the kit beside the compiler, and for --target and --static where the kit has them; `c` anywhere else"},
+			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; `llvm`, optimized with --release; or `c`, C for a C compiler. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release or for AArch64, on Linux with the kit beside the compiler, and for --target and --static where the kit has them; `c` anywhere else"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
 		},
@@ -94,7 +94,7 @@ COMMANDS := []Command_Help {
 	{
 		{"emit-c"},
 		"emit-c [--tests] PATH",
-		"Prints the C a program is compiled from.",
+		"Prints the C that `--backend c` compiles a program from.",
 		{{"--tests", "the C of its tests: the program `test` builds and runs"}},
 	},
 	{

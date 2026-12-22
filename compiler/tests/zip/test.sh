@@ -192,8 +192,8 @@ else
     skip "the 5 GiB entries: they're only run in --release, and not with ZIP_BIG=0"
 fi
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'sl_archive\|zip__\|tar__' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -qi 'sl_archive\|zip__\|tar__' '$work/plain.carries'"
 
 # `.download` and an upload, from outside. The 2 GiB ones are for the `--release` server, as the sanitizers hold on to memory that's been freed.
 served() {

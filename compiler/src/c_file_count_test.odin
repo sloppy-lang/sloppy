@@ -3,6 +3,7 @@ package sloppy
 
 import "core:testing"
 
+// goes with the C path: how many files the C is cut into.
 @(test)
 debug_c_files_grow_after_there_is_enough_parallel_work :: proc(t: ^testing.T) {
 	for cores in ([]int{1, 4, 64}) {

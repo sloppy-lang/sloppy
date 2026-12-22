@@ -209,11 +209,11 @@ said "$work/out" "placed.feature:10:17: [1].quantity: that is too many" && pass 
 said "$work/out" "placed.feature:13:9: count: that is too long" && pass "a field nothing set is said at the table"
 check "an error with no fields is said as it was" sh -c "grep -q 'placed.feature:18: test failed with an error: .no lines' '$work/out' && ! grep -q '^[^ ]*placed.feature:19:[0-9]*: ' '$work/out'"
 check "and a step with no table is called as it was" sh -c "grep -q 'placed.feature:21: test failed with an error: anything: not placed' '$work/out' && ! grep -q 'placed.feature:2[01]:[0-9]*: anything' '$work/out'"
-"$sloppy" emit-c --tests "$placed" >"$work/placed.c" 2>"$work/err"
-check "a step that takes a table is called through what places its failure" grep -q '_f_placed' "$work/placed.c"
+carried_by_tests "$sloppy" "$placed" "$work/placed.carries"
+check "a step that takes a table is called through what places its failure" grep -qx 'fn placed' "$work/placed.carries"
 printf '%s\n' 'Feature: Plain' '  Scenario: No table' '    When a step with no table fails' >"$placed/placed.feature"
-"$sloppy" emit-c --tests "$placed" >"$work/placed.c" 2>"$work/err"
-check "and a program whose scenarios use no table has none of it" sh -c "[ -s '$work/placed.c' ] && ! grep -q '_f_placed' '$work/placed.c'"
+carried_by_tests "$sloppy" "$placed" "$work/placed.carries"
+check "and a program whose scenarios use no table has none of it" sh -c "[ -s '$work/placed.carries' ] && ! grep -qx 'fn placed' '$work/placed.carries'"
 
 # A field a problem names is looked for under itself before around it: the cells of `home`, of the item `lines[1]`, and of the row `[1]`.
 fields=$work/fields
@@ -252,24 +252,42 @@ is "a record's field is said at the cells under it" "fields.feature:4:29 fields.
 is "an item of a list at its cells, and not every item's" "fields.feature:14:29 fields.feature:15:29 " "$(grep -o '^[^ ]*fields.feature:[0-9]*:[0-9]*: lines\[1\]:' "$work/out" | sed 's|^.*/||; s|: lines.*||' | tr '\n' ' ')"
 is "a row of a list's table at its cells" "fields.feature:20:9 fields.feature:20:17 " "$(grep -o '^[^ ]*fields.feature:[0-9]*:[0-9]*: \[1\]:' "$work/out" | sed 's|^.*/||; s|: \[1\].*||' | tr '\n' ' ')"
 
-# A step that takes a table and passes costs no more than one that gives nothing: its places are one string written out, read only on an
-# `Err`. Each place used to be two strings and a tuple, which made this C five times the size.
+# A step that takes a table and passes costs little more than one that gives nothing: its places are one string written out, read only on an
+# `Err`. Each place used to be two strings and a tuple, which made what's written for it five times the size.
 big=$work/big
 mkdir -p "$big"
-printf '%s\n' 'import std/gherkin' '' 'type Line = { sku: string, quantity: int, price: int, note: string }' '' 'step "these placed lines" (lines: List<Line>) {' '  assert lines.length > 0' '}' '' 'step "these plain lines" (lines: List<Line>): void {' '  assert lines.length > 0' '}' '' 'fn main() {}' >"$big/a.slop"
-{
-    printf '%s\n' 'Feature: Big' '  Scenario: Many' '    Given these placed lines' '      | sku | quantity | price | note |'
-    for i in $(seq 1 1500); do printf '      | sku%d | %d | %d | note %d |\n' "$i" "$i" "$i" "$i"; done
-} >"$big/a.feature"
-"$sloppy" emit-c --tests "$big" >"$work/placed.c" 2>"$work/err"
-sed -i 's/Given these placed lines/Given these plain lines/' "$big/a.feature"
-"$sloppy" emit-c --tests "$big" >"$work/plain.c" 2>"$work/err"
-placed_size=$(wc -c <"$work/placed.c")
-plain_size=$(wc -c <"$work/plain.c")
-if [ "$plain_size" -gt 100000 ] && [ "$placed_size" -lt $((plain_size * 3 / 2)) ]; then
-    pass "a 1,500-row table's places add less than half again to its C ($placed_size bytes, against $plain_size)"
+many_rows() { # what the step's called with, and how many rows
+    printf '%s\n' 'import std/gherkin' '' 'type Line = { sku: string, quantity: int, price: int, note: string }' '' 'step "these placed lines" (lines: List<Line>) {' "  assert lines.length == $2" "  assert lines[$(($2 - 1))].note == \"note $2\"" '}' '' 'step "these plain lines" (lines: List<Line>): void {' "  assert lines.length == $2" "  assert lines[$(($2 - 1))].note == \"note $2\"" '}' '' 'fn main() {}' >"$big/a.slop"
+    {
+        printf '%s\n' 'Feature: Big' '  Scenario: Many' "    Given these $1 lines" '      | sku | quantity | price | note |'
+        for i in $(seq 1 "$2"); do printf '      | sku%d | %d | %d | note %d |\n' "$i" "$i" "$i" "$i"; done
+    } >"$big/a.feature"
+}
+# The code and read-only data of its test program, or nothing if it isn't built.
+built_size() {
+    local program
+    rm -rf "$work/big.cache"
+    program=$(built_test_program "$sloppy" default "$big" "$work/big.cache")
+    [ -n "$program" ] && size "$program" | awk 'NR == 2 { print $1 }'
+    rm -rf "$work/big.cache"
+}
+many_rows placed 1
+one_placed=$(built_size)
+many_rows plain 1
+one_plain=$(built_size)
+# A row is some 40 nodes of the compiler's own code, so a table is soon more than one function holds: see lab_list_part.
+many_rows placed 1500
+"$sloppy" test "$big" >"$work/out" 2>&1
+is "a scenario with a 1,500-row table builds and passes" 0 "$?"
+placed_size=$(($(built_size) - one_placed))
+many_rows plain 1500
+"$sloppy" test "$big" >"$work/out" 2>&1
+is "and in a step that gives nothing" 0 "$?"
+plain_size=$(($(built_size) - one_plain))
+if [ "$plain_size" -gt 100000 ] && [ "$placed_size" -gt 100000 ] && [ "$placed_size" -lt $((plain_size * 3 / 2)) ]; then
+    pass "a 1,500-row table's places add less than half again to what its rows cost ($placed_size bytes, against $plain_size)"
 else
-    fail "a 1,500-row table's places: $placed_size bytes of C, against $plain_size"
+    fail "a 1,500-row table's places: its rows cost $placed_size bytes, against $plain_size"
 fi
 
 # The same mistakes stop `sloppy test`, which binds the lines the same way.
@@ -291,10 +309,10 @@ cp "$project/wrong.feature" "$plain/"
 "$sloppy" check "$plain" >"$work/plain.out" 2>&1
 is "a package that doesn't import gherkin never reads a .feature file" 0 "$?"
 # Its tests are written, and nothing of a scenario's is, where one with a scenario has what says which step failed.
-"$sloppy" emit-c --tests "$plain" >"$work/plain.c" 2>"$work/err"
-check "and a test program that doesn't import it has none of it" sh -c "grep -q 'sl_test_chosen' '$work/plain.c' && ! grep -q 'sl_step_' '$work/plain.c'"
-"$sloppy" emit-c --tests tests/ok/gherkin >"$work/scenarios.c" 2>"$work/err"
-check "where one that does has it" grep -q 'sl_step_at' "$work/scenarios.c"
+carried_by_tests "$sloppy" "$plain" "$work/plain.carries"
+check "and a test program that doesn't import it has none of it" sh -c "grep -q '^fn [$]test_' '$work/plain.carries' && ! grep -q '^sym lab_call_fn_.*step\|^fn [$]step' '$work/plain.carries'"
+carried_by_tests "$sloppy" tests/ok/gherkin "$work/scenarios.carries"
+check "where one that does has it" sh -c "grep -q '^sym lab_call_fn_.*step' '$work/scenarios.carries' && grep -q '^fn [$]step' '$work/scenarios.carries'"
 printf 'step "a thing" {\n  assert true\n}\n\nfn main() {}\n' >"$plain/main.slop"
 "$sloppy" check "$plain" >"$work/plain.out" 2>&1
 said "$work/plain.out" "error: a \`step\` comes with \`import std/gherkin\`" && pass "a step without the import says to import it"

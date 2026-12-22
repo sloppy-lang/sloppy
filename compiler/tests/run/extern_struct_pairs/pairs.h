@@ -1,0 +1,23 @@
+typedef struct { double x, y; } Point;
+typedef struct { float r, g, b; } Colour;
+typedef struct { float r, g, b, a; } Rgba;
+typedef struct { double at; long n; } Sample;
+typedef struct { long n; double at; } Count;
+typedef struct { float x, y; int n; } Tagged;
+typedef struct { Point p; } Within;
+typedef struct { double at; float low; } Uneven;
+typedef struct { float v[3]; } Three;
+
+Point point_turned(Point a);
+Colour colour_turned(Colour a);
+Rgba rgba_turned(Rgba a);
+Sample sample_next(Sample a, long by);
+Count count_next(Count a, double by);
+Tagged tagged_next(Tagged a);
+Within within_next(Within a);
+Uneven uneven_next(Uneven a);
+Three three_next(Three a);
+Point point_among(int a, Point b, double c, Colour d, long e, Sample f, Point g, Point h, Point i);
+Point point_slow(Point a, int ms);
+Colour colour_slow(int ms, Colour a);
+Sample sample_slow(Sample a, int ms);

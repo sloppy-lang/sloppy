@@ -27,6 +27,7 @@ lab_helper_list_sizes_and_abi :: proc(t: ^testing.T) {
 	testing.expect(t, !ok)
 }
 
+// goes with the C path: how much C is left out before lowered helpers take its place, which a strict build has none of.
 @(test)
 lab_helper_list_commit_budget_and_metadata :: proc(t: ^testing.T) {
 	gen := Gen{lab_split_size = 100}

@@ -19,7 +19,7 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 	case .Str: name, cells = "fn_defer_ref", &l.defer_refs
 	case .Obj:
 		t := lab_binding_type(l, b)
-		if l.gen.ir_only == nil || !lab_ref_option(t) do return false
+		if l.gen.ir_only == nil || !lab_ref_option(t) && !lab_deferred_ref(l, t) do return false
 		name, cells, key = "fn_defer_ref", &l.defer_refs, lab_record_key(t)
 	case: return false
 	}
@@ -30,6 +30,14 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 	append(&l.owned, cell)
 	cells^[b] = cell
 	return true
+}
+
+// A `var` that a defer reads and that's an object here, as a list, a record or a decimal in its box, which its cell has a reference to. A
+// connection and the like moves from one owner to the next and is never in two places.
+lab_deferred_ref :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
+	if lab_program_handle(l, t) do return true
+	if lab_db_handle(t) || lab_movable_owner(t) || lab_closure_type(t) do return false
+	return lab_kind(t) == .Obj || lab_decimal_type(t) || lab_result_type(t) || lab_reply_set(t)
 }
 
 // A nullable reference has a layout key even when its cell is empty.
@@ -46,7 +54,7 @@ lab_defer_ref_base :: proc(name: string) -> string {
 
 lab_defer_ref_layout :: proc(l: ^Lab_Lowering, b: ^Binding) -> (kind: Lab_Kind, key: string) {
 	t := lab_binding_type(l, b)
-	if l.gen.ir_only != nil && types_equal(t, t_string) do return .Str, ""
+	if l.gen.ir_only != nil && lab_kind(t) == .Str do return .Str, ""
 	return .Obj, lab_record_key(t)
 }
 
@@ -77,6 +85,14 @@ lab_ir_defer_capture :: proc(l, cleanup: ^Lab_Lowering, b: ^Binding, args: ^[dyn
 	case b in l.numbers:
 		if b.is_var do return false
 		id, target = l.numbers[b], &cleanup.numbers
+		kind, key = .I64, ""
+	case b in l.floats:
+		if b.is_var do return false
+		id, target = l.floats[b], &cleanup.floats
+		kind, key = .I64, ""
+	case b in l.chars:
+		if b.is_var do return false
+		id, target = l.chars[b], &cleanup.chars
 		kind, key = .I64, ""
 	case:
 		// A binding declared inside the cleanup is lowered there. Never

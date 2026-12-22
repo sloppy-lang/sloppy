@@ -37,7 +37,7 @@ a_portable_link_recipe_finds_this_machines_files :: proc(t: ^testing.T) {
 		if strings.has_suffix(line, ".o") {
 			testing.expect(t, strings.has_prefix(line, "/") && path_exists(line), line)
 		}
-		if strings.has_suffix(line, "crtbeginS.o") do testing.expect(t, strings.has_prefix(found[i + 1], "-L") && strings.contains(found[i + 1], "/gcc/x86_64-"), found[i + 1])
+		if strings.has_suffix(line, "crtbeginS.o") do testing.expect(t, strings.has_prefix(found[i + 1], "-L") && strings.contains(found[i + 1], "/gcc/" + KIT_GCC_ARCH), found[i + 1])
 	}
 	testing.expect_value(t, found[len(found) - 1][len(found[len(found) - 1]) - len("/crtn.o"):], "/crtn.o")
 

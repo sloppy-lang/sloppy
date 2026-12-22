@@ -6,6 +6,7 @@ import "core:testing"
 
 // An environment of words, bytes, floats and nullable words is made without C, however many of them. The program's output is checked with
 // the others in `tests/run`.
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 closures_with_scalars_are_made_natively :: proc(t: ^testing.T) {
 	old, early, apart, layout := lab_enabled, lab_early, positions_apart, c_layout

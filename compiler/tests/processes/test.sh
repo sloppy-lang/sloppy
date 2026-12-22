@@ -307,16 +307,18 @@ timed 120 bash "$work/in_project.sh" --machine --timeout 1
 check "project --timeout, for an editor: it's counted" says "$(printf '^summary\t2\t0\t3\t1$')"
 expect_clean "project --timeout, for an editor: nothing's left"
 
-# These are about the C compiler, so they take the C path: a strict build runs none for a program with no C of its own.
+# The C compiler a build runs to prepare what a program links of its own, support.c here, into a cache that has nothing of it. It has to be called
+# `clang`, or the build says to name one that is.
+mkdir -p "$work/hanging"
+ln -sf "$fixtures/hanging_cc.sh" "$work/hanging/clang"
 for signal in KILL TERM INT; do
-    killed_mid_run "the C compiler, SIG$signal to sloppy: it goes, and what it started" "$signal" SLOPPY_BACKEND=c SLOPPY_CC="sh $fixtures/hanging_cc.sh" XDG_CACHE_HOME="$work/cc_$signal" -- "$sloppy" build -o "$work/not_built" "$fixtures/hang.slop"
+    killed_mid_run "the C compiler, SIG$signal to sloppy: it goes, and what it started" "$signal" PROC_CLANG="$(command -v clang)" SLOPPY_CC="$work/hanging/clang" XDG_CACHE_HOME="$work/cc_$signal" -- "$sloppy" build -o "$work/not_built" "$fixtures/hang.slop"
 done
-# With no `ld.lld` on the PATH, the C compiler is asked where it is before anything is compiled. A signal that ended that only made the answer no, and the
-# build went on to compile: an Ubuntu runner, where it's `ld.lld-18` that's on the PATH, showed it.
-mkdir -p "$work/few"
-ln -sf "$(command -v sh)" "$(command -v sleep)" "$work/few/"
+# It's asked what it builds for before anything is compiled. A signal that ended a question used to only make the answer no, and the build went on to
+# compile.
 for signal in TERM INT; do
-    killed_mid_run "the C compiler asked where lld is, SIG$signal to sloppy: it goes, and what it started" "$signal" PATH="$work/few" SLOPPY_BACKEND=c SLOPPY_CC="sh $fixtures/hanging_cc.sh" XDG_CACHE_HOME="$work/lld_$signal" -- "$sloppy" build -o "$work/not_built" "$fixtures/hang.slop"
+    killed_mid_run "the C compiler asked what it builds for, SIG$signal to sloppy: it goes, and what it started" "$signal" SLOPPY_CC="$work/hanging/clang" XDG_CACHE_HOME="$work/asked_$signal" -- "$sloppy" build -o "$work/not_built" "$fixtures/hang.slop"
+    check "and nothing's built" test ! -e "$work/not_built"
 done
 
 # What a program starts with `process.start(group: true)`, and what that starts, goes with the program, however the program goes. A guard in the group

@@ -378,7 +378,7 @@ main :: proc() {
 	// Validate before starting the watcher or loading package makers.
 	// A strict build sanitizes and writes `-g` through the LLVM writer (see backend_lab_sanitize.odin), and a watcher gives its child those flags.
 	// Another target and `--static` are strict with the kit's runtime for them: see choose_backend.
-	lab_supported := ODIN_OS == .Linux && ODIN_ARCH == .amd64 && (cross_target == "" || lab_target.triple != "") &&
+	lab_supported := LAB_HOST && (ODIN_ARCH == .amd64 || ir_only_build) && (cross_target == "" || lab_target.triple != "") &&
 	                 (!options.release || ir_only_build) && (!options.symbols || ir_only_build) && (!options.sanitize && !options.tsan || ir_only_build) && (!options.static || lab_static)
 	// As stock: `--tsan` is a build of its own, and wins over `--sanitize`.
 	if ir_only_build do lab_sanitizer = options.tsan ? "thread" : options.sanitize ? "address" : ""
@@ -388,7 +388,7 @@ main :: proc() {
 		options.lab_plugin = backend_plugin
 		if ir_only_build && (!lab_supported || options.lab_plugin == "" || options.lab_emitter != "") {
 			if backend != .Default do fmt.eprintfln("sloppy: %s can't build this combination of flags yet.", backend_said())
-			else do fmt.eprintln("IR-only mode requires an ordinary Linux x86-64 build and SLOPPY_LAB_PLUGIN")
+			else do fmt.eprintln("IR-only mode requires an ordinary Linux build and SLOPPY_LAB_PLUGIN")
 			os.exit(1)
 		}
 	}
@@ -494,6 +494,7 @@ main :: proc() {
 			else if options.output == "" do fmt.println(output)
 			return
 		}
+		refuse_c_path(command)
 		run_pending_rules(file)
 		if command == "test" do note_rerun_inputs(path)
 		write_watch_inputs(path)

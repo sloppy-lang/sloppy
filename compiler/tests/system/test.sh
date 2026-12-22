@@ -52,8 +52,9 @@ passwd_home=$(awk -F: -v uid="$(id -u)" '$3 == uid { print $6; exit }' /etc/pass
 flags=--release
 run "no HOME or TMPDIR" env -u HOME -u TMPDIR TMP="$work/tmp" TEMP="$work/tmp" SYSTEM_TEST_PASSWD_HOME="$passwd_home"
 
-build/sloppy emit-c tests/image/plain.slop >"$work.plain.c" 2>"$work.err"
-check "a program that doesn't import it has none of it" [ -s "$work.plain.c" ] && check "not even a name" sh -c "! grep -q 'sl_system\|sl_write_atomic\|sl_fs_temp\|sl_cpus' '$work.plain.c'"
+# `sl_cpus` isn't looked for, as a server asks it how many threads to run.
+carried build/sloppy tests/image/plain.slop "$work.plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work.plain.carries" ] && check "not even a name" sh -c "! grep -q 'sl_system\|sl_write_atomic\|sl_fs_temp' '$work.plain.carries'"
 
 chmod -R u+rwx "$work" 2>/dev/null
 rm -rf "$work" "$work.out" "$work.plain.c" "$work.err"

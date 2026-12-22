@@ -8,7 +8,10 @@
 #     skip_all "what, and why"   none of it can, which is exit code 77, and not a pass
 #     finish_tests               exit, with 1 if anything failed
 #     run_under_fixture SLOPPY FILE "$@"   for a script that's bash around something real: see below
-#     built_test_program SLOPPY BACKEND FILE DIR   where the test program for FILE is, built: see below
+#     built_test_program SLOPPY BACKEND FILE DIR [FLAG...]   where the test program for FILE is, built: see below
+#     carried SLOPPY FILE OUT [FLAG...]   the names and text a release build of FILE carries, in OUT: see below
+#     carried_by_tests SLOPPY FILE OUT    the names FILE's test program has, in OUT, in the same form
+#     has_c_path                 whether there's a C path, for the part of a script that's marked as going with it
 #
 # With SLOPPY_TEST_EVENTS set, as test.sh does, each of those also adds a line to that file in the form of `sloppy test --machine`, which is how one check gets into a report.
 failures=0
@@ -55,14 +58,58 @@ finish_tests() {
     exit $((failures > 0 ? 1 : 0))
 }
 
+# goes with the C path: whether there is one. What it guards is marked the same way.
+has_c_path() { [ "${SLOPPY_NO_C:-}" != 1 ]; }
+
 # The test program `SLOPPY test` builds for FILE, with `--backend BACKEND` unless that's `default`, built and run in a cache of its own in DIR,
 # which is where it's found: `NAME` on the C path and `NAME-tests` on a strict one. Prints its path, or nothing if there's none. What its run said
 # and how it ended aren't kept: this is for what the program is made of, which `nm` says the same way whichever backend wrote it.
-built_test_program() { # SLOPPY BACKEND FILE DIR
-    local name
+built_test_program() { # SLOPPY BACKEND FILE DIR [FLAG...]
+    local name sloppy=$1 file=$3 dir=$4
     name=$(basename "$3" .slop)
-    if [ "$2" = default ]; then XDG_CACHE_HOME="$4" "$1" test "$3"; else XDG_CACHE_HOME="$4" "$1" test --backend "$2" "$3"; fi >/dev/null 2>&1
-    find "$4" -path "*/programs/$name-*" -type f -executable \( -name "$name" -o -name "$name-tests" \) | head -1
+    [ "$2" = default ] || set -- "$@" --backend "$2"
+    shift 4
+    XDG_CACHE_HOME="$dir" "$sloppy" test "$@" "$file" >/dev/null 2>&1
+    find "$dir" -path "*/programs/$name-*" -type f -executable \( -name "$name" -o -name "$name-tests" \) | head -1
+}
+
+# What a program carries, for a test that something is left out of it, or is in it. Written to OUT, a line each: `sym NAME` for each symbol
+# `nm` lists, as the runtime's C and the libraries name them (`sym sl_fetch_begin`, `sym ZSTD_compress2`); `fn NAME` for each function of the
+# program's own that its debug information has, as Sloppy writes it (`fn App.listen`, `fn glob`); and `text TEXT` for each piece of text in
+# its read-only data, as a message or a header it can write, other than where its own lines are (`FILE:LINE`, as a panic says it). Built
+# with `--release -g`, and the FLAGs if any: a release build leaves out what nothing reaches, and -g keeps the names. A function of the
+# runtime's that a release build takes into the program's own can be gone by name, so a check that something is there looks for a `fn` or
+# a `text`. The program is OUT.program. If it doesn't build, OUT is empty and this fails, with what the compiler said in OUT.err, so a
+# check that a name isn't there should look that OUT isn't empty first.
+carried() { # SLOPPY FILE OUT [FLAG...]
+    local sloppy=$1 file=$2 out=$3
+    shift 3
+    rm -f "$out" "$out.program" "$out.rodata"
+    "$sloppy" build --release -g "$@" -o "$out.program" "$file" >"$out.err" 2>&1 || { : >"$out"; return 1; }
+    {
+        names_in "$out.program"
+        objcopy -O binary --only-section=.rodata "$out.program" "$out.rodata" && strings -a -n 3 "$out.rodata" | grep -vF "$file:" | sed 's/^/text /'
+    } >"$out.tmp" 2>/dev/null
+    mv "$out.tmp" "$out"
+    [ -s "$out" ]
+}
+
+# A program's `sym` and `fn` lines, as `carried` has them.
+names_in() { # the program
+    nm "$1" | awk 'NF > 1 { print "sym " $NF }'
+    readelf --debug-dump=info "$1" | awk '/DW_TAG_/ { named = /DW_TAG_subprogram/ } named && /DW_AT_name/ { sub(/^.*DW_AT_name *: (\([^)]*\) *)*(: )?/, ""); print "fn " $0 }'
+}
+
+# The same lines for the test program `SLOPPY test -g` builds of FILE. It's a debug build, with the whole of the runtime's objects, so it's the `fn`
+# lines, of the program's functions and the libraries' it reaches, and the calls it makes (`sym lab_call_fn_NAME`), that say what was written for it.
+carried_by_tests() { # SLOPPY FILE OUT
+    local program
+    rm -rf "$3" "$3.cache"
+    program=$(built_test_program "$1" default "$2" "$3.cache" -g)
+    : >"$3"
+    [ -n "$program" ] && names_in "$program" >"$3" 2>/dev/null
+    rm -rf "$3.cache"
+    [ -s "$3" ]
 }
 
 # FILE is a `sloppy test` program whose fixtures start what this script needs, and whose test runs the script again with `bash -c "$SLOPPY_RERUN"`, saying in its environment where it all is.

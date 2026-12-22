@@ -137,34 +137,35 @@ fetch.unbrotli /other.txt: 200 - plain text" "$(grep '^fetch.unbrotli /' "$work/
 fi
 
 # What a program carries: a plain server none of it, and `fetch.unbrotli` without `import std/brotli` says what to import.
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a plain server has no brotli in it" sh -c "[ -s '$work/plain.c' ] && ! grep -qi 'brotli' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a plain server has no brotli in it" sh -c "[ -s '$work/plain.carries' ] && ! grep -qi 'brotli' '$work/plain.carries'"
 printf 'import std/fetch\n\nfn main() {\n  let _ = fetch.unbrotli()\n}\n' >"$work/unimported.slop"
 check "fetch.unbrotli without import brotli says to import it" sh -c "build/sloppy check '$work/unimported.slop' 2>&1 | grep -q 'help: \`fetch.unbrotli\` comes with \`import std/brotli\`.'"
-# One that only decodes compiles brotli's decoder and its dictionary, in a cache of its own.
+# One that only decodes has brotli's decoder, and works, which takes its dictionary.
 printf 'import std/brotli\n\nfn main(args: List<string>) {\n  print("${brotli.decompress(Bytes(args.first() ?? ""), maxBytes: 100).isErr()}")\n}\n' >"$work/decodes.slop"
 XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes" "$work/decodes.slop" >"$work/err" 2>&1 || fail "decodes doesn't build: $(head -3 "$work/err")"
-# A strict build compiles none of it, and links the kit's.
+# goes with the C path: that it compiled the dictionary, in a cache of its own. A strict build links the kit's.
 if [ "${SLOPPY_BACKEND:-}" = c ]; then
     check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$' && [ -n \"\$(find '$work/cache' -name 'dictionary_gz.o')\" ]"
 else
     check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$'"
 fi
 is "and works" "true" "$("$work/decodes" 2>&1)"
-# The fuzzing below is of brotli's C, which the C path writes out with its dictionary: a strict build writes none.
-[ "${SLOPPY_BACKEND:-}" = c ] || SLOPPY_BACKEND=c XDG_CACHE_HOME=$work/cache build/sloppy build -o "$work/decodes-c" "$work/decodes.slop" >/dev/null 2>&1
-dictionary_c=$(find "$work/cache" -path '*brotli/dictionary_gz.c' | head -1)
 
-# The decoder on its own, fuzzed, with the dictionary as the compiler writes it.
+# The decoder on its own, fuzzed, with the dictionary as the kit has it: lib/brotli/dictionary.gz, whole.
+dictionary=$work/dictionary_gz.c
+{
+    printf '#include <stddef.h>\nconst unsigned char sl_brotli_dictionary_gz[] = {'
+    od -An -v -tu1 lib/brotli/dictionary.gz | sed 's/  *\([0-9][0-9]*\)/\1,/g'
+    printf '};\nconst size_t sl_brotli_dictionary_gz_size = sizeof sl_brotli_dictionary_gz;\n'
+} >"$dictionary"
 cc=${CC:-clang}
 command -v "$cc" >/dev/null || cc=cc
 b=lib/brotli
 if [ "$tool" = no ]; then
     skip "fuzzing: there's no brotli tool here to make its seeds"
-elif [ -z "$dictionary_c" ]; then
-    fail "fuzzing: the compiler wrote no dictionary_gz.c"
 elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime -I$b/include -DBROTLI_EXTERNAL_DICTIONARY_DATA \
-    tests/brotli/fuzz.c lib/sl_brotli.c lib/sl_gzip.c runtime/sloppy.c "$dictionary_c" $b/common/*.c $b/dec/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
+    tests/brotli/fuzz.c lib/sl_brotli.c lib/sl_gzip.c runtime/sloppy.c "$dictionary" $b/common/*.c $b/dec/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
     # Seeds small enough that a round is quick: text, a run, what won't compress and all three, at three qualities and the smallest window.
     seeds=$work/seeds
     mkdir -p "$seeds"

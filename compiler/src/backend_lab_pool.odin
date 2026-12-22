@@ -143,7 +143,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 		if !bound || local.binding in cleanup.locals do continue
 		b := local.binding
 		// The pool watch already has its own counted cell and record key.
-		if l.gen.ir_only != nil && b != l.sql_watch && !b.boxed && (b.is_var || b in l.numbers) {
+		if l.gen.ir_only != nil && b != l.sql_watch && !b.boxed && (b.is_var || b in l.numbers || b in l.floats || b in l.chars) {
 			if !lab_ir_defer_capture(l, cleanup, b, &args, &keys) do return
 			continue
 		}

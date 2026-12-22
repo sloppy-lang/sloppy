@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_type_facts_follow_split :: proc(t: ^testing.T) {
 	old, early, layout, apart := lab_enabled, lab_early, c_layout, positions_apart
@@ -50,6 +51,7 @@ fn main() {
 	testing.expect(t, !strings.contains(split, "_f___isType(void) {"))
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_forwards_follow_definitions :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -157,6 +159,7 @@ fn main() {
 	for k in ([]string{"push", "owned", "borrowed", "native push", "native freeze"}) do testing.expectf(t, seen[k], "missing %s", k)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_forwarders_widen_and_alias_char_calls :: proc(t: ^testing.T) {
 	old, early := lab_enabled, lab_early
@@ -203,6 +206,7 @@ fn main() { print("${up("a")}") }
 	for k in ([]string{"code", "unicodeCase"}) do testing.expectf(t, seen[k], "missing %s", k)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_forwarders_alias_heap_enum_layouts :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout
@@ -252,6 +256,7 @@ fn main() { print("${has(Set.empty<Mode>(), .Fast)}") }
 	testing.expect(t, seen)
 }
 
+// goes with the C path: it reads the C the generator puts around lowered functions, which a strict build has none of.
 @(test)
 lab_narrow_forwarders_guard_signature_and_records :: proc(t: ^testing.T) {
 	old, early, layout := lab_enabled, lab_early, c_layout

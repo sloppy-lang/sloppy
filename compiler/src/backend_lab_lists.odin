@@ -210,6 +210,7 @@ lab_list_matches :: proc(list, actual: ^Type, item: Lab_Kind) -> bool {
 		if lab_reply_set(expected) && lab_result_member(expected, actual) >= 0 do return true
 		return lab_same_object(expected, actual)
 	}
+	if item == .I64 && ir_only_build && lab_float_word(expected) do return types_equal(expected, actual)
 	if item == .I64 do return lab_kind(actual) == .I64 || lab_number_type(actual) || lab_char_type(actual)
 	if item == .Str do return lab_kind(actual) == .Str || lab_string_wrapper(actual)
 	if lab_char_type(expected) do return lab_char_type(actual)
@@ -220,7 +221,7 @@ lab_list_matches :: proc(list, actual: ^Type, item: Lab_Kind) -> bool {
 // Only the adapter needs the layout and the C spelling of the check's
 // location. Publish these with the finished body, never on a failed probe.
 Lab_List :: struct {
-	op: enum {Length, Index, Make, Reserve, Append, Checked, Exchange, SetChanges, SetUsed, SetLive, SetItem, PushHeld, PushNone, Item, Items, At, AtKnown, Put, PutKnown},
+	op: enum {Length, Index, Make, Reserve, Append, Checked, Exchange, SetChanges, SetUsed, SetLive, SetItem, PushHeld, PushNone, Item, Items, At, AtKnown, Put, PutKnown, Check},
 	key, at: string,
 	item: ^Type,
 }
@@ -475,7 +476,44 @@ lab_list_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, 
 		if read_once do return lab_list_at(l, key, item, t, once, b, lab_in_range(l, base, index), e.pos), true
 		if lab_fixed_list(l, base) != nil && lab_in_range(l, base, index) do return lab_list_walk_item(l, key, item, t, a, b, e.pos, false), true
 	}
+	if lab_list_apart(l, list, item) {
+		lab_list_check(l, key, .Obj, a, b, e.pos)
+		return lab_list_walk_item(l, key, item, t, a, b, e.pos, false), true
+	}
 	return lab_list_index(l, key, item, t, a, b, e.pos), true
+}
+
+// Whether `xs[i]` is written as the check, then a read with none. In a program with tasks a failed check returns, and the caller looks at
+// whether its task is being stopped after each call that can fail so. After one that checks and reads, it looks each time, also when the
+// check passed: a read of the task's flag that LLVM can't move out of a loop, and a second way out of it, so no such loop was vectorized.
+// A check of its own says whether it failed, so a read that's in range is followed by nothing, as in stock's C. Release builds only, as
+// what a loop reads once is.
+lab_checks_apart :: proc(l: ^Lab_Lowering) -> bool {
+	return ir_only_release && l.gen.ir_only != nil && l.gen.tasks && !l.early
+}
+
+// The same for a list, whose items must be ones that lab_list_walk_item reads: kept as a word each. A call that takes its place from its
+// caller says that place in its own check.
+lab_list_apart :: proc(l: ^Lab_Lowering, list: ^Type, item: Lab_Kind) -> bool {
+	if !lab_checks_apart(l) || lab_callers_place(gf.emitting.f) do return false
+	_, word := lab_list_word_item(l, list, item)
+	return word
+}
+
+// The check alone, of a position in a list, or against a length read with it. Its Guard goes by what it returns: see lab_check_call.
+lab_list_check :: proc(l: ^Lab_Lowering, key: string, of: Lab_Kind, list, index: int, pos: Pos) {
+	call := Lab_Call{instance = aprintf("%s%s_%s_%s_%d", LAB_LIST_CHECK, of == .Obj ? "in" : "below", key, gf.fc.name, int(pos.line)), result = .Bool, no_release = true,
+	                 params = slice.clone([]Lab_Kind{of, .I64}), takes = make([]bool, 2), records = make([]string, 3), args = slice.clone([]int{list, index})}
+	if of == .Obj do call.records[1] = key
+	lab_list_call(l, {.Check, key, lab_sum_at(l.gen, pos), nil}, call, int(pos.line))
+}
+
+LAB_LIST_CHECK :: "fn_list_check_"
+LAB_BYTES_CHECK :: "fn_bytes_check_"
+
+// A call of a check that returns whether it failed, having panicked: the Guard after it branches on that, and never reads the task's flag.
+lab_check_call :: proc(instance: string) -> bool {
+	return strings.has_prefix(instance, LAB_LIST_CHECK) || strings.has_prefix(instance, LAB_BYTES_CHECK)
 }
 
 lab_list_length :: proc(l: ^Lab_Lowering, key: string, a: int, pos: Pos) -> int {
@@ -523,6 +561,10 @@ lab_list_lend_read :: proc(l: ^Lab_Lowering, e: ^Expr, v: Index_Expr) -> (result
 	a := lab_expr(l, v.base) or_return
 	b := lab_expr(l, v.index) or_return
 	if lab_in_range(l, v.base, v.index) do return lab_list_walk_item(l, key, item, t, a, b, e.pos, true), true
+	if lab_list_apart(l, list, item) {
+		lab_list_check(l, key, .Obj, a, b, e.pos)
+		return lab_list_walk_item(l, key, item, t, a, b, e.pos, true), true
+	}
 	return lab_list_index(l, key, item, t, a, b, e.pos, true), true
 }
 
@@ -682,6 +724,11 @@ lab_list_word_item :: proc(l: ^Lab_Lowering, t: ^Type, item: Lab_Kind) -> (rep: 
 // `xs[i]` of a list a loop read once: through the address of its items, checked against the length read with it, or with no check when
 // it's at the loop's own position.
 lab_list_at :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, r: Lab_Read_Once, index: int, known: bool, pos: Pos) -> int {
+	known := known
+	if !known && lab_checks_apart(l) {
+		lab_list_check(l, key, .I64, r.length, index, pos)
+		known = true
+	}
 	n := known ? 2 : 3
 	call := Lab_Call{instance = aprintf("fn_list_%s_%s", known ? "at_known" : "at", key), result = item,
 	                 params = make([]Lab_Kind, n), takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
@@ -698,6 +745,11 @@ lab_list_at :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, r: 
 
 // `xs[i] = value` of a list a loop read once, the same way. Its items are numbers, so nothing is let go of.
 lab_list_put :: proc(l: ^Lab_Lowering, key: string, t: ^Type, r: Lab_Read_Once, index, value: int, known: bool, pos: Pos) {
+	known := known
+	if !known && lab_checks_apart(l) {
+		lab_list_check(l, key, .I64, r.length, index, pos)
+		known = true
+	}
 	n := known ? 3 : 4
 	call := Lab_Call{instance = aprintf("fn_list_%s_%s", known ? "put_known" : "put", key), result = .I64,
 	                 params = make([]Lab_Kind, n), takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
@@ -729,7 +781,7 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 	// Let gen_list discover the allocation helpers and all the item types.
 	n := len(v.items)
 	list := lab_body_type(l, e)
-	if l.early || n > LAB_VERIFY_LIMIT || list == nil || list.kind != .Named || list.info != list_info || len(list.args) != 1 do return 0, false
+	if l.early || l.gen.ir_only == nil && n > LAB_VERIFY_LIMIT || list == nil || list.kind != .Named || list.info != list_info || len(list.args) != 1 do return 0, false
 	element := list.args[0]
 	item := lab_list_item(list)
 	floating := lab_float_word(element) || lab_f32_type(element)
@@ -753,9 +805,38 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 	                 params = make([]Lab_Kind, words), takes = make([]bool, words), args = make([]int, words),
 	                 records = make([]string, words + 1)}
 	call.records[0] = key
-	// As in gen_list, evaluate every item before transferring any references.
+	line := int(e.pos.line)
+	// The list, once there's one, and the words already in it.
+	xs, given := -1, 0
+	if l.onto == e {
+		// It's this body's own, which hands it on.
+		xs = l.onto_list
+		if own, ok := slice.linear_search(l.owned[:], xs); ok {
+			ordered_remove(&l.owned, own)
+			append(&l.temps, xs)
+		} else do return 0, false
+	}
+	// As in gen_list, evaluate every item before transferring any references. A long literal's go in a part at a time: see lab_list_part.
 	at := 0
-	for value in v.items {
+	long := Lab_List_Long{start = len(l.fn.code), exits = len(l.exits), may = l.gen.ir_only != nil && l.assert_values == nil}
+	past := 0 // the items before this one are done
+	for value, i in v.items {
+		if i < past do continue
+		if size := lab_list_part_size(l, &long, i, n); size > 0 {
+			if captures, ok := lab_list_part_reads(l, v.items[i:i+size]); ok {
+				if xs < 0 do xs = lab_list_reserve(l, key, n, line)
+				xs = lab_list_append(l, key, element, call, xs, given, at, width, line)
+				at += size * width
+				given, past = at, i + size
+				if grown, made := lab_list_part(l, list, key, v.items[i:past], captures, xs); made {
+					xs = grown
+					continue
+				}
+				// Nothing was added, so these go in as the rest do.
+				at -= size * width
+				given, past, long.may = at, i, false
+			} else do long.here = i + size
+		}
 		if nullable {
 			if !types_equal(element, lab_body_type(l, value)) do return 0, false
 			call.args[at] = lab_ref_value(l, value) or_return
@@ -819,18 +900,32 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 		if !lab_list_matches(list, lab_body_type(l, value), item) do return 0, false
 		at = lab_taken_argument(l, &call, at, element, value) or_return
 	}
-	line := int(e.pos.line)
-	if words <= 6 do return lab_list_call(l, {.Make, key, "", element}, call, line), true
-	// Keep each chunk in the six register arguments regardless of length.
-	// The first word transfers the private owner. Never split a pair.
+	if xs < 0 {
+		if words <= 6 do return lab_list_call(l, {.Make, key, "", element}, call, line), true
+		xs = lab_list_reserve(l, key, n, line)
+	}
+	return lab_list_append(l, key, element, call, xs, given, at, width, line), true
+}
+
+// An empty list with room for `n` items.
+@(private = "file")
+lab_list_reserve :: proc(l: ^Lab_Lowering, key: string, n, line: int) -> int {
 	size := lab_add(l, {op = .Const, kind = .I64, value = i64(n)})
 	reserve := Lab_Call{instance = aprintf("fn_list_reserve_%s", key), result = .Obj,
 	                    params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 	                    args = slice.clone([]int{size}), records = slice.clone([]string{key, ""})}
-	xs := lab_list_call(l, {.Reserve, key, "", nil}, reserve, line)
+	return lab_list_call(l, {.Reserve, key, "", nil}, reserve, line)
+}
+
+// `xs` with the items added that are these words of `call`, which is what one call to make the list would take.
+@(private = "file")
+lab_list_append :: proc(l: ^Lab_Lowering, key: string, element: ^Type, call: Lab_Call, xs, from, to, width, line: int) -> int {
+	// Keep each chunk in the six register arguments regardless of length.
+	// The first word transfers the private owner. Never split a pair.
+	xs := xs
 	chunk := 5 / width * width
-	for start := 0; start < words; start += chunk {
-		end := min(words, start + chunk)
+	for start := from; start < to; start += chunk {
+		end := min(to, start + chunk)
 		count := end - start
 		part := Lab_Call{instance = aprintf("fn_list_append_%s_%d", key, count), result = .Obj,
 		                 params = make([]Lab_Kind, count+1), takes = make([]bool, count+1),
@@ -843,7 +938,123 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 		copy(part.records[2:], call.records[start+1:end+1])
 		xs = lab_list_call(l, {.Append, key, "", element}, part, line)
 	}
-	return xs, true
+	return xs
+}
+
+// A function holds LAB_VERIFY_LIMIT nodes, which a literal of a few thousand records, or a table of a feature file, is more than, and long
+// before that LLVM takes far longer over one function than over the same code in several. So once the items so far say that a literal would
+// take its function past a quarter of that, the rest are put in the list by functions of their own, each with about LAB_LIST_PART nodes: the
+// closure `(xs) => [...xs, items]`, made and called where the items are written. The items before go in the list first, so everything is
+// worked out in the order it's written. If an item panics, the function it's in lets go of the list, as it's been handed it, and of the
+// items in it. A part is a literal too, so one with longer items than the first ones is split again.
+@(private = "file")
+LAB_LIST_PART :: 1024
+
+@(private = "file")
+LAB_LIST_LONG :: LAB_VERIFY_LIMIT / 4
+
+@(private = "file")
+Lab_List_Long :: struct {
+	start: int, // the function's nodes before the literal
+	exits: int, // the exits counted in `owed`, from the first in the literal
+	owed: int, // the nodes that `lab_complete` writes to let go of what those hold
+	may: bool, // whether parts of it can be functions of their own
+	size: int, // the items in a part, once it's too long
+	here: int, // the items before this one can't be in another function
+}
+
+// How many of the items from `i` on go in a function of their own, or 0.
+@(private = "file")
+lab_list_part_size :: proc(l: ^Lab_Lowering, long: ^Lab_List_Long, i, n: int) -> int {
+	if !long.may do return 0
+	if long.size == 0 {
+		// In a program with tasks each call that can fail is an exit, which lets go of the items so far. Exits share the end of that where
+		// they hold the same, but one that holds something else below the last items shares none of theirs, so it can be most of the code.
+		for ; long.exits < len(l.exits); long.exits += 1 {
+			exit := l.exits[long.exits]
+			held := exit.owned[1] - exit.owned[0] + exit.temps[1] - exit.temps[0]
+			long.owed += 2 + held - (long.exits > 0 ? lab_exits_share(l, l.exits[long.exits-1], exit) : 0)
+		}
+		if i < 8 do return 0
+		used := max(1, len(l.fn.code) - long.start + long.owed)
+		if len(l.fn.code) + long.owed + used * (n - i) / i <= LAB_LIST_LONG do return 0
+		long.size = max(1, LAB_LIST_PART * i / used)
+	}
+	return i < long.here ? 0 : min(long.size, n - i)
+}
+
+// How many of what two exits hold are the same, from the bottom.
+@(private = "file")
+lab_exits_share :: proc(l: ^Lab_Lowering, a, b: Lab_Exit) -> (same: int) {
+	held :: proc(l: ^Lab_Lowering, exit: Lab_Exit, at: int) -> int {
+		owned := exit.owned[1] - exit.owned[0]
+		if at < owned do return l.exit_ids[exit.owned[0]+at]
+		if at - owned < exit.temps[1] - exit.temps[0] do return l.exit_ids[exit.temps[0]+at-owned]
+		return -1
+	}
+	for held(l, a, same) >= 0 && held(l, a, same) == held(l, b, same) do same += 1
+	return
+}
+
+// The locals that these items read, which a function of their own is handed. Not `ok` if they can't be in one: they leave the function
+// they're written in, read a `var` that's kept in it, or name what has to be let go of at its last use.
+@(private = "file")
+lab_list_part_reads :: proc(l: ^Lab_Lowering, items: []^Expr) -> (captures: []^Binding, ok: bool) {
+	Reads :: struct {
+		l: ^Lab_Lowering,
+		captures: [dynamic]^Binding,
+		stays: bool,
+	}
+	reads := Reads{l = l}
+	visit := Tree_Visit{data = &reads, expr = proc(v: ^Tree_Visit, e: ^Expr) {
+		reads := (^Reads)(v.data)
+		if _, leaves := e.v.(Try_Expr); leaves && v.lambdas == 0 do reads.stays = true
+		local, is_local := e.res.(Res_Local)
+		if !is_local || local.binding == nil do return
+		b, l := local.binding, reads.l
+		if !(b in l.locals || b in l.numbers || b in l.floats || b in l.chars || b in l.options || b in l.box_locals || b in l.list_slots) do return
+		if slice.contains(reads.captures[:], b) do return
+		if t := lab_binding_type(l, b); b.is_var && !b.boxed || lab_movable_owner(t) || lab_handle_owner(t) do reads.stays = true
+		append(&reads.captures, b)
+	}, stmt = proc(v: ^Tree_Visit, s: ^Stmt) {
+		if v.lambdas > 0 do return
+		#partial switch _ in s.v {
+		case Return_Stmt, Jump_Stmt: (^Reads)(v.data).stays = true
+		}
+	}}
+	for item in items do tree_visit_expr(&visit, item)
+	return reads.captures[:], !reads.stays && len(reads.captures) < LAB_MAX_ENTRY
+}
+
+// `xs`, which is taken, with these items added by a function of their own. If it can't be made, nothing is taken.
+@(private = "file")
+lab_list_part :: proc(l: ^Lab_Lowering, list: ^Type, key: string, items: []^Expr, captures: []^Binding, xs: int) -> (grown: int, ok: bool) {
+	first, last := items[0], items[len(items)-1]
+	t := lab_canon(new_clone(Type{kind = .Fn, params = slice.clone([]^Type{list}), ret = list}))
+	param := new_clone(Binding{name = "$items", type = list, pos = first.pos, used = true})
+	body := new_clone(Expr{pos = first.pos, end = last.end, v = List_Lit{items}, type = list})
+	lambda := new_clone(Expr{pos = first.pos, end = last.end, type = t,
+	                         v = Lambda{params = slice.clone([]Lambda_Param{{name = param.name, pos = first.pos}}), body = body, extra = new_clone(Lambda_Extra{appends = true})},
+	                         res = new_res(Res_Lambda_Data{captures = captures, params = slice.clone([]^Binding{param})})})
+	// What stops it stops only the part, as its items can still go in here.
+	gap: Lab_Gap
+	if l.gap != nil do gap = l.gap^
+	self, made := lab_closure_value(l, lambda)
+	if !made {
+		if l.gap != nil do l.gap^ = gap
+		return 0, false
+	}
+	name := aprintf("fn_indirect_%s_%d", gf.fc.name, len(l.fn.calls))
+	l.closures[name] = {signature = t}
+	append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj, params = slice.clone([]Lab_Kind{.Obj, .Obj}), takes = slice.clone([]bool{false, true}),
+	                             records = slice.clone([]string{key, lab_record_key(t), key}), args = slice.clone([]int{self, xs})})
+	grown = lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls) - 1, line = int(first.pos.line)})
+	// The closure has done its work, and there can be many.
+	if at, held := slice.linear_search(l.temps[:], self); held {
+		ordered_remove(&l.temps, at)
+		lab_add(l, {op = .Release, a = self})
+	}
+	return grown, true
 }
 
 lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
@@ -893,7 +1104,7 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 				lab_result_extract(out, list.item, "xs->items[sl_a1]")
 				return
 			}
-			if (list.op == .Index || list.op == .Item) && (lab_boxed_number(list.item) || lab_float_type(list.item) || lab_f32_type(list.item)) {
+			if (list.op == .Index || list.op == .Item) && (lab_boxed_number(list.item) || lab_double_type(list.item) || lab_f32_type(list.item)) {
 				sbprintf(out, "%s v = xs->items[sl_a1]; ", lab_option_c_type(list.item))
 				lab_projection(out, list.item, false)
 				return
@@ -909,6 +1120,8 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 		} else if lab_reference(call.result) && !call.lent do strings.write_string(out, "sl_retain(r); ")
 		if pair || ref do lab_option_result(out, pair, ref)
 		else do strings.write_string(out, "return r; ")
+	case .Check:
+		panic("only a strict build checks apart from the read")
 	case .Items:
 		sbprintf(out, "return (int64_t)(intptr_t)((sl_%s *)sl_a0)->items; ", list.key)
 	case .At, .AtKnown, .Put, .PutKnown:
@@ -953,7 +1166,7 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 				at += 1
 				continue
 			}
-			if lab_boxed_number(list.item) || lab_float_type(list.item) || lab_f32_type(list.item) {
+			if lab_boxed_number(list.item) || lab_double_type(list.item) || lab_f32_type(list.item) {
 				sbprintf(out, "%s v%d; ", lab_option_c_type(list.item), at)
 				lab_inline_store(out, list.item, tprintf("v%d", at), at, 0)
 				sbprintf(out, "list_push_%s(xs, v%d); ", id, at)

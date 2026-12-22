@@ -149,12 +149,22 @@ lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int,
 
 lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index := -1, unchecked := false) -> int {
 	n := index < 0 ? 1 : 2
+	unchecked := unchecked
+	if index >= 0 && !unchecked && lab_checks_apart(l) {
+		check := Lab_Call{instance = aprintf("%s%s_%d", LAB_BYTES_CHECK, gf.fc.name, len(l.fn.calls)), result = .Bool, no_release = true,
+		                  params = slice.clone([]Lab_Kind{.Obj, .I64}), takes = make([]bool, 2), records = slice.clone([]string{"", key, ""}),
+		                  args = slice.clone([]int{a, index})}
+		lab_text_call(l, e, check)
+		unchecked = true
+	}
 	call := Lab_Call{instance = "fn_bytes_length", result = .I64, params = make([]Lab_Kind, n),
 	                 takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
 	call.params[0], call.records[1], call.args[0] = .Obj, key, a
 	if index >= 0 {
 		call.params[1], call.args[1] = .I64, index
-		call.instance = unchecked ? "fn_bytes_byte" : aprintf("fn_bytes_at_%s_%d", gf.fc.name, len(l.fn.calls))
+		// Bytes and MutBytes have different layouts, as below.
+		if unchecked do call.instance = l.gen.ir_only != nil ? aprintf("fn_bytes_byte_%s", key) : "fn_bytes_byte"
+		else do call.instance = aprintf("fn_bytes_at_%s_%d", gf.fc.name, len(l.fn.calls))
 	} else if l.gen.ir_only != nil {
 		// Bytes and MutBytes have different checked argument layouts.
 		call.instance = aprintf("fn_bytes_length_%s", key)

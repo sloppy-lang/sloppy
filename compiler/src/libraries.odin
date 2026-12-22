@@ -968,6 +968,23 @@ pkg_config :: proc(names: []string, complaint: string) -> []string {
 	return answer
 }
 
+// Whether pkg-config is here and knows a package, for a question that can go without an answer.
+pkg_config_knows :: proc(name: string) -> bool {
+	asked := fmt.tprintf("pkg-config --exists %s", name)
+	if answer, asked_before := pkg_config_answers[asked]; asked_before do return len(answer) > 0
+	run := run_child({"pkg-config", "--exists", name}, capture = true)
+	exit_if_told_to_stop()
+	knows := run.cant_start == "" && run.code == 0
+	if pkg_config_answers == nil do pkg_config_answers = make(map[string][]string, lasting_allocator())
+	answer: []string
+	if knows {
+		answer = make([]string, 1, lasting_allocator())
+		answer[0] = "yes"
+	}
+	pkg_config_answers[strings.clone(asked, lasting_allocator())] = answer
+	return knows
+}
+
 // What pkg-config answered, for the run, in memory that outlives a test's allocator.
 @(private = "file")
 pkg_config_answers: map[string][]string
@@ -977,6 +994,7 @@ pkg_config_needs :: proc(name: string) -> string {
 	switch name {
 	case "sqlite3": return "a program with an SQLite database needs SQLite's C library, which pkg-config calls `sqlite3`"
 	case "libpq": return "a program with a PostgreSQL database needs PostgreSQL's client library, which pkg-config calls `libpq`"
+	case "libssl", "libcrypto": return fmt.tprintf("a program that uses OpenSSL and is linked with `--static` needs its static libraries, which pkg-config calls `%s`", name)
 	}
 	return fmt.tprintf("`link \"pkg:%s\"` needs `%s`", name, name)
 }

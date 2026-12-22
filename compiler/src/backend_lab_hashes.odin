@@ -2,6 +2,7 @@ package sloppy
 
 // The hash of a type and its order, as IR. `need_hash` and `cmp_fn` write the same in C.
 
+import "core:slice"
 import "core:strings"
 
 @(private = "file")
@@ -231,8 +232,21 @@ lab_con_order_method :: proc(g: ^Gen, name: string, ct: ^C_Type, method: string,
 		lab_mem_op(&c.b, .Return, a = same)
 		lab_mem_land(&c.b, fine)
 	}
-	for v, i in c.params do if body == nil || !param_borrowed(body, i) do lab_con_count(&c, v, true)
-	r, ok := lab_con_call(&c, method, c.params, lab_box_ctype(t_int))
+	r: Lab_Con_Value
+	ok := true
+	if g.ir_only != nil && !ct.heap {
+		// A number goes to its method as a whole word, a float's bits too, not as C passes one, and a decimal in a box of its own.
+		kind, rep := Lab_Kind.I64, Lab_Con_Rep.Word
+		if ct.name == "SlDecimal" do kind, rep = .Obj, .Held
+		words := make([dynamic]int)
+		for v in c.params do lab_con_to_ir(&c, v, rep, &words)
+		append(&c.fn.calls, Lab_Call{symbol = method, result = .I64, params = slice.clone([]Lab_Kind{kind, kind}), args = words[:]})
+		r.words[0] = lab_mem_op(&c.b, .Call, .I64, len(c.fn.calls) - 1)
+		if rep == .Held do for word in words do lab_con_words(&c, "lab_release", {word})
+	} else {
+		for v, i in c.params do if body == nil || !param_borrowed(body, i) do lab_con_count(&c, v, true)
+		r, ok = lab_con_call(&c, method, c.params, lab_box_ctype(t_int))
+	}
 	if !ok || !c.ok do return nil
 	out := lab_con_pick(&c, lab_mem_op(&c.b, .Lt, .Bool, same, r.words[0]), more, same)
 	lab_mem_op(&c.b, .Return, a = lab_con_pick(&c, lab_mem_op(&c.b, .Lt, .Bool, r.words[0], same), less, out))

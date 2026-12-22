@@ -180,9 +180,11 @@ lab_ir_publish_commit :: proc(l: ^Lab_Lowering) {
 	for name, inst in l.option_abis {
 		if inst != nil && inst.name in g.ir_only.builtins do g.ir_only.builtins[name] = inst
 	}
-	// A checked decimal builtin that gives an aggregate, as `Decimal.fromFloat`'s option, is its builtin body at its own site too.
+	// A checked builtin that gives an aggregate, as `Decimal.fromFloat`'s option and what a `List<Decimal>`'s `first().expect(…)` has in it,
+	// is its builtin body at its own site too.
 	for name, part in l.results {
-		if part.op == .Call && part.instance != nil && part.instance.name in g.ir_only.builtins && lab_decimal_checked(part.instance.f) {
+		if part.op == .Call && part.instance != nil && part.instance.name in g.ir_only.builtins &&
+		   (lab_decimal_checked(part.instance.f) || lab_mutlist_checked(part.instance.f) || lab_expect(part.instance.f)) {
 			g.ir_only.builtins[name] = part.instance
 		}
 	}
@@ -467,10 +469,12 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		     ".$cancelNew", ".$cancelCancel", ".$cancelState", ".$cancelDue", ".$cancelRun", ".$cancelWatch", ".$cancelUnwatch", ".$cancelHeld",
 		     "Channel.$trySend", "Channel.recv", "Channel.close", "Channel.$isClosed", "Channel.$recvWithin",
 		     ".catchPanic", ".yield", ".sleep", ".$clockNanos", "program.stopping", "program.stop", "program.$stopSignal", "program.$waitForStop",
-		     ".$fixtureUse", ".$fixtureHostGive", ".$fixtureHostSkip", ".bench", ".snapshot":
+		     ".$fixtureUse", ".$fixtureHostGive", ".$fixtureHostSkip", ".snapshot":
 			if f.name == "spawn" && len(res.slots) > 1 && res.slots[1] != nil do l.gen.needs_shares = true
 			l.gen.needs_tasks = true
 			if !l.gen.tasks do return
+		// Once, or runtime/counters.c's loop: a test program that measures has no tasks for it, as the C backend's hasn't (lab_con_bench).
+		case ".bench":
 		case ".$isShared", ".$markShared":
 			if !l.gen.tasks && !lab_atom(l.private_owner) && !lab_shared_map(l.private_owner) do return
 		case ".debug", ".hashOf", ".nameOfValue", "env.get", "env.$name", "string.checkOffset", "string.peek":
@@ -884,7 +888,7 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 		// and hands a `blocking` one to the pool, as stock's call does.
 		sig := f.decl.c_sig
 		adapt := sig.ret_c_type != "" || sig.ret_resolved != t_int || f.decl.is_blocking
-		for p in sig.params do adapt ||= p.c_type != "" || p.resolved != t_int
+		for p in sig.params do adapt ||= p.kind != .Plain || p.c_type != "" || p.resolved != t_int
 		// And one that takes `...`, whose call says so. See lab_con_extern.
 		if facts := l.gen.ir_only.facts; facts != nil do adapt ||= f.decl in facts.variadic
 		if adapt {

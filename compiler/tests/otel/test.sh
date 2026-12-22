@@ -494,13 +494,13 @@ check "how many it has" has "$got" '^METRIC db.client.connection.count \| gauge 
 check "and how many gave up" has "$got" '^METRIC db.client.connection.timeouts \| sum .*value=1 \| db.client.connection.pool.name=[0-9]+ \|'
 is "nothing was lost" 0 "$(stat_of "$work/out" dropped)"
 
-# A program that doesn't import `otel` has none of this in its C, and one that does has it.
+# A program that doesn't import `otel` has none of this in it, and one that does has it.
 flavour=cost
-build/sloppy emit-c tests/otel/sql_plain.slop >"$work/plain.c" 2>&1
-check "the C of a program with SQL and no \`otel\` came out" has "$work/plain.c" 'sl_sqlite_run'
-check "and none of it is about this" has_not "$work/plain.c" '__dbQuery|__queryEnd|db\.client\.'
-build/sloppy emit-c tests/otel/app.slop >"$work/traced.c" 2>&1
-check "one that does has it" has "$work/traced.c" 'db\.client\.operation\.duration'
+carried build/sloppy tests/otel/sql_plain.slop "$work/plain.carries"
+check "a program with SQL and no \`otel\` has SQLite in it" has "$work/plain.carries" 'sl_sqlite_run'
+check "and none of it is about this" has_not "$work/plain.carries" 'dbQuery|queryEnd|db\.client\.'
+carried build/sloppy tests/otel/app.slop "$work/traced.carries"
+check "one that does has it" has "$work/traced.carries" 'db\.client\.operation\.duration'
 
 # TLS is up to a program, as a certificate's something only it can know, and one that doesn't ask has none of it.
 flavour=tls

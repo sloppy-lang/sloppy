@@ -61,7 +61,8 @@ ask_rules_to_check :: proc(file: ^Source_File) {
 	}
 	when CAN_START_PROGRAMS {
 		if rules_by_kit_to_check(file) do return
-		run_pending_rules(file)
+		// With SLOPPY_NO_C=1 there's no C to ask them through, and they wait for the program to run, as the compiler as WebAssembly leaves them.
+		run_pending_rules(file, wait = without_c())
 	} else {
 		run_pending_rules(file, wait = true)
 	}

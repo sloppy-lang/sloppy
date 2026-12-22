@@ -179,8 +179,8 @@ check "log's levels without color under NO_COLOR" wrote logs_no_color ' INFO  ap
 "$work/logs" >"$work/piped.out" 2>&1
 check "log's levels without color in a pipe" has_not "$work/piped.out" $'\e'
 
-build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
-check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -q 'sl_term' '$work/plain.c'"
+carried build/sloppy tests/image/plain.slop "$work/plain.carries"
+check "a program that doesn't import it has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -q 'sl_term' '$work/plain.carries'"
 
 if [ "$failures" -gt 0 ]; then
     echo "FAILED tests/term: $failures"

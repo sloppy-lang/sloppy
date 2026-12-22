@@ -85,6 +85,7 @@ int64_t behind(int64_t a);
 
 // No calls reach these declarations. They still need to be checked, and a
 // header edit must invalidate the answer even with the same program and cache.
+// goes with the C path: the checks left to the C compiler. extern_said_test.odin has what a strict build says of a declaration nothing calls.
 @(test)
 lab_checks_unused_user_externs :: proc(t: ^testing.T) {
 	if !lab_forward_native_supported() do return
