@@ -44,8 +44,8 @@ built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (buil
 	data, _ := os.read_entire_file(out, context.allocator)
 	built.ok, built.bytes = len(data) > 0, string(data)
 	built.symbols = make(map[string]Built_Symbol)
-	_, names, _, _ := exec_through_signals(os.Process_Desc{command = {"nm", "-S", "--defined-only", out}})
-	for line in strings.split_lines(string(names)) {
+	names := built_read_with(t, {"nm", "-S", "--defined-only", out})
+	for line in strings.split_lines(names) {
 		fields := strings.fields(line)
 		if len(fields) < 3 do continue
 		address, _ := strconv.parse_u64(fields[0], 16)
@@ -59,9 +59,9 @@ built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (buil
 		low, high: u64,
 	}
 	spans := make([dynamic]Span)
-	_, info, _, _ := exec_through_signals(os.Process_Desc{command = {"llvm-dwarfdump", "--debug-info", out}})
+	info := built_read_with(t, {"llvm-dwarfdump", "--debug-info", out})
 	low, high: u64
-	for line in strings.split_lines(string(info)) {
+	for line in strings.split_lines(info) {
 		text := strings.trim_space(line)
 		if strings.has_suffix(text, "DW_TAG_subprogram") do low, high = 0, 0
 		value := strings.trim(text[min(len(text), strings.index_byte(text, '\t') + 1):], "()\"")
@@ -72,14 +72,14 @@ built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (buil
 			low, high = 0, 0
 		}
 	}
-	_, listing, _, _ := exec_through_signals(os.Process_Desc{command = {"objdump", "-d", "--no-show-raw-insn", out}})
+	listing := built_read_with(t, {"objdump", "-d", "--no-show-raw-insn", out})
 	by_start := make(map[u64]int, context.temp_allocator)
 	for s, i in spans do by_start[s.low] = i
 	codes := make([]strings.Builder, len(spans))
 	for &b in codes do b = strings.builder_make()
 	made := strings.builder_make()
 	symbol, at := "", -1 // the symbol whose code this is, and the function of the debug information it's in, if it's one
-	for line in strings.split_lines(string(listing)) {
+	for line in strings.split_lines(listing) {
 		address_text, _, instruction := strings.partition(strings.trim_left_space(line), ":\t")
 		address, is_address := strconv.parse_u64(address_text, 16)
 		if !is_address || instruction == "" {
@@ -106,6 +106,14 @@ built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (buil
 	for s, i in spans do functions[i] = {s.name, strings.to_string(codes[i])}
 	built.functions = functions
 	return
+}
+
+// What a tool says of a program. One that isn't there is said to be missing, as what it would have found looks like nothing having been built.
+@(private = "file")
+built_read_with :: proc(t: ^testing.T, command: []string) -> string {
+	state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = command})
+	testing.expectf(t, err == nil && state.exit_code == 0, "the tests read what's built with `%s`, which has to be on the PATH: %v, exit %d: %s", command[0], err, state.exit_code, string(stderr))
+	return string(stdout)
 }
 
 // A symbol's name with the numbers made from a function's name and place taken out, as they differ from one build to the next when the program
