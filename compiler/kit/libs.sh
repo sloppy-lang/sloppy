@@ -3,7 +3,7 @@
 # pinned sources, into build/cross/TRIPLE/libs, and says where that is. `KIT_LIBS=1 kit/build.sh --target TRIPLE` runs it, for a kit whose
 # `--target TRIPLE` builds programs with TLS, a database or PostgreSQL's parser.
 #
-#   kit/libs.sh x86_64-linux-musl        or aarch64-linux-musl, on any Linux machine
+#   kit/libs.sh x86_64-linux-musl        or aarch64, or -linux-gnu for a desktop app's (kit/gooey.sh), on any Linux machine
 #
 # A static program has these in it, so a fix to OpenSSL reaches one only when it's built again with a kit that has the fix: change the version and
 # its SHA-256 here, and release. OpenSSL is 3.5, which gets fixes until April 2030, and libpq is from PostgreSQL 17, as libpg_query is. SQLite's and
@@ -20,11 +20,11 @@ POSTGRES=17.12
 POSTGRES_SHA256=9cf136a703d8ee2f83465c43be4e9e8e7930c82b0bfba13be7e2537be769ac55
 POSTGRES_URL=https://ftp.postgresql.org/pub/source/v$POSTGRES/postgresql-$POSTGRES.tar.bz2
 
-triple=${1:?"kit/libs.sh TRIPLE: x86_64-linux-musl or aarch64-linux-musl"}
+triple=${1:?"kit/libs.sh TRIPLE: x86_64 or aarch64, -linux-musl or -linux-gnu"}
 case "$triple" in
-x86_64-linux-musl) openssl_target=linux-x86_64 ;;
-aarch64-linux-musl) openssl_target=linux-aarch64 ;;
-*) echo "kit/libs.sh: $triple isn't x86_64-linux-musl or aarch64-linux-musl" >&2; exit 1 ;;
+x86_64-linux-musl | x86_64-linux-gnu) openssl_target=linux-x86_64 ;;
+aarch64-linux-musl | aarch64-linux-gnu) openssl_target=linux-aarch64 ;;
+*) echo "kit/libs.sh: $triple isn't x86_64 or aarch64, -linux-musl or -linux-gnu" >&2; exit 1 ;;
 esac
 zig=${KIT_ZIG:-${ZIG:-zig}}
 zig_version=$($zig version) || { echo "kit/libs.sh: there's no working zig. KIT_ZIG names it, or ZIG" >&2; exit 1; }
@@ -44,7 +44,9 @@ trap 'rm -rf "$work"' EXIT
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 mkdir -p "$work/new/lib" "$work/new/include" "$work/new/licenses"
 # Each function in a section of its own, so a program holds only what it reaches. zig checks for undefined behavior where it isn't told not to.
-export CC="$zig cc -target $triple" AR="$zig ar" RANLIB="$zig ranlib"
+# A glibc one is for the glibc kit/prepare.py names in TARGETS.
+case "$triple" in *-gnu) zig_target=$triple.2.31 ;; *) zig_target=$triple ;; esac
+export CC="$zig cc -target $zig_target" AR="$zig ar" RANLIB="$zig ranlib"
 flags="-O2 -g0 -ffunction-sections -fdata-sections -fstack-protector-strong -fno-sanitize=undefined"
 # What a library says of when it was built is the same each time.
 export SOURCE_DATE_EPOCH=1767225600
@@ -103,8 +105,8 @@ sqlite() {
 }
 
 pg_query() {
-	ZIG=$zig sql/deps.sh cross "$triple"
-	cp "build/cross/$triple/libpg_query.a" "$work/new/lib/"
+	ZIG=$zig sql/deps.sh cross "$zig_target"
+	cp "build/cross/$zig_target/libpg_query.a" "$work/new/lib/"
 }
 
 pids=() names=()

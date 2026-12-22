@@ -40,6 +40,7 @@ kit_prepared_root :: proc() -> string {return ""}
 kit_target_packages :: proc(names: []string) -> (flags: []string, held: bool) {return nil, false}
 KIT_STATIC_HERE :: ""
 kit_lacks_argon2 :: proc() -> string {return ""}
+kit_lacks_gooey :: proc() -> string {return ""}
 
 lab_kit_file_digest :: proc(kit: ^Lab_Kit, path: string) -> (digest: string, ok: bool) {return "", false}
 

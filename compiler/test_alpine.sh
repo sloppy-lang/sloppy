@@ -121,6 +121,25 @@ in_image() { # what to run in tests/image/own_c, where what it writes stays in t
 expect "a package's own C, which uses SQLite, and Argon2id and PostgreSQL's parser" $'15 digits, SQLite 3\ntrue\nselect 1 parses: true, selec 1: false' "$(in_image 'sloppy run main.slop')"
 expect "the same with --release" $'15 digits, SQLite 3\ntrue\nselect 1 parses: true, selec 1: false' "$(in_image 'sloppy build --release -o app main.slop && ./app')"
 expect "sloppy test, with a simulated one" "2 passed, 0 failed" "$(in_image 'sloppy test main_test.slop' | tail -1)"
+# A desktop app, which is for glibc and has SDL, SQLite and OpenSSL in it. Run with no display, on an Ubuntu with none of those and no libwayland-client, which
+# a desktop has: the kit's, which has only the names in it, stands in.
+window_dir=$work/window
+mkdir -p "$window_dir"
+cp tests/image/window.slop tests/image/window.replay "$window_dir/"
+glibc=$(docker run --rm "$build_image" uname -m)-linux-gnu
+in_window() { docker run --rm --network none --memory 4g --memory-swap 4g --cpus 4 -v "$window_dir:/src" "$build_image" sh -c "$1" 2>&1; }
+case $(in_window 'sloppy build --release -o app window.slop') in
+    *"can't be a static one"*"\`--target $glibc\`"*) pass "a desktop app isn't built static, and it says what builds it" ;;
+    *) fail "a desktop app without --target should be refused, with what builds it" ;;
+esac
+expect "a desktop app, built in the image" "" "$(in_window "sloppy build --release --target $glibc -o app window.slop && cp /usr/local/lib/sloppy/kit/$glibc/runtime/libwayland-client.so libwayland-client.so.0")"
+[ ! -f "$window_dir/app" ] || echo "a desktop app, with SQLite and OpenSSL: $(wc -c <"$window_dir/app") bytes"
+# Fetched first, or what Docker says of that is in what the app says.
+docker_quietly image inspect ubuntu:24.04 || docker_quietly pull ubuntu:24.04 || exit 1
+expect "and run on another Linux, with no display" $'click 1, a hash of 97\nclick 2, a hash of 97' \
+    "$(docker run --rm --network none --memory 512m --cpus 2 -v "$window_dir:/w" -w /tmp -e HOME=/tmp -e LD_LIBRARY_PATH=/w -e GOOEY_HEADLESS=1 -e GOOEY_REPLAY=/w/window.replay -e GOOEY_SNAPSHOT_DIR=/w \
+        ubuntu:24.04 timeout 60 /w/app 2>&1)"
+if [ "$(head -c 4 "$window_dir/pressed.png" 2>/dev/null | tail -c 3)" = PNG ]; then pass "and it drew a picture"; else fail "the desktop app drew no picture"; fi
 expect "there's no C compiler, linker or pkg-config of the system's" "" "$(in_image 'command -v cc gcc clang ld ld.lld pkg-config python3')"
 
 # The other choice, with tools.

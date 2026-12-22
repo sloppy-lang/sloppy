@@ -64,7 +64,7 @@ A few parts link a library of the system's. The compiler finds it with `pkg-conf
 | Fedora | `sqlite-devel` | `libpq-devel` | `openssl-devel` | `SDL3-devel SDL3_ttf-devel wayland-devel wayland-protocols-devel` |
 | Alpine | `sqlite-dev` | `libpq-dev` | `openssl-dev` | `sdl3-dev sdl3_ttf-dev wayland-dev wayland-protocols` |
 
-Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so check what `pkg-config --modversion sdl3` says. Gooey is in the kit only if its packages, `wayland-scanner` among them, were there when the kit was built. After installing them, run `install.sh` again. TLS and signing need OpenSSL 3.0 or newer. `crypto.hashPassword` and the rest of Argon2id need OpenSSL 3.2 or newer when the kit is built: with an older one, as Ubuntu 24.04's 3.0, a program that hashes or checks a password doesn't build, and says so, and the rest works. The compiler from a release is such a one, and has OpenSSL 3.5 for static programs: `--target x86_64-linux-musl`, or `aarch64-linux-musl` on ARM64, builds it.
+Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so check what `pkg-config --modversion sdl3` says. Gooey is in the kit only if its packages, `wayland-scanner` among them, were there when the kit was built. After installing them, run `install.sh` again. The compiler from a release has an SDL of its own instead, for [a desktop app](#a-desktop-app). TLS and signing need OpenSSL 3.0 or newer. `crypto.hashPassword` and the rest of Argon2id need OpenSSL 3.2 or newer when the kit is built: with an older one, as Ubuntu 24.04's 3.0, a program that hashes or checks a password doesn't build, and says so, and the rest works. The compiler from a release is such a one, and has OpenSSL 3.5 for static programs: `--target x86_64-linux-musl`, or `aarch64-linux-musl` on ARM64, builds it.
 
 ## One file with everything in it
 
@@ -79,7 +79,7 @@ docker build -t sloppy-build:0 .
 docker run --rm -v "$PWD:/src" sloppy-build:0 sloppy build --release --static -o app app.slop
 ```
 
-The kit's OpenSSL, SQLite and libpq go into the program, so a security fix to one reaches it when it's built again with an image that has the fix. Gooey isn't in the image.
+The kit's OpenSSL, SQLite and libpq go into the program, so a security fix to one reaches it when it's built again with an image that has the fix. A program that uses Gooey can't be static, and [a desktop app](#a-desktop-app) says how the image builds one.
 
 In the image the program runs in:
 
@@ -114,7 +114,21 @@ USER nobody
 ENTRYPOINT ["/app"]
 ```
 
-`sloppy build --release --target T` cross-compiles, for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`. It takes the kit's runtime for that target, which `compiler/kit/build.sh --target T` prepares once, with zig, and needs nothing else. A musl target gives one static file, and a glibc one asks for glibc 2.31 or newer. `KIT_LIBS=1 compiler/kit/build.sh --target T` also builds OpenSSL, SQLite and libpq for a musl target, from pinned sources, for programs that use TLS or a database. Without them, `--target` refuses such a program, and it always refuses Gooey: build those on the machine they're for. There's no target for a Mac or for Windows.
+`sloppy build --release --target T` cross-compiles, for `x86_64-linux-musl`, `aarch64-linux-musl`, `x86_64-linux-gnu` or `aarch64-linux-gnu`. It takes the kit's runtime for that target, which `compiler/kit/build.sh --target T` prepares once, with zig, and needs nothing else. A release and the image have the two for their own architecture. A musl target gives one static file, and a glibc one asks for glibc 2.31 or newer. `KIT_LIBS=1 compiler/kit/build.sh --target T` also builds OpenSSL, SQLite and libpq for it, from pinned sources, for programs that use TLS or a database, and `KIT_GOOEY=1` builds SDL for a glibc one, for Gooey. Without them, `--target` refuses such a program. There's no target for a Mac or for Windows.
+
+## A desktop app
+
+```sh
+sloppy build --release --target x86_64-linux-gnu -o app app.slop
+```
+
+This builds a program that uses Gooey with SDL and its fonts' libraries in it, and OpenSSL, SQLite and libpq if it uses those. On ARM64 it's `aarch64-linux-gnu`. It needs nothing installed where it builds, so it works in the image too:
+
+```sh
+docker run --rm -v "$PWD:/src" sloppy-build:0 sloppy build --release --target x86_64-linux-gnu -o app app.slop
+```
+
+The app runs on a Linux desktop with glibc 2.31 or newer, on Wayland or X11. It needs `libwayland-client` there on both, and SDL opens the rest of the desktop's libraries as the app runs. It can't be static, as a static program can't open those, so it doesn't run on Alpine.
 
 ## On an older Linux
 

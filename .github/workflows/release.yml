@@ -41,8 +41,9 @@ jobs:
 
   # The kit each Linux glibc archive carries, built on a machine of its own architecture and on the oldest glibc it's for, since its writers and
   # what it builds need that one or newer: Ubuntu 22.04's 2.35 (LLVM's own clang, which prepares the runtime, needs 2.34, and its libraries
-  # libstdc++ 12). LLVM, lld and clang linked in, the same architecture's runtime for musl too, with kit/libs.sh's static libraries, and no
-  # sanitizers' runtimes. Packed, as an artifact keeps no file modes. The Dockerfile builds one the same way, for the image.
+  # libstdc++ 12). LLVM, lld and clang linked in, the same architecture's runtime for musl too, with kit/libs.sh's static libraries, and for
+  # glibc with those and kit/gooey.sh's, for a desktop app, and no sanitizers' runtimes. Packed, as an artifact keeps no file modes. The Dockerfile
+  # builds one the same way, for the image.
   kit:
     needs: changed
     if: needs.changed.outputs.run == 'true'
@@ -62,6 +63,10 @@ jobs:
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git gcc g++-12 make unzip xz-utils \
             zstd python3 pkg-config libpq-dev libssl-dev libsqlite3-dev openssl binutils bison bzip2 flex perl
+          # What kit/gooey.sh builds SDL against: only headers.
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake ninja-build libdbus-1-dev libdecor-0-dev libegl-dev libgl-dev \
+            libgles-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev libxrender-dev \
+            libxss-dev libxtst-dev wayland-protocols
           ldd --version | head -1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -81,12 +86,14 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
-      # kit/libs.sh compares what's there with what it pins.
-      - name: The libraries for musl, kept
+      # kit/libs.sh and kit/gooey.sh compare what's there with what they pin.
+      - name: The targets' libraries, kept
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: compiler/build/cross/${{ matrix.arch }}-linux-musl
-          key: libs-${{ matrix.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('compiler/kit/libs.sh', 'compiler/sql/deps.sh') }}
+          path: |
+            compiler/build/cross/${{ matrix.arch }}-linux-musl
+            compiler/build/cross/${{ matrix.arch }}-linux-gnu
+          key: libs-${{ matrix.arch }}-${{ env.ZIG_VERSION }}-${{ hashFiles('compiler/kit/libs.sh', 'compiler/kit/gooey.sh', 'compiler/sql/deps.sh') }}
 
       - name: The kit
         working-directory: compiler
@@ -96,8 +103,8 @@ jobs:
         run: |
           # The libpg_query this architecture's compiler will hold, which it checks the kit's against: built here, and handed to release.sh.
           sql/deps.sh cross "$ARCH-linux-gnu.2.28"
-          PATH=$HOME/llvm-22/bin:$PATH KIT_LLVM=$HOME/llvm-22 KIT_LIBS=1 KIT_ZIG=$(command -v zig) KIT_OUT=$PWD/build/release-kit-$ARCH \
-            KIT_PG_QUERY=$PWD/build/cross/$ARCH-linux-gnu.2.28/libpg_query.a kit/build.sh --no-sanitizers --target "$ARCH-linux-musl"
+          PATH=$HOME/llvm-22/bin:$PATH KIT_LLVM=$HOME/llvm-22 KIT_LIBS=1 KIT_GOOEY=1 KIT_ZIG=$(command -v zig) KIT_OUT=$PWD/build/release-kit-$ARCH \
+            KIT_PG_QUERY=$PWD/build/cross/$ARCH-linux-gnu.2.28/libpg_query.a kit/build.sh --no-sanitizers --target "$ARCH-linux-musl" --target "$ARCH-linux-gnu"
           echo "glibc $(cat "build/release-kit-$ARCH/glibc")"
           tar -czf "build/release-kit-$ARCH.tar.gz" --exclude='*.inputs' -C build "release-kit-$ARCH" "cross/$ARCH-linux-gnu.2.28"
 
@@ -151,7 +158,8 @@ jobs:
   # A program that imports nothing. Linux's archives have a kit, which builds it with no C compiler and says nothing on stderr, `--release` and
   # `--static`, and for musl where the kit has it, too: on Ubuntu 22.04, the oldest glibc they're for, with nothing installed, where it's static, and then
   # with the C library's development files and GCC's, which a build links with there; and on Alpine with those and Alpine's LLVM. Where the kit has
-  # a clang, a program with C of its own too. macOS's has no kit: it checks the program, and refuses to build it, saying so.
+  # a clang, a program with C of its own too, and where it has SDL, a desktop app. macOS's has no kit: it checks the program, and refuses to
+  # build it, saying so.
   try:
     needs: build
     strategy:
@@ -242,6 +250,40 @@ jobs:
             ./libs | tee said
             grep -qx '1 visit, true false, true false' said
           fi
+          # A desktop app, with the kit's SDL in it. It's run with no display, and with the kit's libwayland-client, which has only the names in it, for the
+          # one a desktop has. tests/image/window.slop has the other libraries in it too, which image.yml tries.
+          target=$(uname -m)-linux-gnu
+          if [ -f "kit/$target/runtime/gooey.o" ]; then
+            cat >window.slop <<'SLOP'
+          import std/gooey.*
+
+          fn main() {
+            runSurfaces(() => {
+              Window("window", title: "Sloppy", width: 320, height: 160) {
+                if Button("Press me") { print("pressed") }
+              }
+            })
+          }
+          SLOP
+            printf 'settle\nclick "Press me"\nsettle\nsnapshot pressed\nclose\n' >window.replay
+            # Without being asked for that target, it says to ask.
+            if [ ! -f kit/runtime/gooey.o ]; then
+              if ./sloppy build -o window window.slop 2>err; then echo "it built a window with no SDL"; exit 1; fi
+              cat err
+              grep -q -e "\`--target $target\`" err
+            fi
+            ./sloppy build --release --target "$target" -o window window.slop
+            mkdir -p desktop
+            cp "kit/$target/runtime/libwayland-client.so" desktop/libwayland-client.so.0
+            sh window.sh
+          fi
+          EOF
+          cat >window.sh <<'EOF'
+          set -eu
+          rm -f pressed.png
+          HOME=/tmp LD_LIBRARY_PATH=$PWD/desktop GOOEY_HEADLESS=1 GOOEY_REPLAY=window.replay GOOEY_SNAPSHOT_DIR=. timeout 60 ./window | tee said
+          grep -qx pressed said
+          [ -s pressed.png ]
           EOF
 
       - name: sloppy version, and a program
@@ -258,6 +300,11 @@ jobs:
              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libc6-dev libgcc-11-dev >/dev/null && sh try.sh'
         env:
           NAME: ${{ matrix.name }}
+
+      # Built for glibc 2.31, which is Ubuntu 20.04's.
+      - name: The desktop app, on Ubuntu 20.04
+        if: matrix.ubuntu2204
+        run: docker run --rm -v "$PWD:/w" -w /w ubuntu:20.04 sh window.sh
 
       - name: The same, on Alpine
         if: matrix.alpine

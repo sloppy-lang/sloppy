@@ -8,8 +8,9 @@
 #   KIT_LLVM=DIR ./release.sh x86_64-linux-gnu.2.28
 #                                                  with the kit too, as kit/ beside `sloppy`, where the compiler finds it
 #   KIT="DIR ..." ./release.sh TRIPLE...           with the kit in DIR for each Linux glibc triple of its architecture, built from this checkout by
-#                                                  `KIT_LLVM=... KIT_LIBS=1 KIT_PG_QUERY=... kit/build.sh --no-sanitizers --target ARCH-linux-musl` on another
-#                                                  machine, as CI builds it on an older glibc, for x86-64 and for ARM64, with
+#                                                  `KIT_LLVM=... KIT_LIBS=1 KIT_GOOEY=1 KIT_PG_QUERY=... kit/build.sh --no-sanitizers
+#                                                  --target ARCH-linux-musl --target ARCH-linux-gnu` on another machine, as CI builds it on an
+#                                                  older glibc, for x86-64 and for ARM64, with
 #                                                  build/cross/TRIPLE/libpg_query.a from there too
 #
 # It needs Odin and zig, with ZIG="zig 0.15.2" to say which. Odin compiles the compiler to an object for the target, since it links only for the machine
@@ -25,12 +26,13 @@
 # glibc on this machine's architecture carries a kit that kit/build.sh builds
 # into build/cross/TRIPLE/kit: LLVM and lld linked into it, its own ld.lld, and a link recipe that finds the C library's and GCC's startup files
 # where it links. Building one needs this machine to be Linux, with clang, python3 and the libraries' development files kit/build.sh asks
-# for. The kit needs a glibc as new as the one it was built with, and so does a program it builds, so build it on the oldest glibc that's to be
-# supported, which it names in kit/glibc, for the compiler to say so on an older one. It has no sanitizers' runtimes, which are most of a kit's
-# size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds a clang for a package's own C, and the runtime for
-# `--target ARCH-linux-musl` of its architecture, with zig's C library (KIT_ZIG names that zig, or it's ZIG's) and what kit/libs.sh builds,
-# OpenSSL, SQLite, libpq and libpg_query. So it needs nothing of the machine it's on to build a static program with any of those, and on one
-# with no C library to link with, that's what a build makes.
+# for, and what kit/libs.sh and kit/gooey.sh say they need. The kit needs a glibc as new as the one it was built with, and so does a program it
+# builds, so build it on the oldest glibc that's to be supported, which it names in kit/glibc, for the compiler to say so on an older one. It has no
+# sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds a clang for a
+# package's own C, and the runtime for `--target ARCH-linux-musl` of its architecture, with zig's C library (KIT_ZIG names that zig, or it's ZIG's)
+# and what kit/libs.sh builds, OpenSSL, SQLite, libpq and libpg_query. So it needs nothing of the machine it's on to build a static program with any
+# of those, and on one with no C library to link with, that's what a build makes. And it holds the runtime for `--target ARCH-linux-gnu`, with the
+# same libraries and what kit/gooey.sh builds, SDL and its fonts, for a desktop app, which can't be static.
 #
 # Alpine's compiler is linked with musl's shared libc, since a static program can't load the kit's writers. Its kit uses Alpine's own LLVM, llvm20-libs,
 # and its linker and startup files, gcc's and musl-dev's, which are the packages to add where it runs.
@@ -125,16 +127,18 @@ for triple in "$@"; do
   elif [ -n "${KIT_LLVM:-}" ]; then
     if [ "$os-$abi" = linux-gnu ] && [ "$(uname -s)-$(uname -m)" = "Linux-$arch" ]; then
       # Without the sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them.
-      # With the same architecture's musl and its static libraries, for a static program built with nothing else.
+      # With the same architecture's musl and glibc and their static libraries, for a static program and a desktop app built with nothing else.
       kit_zig=${KIT_ZIG:-$($ZIG env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')}
       # With the libpg_query this compiler holds, which it checks the kit's against.
-      KIT_OUT=$deps/kit KIT_LIBS=1 KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target "$arch-linux-musl"
+      KIT_OUT=$deps/kit KIT_LIBS=1 KIT_GOOEY=1 KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target "$arch-linux-musl" --target "$arch-linux-gnu"
       carried+=(kit)
     else
       echo "release.sh: $name has no kit: one for Linux is built on a machine of its architecture, and named by KIT elsewhere, and there's none for macOS"
     fi
   fi
-  # What kit/build.sh keeps to know what's up to date stays here.
-  tar -cf - --exclude='*.inputs' -C "$deps" "${carried[@]}" | xz -T0 -6 >"$out/$name.tar.xz"
+  # What kit/build.sh keeps to know what's up to date stays here. Sorted by the files' own names, which puts the targets' copies of a library side by side:
+  # they're much the same, and further apart than the 64 MB `xz -9` looks back over, the most Alpine's tar unpacks. It makes the archive an eighth smaller.
+  (cd "$deps" && find "${carried[@]}" ! -type d ! -name '*.inputs') | awk -F/ '{ print $NF "\t" $0 }' | LC_ALL=C sort | cut -f2- |
+    tar -cf - -C "$deps" -T - | xz -T0 -9 >"$out/$name.tar.xz"
   add "$name"
 done

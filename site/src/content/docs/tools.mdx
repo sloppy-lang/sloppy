@@ -73,7 +73,7 @@ A build writes the program's machine code itself, from the checked program. The 
 - `llvm.so` isn't in a kit built where there was no `llvm-config`, and what `llvm` writes needs it.
 - `--sanitize` and `--tsan` need the sanitizers' runtimes, which a kit built with `--no-sanitizers` hasn't got.
 - `--static` needs the C library's `libc.a` on the machine the kit was built on.
-- `--target T` needs the runtime for that target, which `compiler/kit/build.sh --target T` prepares, for `x86_64-linux-musl`, `aarch64-linux-musl` or `aarch64-linux-gnu`. With `KIT_LIBS=1` a musl one also gets OpenSSL, SQLite, libpq and libpg_query, built from pinned sources, for programs that link them.
+- `--target T` needs the runtime for that target, which `compiler/kit/build.sh --target T` prepares, for `x86_64-linux-musl`, `aarch64-linux-musl`, `x86_64-linux-gnu` or `aarch64-linux-gnu`. With `KIT_LIBS=1` it also gets OpenSSL, SQLite, libpq and libpg_query, built from pinned sources, for programs that link them, and with `KIT_GOOEY=1` a glibc one gets SDL, for Gooey.
 
 There are kits for Linux only, on x86-64 and ARM64. Building isn't supported on a Mac, nor for one: the compiler checks programs there, and stops when asked to build.
 

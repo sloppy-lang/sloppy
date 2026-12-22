@@ -8,7 +8,7 @@
 #
 #   kit/build.sh                    the writers and the runtime, with its ASan and TSan variants, each with the simulation too
 #   kit/build.sh --no-sanitizers    without the sanitizers' variants, and `--sanitize` and `--tsan` are refused
-#   kit/build.sh --target TRIPLE    also the runtime for another target, x86_64-linux-musl, aarch64-linux-musl or aarch64-linux-gnu, into
+#   kit/build.sh --target TRIPLE    also the runtime for another target, x86_64 or aarch64, -linux-musl or -linux-gnu, into
 #                                   TRIPLE/, with which `--target TRIPLE` builds strictly (src/backend_kit_target.odin). It needs llvm.so
 #                                   and a zig that's already been fetched, which KIT_ZIG names (`zig` without it), for the target's C
 #                                   library, headers, startup files and builtins, which it copies in: a build never starts zig. Once per
@@ -23,8 +23,11 @@
 #                                   Where DIR has clang's static libraries too, llvm.so has a clang for C in it, and clang/bin/clang starts it
 #                                   (kit/clang.cpp), so preparing a package's own C needs none of the machine's. KIT_CLANG=0 leaves it out
 #   KIT_LIBS=1 kit/build.sh --target TRIPLE
-#                                   with static libraries for a musl TRIPLE in its runtime, which kit/libs.sh builds from pinned sources:
+#                                   with static libraries for TRIPLE in its runtime, which kit/libs.sh builds from pinned sources:
 #                                   OpenSSL, SQLite, libpq and libpg_query. Without, a program that links one is refused for that target
+#   KIT_GOOEY=1 kit/build.sh --target TRIPLE
+#                                   with std/gooey for a glibc TRIPLE, and the static SDL it links, which kit/gooey.sh builds from pinned
+#                                   sources. An app built for it has SDL in it, and needs glibc 2.31 and libwayland-client where it runs
 #   KIT_PORTABLE=1 kit/build.sh     a kit that can be carried to another machine that has the same LLVM's shared library and a linker, as the
 #                                   Alpine image and archive have it (the Dockerfile): only the link recipe differs from a plain one's
 #
@@ -237,11 +240,16 @@ for target in "${targets[@]}"; do
 	zig=${KIT_ZIG:-zig}
 	zig_version=$("$zig" version) || fail "$target's runtime needs a zig, which KIT_ZIG names, and \`$zig version\` failed"
 	target_libs=
-	if [ -n "${KIT_LIBS:-}" ] && [[ $target = *-musl ]]; then
+	if [ -n "${KIT_LIBS:-}" ]; then
 		say "the libraries for $target"
 		target_libs=$(KIT_ZIG=$zig kit/libs.sh "$target" | tail -1) || fail "$target's libraries didn't build, as above"
 	fi
-	extra=("$(clang --version | head -1)" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
+	target_gooey=
+	if [ -n "${KIT_GOOEY:-}" ] && [[ $target = *-gnu ]]; then
+		say "SDL and its fonts for $target"
+		target_gooey=$(KIT_ZIG=$zig kit/gooey.sh "$target" | tail -1) || fail "Gooey's libraries for $target didn't build, as above"
+	fi
+	extra=("$(clang --version | head -1)" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} ${target_gooey:+"gooey=$(cat "$target_gooey/.tag")"} "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
 	digested=$(digest "${inputs[@]}")
 	if fresh "$target/runtime" "$digested"; then
 		say "$target's runtime is up to date"
@@ -249,7 +257,8 @@ for target in "${targets[@]}"; do
 	fi
 	say "preparing the runtime for $target"
 	rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
-	python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"}
+	python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
+		${target_gooey:+--gooey-libs "$target_gooey"}
 	[ ! -e "$out/$target/runtime" ] || mv "$out/$target/runtime" "$out/$target/runtime.old"
 	mv "$out/$target/runtime.new" "$out/$target/runtime"
 	rm -rf "$out/$target/runtime.old"

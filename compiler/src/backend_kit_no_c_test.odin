@@ -72,7 +72,7 @@ what_the_kit_cant_build_is_refused :: proc(t: ^testing.T) {
 	code, output = kit_test_run(DIR, "", {"SLOPPY_BACKEND=c"}, "run", "a.slop")
 	kit_test_refused(t, DIR, "SLOPPY_BACKEND=c", code, output, "SLOPPY_BACKEND is `native` or `llvm`, and not `c`")
 	code, output = kit_test_run(DIR, "", nil, "build", "--target", "wasm32-wasi", "-o", "out", "a.slop")
-	kit_test_refused(t, DIR, "--target wasm32-wasi", code, output, "there's no kit for wasm32-wasi, so a program can't be built for it yet. A kit can hold a runtime for x86_64-linux-musl, aarch64-linux-musl and aarch64-linux-gnu.")
+	kit_test_refused(t, DIR, "--target wasm32-wasi", code, output, "there's no kit for wasm32-wasi, so a program can't be built for it yet. A kit can hold a runtime for x86_64-linux-musl, aarch64-linux-musl, x86_64-linux-gnu and aarch64-linux-gnu.")
 	code, output = kit_test_run(DIR, "", nil, "build", "--target", "aarch64-macos", "-o", "out", "a.slop")
 	kit_test_refused(t, DIR, "--target aarch64-macos", code, output, "there's no kit for aarch64-macos")
 	if !path_exists("build/kit/aarch64-linux-gnu/runtime/runtime.id") {

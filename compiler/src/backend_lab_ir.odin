@@ -651,6 +651,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 		}
 		for key, signatures in p.bundles {
 			abi := key
+			if key == "gooey" && !path_exists(aprintf("%s/gooey.abi", runtime)) do return aprintf("%s%s", LAB_IR_WRONG, kit_lacks_gooey())
 			// A target's kit leaves out what needs one of this machine's libraries.
 			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(strings.has_prefix(key, "sqlite") ? "A program with an SQLite database" : strings.has_prefix(key, "pg") && key != "pgparse" ? "A program with a PostgreSQL database" : aprintf("`import std/%s`", key)))
 			if key == "sqlite" {
