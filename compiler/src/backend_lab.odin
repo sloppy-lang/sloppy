@@ -2279,8 +2279,8 @@ lab_kept :: proc(l: ^Lab_Lowering, f: ^Fn_Info, e: ^Expr, keeps: bool, moves: ^[
 }
 
 lab_lower :: proc(g: ^Gen, inst: ^Instance, gap: ^Lab_Gap = nil) -> bool {
-	// Discovery has reported an unbounded type. Its recovery placeholder
-	// doesn't describe a real layout and must never reach native lowering.
+	// A function was asked for at a type past the limit. It isn't made, so a
+	// call to it would reach nothing.
 	if g.grew_said do return false
 	f := inst.f
 	offset := f.has_self ? 1 : 0

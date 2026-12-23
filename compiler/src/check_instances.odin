@@ -366,7 +366,7 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 	main, ok := c.root.fns["main"]
 	has_main := program && ok && main.decl.body != nil && main.owner == nil
 	with_tests := tests && len(c.user_ast.tests) > 0
-	c.walked_marks, c.grew_said = nil, false
+	c.walked_marks = nil
 	if !has_main && !with_tests do return
 	// It's checking, for `--time`, as the templates it makes are.
 	phase := enter_phase(.Check)
@@ -384,7 +384,7 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 		w := Concrete_Walk{file = file, codecs = codecs, waits = waits_graph()}
 		walk_gen_fresh(file)
 		walk_pass(&w, has_main ? main : nil, with_tests)
-		c.walked, c.grew_said = w.made_order, g.grew_said
+		c.walked = w.made_order
 		from_main = w.from_main
 		grew := false
 		for mark in w.marks {

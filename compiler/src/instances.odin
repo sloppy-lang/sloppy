@@ -34,30 +34,6 @@ grown_to_say :: proc() -> bool {
 	return true
 }
 
-// `type Nest<T> = | Flat(T) | Deeper(Nest<List<T>>)` holds itself at a bigger type, so laying one out asks for the next, without end. Said once, at the
-// type that does it.
-grows_without_end :: proc(t: ^Type) -> bool {
-	if !too_big(t) do return false
-	if g.grew_said do return true
-	g.grew_said = true
-	if c.grew_said do return true
-	info := t.kind == .Named || t.kind == .Variant ? t.info : nil
-	// A function given a type more than half as deep as any is made, which makes one too deep, as `fn Box.grow(self) { Box { v: [self.v] }.grow() }`
-	// does, is what grows, and the type only holds what it's given.
-	if inst := gf.emitting; inst != nil && inst.asked_in != nil {
-		for arg in inst.to do if type_size(arg) > MAX_TYPE_SIZE / 2 || type_nesting(arg, 0) > MAX_TYPE_NESTING / 2 {
-			report_grown_call(inst.asked_in, inst.asked_at, inst.asked_end, inst.f.name, arg)
-			return true
-		}
-	}
-	if info != nil && info.type_decl != nil && info.pkg != nil && info.pkg.file != nil && !info.is_prelude {
-		report(info.pkg.file, info.type_decl.pos, info.type_decl.pos.offset + len(info.name), tprintf("`%s` holds itself at a bigger type each time, so it would need a type for every depth", info.name), tprintf("Have it hold itself as it is, `%s<T>`, and keep what grows in a list. A generic type is compiled once for each type it's given.", info.name))
-	} else {
-		gen_error(aprintf("a type nested %d deep, `%s`, which is deeper than any is made", MAX_TYPE_NESTING + 1, type_name(t)[:min(80, len(type_name(t)))]))
-	}
-	return true
-}
-
 // What the call is given is past the limit itself. Half the limit is only how the argument that grows is told from the others, as what a
 // function is given is under the limit when what it gives on is over.
 report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string, given: ^Type) {
@@ -146,9 +122,10 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	}
 
 	// `fn nest<T>(x: T) { nest([x]) }` asks for itself with a bigger type each time, and a function is made once for each type it's given.
-	// Said by `walk_concrete`, which comes to it first. Nothing is made of it, and nothing else that grows is said again.
+	// Said by `walk_concrete`, which comes to it first. Nothing is made of it, and nothing else that grows is said again. One with no body, as
+	// `List.sortedBy`, asks for nothing more, so it's made for a type of any depth.
 	grew: ^Type
-	for t in concrete do if too_big(t) do grew = t
+	if f.decl.body != nil do for t in concrete do if too_big(t) do grew = t
 	if grew != nil do g.grew_said = true
 	logged: Lab_Logged_Instance
 	inst := new(Instance)

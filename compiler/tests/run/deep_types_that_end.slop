@@ -1,0 +1,64 @@
+// Deep and big types that do end. A build used to take one nested over 48 deep, or of over 2000 types, for one that grows without end, and
+// stop, and so did `check` for some of them. And a build stopped at a type with 96 others inside each other.
+mutable type Holder<T> = { var held: T, var next: Holder<T>? }
+
+// Each holds the next, seven deep in this one.
+type R01 = { next: (((R02, int)?, int)?, int)? }
+type R02 = { next: (((R03, int)?, int)?, int)? }
+type R03 = { next: (((R04, int)?, int)?, int)? }
+type R04 = { next: (((R05, int)?, int)?, int)? }
+type R05 = { next: (((R06, int)?, int)?, int)? }
+type R06 = { next: (((R07, int)?, int)?, int)? }
+type R07 = { next: (((R08, int)?, int)?, int)? }
+type R08 = { next: (((R09, int)?, int)?, int)? }
+type R09 = { next: (((R10, int)?, int)?, int)? }
+type R10 = { next: (((R11, int)?, int)?, int)? }
+type R11 = { next: (((R12, int)?, int)?, int)? }
+type R12 = { next: (((R13, int)?, int)?, int)? }
+type R13 = { next: (((R14, int)?, int)?, int)? }
+type R14 = { next: (((R15, int)?, int)?, int)? }
+type R15 = { next: (((R16, int)?, int)?, int)? }
+type R16 = { value: int }
+
+fn after(n: int): int {
+  return n + 1
+}
+
+// Given one 48 deep, which is as deep as a function is given, this holds one of 50.
+fn wrap<T>(x: T): int {
+  let holder = Holder { held: [[x]], next: None }
+  let held = () => holder.held.length
+  return held()
+}
+
+fn main() {
+  // Twelve deeper on each line, so 60 in all.
+  let a = [[[[[[[[[[[[7]]]]]]]]]]]]
+  let b = [[[[[[[[[[[[a]]]]]]]]]]]]
+  let c = [[[[[[[[[[[[b]]]]]]]]]]]]
+  let d = [[[[[[[[[[[[c]]]]]]]]]]]]
+  let e = [[[[[[[[[[[[d]]]]]]]]]]]]
+  print("${e[0][0][0][0][0][0][0][0][0][0][0][0] == d}") // expect: true
+
+  // In something that could be on a cycle, in a closure, and with functions still to come.
+  let holder = Holder { held: e, next: None }
+  holder.next = Some(Holder { held: [], next: None })
+  let held = () => [holder.held, e]
+  print("${held().length} ${after(1)}") // expect: 2 2
+
+  // Given to a function that's the compiler's own, and made in one.
+  print("${held().sortedBy(_ => 1).length} ${wrap(d)}") // expect: 2 1
+
+  // Twice as big each time, so 4095 types.
+  let p = ((1, 2), (3, 4))
+  let q = ((p, p), (p, p))
+  let r = ((q, q), (q, q))
+  let s = ((r, r), (r, r))
+  let t = ((s, s), (s, s))
+  let u = [(t, t)]
+  let first = () => u[0][1][1][1][1][1][1][1][1][1][1][1]
+  print("${first()}") // expect: 4
+
+  let chain = R01 { next: Some((Some((Some((R02 { next: None }, 1)), 2)), 3)) }
+  print("${chain.next.isSome()}") // expect: true
+}

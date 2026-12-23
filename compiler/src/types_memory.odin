@@ -65,7 +65,6 @@ reachable :: proc(t: ^Type) -> map[string]^Type {
 		key := type_key(u)
 		if key in seen do continue
 		seen[strings.clone(key)] = u
-		if grows_without_end(u) do continue
 		append(&stack, ..held_types(u))
 	}
 	return seen

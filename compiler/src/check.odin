@@ -311,7 +311,6 @@ Checker :: struct {
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
 	walked:       [dynamic]^Instance, // each instance `walk_concrete` made, in the order it made them
 	walked_marks: []string, // each `$mark` `walk_concrete` came to, which lowering starts from: see `Lab_IR_Start`
-	grew_said:    bool, // the walk said what's made at a bigger type each time, so lowering, which comes to it again, doesn't
 	not_built:    [dynamic]Not_Built, // what `lower_to_check` came to and couldn't lower, which `check` warns of: see `say_not_built`
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own

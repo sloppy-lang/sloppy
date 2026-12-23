@@ -62,7 +62,6 @@ ctype :: proc(t: ^Type, from: []^Type = nil, to: []^Type = nil) -> ^C_Type {
 	ct.key, ct.type, ct.name = strings.clone(key), t, "SlUnit"
 	ct.id = stable_id(tprintf("type %s", key))
 	g.ctypes[ct.key] = ct
-	if grows_without_end(t) do return ct
 
 	#partial switch t.kind {
 	case .Prim: ct.name = PRIM_NAMES[t.prim]

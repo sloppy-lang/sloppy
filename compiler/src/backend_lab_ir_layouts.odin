@@ -6,7 +6,7 @@ import "core:hash"
 // destruction. Publish the pointer before walking a recursive record's fields.
 // No recursive edge may require the size of an unfinished inline value.
 lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
-	if t == nil || depth > 96 do return false
+	if t == nil do return false
 	ct := lab_ir_layout(g, t)
 	if ready, seen := g.ir_only.ready[ct]; seen {
 		if !ready && depth > 0 && g.ir_only.active[ct] {
