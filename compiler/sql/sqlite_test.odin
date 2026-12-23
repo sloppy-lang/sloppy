@@ -189,6 +189,31 @@ sqlite_writes :: proc(t: ^testing.T) {
 	testing.expect(t, len(refused.errors) > 0)
 }
 
+// SQLite has other ways to say what to do when the row's there. See `what_a_statement_changes_is_kept`.
+@(test)
+what_a_sqlite_statement_changes_is_kept :: proc(t: ^testing.T) {
+	f := fixture(t)
+	for each in ([]struct {
+		query:   string,
+		changes: bit_set[Change],
+		begins:  bool,
+	}{
+		{"insert into tags (name, weight) values ('a', 1)", {.Insert}, false},
+		{"insert or abort into tags (name, weight) values ('a', 1)", {.Insert}, false},
+		{"insert or ignore into tags (name, weight) values ('a', 1)", {}, false},
+		{"insert or replace into tags (name, weight) values ('a', 1)", {}, false},
+		{"replace into tags (name, weight) values ('a', 1)", {}, false},
+		{"insert into tags (name, weight) values ('a', 1) on conflict do nothing", {}, false},
+		{"update tags set weight = 2", {.Update}, false},
+		{"delete from tags", {.Delete}, false},
+		{"savepoint here", {}, true},
+	}) {
+		got := analyze(f.cat, each.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", each.query, got.errors)
+		testing.expectf(t, got.changes == each.changes && got.begins == each.begins, "%s changes %v, begins: %v", each.query, got.changes, got.begins)
+	}
+}
+
 @(test)
 sqlite_parameters :: proc(t: ^testing.T) {
 	f := fixture(t)

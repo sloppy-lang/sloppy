@@ -125,6 +125,16 @@ Analysis :: struct {
 	// Each parameter written to a column as it is, with no function or cast around it, so the column gets what the program sends, when
 	// `keep_writes` is set: `sloppy lint` holds what such a column can take against the rule of the type bound to it (see `column_rule.odin`).
 	writes:      []Write,
+	// What it writes, itself or in a `with`. An insert that says what to do when the row's there, as `on conflict do nothing`, isn't kept: it
+	// makes sure there's one, which can be done again. See lint_undone.odin.
+	changes:     bit_set[Change],
+	begins:      bool, // it's a transaction's `begin`, `savepoint` or the like
+}
+
+Change :: enum {
+	Insert,
+	Update,
+	Delete,
 }
 
 Write :: struct {
@@ -278,6 +288,7 @@ Analyzer :: struct {
 	lints:       [dynamic]Lint,
 	where_not_null: [dynamic]string, // see `Analysis`
 	writes:      [dynamic]Write, // see `Analysis`
+	changes:     bit_set[Change], // see `Analysis`
 	trigger_can_skip: bool, // see `Analysis`
 	// A query of the program's, whose use of the session's time zone time's rules check, as against a view in its schema, whose migration can't
 	// change once it's run. See time.odin.
@@ -343,6 +354,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		a.money_quiet = 0
 		a.decimal_refused = false
 		a.trigger_can_skip = false
+		a.changes = {}
 		a.scope = nil
 		switch node_kind {
 		case "SelectStmt":
@@ -365,6 +377,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 				out = analyze_merge(&a, body)
 			}
 		case "TruncateStmt":
+			a.changes += {.Delete}
 			kind = .Utility
 			out = Select_Out{card = .Count}
 			analyze_truncate(&a, body)
@@ -374,7 +387,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 			kind = .Utility
 			out = Select_Out{card = .Count}
 		case:
-			return Analysis{kind = .Utility, cardinality = .Count}
+			return Analysis{kind = .Utility, cardinality = .Count, begins = node_kind == "TransactionStmt"}
 		}
 		// What the functions the schema declares that it calls can break, as `select add_email($1)`. Only for a program's own statement: a view's
 		// or a `create table as`'s query, analyzed while the schema loads, keeps nothing of it, and a statement that reads the view follows
@@ -408,6 +421,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		lints = a.lints[:],
 		where_not_null = a.where_not_null[:],
 		writes = a.writes[:],
+		changes = a.changes,
 		trigger_can_skip = a.trigger_can_skip,
 		notes = a.notes[:],
 	}
@@ -3551,6 +3565,7 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 	conflict := field(body, "onConflictClause")
 	action := text_of(conflict, "action")
+	if conflict == nil && !a.replace do a.changes += {.Insert}
 	upsert_set := make([dynamic]string)
 	// The columns `do update set` gives what was coming for them, as `set email = excluded.email`, which keeps a key the conflict was on.
 	kept_as_coming := make([dynamic]string, context.temp_allocator)
@@ -3707,6 +3722,7 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 	relation, rel := target_relation(a, field(body, "relation"))
 	if relation == nil do return {}
+	a.changes += {.Update}
 	append(&scope.frames, frame_of(rel))
 	add_from(a, field(body, "fromClause"))
 	if has(body, "whereClause") {
@@ -3948,6 +3964,7 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 	relation, rel := target_relation(a, field(body, "relation"))
 	if relation == nil do return {}
+	a.changes += {.Update}
 	location := int(int_of(field(body, "relation"), "location", -1))
 	append(&scope.frames, frame_of(rel))
 	source := from_item(a, field(body, "sourceRelation"))
@@ -4180,6 +4197,7 @@ analyze_delete :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 	relation, rel := target_relation(a, field(body, "relation"))
 	if relation == nil do return {}
+	a.changes += {.Delete}
 	append(&scope.frames, frame_of(rel))
 	add_from(a, field(body, "usingClause"))
 	if has(body, "whereClause") {
