@@ -1,0 +1,51 @@
+import std/json
+
+// A number that's short enough is made into a float with one multiplication or division, and any other by the C library. Zeros at its end make a
+// number too long for the first, so each of these is read both ways.
+fn read(text: string): string { return text.toFloat()?.toString() ?? "none" }
+
+fn inJson(text: string): string {
+  return match json.decode<float>(text) {
+    Ok(x) => x.toString()
+    Err(_) => "none"
+  }
+}
+
+fn longer(text: string): string {
+  let e = text.lower().indexOf("e") ?? text.length
+  let digits = text.slice(0, to: e)
+  let point = if digits.contains(".") { "" } else { "." }
+  return "${digits}${point}00000000000000000000${text.slice(e)}"
+}
+
+fn alike(text: string): bool {
+  let there = read(longer(text))
+  if read(text) == there && inJson(text) == there { return true }
+  print("${text} is ${there}, and was read as ${read(text)} and ${inJson(text)}")
+  return false
+}
+
+fn main() {
+  // The last ones that are short enough, and the first that aren't: 2^53, and ten to the 22nd.
+  let edges = ["9007199254740992", "9007199254740993", "9007199254740991e22", "9007199254740991e23", "1e22", "1e23", "1e-22", "1e-23", "123456789012345678",
+    "0.1", "0.30000000000000004", "1.7976931348623157e308", "5e-324", "0", "-0", "0e99", "-0.0e-7", "1E5", "1e+5", "8.5e-3", "100000000000000000"]
+  print("${edges.filter(alike).length} of ${edges.length}") // expect: 21 of 21
+  // JSON doesn't have these.
+  print("${read("5.")} ${read(".5")} ${read("+1.5")} ${read("-.25e1")} ${read("1e999")} ${read(".")} ${read("1e")} ${read("1.5x")}") // expect: 5.0 0.5 1.5 -2.5 none none none none
+
+  var seed = 20261223
+  var right = 0
+  for _ in 0..40000 {
+    seed = seed *% 6364136223846793005 +% 1442695040888963407
+    let bits = seed & 9223372036854775807
+    let digits = "${1 + bits % 9999999999999999}"
+    let kept = digits.slice(0, to: 1 + bits / 7 % digits.length)
+    let at = bits / 11 % (kept.length + 1)
+    let head = if at == 0 { "0" } else { kept.slice(0, to: at) }
+    let tail = if at == kept.length { "" } else { ".${kept.slice(at)}" }
+    let sign = if bits % 3 == 0 { "-" } else { "" }
+    let power = if bits % 2 == 0 { "" } else { "e${bits / 13 % 61 - 30}" }
+    if alike("${sign}${head}${tail}${power}") { right += 1 }
+  }
+  print("${right}") // expect: 40000
+}

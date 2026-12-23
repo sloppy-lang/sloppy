@@ -1593,6 +1593,37 @@ uint64_t sl_json_in_u64(SlJsonIn *r) {
     return value;
 }
 
+/* The nearest `float` to a number from `p` to `end`, whose shape has been checked, if that takes one rounding: whole numbers up to 2^53 and powers
+   of ten up to 10^22 are floats exactly, so one times or divided by the other rounds as `strtod` does, at a tenth of the work. A number that's too
+   long for that isn't read to find out, as one with all the digits a float can have never fits. */
+static inline bool number_short(const char *p, const char *end, double *out) {
+    static const double tens[] = {1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
+                                  1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+    const bool negative = *p == '-';
+    if (negative || *p == '+') p++;
+    const char *point = NULL;
+    for (; p < end && (*p == '0' || *p == '.'); p++)
+        if (*p == '.') point = p;
+    if (end - p > (point ? 16 : 17)) return false;
+    uint64_t digits = 0;
+    for (; p < end && (*p | 0x20) != 'e'; p++) {
+        if (*p == '.') point = p;
+        else digits = digits * 10 + (uint64_t)(*p - '0');
+    }
+    int64_t power = point ? point + 1 - p : 0;
+    if (p < end) {
+        const bool below = *++p == '-';
+        if (below || *p == '+') p++;
+        int64_t n = 0;
+        for (; p < end; p++) n = n * 10 + (*p - '0');
+        power += below ? -n : n;
+    }
+    if (digits > (uint64_t)1 << 53 || power < -22 || power > 22) return false;
+    const double value = power < 0 ? (double)digits / tens[-power] : (double)digits * tens[power];
+    *out = negative ? -value : value;
+    return true;
+}
+
 double sl_json_in_float(SlJsonIn *r) {
     json_space(r);
     bool whole;
@@ -1600,7 +1631,8 @@ double sl_json_in_float(SlJsonIn *r) {
         r->failed = true;
         return 0;
     }
-    const double value = strtod((const char *)r->at, NULL);
+    double value;
+    if (!number_short((const char *)r->at, (const char *)r->key, &value)) value = strtod((const char *)r->at, NULL);
     if (value > 1.7976931348623157e308 || value < -1.7976931348623157e308) {
         r->failed = true;
         return 0;
@@ -2594,7 +2626,7 @@ bool sl_string_to_float(const SlString *s, double *out) {
     }
     ok = ok && p == end;
     if (ok) {
-        *out = strtod(s->bytes, NULL);
+        if (!number_short(s->bytes, end, out)) *out = strtod(s->bytes, NULL);
         ok = !isinf(*out);
     }
     return ok;
