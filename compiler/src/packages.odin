@@ -26,6 +26,9 @@ Package :: struct {
 	consts:  map[string]^Binding,
 	imports: []File_Imports, // by the package file that wrote them
 	row_count_queries: map[string]bool, // the generated functions for statements that only say how many rows they touched
+	// What a lint keeps of its queries, for lint_undone.odin: the generated functions for those that write, and whether one is a `begin` or the like.
+	writing_queries: map[string]Query_Write,
+	begins_by_hand:  bool,
 	failed:  bool, // an import already reported, so what's asked of it isn't reported too
 	hinted:  map[string]int, // names already reported as needing an import, by where
 	step_lines: [dynamic]Step_Line, // each line of a `.feature` file and the step it was bound to, for an editor: see gherkin.odin

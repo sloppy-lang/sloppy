@@ -81,6 +81,7 @@ build/sloppy check ../examples/window/window.slop
 | `src/derived_lower.odin` | `view` and `changes` types, each made an ordinary record |
 | `src/comptime.odin`, `paths.odin`, `mapped.odin`, `rule_asks.odin`, `rule_runner.odin` | `inline for`, `@` paths, packages made at build time, and `where` rules run at build time |
 | `src/format.odin`, `lint.odin`, `fix.odin`, `habits.odin` | `sloppy fmt`, `lint`, `fix`, and what people write from other languages |
+| `src/lint_undone.odin` | `write-not-undone`, the lint that follows a whole program |
 | `src/query_index.odin`, `query.odin`, `complete.odin`, `lsp.odin` | What an editor asks, and `sloppy lsp` |
 | `src/doc.odin`, `help.odin` | `sloppy doc`, `sloppy reference` and `sloppy help` |
 | `src/watch.odin` | `--watch` for `run` and `test` |

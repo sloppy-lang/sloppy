@@ -1,0 +1,8 @@
+import orders
+import std/sql { Db, DbError }
+
+// Another program with the same package, of which `sloppy lint` with no path says what it finds once.
+fn main(): Result<void, orders.NoSuchOrder | DbError> {
+  let db = try Db.open("orders.db")
+  return orders.follow(db, 3, 4)
+}

@@ -1281,14 +1281,10 @@ Column_Rule_Said :: struct {
 // says nothing.
 @(private = "file")
 writes_fit_rules :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) {
-	call, is_call := q.call.v.(Call)
-	if !is_call do return
 	for w in result.writes {
 		i := w.param - 1
-		if i < 0 || i >= len(result.params) || q.batch != nil && in_batch(q, i) do continue
-		if _, _, spread := spread_of(l, i); spread do continue
-		arg := i + 1 - spread_before(l, i)
-		if arg < 0 || arg >= len(call.args) do continue
+		value := value_written(l, q, result, i)
+		if value == nil do continue
 		origin := result.params[i].origin
 		bound, is_bound := l.bindings[origin]
 		if !is_bound || !strings.has_prefix(bound, l.db.qualifier) do continue
@@ -1303,8 +1299,8 @@ writes_fit_rules :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) {
 		if ph.source < 0 || ph.source_end > len(l.file.text) || ph.source_end <= ph.source do continue
 		said: Column_Rule_Said
 		once := ""
-		if value, known := known_value(l, decl, call.args[arg].value, q); known {
-			said = column_takes_value(l, origin, w.relation, w.column, decl, value)
+		if sent, known := known_value(l, decl, value, q); known {
+			said = column_takes_value(l, origin, w.relation, w.column, decl, sent)
 		} else {
 			key := fmt.tprintf("%p %s %s.%s.%s", decl, l.db.name, w.relation.schema, w.relation.name, w.column.name)
 			asked: bool
@@ -1315,9 +1311,59 @@ writes_fit_rules :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) {
 			once = strings.clone(key)
 		}
 		if !said.found do continue
-		help := fmt.aprintf("%s%s", said.help, way_out(l, said, l.file.text[ph.source:ph.source_end], optional_written(l, q, result.params[i], call.args[arg].value)))
+		help := fmt.aprintf("%s%s", said.help, way_out(l, said, l.file.text[ph.source:ph.source_end], optional_written(l, q, result.params[i], value)))
 		append(&c.pkg.sql_lints, Sql_Lint{l.file, pos_at(l.file, ph.source), ph.source_end, said.message, help, "rule-wider-than-column", said.related, once, q.id, l.methods ? l.db.key : ""})
 	}
+}
+
+// What the program sends for the parameter at `i`, if that's one value of its own.
+@(private = "file")
+value_written :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, i: int) -> ^Expr {
+	call, is_call := q.call.v.(Call)
+	if !is_call || i < 0 || i >= len(result.params) || q.batch != nil && in_batch(q, i) do return nil
+	if _, _, spread := spread_of(l, i); spread do return nil
+	arg := i + 1 - spread_before(l, i)
+	return arg >= 0 && arg < len(call.args) ? call.args[arg].value : nil
+}
+
+// For `sloppy lint` too, `write-not-undone`: what a statement that writes does.
+@(private = "file")
+written_by :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) -> Query_Write {
+	breaks := make([dynamic]Query_Break)
+	add :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, breaks: ^[dynamic]Query_Break, kind: sql.Violation_Kind, constraint: rawptr, relation: ^sql.Relation, columns: []string) {
+		values := make([dynamic]^Expr)
+		for column in columns do for w in result.writes do if w.relation == relation && w.column.name == column {
+			if value := value_written(l, q, result, w.param - 1); value != nil do append(&values, value)
+			break
+		}
+		// An `update` leaves the rest as they are. In an `insert`, one that isn't the program's comes from a `select` or is written out, and
+		// then it isn't known what would break it.
+		if len(values) == len(columns) || len(values) > 0 && result.changes == {.Update} do append(breaks, Query_Break{violation_error(kind), constraint, values[:]})
+	}
+	for v in result.violations {
+		relation: ^sql.Relation
+		for w in result.writes do if w.relation.name == v.relation do relation = w.relation
+		if relation == nil {
+			append(&breaks, Query_Break{error = violation_error(v.kind)})
+			continue
+		}
+		switch v.kind {
+		case .Unique:
+			for &key in relation.unique_keys do if key.name == v.name {
+				// A key of one column is most often an id that's made for the row, which nothing else has.
+				if !key.primary || len(key.columns) > 1 do add(l, q, result, &breaks, v.kind, &key, relation, key.columns)
+			}
+			for &key in relation.other_unique do if key.name == v.name do add(l, q, result, &breaks, v.kind, &key, relation, key.columns)
+		case .Foreign_Key:
+			// SQLite's have no names.
+			for &key in relation.foreign_keys do if key.name == v.name do add(l, q, result, &breaks, v.kind, &key, relation, key.columns)
+		case .Check:
+			for &check in relation.checks do if check.name == v.name do add(l, q, result, &breaks, v.kind, &check, relation, check.columns)
+		case .Not_Null:
+			append(&breaks, Query_Break{error = violation_error(v.kind)})
+		}
+	}
+	return {result.changes == {.Delete}, breaks[:]}
 }
 
 // What the help says after tightening the rule, or writing a value the column holds: a cast in the SQL, `${code}::varchar(5)`, or on SQLite,
@@ -3083,7 +3129,11 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	}
 	l.fitting = Field{location = -1}
 	if !numeric_literals_fit(l, q, result) do return
-	if linting do writes_fit_rules(l, q, result)
+	if linting {
+		writes_fit_rules(l, q, result)
+		if result.changes != {} do c.pkg.writing_queries[fmt.aprintf("$sql_%d", q.id)] = written_by(l, q, result)
+		if result.begins do c.pkg.begins_by_hand = true
+	}
 	for param in result.params {
 		if type, private := l.private[param.origin]; private {
 			report(l.file, q.pos, q.end, fmt.tprintf("a value here is a `%s`, which `%s` doesn't make public, so a query here can't take one", type, l.db.from.path), fmt.tprintf("Make it `pub type %s` in `%s`.", type, l.db.from.path))
@@ -5781,6 +5831,7 @@ lower_deferred :: proc(l: ^Lower, q: ^Sql_Query) {
 			c.pkg.row_count_queries[made] = true
 			c.pkg.row_count_queries[name] = true
 		}
+		if write, writes := c.pkg.writing_queries[fmt.tprintf("$sql_%d", clone.id)]; writes do c.pkg.writing_queries[name] = write
 		values := make(map[int]string, context.temp_allocator)
 		for item, k in items do values[params[k]] = in_wrapper(item.value, path, set.param)
 		write_wrapper(l, q, clone, lowered, made, values)

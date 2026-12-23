@@ -1,0 +1,9 @@
+import orders
+import std/sql { Db, DbError }
+
+// `write-not-undone` in a package of the program's: only the program with `main` knows whether a transaction is open where it's called.
+fn main(): Result<void, orders.NoSuchOrder | DbError> {
+  let db = try Db.open(":memory:")
+  print("${orders.follow(db, 1, 2).isOk()}")
+  return db.transaction(() => orders.swap(db, 1, 2))
+}

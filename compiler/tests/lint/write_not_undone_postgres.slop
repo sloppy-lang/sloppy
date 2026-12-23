@@ -1,0 +1,62 @@
+import std/sql { CheckViolation, Db, DbError, ForeignKeyViolation, UniqueViolation }
+
+// `write-not-undone` on PostgreSQL, where a constraint has a name and a statement can write in a `with`. write_not_undone.slop has the rest.
+schema {
+  create table teams (id bigint primary key, name text not null, constraint one_name unique (name));
+  create table people (
+    id bigint primary key,
+    team bigint not null constraint on_a_team references teams (id),
+    email text not null constraint one_email unique,
+    age bigint not null constraint grown check (age >= 18)
+  );
+  create table gone (id bigint primary key, email text not null);
+}
+
+type NoSuchTeam = { id: int }
+
+fn team(db: Db, id: int): Result<string, NoSuchTeam | DbError> {
+  let name = try db.sql { select name from teams where id = ${id} } else { return Err(NoSuchTeam { id }) } // related: what's returned then
+  return Ok(name)
+}
+
+fn withItsFirst(db: Db, id: int, name: string, email: string): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  try db.sql { insert into teams (id, name) values (${id}, ${name}) } // related: written by then
+  try db.sql { insert into people (id, team, email, age) values (${id}, ${id}, ${email}, 30) } // lint: this can return `UniqueViolation` after `withItsFirst` has written
+  return Ok()
+}
+
+fn withSomeoneYoung(db: Db, id: int, name: string, age: int): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  try db.sql { insert into teams (id, name) values (${id}, ${name}) } // related: written by then
+  try db.sql { insert into people (id, team, email, age) values (${id}, ${id}, ${name}, ${age}) } // lint: this can return `CheckViolation` after `withSomeoneYoung` has written
+  return Ok()
+}
+
+fn afterMovingThem(db: Db, id: int, other: int): Result<void, NoSuchTeam | UniqueViolation | DbError> {
+  try db.sql { with left_it as (delete from people where team = ${id} returning id, email) insert into gone (id, email) select id, email from left_it } // related: written by then
+  let to = try team(db, other) // lint: this can return `NoSuchTeam` after `afterMovingThem` has written
+  try db.sql { insert into gone (id, email) values (${other}, ${to}) }
+  return Ok()
+}
+
+// Not named. The team is the one it has just made, and whoever's there already is left as they are.
+fn ofTheTeamItMade(db: Db, id: int, name: string, email: string): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  try db.sql { insert into teams (id, name) values (${id}, ${name}) }
+  try db.sql { insert into people (id, team, email, age) values (${id}, ${id}, ${email}, 30) on conflict do nothing }
+  return Ok()
+}
+
+fn allOrNone(db: Db, id: int, name: string, email: string): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  return db.transaction(() => withItsFirstIn(db, id, name, email))
+}
+
+fn withItsFirstIn(db: Db, id: int, name: string, email: string): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  try db.sql { insert into teams (id, name) values (${id}, ${name}) }
+  try db.sql { insert into people (id, team, email, age) values (${id}, ${id}, ${email}, 30) }
+  return Ok()
+}
+
+fn main() {
+  let db = Db.connect("").expect("connects")
+  print("${withItsFirst(db, 1, "a", "b").isOk()} ${withSomeoneYoung(db, 1, "a", 3).isOk()} ${afterMovingThem(db, 1, 2).isOk()}")
+  print("${ofTheTeamItMade(db, 1, "a", "b").isOk()} ${allOrNone(db, 1, "a", "b").isOk()}")
+}

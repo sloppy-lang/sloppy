@@ -22,6 +22,50 @@ On SQLite a transaction begins with `begin immediate`, so it waits for the write
 
 Any timeout, of a statement, a transaction or `.timeout(d)`, is a `DbError` with state `57014` on both engines. A lock timeout on PostgreSQL is `55P03`. A stream's `.timeout` covers it from the query to its last row.
 
+## What an `Err` leaves behind
+
+With no transaction open, what a function has written stays when it then returns an `Err`. Here the first book is on the cart when it turns out that there's no other one:
+
+```slop fragment
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table books (id text primary key not null, shelf text not null);
+}
+
+type NoSuchBook = { id: string }
+
+fn shelfOf(db: Db, id: string): Result<string, NoSuchBook | DbError> {
+  let shelf = try db.sql { select shelf from books where id = ${id} } else { return Err(NoSuchBook { id }) }
+  return Ok(shelf)
+}
+
+fn swap(db: Db, one: string, other: string): Result<void, NoSuchBook | DbError> {
+  let from = try shelfOf(db, one)
+  try db.sql { update books set shelf = 'cart' where id = ${one} }
+  let to = try shelfOf(db, other)
+  try db.sql { update books set shelf = ${from} where id = ${other} }
+  try db.sql { update books set shelf = ${to} where id = ${one} }
+  return Ok()
+}
+```
+
+In a program that calls `swap`, [`sloppy lint`](/docs/tools#format-and-lint) reports that as `write-not-undone`:
+
+```text
+books.slop:17:12: lint: this can return `NoSuchBook` after `swap` has written to the database, and nothing undoes that
+    let to = try shelfOf(db, other)
+             ^^^^^^^^^^^^^^^^^^^^^^
+```
+
+Any of these answers it:
+
+- Look first: get both shelves before writing anything.
+- Do it all in `db.transaction(() => { ... })`, in `swap` or around every call of it.
+- Say that the write is meant to stay, as a count of wrong passwords is, by giving that one statement a transaction of its own: `let _ = try db.transaction(() => db.sql { insert into tries (email) values (${email}) })`.
+
+The lint follows the calls from `main` to find what runs with no transaction open, so it has nothing to say of what no program calls. It reports an `Err` that the program makes, or a constraint that a later statement breaks, and not that the database failed, which can come at any time. Reading back the row that was just written isn't reported, nor is what comes after waiting for something else, as another server's answer, since a transaction shouldn't stay open over that. An insert with an `on conflict` doesn't count as a write, as doing it again does no harm.
+
 ## One task at a time
 
 A connection runs one statement at a time, and another task's statements mustn't land inside a transaction. So a `Db` counts as mutable, and a task can't capture one:
