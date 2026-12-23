@@ -210,7 +210,8 @@ Saving :: struct {
 	saved: bool,
 }
 
-// Waits until the maker has said it read `input.txt`, then saves it as an editor does, and lets the maker finish by making `go`.
+// Waits until the maker has read `input.txt`, then saves it as an editor does, and lets the maker finish by making `go`. It says which file it reads
+// just before it does, so its first look for `go`, which comes after, is what shows that it has.
 @(private = "file")
 save_while_it_runs :: proc(s: ^Saving) {
 	mapper := SAVED_DIR + "/.cache/sloppy/mapper"
@@ -222,7 +223,7 @@ save_while_it_runs :: proc(s: ^Saving) {
 			for f in inside {
 				if !strings.has_prefix(f.name, "reads.told") do continue
 				told, _ := os.read_entire_file(f.fullpath, context.temp_allocator)
-				if !strings.contains(string(told), "/input.txt\n") do continue
+				if !strings.contains(string(told), "/go\n") do continue
 				_ = os.write_entire_file(SAVED_DIR + "/input.new", "new!\n")
 				_ = os.rename(SAVED_DIR + "/input.new", SAVED_DIR + "/input.txt")
 				s.saved = true
@@ -259,7 +260,7 @@ pub fn make(path: string): Result<build.PackageSource, Error> {
 	code, output := run_made_project(dir)
 	thread.join(saver)
 	thread.destroy(saver)
-	testing.expectf(t, saving.saved, "the maker never said it read input.txt:\n%s", output)
+	testing.expectf(t, saving.saved, "the maker never looked for `go`:\n%s", output)
 	testing.expectf(t, code == 0 && output == "old!\n", "made from what it read, exit %d:\n%s", code, output)
 	made, _ := os.read_all_directory_by_path(dir + "/.cache/sloppy/mapper", context.allocator)
 	if testing.expectf(t, len(made) == 1, "one made package should be in the cache, and %d are", len(made)) {
