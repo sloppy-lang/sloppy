@@ -1277,6 +1277,38 @@ a_parameter_written_as_it_is_is_kept_with_its_column :: proc(t: ^testing.T) {
 	}
 }
 
+// What a statement writes, in a `with` too, for `sloppy lint`. An insert that says what to do when the row's there makes sure that there's one,
+// which can be done again, so that isn't kept.
+@(test)
+what_a_statement_changes_is_kept :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `create table notes (id int primary key, a text); create table old (id int primary key, a text);`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for each in ([]struct {
+		query:   string,
+		changes: bit_set[Change],
+		begins:  bool,
+	}{
+		{"select a from notes where id = $1", {}, false},
+		{"insert into notes (id, a) values ($1, $2)", {.Insert}, false},
+		{"insert into notes (id, a) values ($1, $2) on conflict do nothing", {}, false},
+		{"insert into notes (id, a) values ($1, $2) on conflict (id) do update set a = excluded.a", {}, false},
+		{"update notes set a = $1", {.Update}, false},
+		{"delete from notes where id = $1", {.Delete}, false},
+		{"truncate notes", {.Delete}, false},
+		{"merge into notes n using old o on n.id = o.id when matched then update set a = o.a when not matched then insert values (o.id, o.a)", {.Update}, false},
+		{"with gone as (delete from notes returning id, a) insert into old (id, a) select id, a from gone", {.Insert, .Delete}, false},
+		{"with gone as (delete from notes returning id) select id from gone", {.Delete}, false},
+		{"create table made (id int)", {}, false},
+		{"begin", {}, true},
+		{"savepoint here", {}, true},
+	}) {
+		got := analyze(cat, each.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", each.query, got.errors)
+		testing.expectf(t, got.changes == each.changes && got.begins == each.begins, "%s changes %v, begins: %v", each.query, got.changes, got.begins)
+	}
+}
+
 // A `before` row trigger can skip the row, with `return null` or `raise(ignore)`, and on PostgreSQL change what's written. Where one can,
 // `returning` can't say there's a row, nor that what the `where` or the `set` ruled out isn't there; where what it does is read and it
 // can't, it can.
