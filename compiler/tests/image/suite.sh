@@ -51,7 +51,7 @@ chmod +x build/sloppy
 echo "SKIPPED what --sanitize checks, everywhere below: musl has no ASan, so those programs are built without it, and have to do the same"
 odin test sql -out:build/sql_tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false -debug || status=1
 # Without the broken-code sweeps, which only look at what the parser and checker make of bad code, so musl has no say in it. They were most of this suite's time.
-odin test src -out:build/tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false -define:SLOPPY_TEST_TIER=swept -debug "$@" || status=1
+SLOPPY_TEST_TIER=swept odin test src -out:build/tests -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false -debug "$@" || status=1
 # For the scripts, which ask less of a clang that's named. Some of the tests above put a clang of their own on the PATH, which this would hide.
 export SLOPPY_CC=$PWD/build/musl-cc/clang
 step tests/workers/test.sh

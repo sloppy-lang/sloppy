@@ -128,7 +128,7 @@ values_widen_into_nested_unions :: proc(t: ^testing.T) {
 	testing.expectf(t, n > 1000, "only %d values were made", n)
 
 	// What a program makes of them, under the sanitizers, as what's widened is converted.
-	when TEST_TIER == "quick" do return
+	if test_tier() == "quick" do return
 	dir := "build/widening"
 	write_program(t, dir, {{"main.slop", text}})
 	code, output := sloppy_in(dir, "build", "--sanitize", "-o", "widening", "main.slop")

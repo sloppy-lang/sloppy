@@ -4,7 +4,7 @@
 #   ./test.sh               everything but the apps (APPS below), and it goes on past a failure to report them all
 #   ./test.sh --all         everything, the apps too
 #   ./test.sh --changed [BASE]   the steps what changed since BASE touches, committed or not, the apps among them: see CHANGED below. BASE is where this branch left master unless given
-#   ./test.sh --quick       about forty seconds, for while changing something: no broken-code sweeps, servers or apps, and no timed programs
+#   ./test.sh --quick       about a minute, for while changing something: no broken-code sweeps, servers or apps, and no timed programs
 #   ./test.sh --only a,b    just those compiler tests, by name
 #   ./test.sh --lanes a,b   just those lanes, of those in LANES below without `_lane`, and `sweeps`: the Nightly runs a few on each of its machines
 #   ./test.sh --which PATH...    nothing run: each path and a step it would run, a line each, or `all`; with no paths, each step and its directory
@@ -70,22 +70,37 @@ while [ $# -gt 0 ]; do
 	shift
 done
 
-if ! $which; then
-	mkdir -p build
-	sql/deps.sh || exit 1
-	odin build src -out:build/sloppy -debug || exit 1
+build_compiler() { # with these flags, and what it builds with
+	odin build src -out:build/sloppy "$@" || return 1
 	# What a build here builds with, as a user's does: the kit beside the compiler. This only builds what changed: under a second when nothing did,
 	# about a minute from nothing. It says what's missing where it can't, and the tests build with `--release` and the sanitizers, which are llvm.so's.
 	# Without a clang of its own where KIT_LLVM would give it one: tests watch the one on the PATH, and take it away. test_alpine.sh tries the kit's.
-	KIT_CLANG=0 kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; exit 1; }
-	[ -e build/kit/llvm.so ] || { echo "the tests need the kit's llvm.so, which kit/build.sh builds where there's an llvm-config of clang's version (LLVM_CONFIG says which)" >&2; exit 1; }
-fi
+	KIT_CLANG=0 kit/build.sh >build/kit.log 2>&1 || { cat build/kit.log; return 1; }
+	[ -e build/kit/llvm.so ] || { echo "the tests need the kit's llvm.so, which kit/build.sh builds where there's an llvm-config of clang's version (LLVM_CONFIG says which)" >&2; return 1; }
+}
 
 ODIN_TEST=(-define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false -debug)
+# Most of a run is the compiler, in a process of its own or in the tests'. Optimised it takes two fifths of the time, which pays for the fifteen seconds it takes
+# to build, where unoptimised is four. In separate modules, as one takes two minutes, and is only a fifth faster to run.
+OPTIMISED=(-o:speed -use-separate-modules)
 
 if [ -n "$only" ]; then
+	mkdir -p build
+	sql/deps.sh && build_compiler -debug || exit 1
 	exec odin test src -out:build/tests_only "${ODIN_TEST[@]}" "-define:ODIN_TEST_NAMES=sloppy.${only//,/,sloppy.}" ${passed_on[@]+"${passed_on[@]}"}
 fi
+
+# One build is all of the compiler's tests, the sweeps too, and is told which to run and what to leave out (SLOPPY_TEST_TIER). It writes its report to file
+# descriptor 9, which is a different file for each process that runs it.
+build_tests() {
+	odin build src -build-mode:test -out:build/tests "${ODIN_TEST[@]}" "${OPTIMISED[@]}" -define:ODIN_TEST_JSON_REPORT=/proc/self/fd/9 -define:ODIN_TEST_LOG_STATE_CHANGES=true ${passed_on[@]+"${passed_on[@]}"} >build/tests_build.log 2>&1
+	echo $? >build/tests.built
+}
+tests_built() { # once `build_tests` is done, whether it went well
+	# Not `wait`: the build is a sibling of what runs this, and not its child.
+	until [ -s build/tests.built ]; do sleep 0.2; done
+	[ "$(cat build/tests.built)" = 0 ]
+}
 
 report=()
 failed=()
@@ -123,22 +138,15 @@ odin_events() { # its JSON report, then the file for the events
 # These only work out what a broken program means, on one core and with nothing timed, so they can go alongside what's below and take no time from it. Each has a
 # process of its own, since what the checker knows is global, and the long ones are shared out over several, as they'd otherwise be the last thing to finish.
 SWEEPS=(broken_code_does_not_crash broken_code_gets_answers_or_nothing_but_no_crash too_deep_is_one_error broken_features_do_not_crash)
-SWEEP_SHARDS=(6 3 1 3)
+SWEEP_SHARDS=(4 2 1 1) # so that all but the third, which is short, end together
 sweep_pids=()
-# They're one build, optimised, with the sweep picked when it's run: an optimised compiler gets through a broken program in a third of the
-# time, which pays for the forty seconds it takes to build many times over, and one build is a gigabyte where three were three.
-build_sweeps() {
-	odin build src -build-mode:test -out:build/sweeps -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_TRACK_MEMORY=false -o:speed -debug >build/sweeps.log 2>&1
-	echo $? >build/sweeps.built
-}
-run_sweep() { # which sweep, once `build_sweeps` has said the build is there
-	local out="build/sweep_$1" shard pids=() code=0 started=$SECONDS
-	# Not `wait`: the build is this one's sibling, and not its child.
-	until [ -f build/sweeps.built ]; do sleep 1; done
-	[ "$(cat build/sweeps.built)" = 0 ] || { cp build/sweeps.log "$out.log"; return 1; }
+run_sweep() { # which sweep
+	local out="build/sweep_$1" shard pids=() code=0 started
+	tests_built || { cp build/tests_build.log "$out.log"; return 1; }
+	started=$SECONDS
 	: >"$out.log"
 	for ((shard = 0; shard < SWEEP_SHARDS[$1]; shard++)); do
-		SLOPPY_SWEEP_SHARD=$shard/${SWEEP_SHARDS[$1]} build/sweeps "-tests:sloppy.${SWEEPS[$1]}" >"${out}_$shard.log" 2>&1 &
+		SLOPPY_SWEEP_SHARD=$shard/${SWEEP_SHARDS[$1]} build/tests "-tests:sloppy.${SWEEPS[$1]}" >"${out}_$shard.log" 2>&1 9>/dev/null &
 		pids+=($!)
 	done
 	for shard in "${pids[@]}"; do wait "$shard" || code=1; done
@@ -148,16 +156,15 @@ run_sweep() { # which sweep, once `build_sweeps` has said the build is there
 tier=quick
 $quick || tier=swept
 
-# These can't use threads, since what the checker knows is global, so they're shared out by name over a few processes. None of them write where another does.
+# These can't use threads, since what the checker knows is global, so they're shared out by name over a few processes. None of them write where another reads or writes.
 # A quick run has the machine to itself, so it can have more of them; a full one shares its cores with the lanes and the sweeps. Each process takes a few
 # hundred MB at most, so either count fits the suite's memory limit.
 COMPILER_SHARDS=$($quick && echo 12 || echo 6)
-# One build, and each part is that build told which tests to run. A part gets tests by how long each took last time (build/test_times,
-# which each run leaves), so the parts end together: by position, one part once had two thirds of the work. The build writes its report to
-# file descriptor 9, which is a different file for each part.
+# A part gets tests by how long each took last time (build/test_times, which each run leaves), so the parts end together: by position, one part once had two
+# thirds of the work.
 compiler_tests() {
 	local lists=() pids=() code=0 i
-	odin build src -build-mode:test -out:build/tests "${ODIN_TEST[@]}" "-define:SLOPPY_TEST_TIER=$tier" -define:ODIN_TEST_JSON_REPORT=/proc/self/fd/9 -define:ODIN_TEST_LOG_STATE_CHANGES=true ${passed_on[@]+"${passed_on[@]}"} >build/tests_build.log 2>&1 || { cat build/tests_build.log; return 1; }
+	tests_built || { cat build/tests_build.log; return 1; }
 	mapfile -t lists < <(grep -h -A1 '^@(test)' src/*_test.odin | sed -n 's/^\([a-z_0-9]*\) :: proc.*/\1/p' | awk -v parts="$COMPILER_SHARDS" '
 		FILENAME != "-" { took[$2] = $1; next }
 		{ names[++count] = $1; if (!($1 in took)) took[$1] = 1 }
@@ -174,7 +181,7 @@ compiler_tests() {
 		}' "$( [ -f build/test_times ] && echo build/test_times || echo /dev/null )" -)
 	rm -f build/tests_[0-9]*.log build/steps/compiler_[0-9]*.json
 	for i in "${!lists[@]}"; do
-		build/tests "-tests:${lists[$i]}" >"build/tests_$i.log" 2>&1 9>"build/steps/compiler_$i.json" &
+		SLOPPY_TEST_TIER=$tier build/tests "-tests:${lists[$i]}" >"build/tests_$i.log" 2>&1 9>"build/steps/compiler_$i.json" &
 		pids+=($!)
 	done
 	for pid in "${pids[@]}"; do wait "$pid" || code=1; done
@@ -577,12 +584,19 @@ if ! $all && ! $changed && ! $quick; then
 fi
 
 mkdir -p build/steps
-rm -f build/steps/* build/tests.log build/sweep_* build/sweeps.built
+rm -f build/steps/* build/tests.log build/tests.built build/sweep_*
 : >build/steps/report
 sweeping=false
-if ! $quick && chose sweeps && lane_on sweeps; then
-	sweeping=true
-	build_sweeps &
+if ! $quick && chose sweeps && lane_on sweeps; then sweeping=true; fi
+sql/deps.sh || exit 1
+# Beside the compiler's own build, and only where something runs it.
+building=""
+if $sweeping || { chose compiler && lane_on compiler; }; then
+	build_tests &
+	building=$!
+fi
+build_compiler "${OPTIMISED[@]}" -debug || { wait; exit 1; }
+if $sweeping; then
 	for s in "${!SWEEPS[@]}"; do
 		run_sweep "$s" &
 		sweep_pids+=($!)
@@ -595,7 +609,7 @@ for lane in "${LANES[@]}"; do
 	"$lane" &
 	lane_pids+=($!)
 done
-for pid in "${lane_pids[@]}"; do wait "$pid"; done
+for pid in "${lane_pids[@]}" $building; do wait "$pid"; done
 sweep_codes=()
 if $sweeping; then
 	for i in "${!SWEEPS[@]}"; do
@@ -619,7 +633,7 @@ if $sweeping; then
 		sweep=${SWEEPS[$i]}
 		cat "build/sweep_${i}_"*.log 2>/dev/null | grep -E '^(survived|asked) ' | awk '{ total += $2; $2 = "N"; said = $0 } END { if (said != "") { sub(/ N /, " " total " ", said); print said } }'
 		if [ "$code" -ne 0 ]; then
-			cat "build/sweep_$i.log" "build/sweep_${i}_"*.log 2>/dev/null
+			cat "build/sweep_$i.log" "build/sweep_${i}_"*.log 2>/dev/null | grep -v ' changed state to '
 			failed+=("$sweep")
 		fi
 		printf '%5ds  %s\t%s\n' "$(cat "build/sweep_$i.seconds" 2>/dev/null || echo 0)" "$sweep" "$code" >>build/steps/report

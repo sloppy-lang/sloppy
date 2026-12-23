@@ -365,7 +365,7 @@ a_fork_says_how_it_went_wrong :: proc(t: ^testing.T) {
 // A compiler spends most of its life looking at half-typed code, so it has to survive any of it.
 @(test)
 broken_code_does_not_crash :: proc(t: ^testing.T) {
-	if TEST_TIER != "all" do return
+	if test_tier() != "all" do return
 	Case :: struct {
 		program:  ^Source_File,
 		part:     Source_Part,
@@ -530,7 +530,7 @@ breakage_said :: proc(b: Breakage) -> string {
 // while it's whole. A table row that was a lone `|` crashed the compiler, and a long line took 42 s, both found by reading the code.
 @(test)
 broken_features_do_not_crash :: proc(t: ^testing.T) {
-	if TEST_TIER != "all" do return
+	if test_tier() != "all" do return
 	Case :: struct {
 		program:     ^Source_File,
 		part:        Source_Part,
@@ -1025,7 +1025,7 @@ one_mistake_gets_one_error :: proc(t: ^testing.T) {
 // Whatever it's made of, too much of it is one error saying so, and what comes after isn't reported as missing. Up to the limit it's an ordinary program.
 @(test)
 too_deep_is_one_error :: proc(t: ^testing.T) {
-	if TEST_TIER != "all" do return
+	if test_tier() != "all" do return
 	Shape :: struct {
 		start, repeat, middle, close, end: string,
 		fine:                              int,
@@ -1354,8 +1354,11 @@ run_all :: proc(t: ^testing.T, runs: []Program_Run) {
 	for &r in runs do report_run(t, &r)
 }
 
-// How `test.sh` splits the work: "swept" when the sweeps run beside this, "quick" without them. Run on its own, this runs everything.
-TEST_TIER :: #config(SLOPPY_TEST_TIER, "all")
+// How `test.sh` splits the work, all of it done by one build: "swept" where the sweeps run beside this, "quick" without them. Run on its own, this runs everything.
+test_tier :: proc() -> string {
+	tier := os.get_env("SLOPPY_TEST_TIER", context.temp_allocator)
+	return tier == "" ? "all" : tier
+}
 
 // Programs that spend their time waiting on purpose, to find out what happens under real timing.
 is_slow_on_purpose :: proc(path: string) -> bool {
@@ -1371,7 +1374,7 @@ programs_produce_the_right_output :: proc(t: ^testing.T) {
 	// What waits on purpose goes first, so it isn't what's left running at the end.
 	runs := make([dynamic]Program_Run)
 	sanitize := !#config(SLOPPY_RUN_PLAIN, false)
-	for path in paths do if is_slow_on_purpose(path) && TEST_TIER != "quick" do append(&runs, program_run(path, sanitize))
+	for path in paths do if is_slow_on_purpose(path) && test_tier() != "quick" do append(&runs, program_run(path, sanitize))
 	for path in paths do if !is_slow_on_purpose(path) do append(&runs, program_run(path, sanitize))
 	run_all(t, runs[:])
 	fmt.printfln("ran %d programs, %d at a time", len(runs), program_jobs())
@@ -2533,7 +2536,8 @@ sloppy_with_input :: proc(dir, input: string, args: ..string) -> (exit_code: int
 	command := make([dynamic]string)
 	append(&command, fmt.aprintf("%s/build/sloppy", cwd))
 	append(&command, ..args)
-	path := fmt.aprintf("%s/.input-%d", dir, os.get_pid()) // its own, as the suite runs tests in several processes at once, and two of them can be asking in one directory
+	// Its own, as the suite runs tests in several processes at once, and not in `dir`, which another of them can be reading or copying.
+	path := fmt.aprintf("%s/build/input-%d", cwd, os.get_pid())
 	_ = os.write_entire_file(path, input)
 	file, _ := os.open(path)
 	defer os.close(file)

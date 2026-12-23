@@ -862,7 +862,7 @@ renaming_the_second_of_two_declarations_changes_only_its_file :: proc(t: ^testin
 // Answering an editor must never crash, so the broken programs are asked every question, wherever the cursor is, each in a fork, as `sloppy lsp` answers one.
 @(test)
 broken_code_gets_answers_or_nothing_but_no_crash :: proc(t: ^testing.T) {
-	if TEST_TIER != "all" do return
+	if test_tier() != "all" do return
 	Question :: struct {
 		command, whole, text: string,
 		cursor:               int,
