@@ -4,7 +4,7 @@
 // one: the card then says so, with a lock, and stays as it was built, with what the program printed here when it was.
 import Slop from "./Slop.astro";
 import { sample } from "../samples";
-import { coded, pieces, showsProblems, status, title, tone } from "../shown";
+import { coded, pieces, status, title } from "../shown";
 
 // `breaks` is an edit the card offers to make, which the compiler then refuses: a button named `label` puts `to` where `from` is.
 const { file, locked, breaks } = Astro.props as { file: string; locked?: string; breaks?: { label: string; from: string; to: string } };
@@ -25,7 +25,7 @@ if (breaks && !shown.code.includes(breaks.from)) throw new Error(`src/samples/${
         </span>
       ) : (
         <Fragment>
-          <span class:list={["status", tone(shown.answer)]}><i></i>{status(shown.answer)}</span>
+          <span class:list={["status", { bad: shown.answer.problems.length > 0 }]}><i></i>{status(shown.answer)}</span>
           <span class="spacer"></span>
           <a class="quiet" href={`/playground#${shown.file.replace(".slop", "")}`}>Open in playground</a>
         </Fragment>
@@ -83,10 +83,10 @@ if (breaks && !shown.code.includes(breaks.from)) throw new Error(`src/samples/${
       <section class="said">
         <div class="heading"><b>{title(shown.answer)}</b></div>
         {
-          showsProblems(shown.answer) ? (
+          shown.answer.problems.length > 0 ? (
             <ol class="problems">
               {shown.answer.problems.map(problem => (
-                <li class:list={[{ warning: problem.severity === "warning" }]}>
+                <li>
                   <button>{problem.file ? `${problem.file}:` : ""}{problem.line}:{problem.column}</button>
                   <p>{coded(problem.message).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>
                   {problem.help && <p class="help">{coded(problem.help).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>}

@@ -4,7 +4,7 @@ import { For, Show } from "solid-js";
 import { render } from "@solidjs/web";
 import { isTest } from "../compiler";
 import type { Sample } from "../samples";
-import { pieces, showsProblems, status, title, tone } from "../shown";
+import { pieces, status, title } from "../shown";
 import { Problems, Progress, QueryRows, RunButton, TableRows, VimButton, editing, linkTo } from "./sample";
 
 type Break = { label: string; from: string; to: string };
@@ -20,7 +20,7 @@ function Editable(props: Sample & { breaks?: Break }) {
         </Show>
         <Show when={sample.answer()}>
           {now => (
-            <span class={`status ${tone(now())}`.trim()}>
+            <span class={now().problems.length > 0 ? "status bad" : "status"}>
               <i />
               {status(now())}
             </span>
@@ -99,7 +99,7 @@ function Editable(props: Sample & { breaks?: Break }) {
                         </span>
                       </Show>
                     </div>
-                    <Show when={showsProblems(now())} fallback={<pre><For each={pieces(now().output ?? "", isTest(props.file))}>{piece => <span class={piece.as}>{piece.text}</span>}</For></pre>}>
+                    <Show when={now().problems.length > 0} fallback={<pre><For each={pieces(now().output ?? "", isTest(props.file))}>{piece => <span class={piece.as}>{piece.text}</span>}</For></pre>}>
                       <Problems problems={now().problems} goTo={sample.goTo} />
                     </Show>
                   </section>

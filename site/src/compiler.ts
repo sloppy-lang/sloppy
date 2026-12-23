@@ -11,9 +11,8 @@ import type { Made, Pending } from "./worker";
 // What a program has with it: the files beside it, by name, and the packages already made for it when the site was built.
 export type With = { beside?: Record<string, string>; known?: Made[] };
 
-// `file` is there when it's a file beside the program, as a `.feature` file whose line no step matches. A `warning` is something the
-// compiler says that isn't a mistake in the program: it leaves the program one that can be run.
-export type Problem = { severity: "error" | "warning"; line: number; column: number; length: number; message: string; help: string; file?: string };
+// `file` is there when it's a file beside the program, as a `.feature` file whose line no step matches.
+export type Problem = { line: number; column: number; length: number; message: string; help: string; file?: string };
 export type Field = { name: string; type: string };
 // A query in the program: `text` is a few words of it, `takes` its `${...}` values, and `gives` a row's fields, or `[{ name: "", type }]`
 // for a query that gives one value.

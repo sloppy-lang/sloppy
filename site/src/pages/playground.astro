@@ -3,7 +3,7 @@ import { readdirSync } from "node:fs";
 import Base from "../layouts/Base.astro";
 import Slop from "../components/Slop.astro";
 import { sample } from "../samples";
-import { coded, pieces, showsProblems, status, tone } from "../shown";
+import { coded, pieces, status } from "../shown";
 
 declare const __SLOPPY_WASM__: boolean;
 declare const __SLOPPY_TOOLCHAIN__: unknown;
@@ -57,7 +57,6 @@ const first = groups[0].examples[0].sample;
 const name = first.file.replace(".slop", "");
 const answer = first.answer;
 const problems = answer.problems.length;
-const showing = showsProblems(answer);
 const test = first.file.endsWith("_test.slop");
 const types = answer.types;
 // As islands/sample.tsx has them: a page that's served by `astro dev` checks and runs with the native compiler.
@@ -88,7 +87,7 @@ const runs = import.meta.env.DEV || __SLOPPY_TOOLCHAIN__ !== null;
           {Object.keys(first.beside ?? {}).map(file => <span class="file other">{file}</span>)}
           <span class="spacer"></span>
           <div class="tools">
-            <span class:list={["status", tone(answer)]}><i></i>{status(answer)}</span>
+            <span class:list={["status", { bad: problems > 0 }]}><i></i>{status(answer)}</span>
             <button disabled>Vim</button>
             {checks && <button>Format</button>}
             <button>Share</button>
@@ -107,16 +106,16 @@ const runs = import.meta.env.DEV || __SLOPPY_TOOLCHAIN__ !== null;
         <div class="panel">
           <div class="grip"></div>
           <div class="tabs">
-            <button aria-selected={showing ? "false" : "true"}>Output</button>
-            <button aria-selected={showing ? "true" : "false"}>Problems{problems > 0 && <i class={tone(answer)}>{problems}</i>}</button>
+            <button aria-selected={problems > 0 ? "false" : "true"}>Output</button>
+            <button aria-selected={problems > 0 ? "true" : "false"}>Problems{problems > 0 && <i>{problems}</i>}</button>
             <span class="spacer"></span>
             {answer.exit !== undefined && <span class="meta">exit {answer.exit} · {answer.ms} ms</span>}
           </div>
           {
-            showing ? (
+            problems > 0 ? (
               <ol class="problems">
                 {answer.problems.map(problem => (
-                  <li class:list={[{ warning: problem.severity === "warning" }]}>
+                  <li>
                     <button>{problem.file ? `${problem.file}:` : ""}{problem.line}:{problem.column}</button>
                     <p>{coded(problem.message).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>
                     {problem.help && <p class="help">{coded(problem.help).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>}

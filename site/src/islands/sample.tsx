@@ -193,7 +193,7 @@ export function editing(first: Sample) {
         if (problem.help) box.appendChild(document.createElement("small")).textContent = problem.help;
         return box;
       };
-      return { from, to: Math.min(from + Math.max(problem.length, 1), doc.length), severity: problem.severity, message, renderMessage };
+      return { from, to: Math.min(from + Math.max(problem.length, 1), doc.length), severity: "error", message, renderMessage };
     });
     view.dispatch(setDiagnostics(view.state, marks));
   };
@@ -367,14 +367,14 @@ export function editing(first: Sample) {
 }
 
 // What's wrong with a program, a row for each problem: where it is, which goes there in the editor, what's wrong, with its code as code,
-// and under that the compiler's line on what to write instead. A warning's row is marked as one. SampleCard.astro writes the same rows for a page as it's built.
+// and under that the compiler's line on what to write instead. SampleCard.astro writes the same rows for a page as it's built.
 export function Problems(props: { problems: Problem[]; goTo: (problem: Problem) => void }) {
   const line = (text: string) => <For each={coded(text)}>{piece => (piece.code ? <code>{piece.text}</code> : piece.text)}</For>;
   return (
     <ol class="problems">
       <For each={props.problems}>
         {problem => (
-          <li class={problem.severity === "warning" ? "warning" : undefined}>
+          <li>
             <button onClick={() => props.goTo(problem)}>
               {problem.file ? `${problem.file}:` : ""}
               {problem.line}:{problem.column}

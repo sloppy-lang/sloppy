@@ -46,7 +46,6 @@
   --line-number: #a9b095;
   --hint: #5f9a8f;
   --error: #c2262d;
-  --warning: #9a6200;
   --progress: #6fa51c;
   --scroll-thumb: #c3cca8;
   --here-text: #1d2410;
@@ -90,7 +89,6 @@
     --line-number: #4e4e4e;
     --hint: #4f9c92;
     --error: #ff6b70;
-    --warning: #e8b04a;
     --progress: #a6d63a;
     --scroll-thumb: #3a4a2c;
     --here-text: #c9f06b;
@@ -129,7 +127,6 @@
   --line-number: #4e4e4e;
   --hint: #4f9c92;
   --error: #ff6b70;
-  --warning: #e8b04a;
   --progress: #a6d63a;
   --scroll-thumb: #3a4a2c;
   --here-text: #c9f06b;
@@ -913,10 +910,6 @@ main {
 
 .card .status.bad i {
   background: var(--error);
-}
-
-.card .status.warned i {
-  background: var(--warning);
 }
 
 .card .spacer {
@@ -1797,10 +1790,6 @@ body.app::before {
   background: var(--error);
 }
 
-#playground .status.warned i {
-  background: var(--warning);
-}
-
 #playground button {
   font: inherit;
   color: inherit;
@@ -2121,10 +2110,6 @@ body.app::before {
   color: var(--error);
 }
 
-#playground .panel .tabs i.warned {
-  color: var(--warning);
-}
-
 #playground .panel .meta {
   font: 12px/16px "JetBrains Mono Variable", monospace;
   color: var(--faint);
@@ -2380,7 +2365,7 @@ body.app::before {
 }
 
 /* A problem in the code: a dot by its line, a wavy line under the place, and over it what's wrong and what to write instead. */
-.cm-editor :is(.cm-lintRange-error, .cm-lintRange-warning) {
+.cm-editor .cm-lintRange-error {
   background-image: none;
   text-decoration: underline wavy var(--error);
   text-decoration-thickness: 1.5px;
@@ -2388,26 +2373,17 @@ body.app::before {
   text-decoration-skip-ink: none;
 }
 
-/* A warning, which isn't a mistake in the program, is marked the same in its own colour. */
-.cm-editor .cm-lintRange-warning {
-  text-decoration-color: var(--warning);
-}
-
 .cm-editor .cm-gutter-lint {
   width: 12px;
 }
 
-.cm-editor :is(.cm-lint-marker-error, .cm-lint-marker-warning) {
+.cm-editor .cm-lint-marker-error {
   content: "";
   width: 6px;
   height: 6px;
   margin: 8px 0 0 4px;
   border-radius: 3px;
   background: var(--error);
-}
-
-.cm-editor .cm-lint-marker-warning {
-  background: var(--warning);
 }
 
 .cm-editor .cm-tooltip-lint {
@@ -2422,10 +2398,6 @@ body.app::before {
   max-width: 560px;
   font: 12.5px/20px "JetBrains Mono Variable", monospace;
   white-space: pre-wrap;
-}
-
-.cm-editor .cm-diagnostic-warning {
-  border-left-color: var(--warning);
 }
 
 .cm-editor .cm-diagnostic p {
@@ -3376,17 +3348,6 @@ pre span.strong {
 @media (hover: hover) {
   :is(#playground, .card) .problems button:hover {
     background: color-mix(in srgb, var(--error) 22%, transparent);
-  }
-}
-
-:is(#playground, .card) .problems .warning button {
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  color: var(--warning);
-}
-
-@media (hover: hover) {
-  :is(#playground, .card) .problems .warning button:hover {
-    background: color-mix(in srgb, var(--warning) 22%, transparent);
   }
 }
 

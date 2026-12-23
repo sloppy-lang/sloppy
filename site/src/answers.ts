@@ -29,19 +29,11 @@ const hovered = (tool: Tool, files: Record<string, string>, file: string, line: 
 function problems(text: string, program: string): Problem[] {
   return text
     .split("\n")
-    .filter(line => line.startsWith("error\t") || line.startsWith("warning\t"))
+    .filter(line => line.startsWith("error\t"))
     .map(line => {
-      const [severity, path, at, column, length, message, help] = line.split("\t");
+      const [, path, at, column, length, message, help] = line.split("\t");
       const file = path.split("/").pop();
-      return {
-        severity: severity === "warning" ? ("warning" as const) : ("error" as const),
-        line: Number(at),
-        column: Number(column),
-        length: Number(length),
-        message,
-        help,
-        ...(file && file !== program ? { file } : {}),
-      };
+      return { line: Number(at), column: Number(column), length: Number(length), message, help, ...(file && file !== program ? { file } : {}) };
     });
 }
 
@@ -163,16 +155,15 @@ function types(tool: Tool, code: string, as: string, beside: Files): Types | und
   return { queries, tables };
 }
 
-// A check, and whether the program is one that can be run: no mistakes. A warning wouldn't stop it, but `check --machine` gives none. What
-// `build` can't make yet, it refuses in its own words, which are what Run shows. With `sigs`, what `emit-ll` reads, the compiler writes a
-// program of rules as LLVM IR, as `emit-ll` does.
+// A check, and whether the program is one that can be run: no mistakes. What `build` can't make yet, it refuses in its own words, which are
+// what Run shows. With `sigs`, what `emit-ll` reads, the compiler writes a program of rules as LLVM IR, as `emit-ll` does.
 function checked(tool: Tool, code: string, file: string, beside: Files, sigs?: string) {
   const said =
     sigs === undefined
       ? tool.sloppy(["check", "--machine", file], { ...beside, [file]: code })
       : tool.sloppy(["check", "--machine", "--c-sigs", ".c-sigs.ll", file], { ...beside, [file]: code, ".c-sigs.ll": sigs });
   const found = problems(said.out, file);
-  return { found, good: found.every(problem => problem.severity === "warning") && said.exit === 0 };
+  return { found, good: found.length === 0 && said.exit === 0 };
 }
 
 export function ask(tool: Tool, code: string, run: boolean, file = "main.slop", beside: Files = {}, sigs?: string): Answer {

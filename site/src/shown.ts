@@ -1,22 +1,10 @@
 // How an answer reads, the same on a built page and in the editor.
 import type { Answer } from "./compiler";
 
-// Whether all the compiler said is warnings, which leave a program that can be run: see answers.ts.
-const warnedOnly = (answer: Answer) => answer.problems.length > 0 && answer.problems.every(problem => problem.severity === "warning");
-
-const counted = (n: number, what: string) => (n === 1 ? `1 ${what}` : `${n} ${what}s`);
-
 export const status = (answer: Answer) =>
-  answer.problems.length === 0 ? "No problems" : warnedOnly(answer) ? counted(answer.problems.length, "warning") : counted(answer.problems.length, "problem");
+  answer.problems.length === 0 ? "No problems" : answer.problems.length === 1 ? "1 problem" : `${answer.problems.length} problems`;
 
-// The status's class: `bad` for a mistake, and `warned` where there are only warnings.
-export const tone = (answer: Answer) => (answer.problems.length === 0 ? "" : warnedOnly(answer) ? "warned" : "bad");
-
-// Whether the problems are what's shown, and not the output: where there's a mistake, or warnings and nothing yet run. Once a program
-// that only has warnings is run, what it printed is shown, or the build's refusal.
-export const showsProblems = (answer: Answer) => answer.problems.length > 0 && (!warnedOnly(answer) || answer.output === undefined);
-
-export const title = (answer: Answer) => (showsProblems(answer) ? "Problems" : "Output");
+export const title = (answer: Answer) => (answer.problems.length > 0 ? "Problems" : "Output");
 
 // What the compiler said, as text: for a block in a page of docs that's there for its mistake.
 export const said = (answer: Answer) =>
