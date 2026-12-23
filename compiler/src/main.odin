@@ -457,6 +457,7 @@ main :: proc() {
 		if command == "test" do note_rerun_inputs(path)
 		write_watch_inputs(path)
 		stop_on_errors(file)
+		kit_runs_gooey(command, options, &ir_runtime)
 		if command == "test" {
 			test_cover = test_since || os.get_env("SLOPPY_TEST_SELECT", context.temp_allocator) != ""
 			run_test_program(file, path, lab_ir_test_build(file, path, ir_runtime, options), options)

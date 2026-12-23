@@ -139,6 +139,11 @@ docker_quietly image inspect ubuntu:24.04 || docker_quietly pull ubuntu:24.04 ||
 expect "and run on another Linux, with no display" $'click 1, a hash of 97\nclick 2, a hash of 97' \
     "$(docker run --rm --network none --memory 512m --cpus 2 -v "$window_dir:/w" -w /tmp -e HOME=/tmp -e LD_LIBRARY_PATH=/w -e GOOEY_HEADLESS=1 -e GOOEY_REPLAY=/w/window.replay -e GOOEY_SNAPSHOT_DIR=/w \
         ubuntu:24.04 timeout 60 /w/app 2>&1)"
+# `run` and `test` take that target by themselves where the app can start, which release.yml tries. Here it can't.
+case $(in_window 'sloppy run window.slop') in
+    *"\`sloppy run\` does that by itself"*"takes libwayland-client"*) pass "a desktop app isn't run where it can't start, and it says what's missing" ;;
+    *) fail "a desktop app with no libwayland-client should be refused, saying so" ;;
+esac
 if [ "$(head -c 4 "$window_dir/pressed.png" 2>/dev/null | tail -c 3)" = PNG ]; then pass "and it drew a picture"; else fail "the desktop app drew no picture"; fi
 expect "there's no C compiler, linker or pkg-config of the system's" "" "$(in_image 'command -v cc gcc clang ld ld.lld pkg-config python3')"
 

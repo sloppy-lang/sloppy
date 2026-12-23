@@ -276,6 +276,19 @@ jobs:
             mkdir -p desktop
             cp "kit/$target/runtime/libwayland-client.so" desktop/libwayland-client.so.0
             sh window.sh
+            # `run` and `test` take that target by themselves.
+            LD_LIBRARY_PATH=$PWD/desktop GOOEY_HEADLESS=1 GOOEY_REPLAY=window.replay GOOEY_SNAPSHOT_DIR=. ./sloppy run window.slop | tee said
+            grep -qx pressed said
+            cat >window_test.slop <<'SLOP'
+          import std/gooey.*
+
+          test "a window" {
+            let ui = UiTest.open(() => Window("window", width: 320, height: 160) { Text("hello") })
+            assert ui.shows("hello")
+          }
+          SLOP
+            LD_LIBRARY_PATH=$PWD/desktop ./sloppy test window_test.slop | tee said
+            grep -q '^1 passed, 0 failed' said
           fi
           EOF
           cat >window.sh <<'EOF'
