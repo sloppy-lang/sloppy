@@ -89,10 +89,14 @@ lab_ir_main :: proc(p: ^Lab_IR_Program, bodies: map[string]^Lab_Function, entrie
 // What `main` does before the program's own: the collector's and sharing's tables, then each top-level `let` worked out at start.
 lab_ir_main_start :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
 	if len(p.traces) > 0 {
-		lab_con_words(main, "sl_cycles_use", {lab_entry_symbol(&main.b, "sl_cycle_types"), lab_mem_const(&main.b, len(p.traces))})
+		rows := lab_entry_symbol(&main.b, "sl_cycle_types")
+		p.trace_count_at = lab_mem_op(&main.b, .Const, .I64, value = i64(len(p.traces)))
+		lab_con_words(main, "sl_cycles_use", {rows, p.trace_count_at})
 	}
 	if len(p.shares) > 0 {
-		lab_con_words(main, "sl_shares_use", {lab_entry_symbol(&main.b, "sl_share_types"), lab_mem_const(&main.b, len(p.shares))})
+		rows := lab_entry_symbol(&main.b, "sl_share_types")
+		p.share_count_at = lab_mem_op(&main.b, .Const, .I64, value = i64(len(p.shares)))
+		lab_con_words(main, "sl_shares_use", {rows, p.share_count_at})
 	}
 	// A worker can read a global independently of any capture. Mark its
 	// full graph before the next initializer can start a worker.

@@ -11,7 +11,6 @@ import "core:strings"
 
 // Whether a function is one of those made for a type that only compare, hash, copy or convert its values, or find a key or a table of methods. Each
 // is held by its name to calling nothing but the others and what `lab_c_no_unwind` has, so what calls one needn't know its body.
-@(private = "file")
 lab_quiet_by_name :: proc(name: string) -> bool {
 	if name == "" do return false
 	switch name[0] {

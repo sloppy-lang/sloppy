@@ -75,6 +75,7 @@ Lab_IR_Program :: struct {
 	blocks: map[Lab_IR_Block]i32, // where each block met in naming a lambda ends: see `lab_ir_block_end`
 	traces: [dynamic]Lab_IR_Trace,
 	shares: [dynamic]Lab_Share_Row,
+	trace_count_at, share_count_at: int, // where in `main` it says how many rows of each there are, or 0
 	direct: map[string]Lab_Direct, // what the bodies do themselves rather than call: see Lab_Module
 	helpers: [3]int, // how many helpers resolution built, how many of those off the main thread, and how many of those again on it
 }

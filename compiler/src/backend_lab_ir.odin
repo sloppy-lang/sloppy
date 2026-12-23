@@ -460,6 +460,8 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	lab_ir_name_order(&entries, helpers[:])
 	lab_ir_by_name(p.traces[:], proc(a: Lab_IR_Trace) -> string {return a.drop})
 	lab_ir_by_name(p.shares[:], proc(a: Lab_Share_Row) -> string {return a.drop})
+	// A sanitizer's report, a frame and a debugger name the function there was. For the lab, SLOPPY_LAB_SAME=0 leaves them all.
+	if release && parts && !sanitized && !ir_only_symbols && !lab_line_tables && !lab_testing && os.get_env("SLOPPY_LAB_SAME", context.temp_allocator) != "0" do lab_ir_same(&p, &entries)
 	lab_stage("resolve", aprintf("%d helpers, %d off the main thread, %d of those again", p.helpers[0], p.helpers[1], p.helpers[2]))
 	if lab_testing {
 		lab_cover_finish(&p, entries[:])

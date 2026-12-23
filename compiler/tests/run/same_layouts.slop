@@ -1,0 +1,68 @@
+// A release has one function for types that come out the same, of those made for a type: letting go of one, copying it, a list or a map of it.
+// These have each other's layout two by two, and each is still its own type to what shows, asks for, compares and shares it.
+import std/collections { Map }
+import std/tasks { Atom }
+
+interface Named { fn called(self): string }
+type Shop: Named = { name: string, items: List<string> }
+type Town: Named = { name: string, items: List<string> }
+type Dog = { name: string, age: int }
+type Cat = { name: string, age: int }
+alias Pet = Dog | Cat
+type Meters(int)
+type Seconds(int)
+mutable type Left = { var words: List<string>, var last: string? }
+mutable type Right = { var words: List<string>, var last: string? }
+
+fn Shop.called(self): string { return "shop ${self.name}" }
+fn Town.called(self): string { return "town ${self.name}" }
+
+fn kept<T>(items: List<T>, n: int): Map<string, T> {
+  var out: Map<string, T> = Map.empty()
+  for i in 0..n { out = out.put("k${i}", items[i % items.length]) }
+  return out.remove("k1")
+}
+
+fn twice<T>(value: T): Result<List<T>, string> {
+  let some = Some(value)
+  return match some { Some(v) => Ok([v, v]), None => Err("none") }
+}
+
+fn pets(): List<Pet> { return [Dog { name: "Rex", age: 3 }, Cat { name: "Tom", age: 3 }] }
+
+fn main() {
+  let shop = Shop { name: "a", items: ["x", "y"] }
+  let town = Town { name: "a", items: ["x", "y"] }
+  let named: List<Named> = [shop, town, shop]
+  print(named.map(n => n.called()).join(", ")) // expect: shop a, town a, shop a
+  print(debug(twice(shop))) // expect: Ok([Shop { name: "a", items: ["x", "y"] }, Shop { name: "a", items: ["x", "y"] }])
+  print(debug(twice(town))) // expect: Ok([Town { name: "a", items: ["x", "y"] }, Town { name: "a", items: ["x", "y"] }])
+  for pet in pets() {
+    print(match pet { Dog { name, age } => "dog ${name} ${age}", Cat { name, age } => "cat ${name} ${age}" })
+  }
+  // expect: dog Rex 3
+  // expect: cat Tom 3
+  print("${pets()[0] == pets()[1]} ${pets()[0] == pets()[0]}") // expect: false true
+  // Past the few entries a map keeps without an index, so it makes one, and makes it again as it grows.
+  let dogs = kept([Dog { name: "Rex", age: 1 }, Dog { name: "Ada", age: 2 }], 200)
+  let cats = kept([Cat { name: "Tom", age: 1 }, Cat { name: "Liv", age: 2 }], 300)
+  print("${dogs.length} ${cats.length} ${debug(dogs.get("k199"))} ${debug(cats.get("k299"))} ${debug(cats.get("k1"))}")
+  // expect: 199 299 Some(Dog { name: "Ada", age: 2 }) Some(Cat { name: "Liv", age: 2 }) None
+  print("${debug(twice(Meters(4)))} ${debug(twice(Seconds(4)))}") // expect: Ok([4, 4]) Ok([4, 4])
+  let left = Left { words: [], last: None }
+  let right = Right { words: ["r"], last: None }
+  for word in ["one", "two"] {
+    left.words = left.words.add(word)
+    right.last = Some(word)
+  }
+  print("${debug(left)} ${debug(right)}") // expect: Left { words: ["one", "two"], last: None } Right { words: ["r"], last: Some("two") }
+  // Each goes to another core and back, and what's shared there is let go of here.
+  let seen = Atom.new(0)
+  var shops: List<Shop> = []
+  for _ in 0..2000 { shops = shops.add(shop) }
+  let all = shops.parallelMap(s => {
+    seen.update(n => n + s.items.length)
+    return Town { name: "${s.name}!", items: s.items }
+  })
+  print("${seen.get()} ${all.length} ${debug(all[1999])}") // expect: 4000 2000 Town { name: "a!", items: ["x", "y"] }
+}

@@ -1,0 +1,16 @@
+// Two types with the same layout, each left in a cycle: a release has one function to let go of either's fields, and the report still names both.
+mutable type Node = { var next: Node?, value: int }
+mutable type Knot = { var next: Knot?, value: int }
+
+fn main() {
+  let a = Node { next: None, value: 1 }
+  let b = Node { next: Some(a), value: 2 }
+  a.next = Some(b)
+  let c = Knot { next: None, value: 3 }
+  let d = Knot { next: Some(c), value: 4 }
+  c.next = Some(d)
+  print("${a.value + c.value}") // expect: 4
+}
+// expect-exit: 99
+// expect-stderr: leaked cycle: Node.next -> Node.next
+// expect-stderr: leaked cycle: Knot.next -> Knot.next
