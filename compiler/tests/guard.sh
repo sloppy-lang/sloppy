@@ -12,10 +12,12 @@
 #   script has to pass the mark on, or this can't see past it. Something that wants to stay has to be stopped by the script that started it.
 # - A script's mark starts with the mark of the script that ran it, then a `/`. So it answers for what's under it, however deep, as one script dying can't hide what it left
 #   from the one that ran it, and not for what that one has going alongside it, as test.sh does with the broken-code sweeps.
+# - What crashes in it, as some of it's meant to, leaves no core dump. Where those go in the working directory, each is as large as the program was.
 #
 # `guard_script` says where the script is, if it has changed directory already.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY XAUTHORITY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK I3SOCK DBUS_SESSION_BUS_ADDRESS PULSE_SERVER PIPEWIRE_REMOTE
 export XDG_RUNTIME_DIR=/nonexistent/sloppy-test-has-no-session
+ulimit -S -c 0
 
 guard_ancestors() {
     local pid=$$
