@@ -96,7 +96,7 @@ main :: proc() {
 	command := args[0]
 	// A run is one program whose allocations last about as long as the run, so nothing is freed until it exits. The server, the
 	// watcher and a watcher's broker run as long as they're wanted, and free what they're done with, as does cleaning the cache, which can see a million files.
-	bump: Bump
+	bump := Bump{ahead = true}
 	batch := command != "lsp" && command != "__test-broker" && command != "clean" && !slice.contains(args, "--watch")
 	context.allocator = batch ? bump_allocator(&bump) : context.allocator
 	context.temp_allocator = batch ? context.allocator : context.temp_allocator

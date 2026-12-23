@@ -925,7 +925,7 @@ answer_and_exit :: proc(job: ^Job, out: posix.FD, parent: posix.pid_t) -> ! {
 	posix.setrlimit(.AS, &memory)
 
 	// One answer and out, so what it allocates is handed out in order and never freed, as in a batch command.
-	bump: Bump
+	bump := Bump{ahead = true}
 	context.allocator = bump_allocator(&bump)
 	context.temp_allocator = context.allocator
 	machine = true

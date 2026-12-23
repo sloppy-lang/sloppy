@@ -3,15 +3,25 @@ package sloppy
 import "base:runtime"
 import "core:mem"
 import "core:mem/virtual"
+import "core:sync"
 
 // What a compiler run allocates lives about as long as the run, so it's handed out in order from large blocks and never reused. The
 // last allocation can grow in place, which covers most of what a growing array or string does. A block is fresh from the system, so
 // it's zero until something is written there.
 Bump :: struct {
 	block:   []u8,
+	ready:   int, // what ends past here needs a new block, or its helper told, before it's handed out
 	used:    int,
 	touched: int, // nothing past here has been written, so it's still zero
 	last:    int, // where the last allocation starts
+	ahead:   bool, // a helper asks for its pages before they're written, where there can be one: see `ask_ahead`
+	helper:  ^Page_Helper,
+}
+
+// What an arena tells the thread that asks for its pages.
+Page_Helper :: struct {
+	wanted: uintptr, // the address it should have asked up to
+	wake:   sync.Sema,
 }
 
 @(private = "file")
@@ -63,16 +73,20 @@ bump_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, 
 bump_alloc :: proc(b: ^Bump, size, alignment: int, zeroed: bool) -> ([]byte, mem.Allocator_Error) #no_bounds_check {
 	align := max(alignment, 1)
 	at := runtime.align_forward_int(int(uintptr(raw_data(b.block))) + b.used, align) - int(uintptr(raw_data(b.block)))
-	if b.block == nil || at + size > len(b.block) {
-		// WASI has no virtual memory to reserve, and memory only grows, so there a block comes from the heap, and is smaller.
-		when ODIN_OS == .WASI {
-			block, err := mem.alloc_bytes(max(BLOCK / 8, size + align), 16, runtime.default_wasm_allocator()) // zeroed, as it may reuse memory freed before
-		} else {
-			block, err := virtual.reserve_and_commit(uint(max(BLOCK, size + align)))
+	if b.block == nil || at + size > b.ready {
+		if b.block == nil || at + size > len(b.block) {
+			// WASI has no virtual memory to reserve, and memory only grows, so there a block comes from the heap, and is smaller.
+			when ODIN_OS == .WASI {
+				block, err := mem.alloc_bytes(max(BLOCK / 8, size + align), 16, runtime.default_wasm_allocator()) // zeroed, as it may reuse memory freed before
+			} else {
+				block, err := virtual.reserve_and_commit(uint(max(BLOCK, size + align)))
+			}
+			if err != nil do return nil, err
+			b.block, b.used, b.touched = block, 0, 0
+			at = runtime.align_forward_int(int(uintptr(raw_data(b.block))), align) - int(uintptr(raw_data(b.block)))
 		}
-		if err != nil do return nil, err
-		b.block, b.used, b.touched = block, 0, 0
-		at = runtime.align_forward_int(int(uintptr(raw_data(b.block))), align) - int(uintptr(raw_data(b.block)))
+		b.ready = len(b.block)
+		when ODIN_OS == .Linux do if b.ahead do ask_ahead(b, at + size)
 	}
 	b.last, b.used = at, at + size
 	if zeroed do zero(b, at, at + size)
