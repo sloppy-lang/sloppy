@@ -206,8 +206,9 @@ has_many_mains :: proc(files: []string) -> bool {
 	for path in files {
 		text := read_source(path)
 		if strings.has_prefix(text, "fn main(") || strings.contains(text, "\nfn main(") do mains += 1
+		if mains > 1 do return true
 	}
-	return mains > 1
+	return false
 }
 
 // The program that a query about this file checks.
@@ -228,6 +229,7 @@ target_of_file :: proc(key: string) -> Target {
 	}
 	in_it := false
 	for f in files {
+		if filepath.base(f) != filepath.base(key) do continue // each of the others would be resolved for nothing, for every question asked
 		whole, err := absolute_path(f, context.temp_allocator)
 		if err == nil && whole == key do in_it = true
 	}
