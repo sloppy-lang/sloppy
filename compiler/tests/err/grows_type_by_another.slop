@@ -1,0 +1,46 @@
+import std/collections { Map }
+
+// A generic type that comes back to itself bigger by way of others needs a type for every depth too, so it's refused where it's declared, as
+// one that holds itself is in `grows_type`. The error is at the type that makes it bigger, and nothing is said of what uses it.
+type Row<T> = { first: T, rest: Cell<List<T>>? } // error `Row`: `Row<T>` holds a `Cell<List<T>>`, which holds a bigger one, without end
+type Cell<T> = { row: Row<T>? }
+
+// By way of two others.
+type Street<T> = { houses: List<House<T>> }
+type House<T> = { rooms: List<Room<T>> }
+type Room<T> = { street: Street<(T, int)>? } // error `Room`: `Room<T>` holds a `Street<(T, int)>`, which holds a bigger one, without end
+
+// The parameters swap places on the way, so it takes two turns to see what `B` was given come back as a list.
+type Left<A, B> = { right: Right<B, A>? }
+type Right<A, B> = { left: Left<A, List<B>>? } // error `Right`: `Right<A, B>` holds a `Left<A, List<B>>`, which holds a bigger one, without end
+
+// Bigger by an option, by a function and by a map, in a variant's payload and in its fields.
+type Asked<T> = { given: Given<T?>? } // error `Asked`: `Asked<T>` holds a `Given<T?>`, which holds a bigger one, without end
+type Given<T> = { asked: Asked<T>? }
+
+type Maker<T> = { made: Made<fn(): T>? } // error `Maker`: `Maker<T>` holds a `Made<fn(): T>`, which holds a bigger one, without end
+type Made<T> =
+  | Nothing
+  | By(Maker<T>)
+
+type Solid<T> =
+  | Flat(T)
+  | Deep(Hollow<T>)
+type Hollow<T> = // error `Hollow`: `Hollow<T>` holds a `Solid<Map<string, T>>`, which holds a bigger one, without end
+  | Empty
+  | Filled { with: Solid<Map<string, T>> }
+
+// A type of its own for one that's bigger, by way of another and by itself.
+type Sealed<T>(Opened<List<T>>) // error `Sealed`: `Sealed<T>` holds a `Opened<List<T>>`, which holds a bigger one, without end
+type Opened<T> = { sealed: Sealed<T>? }
+
+type Again<T>(List<Again<List<T>>>) // error `Again`: `Again<T>` holds a `Again<List<T>>`, which holds a bigger one, without end
+
+// Each makes it bigger, so each is said.
+type Odd<T> = { even: Even<List<T>>? } // error `Odd`: `Odd<T>` holds a `Even<List<T>>`, which holds a bigger one, without end
+type Even<T> = { odd: Odd<List<T>>? } // error `Even`: `Even<T>` holds a `Odd<List<T>>`, which holds a bigger one, without end
+
+fn main() {
+  let r = Row { first: 1, rest: None }
+  print("${r.first} ${r == r}")
+}

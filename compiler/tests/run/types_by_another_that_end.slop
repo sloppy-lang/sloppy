@@ -1,0 +1,60 @@
+// Types that lead back to each other are as many as they're given, so long as none comes back bigger than it was. `tests/err/grows_type_by_another`
+// has ones that do.
+type Forest<T> = { trees: List<Tree<T>> }
+type Tree<T> = { value: T, below: Forest<T> }
+
+// Bigger on the way, and what comes back takes nothing from it.
+type Row<T> = { first: T, rest: Cell<List<T>>? }
+type Cell<T> = { held: T, row: Row<int>? }
+
+// With the parameters in each other's places.
+type Left<A, B> = { a: A, b: B, right: Right<B, A>? }
+type Right<A, B> = { a: A, b: B, left: Left<A, B>? }
+
+// What's bigger isn't what comes back.
+type Page<T, K> = { items: T, key: K, index: Index<List<T>, K>? }
+type Index<T, K> = { pages: T, first: Page<K, K>? }
+
+// A union with one more in it is as it was the next time round.
+type Slow = { ms: int }
+type Tried<T, E> = { got: Result<T, E>, again: Retried<T, E | Slow>? }
+type Retried<T, E> = { last: Tried<T, E>? }
+
+// A type of its own.
+type Sealed<T>(List<Opened<T>>)
+type Opened<T> = { value: T, sealed: Sealed<T>? }
+
+// What an interface's method gives is made when something is that interface, not for the type that holds it.
+interface Wraps<T> {
+  fn wrapped(self): Wrapped<List<T>>?
+}
+type Wrapped<T> = { value: T, by: Wraps<T>? }
+type Once: Wraps<int> = { n: int }
+fn Once.wrapped(self): Wrapped<List<int>>? {
+  return Some(Wrapped { value: [self.n], by: None })
+}
+
+fn main() {
+  let forest = Forest { trees: [Tree { value: "oak", below: Forest { trees: [Tree { value: "fern", below: Forest { trees: [] } }] } }] }
+  print("${forest.trees[0].below.trees[0].value}") // expect: fern
+
+  let row = Row { first: "a", rest: Some(Cell { held: ["b"], row: Some(Row { first: 1, rest: Some(Cell { held: [2], row: None }) }) }) }
+  print("${row}") // expect: Row { first: "a", rest: Some(Cell { held: ["b"], row: Some(Row { first: 1, rest: Some(Cell { held: [2], row: None }) }) }) }
+
+  let left = Left { a: 1, b: "x", right: Some(Right { a: "y", b: 2, left: Some(Left { a: "z", b: 3, right: None }) }) }
+  print("${left == left} ${left.right?.left?.a ?? "none"}") // expect: true z
+
+  let page = Page { items: "p", key: 7, index: Some(Index { pages: ["q"], first: Some(Page { items: 8, key: 9, index: None }) }) }
+  print("${page.index?.first?.items ?? 0}") // expect: 8
+
+  let failed: Result<int, string> = Err("no")
+  let slow: Result<int, string | Slow> = Err(Slow { ms: 5 })
+  let tried = Tried { got: failed, again: Some(Retried { last: Some(Tried { got: slow, again: None }) }) }
+  print("${tried.again?.last?.got.isErr() ?? false}") // expect: true
+
+  let opened = Opened { value: 1, sealed: Some(Sealed([Opened { value: 2, sealed: None }])) }
+  print("${opened.sealed.isSome()}") // expect: true
+
+  let wrapped = Wrapped { value: 3, by: Some(Once { n: 4 }) }
+  print("${wrapped.by?.wrapped()?.value ?? []}") // expect: [4]
+}

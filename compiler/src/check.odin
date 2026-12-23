@@ -1103,6 +1103,11 @@ declare_all :: proc(ast: ^File_AST) {
 		if d.unmarked do report_unmarked_union(d)
 		resolve_type_decl(info, d)
 	}
+	// And whether one is without end, which can be by way of another.
+	for d in ast.types {
+		info := c.pkg.types[d.name]
+		if info != nil && info.type_decl == d do refuse_growing_type(info, d)
+	}
 	for d in ast.interfaces {
 		info := c.pkg.types[d.name]
 		if info == nil || info.iface_decl != d do continue
@@ -1463,27 +1468,100 @@ report_unmarked_union :: proc(d: ^Type_Decl) {
 	fixed(error(first.pos, first.end, "a union's variants each start with `|`", help), first.pos.offset, first.pos.offset, "| ")
 }
 
-// Where `t` names `info` with one of `info`'s own parameters inside something bigger, as `Nest<List<T>>` in `Nest<T>`: that use, or nil.
+// `type Nest<T> = | Flat(T) | Deeper(Nest<List<T>>)`: a type is made once for each type it's given, and this asks for a bigger one each time.
+@(private = "file")
+refuse_growing_type :: proc(info: ^Named_Info, d: ^Type_Decl) {
+	if len(info.params) == 0 do return
+	grows: ^Type
+	for t in declared_types(info) do if grows == nil do grows = holds_itself_bigger(info, t)
+	if grows == nil do return
+	own := make([dynamic]string, context.temp_allocator)
+	for p in info.params do append(&own, p.name)
+	as_it_is := fmt.tprintf("%s<%s>", info.name, strings.join(own[:], ", ", context.temp_allocator))
+	error(d.pos, d.pos.offset + len(d.name), fmt.tprintf("`%s` holds a `%s`, which holds a bigger one, without end", as_it_is, type_name(grows)), fmt.tprintf("Have it hold itself as it is, `%s`, and keep what grows in a list. A generic type is compiled once for each type it's given, so this would need one for every depth.", as_it_is))
+}
+
+// The types written in a type's declaration: its fields', its variants', or the one it's a type of its own for.
+@(private = "file")
+declared_types :: proc(info: ^Named_Info) -> []^Type {
+	out := make([dynamic]^Type, context.temp_allocator)
+	for f in info.fields do append(&out, f.type)
+	for v in info.variants {
+		for f in v.fields do append(&out, f.type)
+		append(&out, ..v.payload)
+	}
+	if info.kind == .Distinct do append(&out, info.base)
+	return out[:]
+}
+
+// Where `t`, which `info` holds, comes back to `info` with one of its own parameters inside something bigger: `Nest<List<T>>` in a `Nest<T>`, or
+// `Cell<List<T>>` in a `Row<T>` where a `Cell<T>` holds a `Row<T>`. Gives that use, or nil. What another type is given goes on to whatever that gives it
+// to, so it's without end exactly when it leads back to the parameter that grew, which it doesn't where a `Cell<T>` holds a `Row<int>`. By its own
+// name, any parameter that grew is enough, though `Pair<int, List<A>>` in a `Pair<A, B>` does end.
 @(private = "file")
 holds_itself_bigger :: proc(info: ^Named_Info, t: ^Type) -> ^Type {
-	mentions_param :: proc(t: ^Type) -> bool {
-		x := prune(t)
-		if x == nil do return false
-		if x.kind == .Param do return true
-		for a in x.args do if mentions_param(a) do return true
-		for a in x.params do if mentions_param(a) do return true
-		for a in type_members(x) do if mentions_param(a) do return true
-		return x.ret != nil && mentions_param(x.ret)
-	}
 	x := prune(t)
 	if x == nil do return nil
-	if (x.kind == .Named || x.kind == .Variant) && x.info == info {
-		for a in x.args do if prune(a).kind != .Param && mentions_param(a) do return x
+	if x.kind == .Named || x.kind == .Variant {
+		for a, i in x.args {
+			if x.info == info {
+				if prune(a).kind != .Param && mentions_param(a) do return x
+				continue
+			}
+			for p in info.params {
+				seen := make([dynamic]^Type, context.temp_allocator)
+				if is_bigger_with(a, p) && leads_to(x.info, x.info.params[i], p, &seen) do return x
+			}
+		}
 	}
-	for a in x.args do if found := holds_itself_bigger(info, a); found != nil do return found
-	for a in x.params do if found := holds_itself_bigger(info, a); found != nil do return found
-	for a in type_members(x) do if found := holds_itself_bigger(info, a); found != nil do return found
-	return x.ret != nil ? holds_itself_bigger(info, x.ret) : nil
+	for parts in ([?][]^Type{x.args, x.params, type_members(x), {x.ret}}) {
+		for part in parts do if found := holds_itself_bigger(info, part); found != nil do return found
+	}
+	return nil
+}
+
+// Whether `p` is in `t`, or any type parameter with no `p`.
+@(private = "file")
+mentions_param :: proc(t: ^Type, p: ^Type = nil) -> bool {
+	x := prune(t)
+	if x == nil do return false
+	if x.kind == .Param do return p == nil || x == p
+	for parts in ([?][]^Type{x.args, x.params, type_members(x), {x.ret}}) {
+		for part in parts do if mentions_param(part, p) do return true
+	}
+	return false
+}
+
+// Whether `t` has `p` inside something bigger, as `List<T>` has `T`. `T | int` hasn't: given back to itself, it's still `T | int`.
+@(private = "file")
+is_bigger_with :: proc(t, p: ^Type) -> bool {
+	x := prune(t)
+	if x == p do return false
+	if x.kind != .Set do return mentions_param(x, p)
+	for m in type_members(x) do if is_bigger_with(m, p) do return true
+	return false
+}
+
+// Whether what's given to `from`, a parameter of `of`'s, is given on to `to`, by what `of` holds or by what that holds in turn. `seen` has the parameters
+// come to already.
+@(private = "file")
+leads_to :: proc(of: ^Named_Info, from, to: ^Type, seen: ^[dynamic]^Type) -> bool {
+	gives :: proc(t, from, to: ^Type, seen: ^[dynamic]^Type) -> bool {
+		x := prune(t)
+		if x == nil do return false
+		if x.kind == .Named || x.kind == .Variant {
+			for a, i in x.args do if mentions_param(a, from) && leads_to(x.info, x.info.params[i], to, seen) do return true
+		}
+		for parts in ([?][]^Type{x.args, x.params, type_members(x), {x.ret}}) {
+			for part in parts do if gives(part, from, to, seen) do return true
+		}
+		return false
+	}
+	if from == to do return true
+	if slice.contains(seen[:], from) do return false
+	append(seen, from)
+	for t in declared_types(of) do if gives(t, from, to, seen) do return true
+	return false
 }
 
 @(private = "file")
@@ -1492,21 +1570,6 @@ resolve_type_decl :: proc(info: ^Named_Info, d: ^Type_Decl) {
 	c.declaring_test = d.is_test
 	c.compiler_wrote = c.compiler_wrote || rawptr(d) in merged_sources
 	defer c.declaring_test, c.compiler_wrote = saved_test, saved_wrote
-	// `type Nest<T> = | Flat(T) | Deeper(Nest<List<T>>)`: a type is made once for each type it's given, and this asks for a bigger one each time.
-	defer if len(info.params) > 0 && (d.kind == .Record || d.kind == .Union) {
-		grows: ^Type
-		for f in info.fields do if grows == nil do grows = holds_itself_bigger(info, f.type)
-		for v in info.variants {
-			for f in v.fields do if grows == nil do grows = holds_itself_bigger(info, f.type)
-			for p in v.payload do if grows == nil do grows = holds_itself_bigger(info, p)
-		}
-		if grows != nil {
-			own := make([dynamic]string, context.temp_allocator)
-			for p in info.params do append(&own, p.name)
-			as_it_is := fmt.tprintf("%s<%s>", info.name, strings.join(own[:], ", ", context.temp_allocator))
-			error(d.pos, d.pos.offset + len(d.name), fmt.tprintf("`%s` holds a `%s`, which holds a bigger one, without end", as_it_is, type_name(grows)), fmt.tprintf("Have it hold itself as it is, `%s`, and keep what grows in a list. A generic type is compiled once for each type it's given, so this would need one for every depth.", as_it_is))
-		}
-	}
 	switch d.kind {
 	case .Record:
 		info.fields = resolve_fields(d.fields, info.params)
