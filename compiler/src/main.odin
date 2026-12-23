@@ -129,13 +129,13 @@ main :: proc() {
 		os.exit(0)
 	}
 	if command == "fmt" do os.exit(run_fmt(args[1:]))
-	if command == "doc" do os.exit(run_doc(args[1:]))
-	if command == "reference" do os.exit(run_reference())
-	if command == "fix" do os.exit(run_fix(args[1:]))
-	if command == "lint" do os.exit(run_lint(args[1:]))
+	if command == "doc" do leave(run_doc(args[1:]))
+	if command == "reference" do leave(run_reference())
+	if command == "fix" do leave(run_fix(args[1:]))
+	if command == "lint" do leave(run_lint(args[1:]))
 	if command == "version" || command == "--version" do show_version()
 	if command == "clean" do os.exit(run_clean(args[1:]))
-	if is_query_command(command) do os.exit(run_query(command, args[1:]))
+	if is_query_command(command) do leave(run_query(command, args[1:]))
 	if command == "lsp" do os.exit(run_lsp(args[1:]))
 	if command == "__test-broker" do os.exit(run_test_broker(args[1:]))
 	if command == "test" {
@@ -524,7 +524,7 @@ run_test_program :: proc(file: ^Source_File, path, binary: string, options: Opti
 	if options.jobs > 1 {
 		code := run_fixtures_ended(run_test_shards(path, chosen[:], options))
 		if code == 0 do remove_test_program(binary)
-		os.exit(since_finish(path, code, options))
+		leave(since_finish(path, code, options))
 	}
 	run := run_child(chosen[:], timeout_seconds = options.timeout)
 	exit_if_told_to_stop()
@@ -535,10 +535,10 @@ run_test_program :: proc(file: ^Source_File, path, binary: string, options: Opti
 	}
 	if run.timed_out {
 		fmt.eprintfln("sloppy: the tests in %s didn't finish in %d second%s, so they were stopped. Give them longer with `--timeout`, or `--timeout 0` for no limit.", path, options.timeout, options.timeout == 1 ? "" : "s")
-		os.exit(since_finish(path, 124, options))
+		leave(since_finish(path, 124, options))
 	}
 	if run.code == 0 do remove_test_program(binary)
-	os.exit(since_finish(path, run.code, options))
+	leave(since_finish(path, run.code, options))
 }
 
 // Once its tests have passed. It's as big as all they reach, and the next run links it again whatever's there, so a project's would only add up. One whose

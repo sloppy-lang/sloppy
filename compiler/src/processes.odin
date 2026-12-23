@@ -586,6 +586,7 @@ become_program :: proc(binary: string, args: []string) -> int {
 	none: posix.sigset_t
 	posix.sigemptyset(&none)
 	posix.sigprocmask(.SETMASK, &none, nil)
+	when ODIN_OS == .Linux do leave_memory()
 	posix.execv(argv[0], raw_data(argv))
 	fmt.eprintfln("sloppy: can't run %s: %s", binary, posix.strerror(posix.errno()))
 	return 1

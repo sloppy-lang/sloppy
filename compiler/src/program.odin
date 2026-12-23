@@ -123,12 +123,18 @@ print_machine_diagnostics :: proc(source: ^Source_File) {
 	}
 }
 
+// Ends this run with `code`, without waiting for the memory it used to be given back: see exit_linux.odin. `os.exit` runs nothing that would see to that.
+leave :: proc(code: int) -> ! {
+	when ODIN_OS == .Linux do leave_memory()
+	os.exit(code)
+}
+
 stop_on_errors :: proc(file: ^Source_File) {
 	sources := files_with_errors(file)
 	if len(sources) == 0 do return
 	if machine {
 		print_machine(file)
-		os.exit(1)
+		leave(1)
 	}
 	count := 0
 	for source in sources {
@@ -136,7 +142,7 @@ stop_on_errors :: proc(file: ^Source_File) {
 		count += shown_count(source)
 	}
 	fmt.eprintfln("%d error%s", count, count == 1 ? "" : "s")
-	os.exit(1)
+	leave(1)
 }
 
 // `sloppy run` with no path, in a project with entries: what each runs. False if there are none, for the usual answer.

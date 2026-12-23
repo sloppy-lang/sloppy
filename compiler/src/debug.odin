@@ -57,6 +57,7 @@ debugger :: proc() -> (words: []string, is_lldb: bool) {
 become :: proc(words: []string) -> int {
 	argv := make([]cstring, len(words) + 1)
 	for word, i in words do argv[i] = strings.clone_to_cstring(word)
+	when ODIN_OS == .Linux do leave_memory()
 	posix.execv(argv[0], raw_data(argv))
 	fmt.eprintfln("sloppy: can't run %s: %s", words[0], posix.strerror(posix.errno()))
 	return 1
