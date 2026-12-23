@@ -135,6 +135,17 @@ fn joined(parts: MutList<string>, rest: string): string {
   return value
 }
 
+// Where a field with no quotes around it stops: at a separator, a line's end, a quote, which is wrong in one, or the end of `text`.
+fn plainEnd(text: string, at: int, sep: int): int {
+  var p = at
+  while p < text.length {
+    let b = text.byteAt(p)
+    if b == sep || b == 0x0A || b == 0x0D || b == 0x22 { break }
+    p += 1
+  }
+  return p
+}
+
 // The whole records in `text`, and the line each started on, going on from where the last piece left off. What's left of a record that isn't finished is kept
 // for the next piece, unless this is the `last`.
 fn Reader.scan(self, text: string, rows: MutList<List<string>>, lines: MutList<int>, last: bool): Result<void, Invalid> {
@@ -179,13 +190,8 @@ fn Reader.scan(self, text: string, rows: MutList<List<string>>, lines: MutList<i
       reading = QUOTED
     }
     if reading == FIELD || reading == PLAIN {
-      var p = at
-      while p < n {
-        let b = text.byteAt(p)
-        if b == sep || b == 0x0A || b == 0x0D { break }
-        if b == 0x22 { return Err(self.wrong(line, "there's a quote in a field that doesn't start with one, and a field with a quote in it has to be in quotes, with that one doubled")) }
-        p += 1
-      }
+      let p = plainEnd(text, at, sep)
+      if p < n && text.byteAt(p) == 0x22 { return Err(self.wrong(line, "there's a quote in a field that doesn't start with one, and a field with a quote in it has to be in quotes, with that one doubled")) }
       if p >= n && !last {
         // A field that hasn't started yet may still be a quoted one.
         if p > at {
