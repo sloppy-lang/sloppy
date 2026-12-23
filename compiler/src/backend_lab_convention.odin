@@ -413,17 +413,25 @@ lab_con_unboxed :: proc(c: ^Lab_Con, ct: ^C_Type, box: int) -> Lab_Con_Value {
 }
 
 // Lets go of a box, if there is one.
-lab_con_unbox :: proc(c: ^Lab_Con, box: int) {
+lab_con_unbox :: proc(c: ^Lab_Con, box: int, held := false) {
 	none := lab_mem_op(&c.b, .When, .Void, lab_con_null(c, box))
-	lab_mem_call(&c.b, "lab_release", box)
+	if held do lab_con_let_go_held(c, box)
+	else do lab_mem_call(&c.b, "lab_release", box)
 	lab_mem_land(&c.b, none)
+}
+
+// Lets go of what's still held after it: a box whose content has been copied out and has an owner of its own, or an object the caller has too. So
+// nothing goes with it but the box, and a helper that does only this has no guard (see backend_lab_unwind.odin).
+lab_con_let_go_held :: proc(c: ^Lab_Con, object: int) {
+	lab_con_words(c, "lab_release", {object})
+	c.fn.calls[len(c.fn.calls) - 1].no_unwind = true
 }
 
 // One that C gets to keep, from a body that still has its box, except that an option's box is C's as well.
 lab_con_from_ir_owned :: proc(c: ^Lab_Con, ct: ^C_Type, rep: Lab_Con_Rep, at: int) -> Lab_Con_Value {
 	v := lab_con_from_ir(c, ct, rep, at)
 	if rep == .Held || rep == .Boxed do lab_con_count(c, v, true)
-	if rep == .Boxed do lab_con_unbox(c, at)
+	if rep == .Boxed do lab_con_unbox(c, at, held = true)
 	return v
 }
 

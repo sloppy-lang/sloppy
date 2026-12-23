@@ -40,8 +40,9 @@ lab_float_checked :: proc(f: ^Fn_Info) -> bool {
 	       (f.name == "fixed" || f.name == "fromBits32" || f.name == "roundToInt")
 }
 
+// Arithmetic on floats has no checks, so no guard follows it.
 lab_float_call :: proc(l: ^Lab_Lowering, pos: Pos, name: string, kind: Lab_Kind, args: []int) -> int {
-	call := Lab_Call{instance = name, symbol = name, result = kind, args = slice.clone(args),
+	call := Lab_Call{instance = name, symbol = name, result = kind, no_unwind = true, args = slice.clone(args),
 	                 params = make([]Lab_Kind, len(args)), takes = make([]bool, len(args))}
 	for &p in call.params do p = .I64
 	append(&l.fn.calls, call)
@@ -182,7 +183,7 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 			if is_one_value(t) && lab_float_type(lab_body_type(l, arg)) do return lab_float_value(l, arg)
 			if lab_kind(lab_body_type(l, arg)) != .I64 do return 0, false
 			id := lab_expr(l, arg) or_return
-			return lab_option_call(l, e, "fn_float_from_int", {id}), true
+			return lab_option_call(l, e, "fn_float_from_int", {id}, no_unwind = true), true
 		}
 	case Ident:
 		local, ok := e.res.(Res_Local)

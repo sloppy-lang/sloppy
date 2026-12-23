@@ -143,7 +143,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 				name := l.gen.lets[b]
 				name = lab_ir_global(b)
 				if name == "" do return 0, false
-				call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64}
+				call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64, no_unwind = true}
 				l.globals[call.instance] = name
 				return lab_text_call(l, e, call), true
 			}
@@ -297,7 +297,7 @@ lab_word_number :: proc(t: ^Type) -> bool {return lab_number_type(t) || lab_dura
 lab_deferred_word :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, found: bool) {
 	local := e.res.(Res_Local) or_return
 	cell := l.defer_ints[local.binding] or_return
-	return lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64,
+	return lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64, no_unwind = true,
 	    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 	    takes = make([]bool, 1), args = slice.clone([]int{cell})}), true
 }
@@ -499,6 +499,8 @@ lab_numeric_cast :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, from: Prim, target
 	append(&l.conversions, Lab_Conversion{name, from, target, e.pos})
 	call := Lab_Call{instance = name, symbol = name, result = .I64, params = slice.clone([]Lab_Kind{l.fn.code[id].kind}),
 	                 takes = make([]bool, 1), args = slice.clone([]int{id})}
+	// Every number is some `float`, and every whole one some `f32`.
+	call.no_unwind = target.prim == .Float || target.prim == .F32 && is_int_prim(from)
 	if from == .Decimal do call.records = slice.clone([]string{"", lab_record_key(t_decimal)})
 	return lab_text_call(l, e, call)
 }

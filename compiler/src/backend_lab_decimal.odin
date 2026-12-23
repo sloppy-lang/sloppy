@@ -52,6 +52,9 @@ lab_decimal_call :: proc(l: ^Lab_Lowering, e: ^Expr, site: Lab_Decimal, args: []
 			site.operands += 1
 		}
 	}
+	// What's added, rounded or written with many digits can be too big. Comparing, negating and the like always work.
+	if site.action != .Binary && site.action != .MovePoint && site.action != .Round || kind != .Obj do call.no_unwind = true
+	else if site.digits != "" do _, call.no_unwind = lab_ir_decimal_literal(site.digits, site.negative)
 	append(&l.decimals, site)
 	return lab_text_call(l, e, call)
 }

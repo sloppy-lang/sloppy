@@ -28,6 +28,7 @@ lab_math_call :: proc(l: ^Lab_Lowering, op: Binary_Op, a, b: int, pos: Pos, oper
 		return id
 	}
 	name: string
+	checked := false
 	#partial switch op {
 	case .Bit_And: name = "fn_bits_and"
 	case .Bit_Or:  name = "fn_bits_or"
@@ -37,12 +38,13 @@ lab_math_call :: proc(l: ^Lab_Lowering, op: Binary_Op, a, b: int, pos: Pos, oper
 	case .Mul_Wrap: name = "fn_wrap_mul"
 	case .Div, .Rem, .Shl, .Shr, .Add, .Sub, .Mul:
 		name = aprintf("fn_math_%s_%d", gf.fc.name, len(l.fn.calls))
+		checked = true
 	case: panic("unexpected lab integer operation")
 	}
 	if operand != nil do name = aprintf("fn_math_%s_%d", gf.fc.name, len(l.fn.calls))
 	caller := l.caller_checks && strings.has_prefix(name, "fn_math_")
 	append(&l.math, Lab_Math{name = name, op = op, pos = pos, operand = operand, caller = caller})
-	call := Lab_Call{instance = name, symbol = name, result = .I64, params = slice.clone([]Lab_Kind{.I64, .I64}),
+	call := Lab_Call{instance = name, symbol = name, result = .I64, no_unwind = !checked, params = slice.clone([]Lab_Kind{.I64, .I64}),
 	                 takes = make([]bool, 2), args = slice.clone([]int{a, b})}
 	if caller {
 		call.params = slice.clone([]Lab_Kind{.I64, .I64, .I64})

@@ -121,9 +121,9 @@ lab_option_type :: proc(t: ^Type) -> bool {
 	return lab_option_word(inner) || inner.kind == .Never || inner.kind == .Prim && inner.prim == .Char
 }
 
-lab_option_call :: proc(l: ^Lab_Lowering, e: ^Expr, name: string, args: []int) -> int {
+lab_option_call :: proc(l: ^Lab_Lowering, e: ^Expr, name: string, args: []int, no_unwind := false) -> int {
 	n := len(args)
-	call := Lab_Call{instance = name, symbol = name, args = slice.clone(args), result = .I64,
+	call := Lab_Call{instance = name, symbol = name, args = slice.clone(args), result = .I64, no_unwind = no_unwind,
 	                 params = make([]Lab_Kind, n), takes = make([]bool, n)}
 	for id, i in args do call.params[i] = l.fn.code[id].kind
 	append(&l.fn.calls, call)
@@ -133,7 +133,7 @@ lab_option_call :: proc(l: ^Lab_Lowering, e: ^Expr, name: string, args: []int) -
 lab_char_width :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
 	if res.receiver == nil || len(res.slots) != 0 do return 0, false
 	id := lab_char_value(l, res.receiver) or_return
-	return lab_option_call(l, e, "fn_char_width", {id}), true
+	return lab_option_call(l, e, "fn_char_width", {id}, no_unwind = true), true
 }
 
 // lab_invoke captures the second word immediately after the tag.
@@ -308,10 +308,10 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 			}
 		}
 		if cells, deferred := l.defer_options[local.binding]; deferred {
-			present := lab_text_call(l, e, {instance = "fn_sql_flag_get", result = .Bool,
+			present := lab_text_call(l, e, {instance = "fn_sql_flag_get", result = .Bool, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			    takes = make([]bool, 1), args = slice.clone([]int{cells.present})})
-			value := lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64,
+			value := lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			    takes = make([]bool, 1), args = slice.clone([]int{cells.value})})
 			return {present, value}, true
@@ -380,7 +380,7 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 		if lab_kind(res.receiver.type) != .Str || len(res.slots) != 1 || lab_kind(res.slots[0].type) != .I64 do return {}, false
 		text := lab_expr(l, res.receiver) or_return
 		at := lab_expr(l, res.slots[0]) or_return
-		value = lab_option_call(l, e, "fn_peek_char", {text, at})
+		value = lab_option_call(l, e, "fn_peek_char", {text, at}, no_unwind = true)
 	case "byteLength":
 		if len(res.slots) != 0 || !lab_option_type(res.receiver.type) do return {}, false
 		inner := prune(prune(res.receiver.type).args[0])
@@ -388,7 +388,7 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 		opt := lab_option(l, res.receiver) or_return
 		// Width is pure and total even for an absent payload. Its value
 		// is only observed on the present branch.
-		return {opt.present, lab_option_call(l, e, "fn_char_width", {opt.value})}, true
+		return {opt.present, lab_option_call(l, e, "fn_char_width", {opt.value}, no_unwind = true)}, true
 	case: return {}, false
 	}
 	zero := lab_add(l, {op = .Const, kind = .I64})
@@ -594,7 +594,7 @@ lab_option_pattern :: proc(l: ^Lab_Lowering, t: ^Type, id, tag: int, ctor: Pat_C
 lab_option_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, success: bool) {
 	a := lab_option(l, v.left) or_return
 	b := lab_option(l, v.right) or_return
-	equal := lab_text_call(l, e, {instance = "fn_option_equal", result = .Bool,
+	equal := lab_text_call(l, e, {instance = "fn_option_equal", result = .Bool, no_unwind = true,
 	    params = slice.clone([]Lab_Kind{.Bool, .I64, .Bool, .I64}), takes = make([]bool, 4),
 	    args = slice.clone([]int{a.present, a.value, b.present, b.value})})
 	return v.op == .Eq ? equal : lab_not(l, equal), true
@@ -701,10 +701,10 @@ lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Lo
 	if v.otherwise == nil {
 		if !lab_option_type(lab_binding_type(l, b)) do return false
 		if v.is_var && l.defer_vars[b] {
-			present := lab_text_call(l, v.value, {instance = "fn_sql_flag", result = .Obj,
+			present := lab_text_call(l, v.value, {instance = "fn_sql_flag", result = .Obj, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Bool}), records = slice.clone([]string{lab_defer_key(), ""}),
 			    takes = make([]bool, 1), args = slice.clone([]int{opt.present})})
-			value := lab_text_call(l, v.value, {instance = "fn_defer_i64", result = .Obj,
+			value := lab_text_call(l, v.value, {instance = "fn_defer_i64", result = .Obj, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.I64}), records = slice.clone([]string{lab_defer_key(), ""}),
 			    takes = make([]bool, 1), args = slice.clone([]int{opt.value})})
 			lab_take(l, present)

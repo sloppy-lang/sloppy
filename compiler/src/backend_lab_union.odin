@@ -35,6 +35,7 @@ lab_union_call :: proc(l: ^Lab_Lowering, part: Lab_Union, call: Lab_Call, line: 
 	l.unions[call.instance] = part
 	site := call
 	site.symbol = site.instance
+	site.no_unwind = true
 	append(&l.fn.calls, site)
 	return lab_invoke(l, {op = .Call, kind = site.result, a = len(l.fn.calls) - 1, line = line})
 }

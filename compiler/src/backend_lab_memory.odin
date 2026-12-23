@@ -358,6 +358,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 	n := len(f.code)
 	if n == 0 || n + len(f.params) > LAB_VERIFY_LIMIT do return "bad frame size"
 	if f.result != .Void && f.result != .I64 && f.result != .F64 && f.result != .Optional && f.result != .Pair_F64 || len(f.params) > LAB_MAX_PARAMS do return "bad memory signature"
+	if why := lab_may_unwind(f); why != "" do return aprintf("%s: no guard follows it, and it calls %s", f.name, why)
 	words := lab_live_words(n)
 	live := make([]u64, words * (n+1), context.temp_allocator)
 	known := make([]bool, n+1, context.temp_allocator)

@@ -84,7 +84,7 @@ lab_db_slot :: proc(l: ^Lab_Lowering, b: ^Binding, id: int) -> int {
 
 lab_db_move :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, t: ^Type) -> int {
 	key := lab_record_key(t)
-	empty := lab_text_call(l, e, {instance = aprintf("fn_ref_none_%s", key), result = .Obj, records = slice.clone([]string{key})})
+	empty := lab_text_call(l, e, {instance = aprintf("fn_ref_none_%s", key), result = .Obj, no_unwind = true, records = slice.clone([]string{key})})
 	lab_take(l, empty)
 	value := lab_join_value(l, slot, .Obj)
 	lab_add(l, {op = .Store, a = slot, b = empty})
@@ -280,8 +280,24 @@ lab_shape_call :: proc(l: ^Lab_Lowering, shape: Lab_Shape, call: Lab_Call, line:
 	l.shapes[call.instance] = shape
 	site := call
 	site.symbol = site.instance
+	site.no_unwind = lab_shape_no_unwind(shape, call)
 	append(&l.fn.calls, site)
 	return lab_invoke(l, {op = .Call, kind = site.result == .Optional ? .I64 : site.result, a = len(l.fn.calls) - 1, line = line})
+}
+
+// Whether it only makes, reads or moves values, so no guard has to follow it.
+@(private = "file")
+lab_shape_no_unwind :: proc(shape: Lab_Shape, call: Lab_Call) -> bool {
+	switch shape.op {
+	case .Record, .Batch, .ReadRecord, .With, .Defaults, .Unit, .Tag, .FieldTag, .Exchange, .OptionStorePair, .JsonHeld, .JsonWrap, .Path,
+	     .OptionField, .WrappedOptionField, .LiftField, .LiftHeld, .VariantField, .UnionField, .FloatField, .ClosureConvert, .Equal, .Detach, .LetGo:
+		return true
+	case .AtomStore: return !lab_reference(call.params[1]) // another lets go of what was there, as these do
+	case .OptionStoreRef, .OptionStoreInterface, .OptionStoreHeld, .PoolTokens, .Replace:
+	case .TaskResult, .Channel, .JsonNew, .RangeLength: // these check something
+	case .Compare: // which can be a type's own `compare`
+	}
+	return false
 }
 
 lab_unit_type :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, unit: Res_Unit) -> int {

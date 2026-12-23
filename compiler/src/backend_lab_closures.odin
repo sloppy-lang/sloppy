@@ -328,7 +328,7 @@ lab_closure_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 	for b in captures do if !b.boxed && lab_option_type(lab_binding_type(l, b)) do arity += 1
 	// More than LAB_MAX_ENTRY of them aren't for a writer's own short constructors.
 	if arity > LAB_MAX_PARAMS do return 0, false
-	call := Lab_Call{instance = name, symbol = name, result = .Obj, records = make([]string, arity + 1),
+	call := Lab_Call{instance = name, symbol = name, result = .Obj, no_unwind = true, records = make([]string, arity + 1),
 	                 params = make([]Lab_Kind, arity), takes = make([]bool, arity), args = make([]int, arity)}
 	call.records[0] = lab_record_key(lab_body_type(l, e))
 	bit := n

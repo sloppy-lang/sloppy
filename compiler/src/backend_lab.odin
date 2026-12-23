@@ -53,6 +53,7 @@ Lab_Function :: struct {
 	c_form: bool, // the runtime's C calls it through its address, with C's types: a drop, a share or a trace (lab_mem_function)
 	c_addresses: bool, // and each word it takes is an address, as `debug`'s writer's are (lab_con_cut_at): only wasm32's text reads it
 	c_gives_address: bool, // and the word it gives is an address, as frames_for_core's is (lab_con_frames): only wasm32's text reads it
+	no_unwind: bool, // a helper whose calls say so (Lab_Call), which lab_verify_memory holds its body to
 }
 
 // What a debugger calls a function someone wrote, as the source does: `total`, or `Order.total`. Nothing for what's generated or in a
@@ -287,6 +288,7 @@ Lab_Call :: struct {
 	no_release: bool, // a generated check's C reads its argument without releasing it
 	immortal: bool, // its object is immortal: lent, and given away without a count
 	lent: bool, // its object is its first argument's, lent for as long as that's held
+	no_unwind: bool, // a helper that can't start a panic in a task, so no guard follows it
 	records: []string,
 	args: []int,
 }
@@ -625,6 +627,7 @@ Lab_Call_Text :: struct {
 	no_release: bool,
 	immortal: bool,
 	lent: bool,
+	no_unwind: bool,
 	records: []string,
 	args: []int,
 }
@@ -663,7 +666,7 @@ lab_json :: proc(module: Lab_Module) -> string {
 		for x, at in f.fields do t.fields[at] = {x.owner, x.member, lab_kind_names[x.result], x.record, x.mutable}
 		t.calls = make([]Lab_Call_Text, len(f.calls))
 		for c, at in f.calls {
-			t.calls[at] = {c.instance, c.symbol, c.deferred, lab_kind_names[c.result], lab_kind_texts(c.params), c.takes, c.no_release, c.immortal, c.lent, c.records, c.args}
+			t.calls[at] = {c.instance, c.symbol, c.deferred, lab_kind_names[c.result], lab_kind_texts(c.params), c.takes, c.no_release, c.immortal, c.lent, c.no_unwind, c.records, c.args}
 		}
 		t.code = make([]Lab_Op_Text, len(f.code))
 		for op, at in f.code do t.code[at] = {lab_op_names[op.op], lab_kind_names[op.kind], op.a, op.b, op.target, op.value, op.line}
@@ -860,38 +863,6 @@ lab_take :: proc(l: ^Lab_Lowering, id: int) {
 	lab_add(l, {op = .Retain, a = id})
 }
 
-// Text built of strings, numbers, bools and chars, and nothing made for an empty slot: these only call the runtime's builder, which
-// can't start an unwinding panic, as a part that isn't a primitive can, whose `toString` may
-// run Sloppy. So these need no guard after them. Nor do the list reads and writes that check nothing, a
-// list's length and items and `+%`, `-%` and `*%`: a guard after a write to a list's items is a read of
-// the task's flag that LLVM can't move out of the loop, as the write might be to it, so a loop that writes a list in a program with tasks
-// was never vectorized. Nor does arithmetic on floats, which has no checks.
-// Nor does putting a list literal's items in it, all worked out by then: a guard after each few would have an exit that lets go of all the rest,
-// and none of those exits share any of it.
-lab_cannot_unwind :: proc(instance: string) -> bool {
-	// Every call a program with tasks lowers asks, and its verifier asks again: most names are told apart by their fourth byte.
-	if len(instance) < len("fn_f64_eq") do return false
-	switch instance[3] {
-	case 'l':
-		if !strings.has_prefix(instance, "fn_list_") do return false
-		rest := instance[len("fn_list_"):]
-		for unchecked in ([]string{"at_known_", "put_known_", "items_", "length_", "item_", "lend_", "reserve_", "append_"}) do if strings.has_prefix(rest, unchecked) {
-			return !strings.has_prefix(rest, "lend_index_")
-		}
-		return false
-	case 'w': return strings.has_prefix(instance, "fn_wrap_")
-	case 'b': return strings.has_prefix(instance, "fn_bytes_byte") // a byte read where it's known to be one
-	case 'f': return strings.has_prefix(instance, "fn_f64_") || strings.has_prefix(instance, "fn_f32_") // a float written out, `+` and the like, and `==` and the like
-	case 't', 's':
-	case: return false
-	}
-	if !strings.has_prefix(instance, "fn_text_") do return instance == "fn_str_none"
-	switch instance[len("fn_text_"):] {
-	case "char", "uint", "float", "f32": return true
-	}
-	return strings.has_prefix(instance[len("fn_text_"):], "format_")
-}
-
 lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	call := l.fn.calls[op.a]
 	// Transfer after all operands succeed, so a later argument panicking
@@ -901,7 +872,7 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	// Capture the second result before a guard can clobber return registers.
 	if call.result == .Optional do lab_add(l, {op = .Payload, kind = .I64, a = id})
 	if lab_reference(op.kind) && !lab_immortal(l, id) && !call.lent do append(&l.temps, id)
-	if l.gen.tasks && op.op == .Call && !lab_cannot_unwind(call.instance) do lab_add(l, {op = .Guard})
+	if l.gen.tasks && op.op == .Call && !call.no_unwind do lab_add(l, {op = .Guard})
 	// The guard's cold edge already owes these temporaries. On success
 	// release them before evaluating even the next operand of this expression.
 	for db in l.sql_lends[op.a] {
@@ -1397,20 +1368,20 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 	if (lab_scope_checked(res.f) || lab_channel_send(inst) || lab_atom_write(inst) || lab_shared_checked(res.f) ||
 	   res.f.pkg == c.prelude && res.f.owner != nil && res.f.owner.name == "string" && res.f.name == "chars") {
 		if deferred do return {}, false
-		lab_option_call(l, e, aprintf("fn_caller_site_%s_%d", gf.fc.name, len(l.fn.calls)), nil)
+		lab_option_call(l, e, aprintf("fn_caller_site_%s_%d", gf.fc.name, len(l.fn.calls)), nil, no_unwind = true)
 	} else if lab_callers_place(res.f) {
 		// Of these, a prelude function written in Sloppy, as `List.$item` that an index in an optional chain calls, names this line too.
 		if deferred do return {}, false
 		if lab_callers_place(gf.emitting.f) {
-			lab_option_call(l, e, "fn_caller_restore", {l.caller})
+			lab_option_call(l, e, "fn_caller_restore", {l.caller}, no_unwind = true)
 		} else {
 			name := aprintf("fn_caller_site_%s_%d", gf.fc.name, len(l.fn.calls))
-			lab_option_call(l, e, name, nil)
+			lab_option_call(l, e, name, nil, no_unwind = true)
 		}
 	} else if lab_text_location(res.f) || lab_duration_location(res.f) {
 		if deferred || n != (res.f.has_self ? 2 : 1) || info.params[n-1] != .I64 do return {}, false
 		name := aprintf("fn_text_location_%s_%d", gf.fc.name, len(l.fn.calls))
-		info.args[n-1] = lab_option_call(l, e, name, {info.args[n-1]})
+		info.args[n-1] = lab_option_call(l, e, name, {info.args[n-1]}, no_unwind = true)
 	}
 	info.instance = inst.name
 	info.symbol = inst.lent_name != "" ? inst.lent_name : inst.name
@@ -1527,12 +1498,12 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	if local, ok := e.res.(Res_Local); ok && local.binding != nil {
 		if cell, found := l.defer_refs[local.binding]; found do return lab_defer_ref_read(l, e, local.binding, cell), true
 		if id, found := l.defer_bools[local.binding]; found {
-			return lab_text_call(l, e, {instance = "fn_sql_flag_get", result = .Bool,
+			return lab_text_call(l, e, {instance = "fn_sql_flag_get", result = .Bool, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			    takes = make([]bool, 1), args = slice.clone([]int{id})}), true
 		}
 		if id, found := l.defer_ints[local.binding]; found {
-			return lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64,
+			return lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			    takes = make([]bool, 1), args = slice.clone([]int{id})}), true
 		}
@@ -1817,7 +1788,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			return lab_add(l, {op = .Const, kind = .Bool, value = l.gen.asked_in_a_build ? 1 : 0}), true
 		}
 		if res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "callerPlace" && lab_callers_place(gf.emitting.f) {
-			return lab_text_call(l, e, {instance = "fn_caller_place", result = .Str, params = slice.clone([]Lab_Kind{.I64}),
+			return lab_text_call(l, e, {instance = "fn_caller_place", result = .Str, no_unwind = true, params = slice.clone([]Lab_Kind{.I64}),
 			                            takes = make([]bool, 1), args = slice.clone([]int{l.caller})}), true
 		}
 		if res.f.name == "$path" && res.f.owner != nil && res.f.owner.kind == .Interface do return lab_located_path(l, e, res)
@@ -1984,13 +1955,13 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if t == .Str && v.op == .Eq do return lab_add(l, {op = .Equal, kind = .Bool, a = a, b = b}), true
 		if t == .Str && v.op == .Ne do return lab_text_ne(l, e, a, b), true
 		if t == .Bool && (v.op == .Eq || v.op == .Ne) {
-			equal := lab_text_call(l, e, {instance = "fn_bool_equal", result = .Bool,
+			equal := lab_text_call(l, e, {instance = "fn_bool_equal", result = .Bool, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Bool, .Bool}), takes = make([]bool, 2), args = slice.clone([]int{a, b})})
 			return v.op == .Eq ? equal : lab_not(l, equal), true
 		}
 		if (t == .Str || t == .Obj) && (v.op == .Lt || v.op == .Le || v.op == .Gt || v.op == .Ge) {
 			if t == .Str {
-				a = lab_option_call(l, e, "fn_text_compare", {a, b})
+				a = lab_option_call(l, e, "fn_text_compare", {a, b}, no_unwind = true)
 			} else {
 				if lab_assert_late_read(l, v) || !types_equal(lab_call_type(left), lab_call_type(lab_body_type(l, v.right))) do return 0, false
 				cmp := lab_order_name(left)
@@ -2467,7 +2438,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, gap: ^Lab_Gap = nil) -> bool {
 	lab_ir_unasked_prologue(l, inst)
 	if lab_callers_place(f) {
 		// Save before any callee can overwrite the thread's sl_where.
-		append(&l.fn.calls, Lab_Call{instance = "fn_caller_save", symbol = "fn_caller_save", result = .I64})
+		append(&l.fn.calls, Lab_Call{instance = "fn_caller_save", symbol = "fn_caller_save", result = .I64, no_unwind = true})
 		l.caller = lab_invoke(l, {op = .Call, kind = .I64, a = 0, line = int(f.decl.pos.line)})
 		l.caller_checks = true
 	}

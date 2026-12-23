@@ -49,7 +49,7 @@ lab_ir_unasked_any :: proc(inst: ^Instance) {
 lab_ir_empty_list :: proc(l: ^Lab_Lowering, pos: Pos, t: ^Type, key: string) -> (id: int, ok: bool) {
 	name := lab_ir_empty_list_object(l, t, key) or_return
 	// One reader for each type of list, wherever it's read, as a unit has, and not one for each place.
-	call := Lab_Call{instance = aprintf("fn_static_empty_%s", key), result = .Obj, records = slice.clone([]string{key}), immortal = true}
+	call := Lab_Call{instance = aprintf("fn_static_empty_%s", key), result = .Obj, records = slice.clone([]string{key}), immortal = true, no_unwind = true}
 	l.globals[call.instance] = name
 	return lab_call_at(l, pos, call), true
 }
@@ -142,7 +142,7 @@ lab_ir_unasked_prologue :: proc(l: ^Lab_Lowering, inst: ^Instance) {
 
 @(private = "file")
 lab_ir_unasked_given :: proc(l: ^Lab_Lowering, pos: Pos, flag: string) -> int {
-	read := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64}
+	read := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64, no_unwind = true}
 	l.globals[read.instance] = flag
 	word := lab_call_at(l, pos, read)
 	zero := lab_add(l, {op = .Const, kind = .I64})

@@ -618,7 +618,7 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		case: return 0, false
 		}
 	}
-	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, params = make([]Lab_Kind, n),
+	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, no_unwind = lab_c_no_unwind(f.name), params = make([]Lab_Kind, n),
 	                 args = make([]int, n), takes = make([]bool, n), records = make([]string, n + 1)}
 	if kind == .Obj do call.records[0] = lab_record_key(f.ret)
 	call.records[1] = lab_record_key(f.params[0].type)

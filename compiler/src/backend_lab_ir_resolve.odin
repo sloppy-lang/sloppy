@@ -239,6 +239,7 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 	// but the runtime expects the caller to handle a null reference.
 	for name in ([]string{"retain", "release"}) {
 		b := lab_entry_begin(aprintf("lab_%s", name), 1, .Void)
+		b.fn.no_unwind = name == "retain"
 		if !p.release {
 			empty := lab_mem_op(&b, .When, .Void, lab_mem_op(&b, .Eq, .Bool, 0, lab_mem_const(&b, 0)))
 			lab_entry_call(&b, aprintf("sl_%s_slow", name), {0}, .Void)
@@ -287,6 +288,7 @@ lab_ir_count_inline :: proc(b: ^Lab_Mem_Builder, release: bool) -> (done: [2]int
 
 lab_ir_ref :: proc(name: string) -> Lab_Function {
 	b := lab_entry_begin(name, name == "lab_ref_none" ? 0 : 1)
+	b.fn.no_unwind = true
 	switch name {
 	case "lab_ref_none": return lab_entry_end(&b, lab_mem_const(&b, 0))
 	case "lab_ref_present":
@@ -425,6 +427,10 @@ lab_ir_resolve :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function, writ
 			} else {
 				call.symbol = aprintf("lab_call_%s", name)
 				if symbol, ok := p.symbols[name]; ok {
+					if call.no_unwind && !lab_c_no_unwind(symbol) {
+						unnamed = aprintf("no guard follows a call of `%s`", symbol)
+						break calls
+					}
 					p.direct[call.symbol] = {kind = .Renamed, symbol = strings.clone_to_cstring(symbol)}
 				} else if !made[name] {
 					// A length read in place is what the writer needs to know now. Only a name that nothing else could be is settled here.
@@ -743,6 +749,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		helper = lab_con_little(p.gen, call, lab_ir_job_place(job), site, strings.has_prefix(name, "fn_text_slice_"))
 	}
 	if helper != nil {
+		helper.no_unwind = call.no_unwind
 		append(entries, helper^)
 	} else if t, shown := p.gen.lab_shown[name]; shown && strings.has_prefix(name, "fn_assert_show_") {
 		return aprintf("%s: showing a `%s` in an assertion isn't supported yet", lab_ir_job_site(job), type_name(t))

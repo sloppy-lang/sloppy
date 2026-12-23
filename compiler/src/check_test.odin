@@ -3505,6 +3505,50 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// And in a program with tasks, only a call that could start a panic, or be where the task is cancelled, is followed by a look at whether it did:
+// making a value isn't, and dividing and calling a function are.
+@(test)
+only_a_call_that_can_unwind_is_asked_about :: proc(t: ^testing.T) {
+	PROGRAM :: `type Point = { x: int, y: int, name: string }
+type Shape =
+  | Dot
+  | Box(int, int)
+
+fn made(n: int): Point { return Point { x: n, y: 2, name: "p${n}" } }
+fn moved(p: Point, by: int): Point { return p with { x: by } }
+fn box(n: int): Shape { return Shape.Box(n, n) }
+fn both(a: Point, b: Point): List<Point> { return [a, b] }
+fn kept(p: Point, n: int): Point? { return if n > 1 { p } else { None } }
+fn adder(n: int): fn(int): int { return x => x +% n }
+fn split(a: int, b: int): int { return a / b }
+fn remade(n: int): Point { return made(n) }
+
+fn main() {
+  scope s {
+    s.spawn(() => {
+      let p = moved(made(1), 5)
+      print("${p.x} ${debug(box(2))} ${both(p, p).length} ${kept(p, 2)?.name ?? ""} ${adder(1)(2)} ${split(6, 2)} ${remade(4).name}")
+    })
+  }
+}
+`
+	dir := "build/asked_about"
+	write_program(t, dir, {{"a.slop", PROGRAM}})
+	built := built_program(t, dir)
+	for want in ([]struct {
+		name: string,
+		asks: int,
+	}{{"made", 0}, {"moved", 0}, {"box", 0}, {"both", 0}, {"kept", 0}, {"adder", 0}, {"split", 1}, {"remade", 1}}) {
+		found := built_functions_named(built, want.name)
+		if !testing.expectf(t, len(found) == 1, "one `%s`, not %d", want.name, len(found)) do continue
+		asks := built_calls(found[0].code, "lab_unwound")
+		testing.expectf(t, asks == want.asks, "`%s` should ask %d times, and asks %d:\n%s", want.name, want.asks, asks, found[0].code)
+	}
+	ran, out := sloppy_in(".", "run", dir)
+	testing.expectf(t, ran == 0 && out == "5 Box(2, 2) 2 p1 3 3 p4\n", "exit %d:\n%s", ran, out)
+	_ = os.remove_all(dir)
+}
+
 // `sloppy_in`, with exactly this environment, as `fresh_cache` makes one.
 @(private = "file")
 sloppy_in_env :: proc(dir: string, env: []string, args: ..string) -> (exit_code: int, output: string) {

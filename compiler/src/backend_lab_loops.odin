@@ -57,7 +57,7 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 			if v.op != .Set || !types_equal(lab_binding_type(l, local.binding), t_bool) do return false
 			value, ok := lab_expr(l, v.value)
 			if !ok || l.fn.code[value].kind != .Bool do return false
-			lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = .I64,
+			lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = .I64, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Obj, .Bool}), records = slice.clone([]string{"", lab_defer_key(), ""}),
 			    takes = make([]bool, 2), args = slice.clone([]int{flag, value})})
 			lab_end_expr(l)
@@ -86,7 +86,7 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 				value, ok = lab_updated(l, v, t, old, value)
 			}
 			if !ok do return false
-			lab_text_call(l, v.value, {instance = "fn_defer_i64_set", result = .I64,
+			lab_text_call(l, v.value, {instance = "fn_defer_i64_set", result = .I64, no_unwind = true,
 			    params = slice.clone([]Lab_Kind{.Obj, .I64}), records = slice.clone([]string{"", lab_defer_key(), ""}),
 			    takes = make([]bool, 2), args = slice.clone([]int{cell, value})})
 			lab_end_expr(l)
@@ -116,7 +116,7 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 				name = aprintf("fn_defer_update_%s_%d", gf.fc.name, len(l.fn.calls))
 				append(&l.math, Lab_Math{name = name, op = op, pos = v.target.pos})
 			}
-			lab_text_call(l, v.value, {instance = name, result = .I64,
+			lab_text_call(l, v.value, {instance = name, result = .I64, no_unwind = v.op == .Set,
 			    params = slice.clone([]Lab_Kind{.Obj, .I64}), records = slice.clone([]string{"", lab_defer_key(), ""}),
 			    takes = make([]bool, 2), args = slice.clone([]int{cell, value})})
 			lab_end_expr(l)
@@ -152,10 +152,10 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 		if v.op != .Set do return false
 		value, valid := lab_option(l, v.value)
 		if !valid do return false
-		lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = .I64,
+		lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = .I64, no_unwind = true,
 		    params = slice.clone([]Lab_Kind{.Obj, .Bool}), records = slice.clone([]string{"", lab_defer_key(), ""}),
 		    takes = make([]bool, 2), args = slice.clone([]int{cells.present, value.present})})
-		lab_text_call(l, v.value, {instance = "fn_defer_i64_set", result = .I64,
+		lab_text_call(l, v.value, {instance = "fn_defer_i64_set", result = .I64, no_unwind = true,
 		    params = slice.clone([]Lab_Kind{.Obj, .I64}), records = slice.clone([]string{"", lab_defer_key(), ""}),
 		    takes = make([]bool, 2), args = slice.clone([]int{cells.value, value.value})})
 		lab_end_expr(l)
@@ -370,14 +370,14 @@ lab_dead_return :: proc(l: ^Lab_Lowering) {
 		zero = lab_add(l, {op = .Const, kind = .Bool})
 		lab_add(l, {op = .Return, a = zero})
 	case .Str:
-		append(&l.fn.calls, Lab_Call{instance = "fn_str_none", symbol = "fn_str_none", result = .Str})
+		append(&l.fn.calls, Lab_Call{instance = "fn_str_none", symbol = "fn_str_none", result = .Str, no_unwind = true})
 		zero = lab_invoke(l, {op = .Call, kind = .Str, a = len(l.fn.calls) - 1})
 		lab_finish(l, zero) // takes it, and a defer that fails lets go of it
 		lab_add(l, {op = .Return, a = zero})
 	case .Obj:
 		key := lab_record_key(gf.emitting.ret)
 		name := aprintf("fn_ref_none_%s", key)
-		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj,
+		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj, no_unwind = true,
 		                             records = slice.clone([]string{key})})
 		zero = lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls) - 1})
 		lab_finish(l, zero) // takes it, and a defer that fails lets go of it
@@ -716,7 +716,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 					zero := -1
 					if l.fn.result == .Obj {
 						key := lab_record_key(gf.emitting.ret)
-						zero = lab_text_call(l, v.expr, {instance = aprintf("fn_ref_none_%s", key), result = .Obj,
+						zero = lab_text_call(l, v.expr, {instance = aprintf("fn_ref_none_%s", key), result = .Obj, no_unwind = true,
 						                                 records = slice.clone([]string{key})})
 						lab_take(l, zero)
 					}

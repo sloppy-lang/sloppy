@@ -108,7 +108,7 @@ lab_interface_pattern :: proc(l: ^Lab_Lowering, from: ^Type, p: ^Pattern, subjec
 		key, target := lab_record_key(from), lab_record_key(match.target)
 		name := aprintf("fn_as_%s_%s", key, target)
 		l.dispatches[name] = {iface = from, ask = match}
-		box = lab_text_call(l, &e, {instance = name, result = .Obj, records = slice.clone([]string{target, key}),
+		box = lab_text_call(l, &e, {instance = name, result = .Obj, no_unwind = true, records = slice.clone([]string{target, key}),
 		                            params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{subject})})
 		if !final do lab_clause_test(l, base, lab_ref_read(l, match.target, box, p.pos, true), true)
 	}

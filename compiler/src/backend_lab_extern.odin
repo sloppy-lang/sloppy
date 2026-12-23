@@ -428,6 +428,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		}
 	}
 	call.instance = aprintf("fn_extern_%s_%d", gf.fc.name, len(l.fn.calls))
+	call.no_unwind = mode == .Cell && lab_c_no_unwind(name)
 	at := gf.written_at != nil ? gf.written_at^ : e.pos
 	location := lab_sum_at(at)
 	l.externs[call.instance] = {f = f, name = name, location = location, sql = mode}

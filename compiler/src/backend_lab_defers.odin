@@ -23,7 +23,7 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 		name, cells, key = "fn_defer_ref", &l.defer_refs, lab_record_key(t)
 	case: return false
 	}
-	cell := lab_text_call(l, e, {instance = name == "fn_defer_ref" ? lab_defer_ref_instance(name, key) : name, result = .Obj,
+	cell := lab_text_call(l, e, {instance = name == "fn_defer_ref" ? lab_defer_ref_instance(name, key) : name, result = .Obj, no_unwind = true,
 	    params = slice.clone([]Lab_Kind{kind}), records = slice.clone([]string{lab_defer_key(), key}),
 	    takes = slice.clone([]bool{lab_reference(kind)}), args = slice.clone([]int{id})})
 	lab_take(l, cell)

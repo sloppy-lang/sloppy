@@ -135,7 +135,8 @@ lab_tables_agree :: proc(parts: []Lab_Tables) -> bool {
 			prev, found := all.imports[symbol]
 			if !found {
 				all.imports[symbol] = call
-			} else if !lab_verify_same_signature({prev.result, prev.params, prev.takes, prev.records}, {call.result, call.params, call.takes, call.records}) {
+			} else if prev.no_unwind != call.no_unwind ||
+			          !lab_verify_same_signature({prev.result, prev.params, prev.takes, prev.records}, {call.result, call.params, call.takes, call.records}) {
 				return false
 			}
 		}
@@ -177,6 +178,7 @@ lab_verify_tables_in :: proc(functions: []Lab_Function, definitions: map[string]
 				return i, aprintf("%s: invalid call result", symbol)
 			}
 			if def, ok := definitions[symbol]; ok {
+				if call.no_unwind do return i, aprintf("%s: a function's call without a guard", symbol)
 				if symbol[len("lab_"):] != call.instance ||
 				   !lab_verify_same_signature({def.result, def.params[:], def.takes[:], def.records}, sig) {
 					return i, aprintf("%s: definition disagrees with call", symbol)
@@ -205,6 +207,8 @@ lab_verify_tables_in :: proc(functions: []Lab_Function, definitions: map[string]
 					}
 					ref_payloads[option] = payload
 				}
+				// Its body is held to what one call of it says.
+				if found && previous.no_unwind != call.no_unwind do return i, aprintf("%s: a guard after only some of its calls", symbol)
 				if !found do imports[symbol] = &call
 			}
 		}
@@ -315,7 +319,7 @@ lab_same_tables :: proc(prev, f: ^Lab_Function, identity := true) -> bool {
 	for &call, i in f.calls {
 		old := &prev.calls[i]
 		if identity && (call.symbol != old.symbol || call.instance != old.instance) || call.deferred != old.deferred ||
-		   call.no_release != old.no_release || call.result != old.result || !slice.equal(call.args, old.args) ||
+		   call.no_release != old.no_release || call.no_unwind != old.no_unwind || call.result != old.result || !slice.equal(call.args, old.args) ||
 		   !slice.equal(call.params, old.params) || !slice.equal(call.takes, old.takes) ||
 		   !slice.equal(call.records, old.records) {return false}
 	}

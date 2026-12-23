@@ -9,7 +9,7 @@ lab_ir_static :: proc(l: ^Lab_Lowering, e, value: ^Expr, t: ^Type) -> (int, bool
 	if !ok || name == "" || data.kind != .Name || data.add != 0 do return 0, false
 	l.gen.ir_only.const_objects[name] = true
 	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)),
-	                 result = .Obj, records = slice.clone([]string{lab_record_key(t)})}
+	                 result = .Obj, no_unwind = true, records = slice.clone([]string{lab_record_key(t)})}
 	l.globals[call.instance] = name
 	return lab_text_call(l, e, call), true
 }
@@ -66,7 +66,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Ki
 			}
 		}
 		if name == "" do return 0, false
-		call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = kind}
+		call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = kind, no_unwind = true}
 		if kind == .Obj {
 			call.records = make([]string, 1)
 			call.records[0] = lab_record_key(b.type)
@@ -407,7 +407,7 @@ lab_started_word :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: in
 	if b.at_start == nil || b.at_start.extern_const != nil || !types_equal(b.type, lab_body_type(l, e)) do return
 	name := lab_ir_global(b)
 	if name == "" do return
-	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64}
+	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64, no_unwind = true}
 	l.globals[call.instance] = name
 	return lab_text_call(l, e, call), true
 }
@@ -422,7 +422,7 @@ lab_started_option :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: 
 	name := lab_ir_global(b)
 	if name == "" do return
 	t := lab_started_type(b.type)
-	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .Obj, records = slice.clone([]string{lab_record_key(t)})}
+	call := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .Obj, no_unwind = true, records = slice.clone([]string{lab_record_key(t)})}
 	l.globals[call.instance] = name
 	box := lab_text_call(l, e, call)
 	return lab_option_pair(l, lab_result_access(l, t, int(e.pos.line), .Value, box)), true

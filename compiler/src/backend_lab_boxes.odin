@@ -72,7 +72,7 @@ lab_box_read :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, found: bool) {
 
 lab_defer_ref_read :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, cell: int) -> int {
 	kind, key := lab_defer_ref_layout(l, b)
-	return lab_text_call(l, e, {instance = lab_defer_ref_instance("fn_defer_ref_get", key), result = kind,
+	return lab_text_call(l, e, {instance = lab_defer_ref_instance("fn_defer_ref_get", key), result = kind, no_unwind = true,
 	    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{key, lab_defer_key()}),
 	    takes = make([]bool, 1), args = slice.clone([]int{cell})})
 }
@@ -83,7 +83,7 @@ lab_box_new :: proc(l: ^Lab_Lowering, pos: Pos, meta: Lab_Box, value: int) -> in
 	takes[0] = lab_reference(meta.kind)
 	value_layout := meta.kind == .Obj ? meta.layout : ""
 	call := Lab_Call{
-		instance = name, symbol = name, result = .Obj,
+		instance = name, symbol = name, result = .Obj, no_unwind = true,
 		params = slice.clone([]Lab_Kind{meta.kind}), takes = takes,
 		records = slice.clone([]string{meta.key, value_layout}),
 		args = slice.clone([]int{value}),
@@ -98,7 +98,7 @@ lab_box_get :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, su
 	name := aprintf("fn_box_get_%s", meta.name)
 	result_layout := meta.kind == .Obj ? meta.layout : ""
 	call := Lab_Call{
-		instance = name, symbol = name, result = meta.kind,
+		instance = name, symbol = name, result = meta.kind, no_unwind = true,
 		params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		records = slice.clone([]string{result_layout, meta.key}),
 		args = slice.clone([]int{local.id}),
@@ -113,7 +113,7 @@ lab_box_set :: proc(l: ^Lab_Lowering, pos: Pos, local: Lab_Box_Local, value: int
 	takes[1] = lab_reference(meta.kind)
 	value_layout := meta.kind == .Obj ? meta.layout : ""
 	call := Lab_Call{
-		instance = name, symbol = name, result = .I64,
+		instance = name, symbol = name, result = .I64, no_unwind = !meta.ct.rc, // another lets go of what was there
 		params = slice.clone([]Lab_Kind{.Obj, meta.kind}), takes = takes,
 		records = slice.clone([]string{"", meta.key, value_layout}),
 		args = slice.clone([]int{local.id, value}),
@@ -124,7 +124,7 @@ lab_box_set :: proc(l: ^Lab_Lowering, pos: Pos, local: Lab_Box_Local, value: int
 lab_box_new_option :: proc(l: ^Lab_Lowering, pos: Pos, meta: Lab_Box, opt: Lab_Option) -> int {
 	name := aprintf("fn_box_new_%s", meta.name)
 	call := Lab_Call{
-		instance = name, symbol = name, result = .Obj,
+		instance = name, symbol = name, result = .Obj, no_unwind = true,
 		params = slice.clone([]Lab_Kind{.Bool, .I64}), takes = make([]bool, 2),
 		records = slice.clone([]string{meta.key, "", ""}), args = slice.clone([]int{opt.present, opt.value}),
 	}
@@ -136,7 +136,7 @@ lab_box_get_option :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: 
 	if !found || local.meta.rep != .Option do return {}, false
 	name := aprintf("fn_box_get_%s", local.meta.name)
 	call := Lab_Call{
-		instance = name, symbol = name, result = .Optional,
+		instance = name, symbol = name, result = .Optional, no_unwind = true,
 		params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		records = slice.clone([]string{"", local.meta.key}), args = slice.clone([]int{local.id}),
 	}
@@ -148,7 +148,7 @@ lab_box_set_option :: proc(l: ^Lab_Lowering, pos: Pos, local: Lab_Box_Local, opt
 	meta := local.meta
 	name := aprintf("fn_box_set_%s", meta.name)
 	call := Lab_Call{
-		instance = name, symbol = name, result = .I64,
+		instance = name, symbol = name, result = .I64, no_unwind = true,
 		params = slice.clone([]Lab_Kind{.Obj, .Bool, .I64}), takes = make([]bool, 3),
 		records = slice.clone([]string{"", meta.key, "", ""}),
 		args = slice.clone([]int{local.id, opt.present, opt.value}),
@@ -241,7 +241,7 @@ lab_box_update :: proc(l: ^Lab_Lowering, v: Assign_Stmt, local: Lab_Box_Local, e
 	if op.kind != .Obj || l.fn.calls[op.a].records[0] != meta.layout || l.fn.code[receiver].kind != .Obj do return false
 	name := aprintf("fn_box_off_%s", meta.name)
 	lab_call_at(l, v.target.pos, {
-		instance = name, symbol = name, result = .I64,
+		instance = name, symbol = name, result = .I64, no_unwind = true,
 		params = slice.clone([]Lab_Kind{.Obj, .Obj}), takes = make([]bool, 2),
 		records = slice.clone([]string{"", meta.key, meta.layout}), args = slice.clone([]int{local.id, receiver}),
 	})

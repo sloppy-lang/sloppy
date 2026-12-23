@@ -106,7 +106,7 @@ lab_con_put :: proc(c: ^Lab_Con, base, at: int, t: ^Type, value: int, there := -
 		if !c.ok do return
 		lab_con_store(c, base, at + layout.payload, v)
 		lab_con_count(c, v, true)
-		lab_con_words(c, "lab_release", {value})
+		lab_con_let_go_held(c, value)
 		lab_mem_land(&c.b, none)
 	}
 }
@@ -486,7 +486,7 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		v := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at), width = 8)
 		other := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, v, 1))
 		lab_mem_op(&c.b, .Write, .Void, 0, lab_mem_const(&c.b, 0), i64(at), 8)
-		lab_con_words(&c, "lab_release", {1})
+		lab_con_let_go_held(&c, 1)
 		lab_mem_land(&c.b, other)
 		lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 	case .LiftHeld:
@@ -774,7 +774,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		lab_con_count(&c, x, true)
 		out, called := lab_con_call(&c, part.convert, {x}, ct)
 		if !called do return nil
-		lab_con_words(&c, "lab_release", {0})
+		lab_con_let_go_held(&c, 0)
 		return boxed(&c, out)
 	case .Propagate, .Widen:
 		src := lab_result_box(part.from)
@@ -830,7 +830,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		if rep == .Held do lab_con_count(&c, x, true)
 		out, called := lab_con_call(&c, part.convert, {x}, ct)
 		if !called do return nil
-		if rep == .Held do lab_con_words(&c, "lab_release", {0})
+		if rep == .Held do lab_con_let_go_held(&c, 0)
 		return boxed(&c, out)
 	}
 	return nil
@@ -969,7 +969,7 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 				if arg + 1 >= len(call.params) do return nil
 				lab_con_put(&c, v.room, 0, list.item, arg+1, arg)
 			} else do lab_con_put(&c, v.room, 0, list.item, arg)
-			if c.ok && rep == .Held && (lab_interface(list.item) || lab_result_inner(list.item) || lab_json_wrapper(list.item)) do lab_con_words(&c, "lab_release", {arg})
+			if c.ok && rep == .Held && (lab_interface(list.item) || lab_result_inner(list.item) || lab_json_wrapper(list.item)) do lab_con_let_go_held(&c, arg)
 			if !c.ok do return nil
 			lab_con_push(&c, made, layout.owner, v)
 		}

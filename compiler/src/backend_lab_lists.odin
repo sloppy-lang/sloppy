@@ -49,9 +49,24 @@ lab_list_call :: proc(l: ^Lab_Lowering, list: Lab_List, call: Lab_Call, line: in
 	l.lists[call.instance] = list
 	site := call
 	site.symbol = site.instance
+	site.no_unwind = lab_list_no_unwind(list)
 	append(&l.fn.calls, site)
 	kind := site.result == .Optional ? .I64 : site.result
 	return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = line})
+}
+
+// Whether it checks nothing, so no guard has to follow it. After a write to a list's items, a guard is a read of the task's flag that LLVM can't
+// move out of the loop, as the write might be to it, so a loop that writes a list in a program with tasks was never vectorized. After each few
+// items put in a list literal, all worked out by then, it would have an exit that lets go of all the rest, and none of those exits share any of it.
+@(private = "file")
+lab_list_no_unwind :: proc(list: Lab_List) -> bool {
+	switch list.op {
+	case .Length, .Make, .Reserve, .Append, .SetChanges, .SetLive, .SetItem, .Item, .Items, .AtKnown, .PutKnown: return true
+	case .SetUsed: return list.at == "" // with a place to say, it checks that the set is as it was
+	case .Index, .Exchange, .At, .Put, .Check:
+	case .PushNone: // the list's own push
+	}
+	return false
 }
 
 lab_list_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, success: bool) {
@@ -138,7 +153,7 @@ lab_list_index :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, 
 		// Keep the caller's line from the saved sl_at, just as the ordinary
 		// caller-place entry uses it for its index check.
 		at = ""
-		append(&l.fn.calls, Lab_Call{instance = "fn_caller_restore", symbol = "fn_caller_restore", result = .I64,
+		append(&l.fn.calls, Lab_Call{instance = "fn_caller_restore", symbol = "fn_caller_restore", result = .I64, no_unwind = true,
 		                             params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 		                             args = slice.clone([]int{l.caller})})
 		lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(pos.line)})

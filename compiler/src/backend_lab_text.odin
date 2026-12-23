@@ -120,7 +120,7 @@ lab_call_at :: proc(l: ^Lab_Lowering, pos: Pos, call: Lab_Call) -> int {
 }
 
 lab_text_ne :: proc(l: ^Lab_Lowering, e: ^Expr, a, b: int) -> int {
-	return lab_text_call(l, e, {instance = "fn_text_ne", result = .Bool, params = slice.clone([]Lab_Kind{.Str, .Str}),
+	return lab_text_call(l, e, {instance = "fn_text_ne", result = .Bool, no_unwind = true, params = slice.clone([]Lab_Kind{.Str, .Str}),
 	                            takes = make([]bool, 2), args = slice.clone([]int{a, b})})
 }
 
@@ -322,7 +322,7 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 				id = lab_number_value(l, part, t) or_return
 				name = lab_u64_type(t) ? "fn_text_uint" : "fn_text_f32"
 			} else do return 0, false
-			args[at] = lab_text_call(l, part, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.I64}),
+			args[at] = lab_text_call(l, part, {instance = name, result = .Str, no_unwind = true, params = slice.clone([]Lab_Kind{.I64}),
 			                                    takes = make([]bool, 1), args = slice.clone([]int{id})})
 			fresh = n == 1
 		}
@@ -343,7 +343,9 @@ lab_format_parts :: proc(l: ^Lab_Lowering, e: ^Expr, args: []int, adopt := false
 		for &part, i in parts do part = lab_format_parts(l, e, args[i*6:min(n, i*6+6)], adopt && i == 0)
 		return lab_format_parts(l, e, parts, adopt)
 	}
-	call := Lab_Call{result = .Str, params = make([]Lab_Kind, n), takes = make([]bool, n), args = args}
+	// The parts are strings, numbers and bools by now, so all that's called is the runtime's builder. What a part's own `toString` can do was
+	// done where it was called.
+	call := Lab_Call{result = .Str, no_unwind = true, params = make([]Lab_Kind, n), takes = make([]bool, n), args = args}
 	for id, i in args do call.params[i] = l.fn.code[id].kind
 	call.takes[0] = adopt
 	call.instance = aprintf("fn_text_format_%s%s", adopt ? "adopt_" : "", strings.join(lab_kind_texts(call.params, context.temp_allocator), "_", context.temp_allocator))
@@ -380,6 +382,6 @@ lab_index_of :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool)
 	text := lab_expr(l, res.receiver) or_return
 	part := lab_expr(l, res.slots[0]) or_return
 	from := lab_expr(l, start) or_return
-	return lab_text_call(l, e, {instance = "fn_text_index_of", result = .I64, params = slice.clone([]Lab_Kind{.Str, .Str, .I64}),
+	return lab_text_call(l, e, {instance = "fn_text_index_of", result = .I64, no_unwind = true, params = slice.clone([]Lab_Kind{.Str, .Str, .I64}),
 	                            takes = make([]bool, 3), args = slice.clone([]int{text, part, from})}), true
 }

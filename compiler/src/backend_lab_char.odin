@@ -125,7 +125,7 @@ lab_for_chars :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	offset := lab_add(l, {op = .Slot, kind = .Slot, a = first})
 	loop := Lab_Loop{head = lab_add(l, {op = .Loop}), owned = len(l.owned), pending = len(l.defers)}
 	at := lab_add(l, {op = .Load, kind = .I64, a = offset})
-	ch := lab_option_call(l, e, "fn_peek_char", {text, at})
+	ch := lab_option_call(l, e, "fn_peek_char", {text, at}, no_unwind = true)
 	done := lab_add(l, {op = .Lt, kind = .Bool, a = ch, b = zero})
 	lab_add(l, {op = .When, a = done, target = -1})
 	l.chars[b] = ch
@@ -136,7 +136,7 @@ lab_for_chars :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	}
 	// The index binding sees the current byte offset. Advance the slot
 	// before the body so continue goes straight to the next character.
-	width := lab_option_call(l, e, "fn_char_width", {ch})
+	width := lab_option_call(l, e, "fn_char_width", {ch}, no_unwind = true)
 	next := lab_add(l, {op = .Add, kind = .I64, a = at, b = width, line = int(e.pos.line)})
 	lab_add(l, {op = .Store, a = offset, b = next})
 	if !lab_loop_body(l, &loop, v.body) do return false
@@ -184,7 +184,7 @@ lab_for_graphemes :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		if index == nil || index.boxed || index.is_var || lab_kind(index.type) != .I64 do return false
 		l.locals[index] = at
 	}
-	end := lab_option_call(l, e, "fn_grapheme_end", {text, at})
+	end := lab_option_call(l, e, "fn_grapheme_end", {text, at}, no_unwind = true)
 	lab_add(l, {op = .Store, a = offset, b = end})
 	if b == nil {
 		if !lab_loop_body(l, &loop, v.body) do return false

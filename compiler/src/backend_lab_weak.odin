@@ -28,7 +28,7 @@ lab_weak_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		id := lab_expr(l, arg) or_return
 		if l.fn.code[id].kind != kind do return 0, false
 		name := aprintf("fn_weak_new_%s_%d", gf.fc.name, len(l.fn.calls))
-		call := Lab_Call{instance = name, result = .Obj, params = slice.clone([]Lab_Kind{kind}),
+		call := Lab_Call{instance = name, result = .Obj, no_unwind = true, params = slice.clone([]Lab_Kind{kind}),
 		                 takes = slice.clone([]bool{false}), args = slice.clone([]int{id}),
 		                 records = slice.clone([]string{lab_record_key(t), kind == .Obj ? lab_record_key(actual) : ""})}
 		return lab_text_call(l, e, call), true
@@ -110,7 +110,7 @@ lab_move_slot_type :: proc(t: ^Type) -> bool {
 lab_move_slot_local :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, kind: Lab_Kind) -> int {
 	empty: int
 	if kind == .Str {
-		empty = lab_text_call(l, e, {instance = "fn_str_none", result = .Str})
+		empty = lab_text_call(l, e, {instance = "fn_str_none", result = .Str, no_unwind = true})
 	} else {
 		empty = lab_ref_none(l, e, lab_record_key(lab_body_type(l, e)))
 	}
@@ -122,7 +122,7 @@ lab_move_slot_local :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, kind: Lab_Kin
 
 lab_weak_get :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, t, weak: ^Type) -> int {
 	name := aprintf("fn_weak_get_%s_%d", gf.fc.name, len(l.fn.calls))
-	call := Lab_Call{instance = name, result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
+	call := Lab_Call{instance = name, result = .Obj, no_unwind = true, params = slice.clone([]Lab_Kind{.Obj}),
 	                 takes = slice.clone([]bool{false}), args = slice.clone([]int{id}),
 	                 records = slice.clone([]string{lab_record_key(t), lab_record_key(weak)})}
 	return lab_text_call(l, e, call)

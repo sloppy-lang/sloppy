@@ -371,7 +371,7 @@ lab_con_box :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 		if pair do lab_con_put(&c, made, at, meta.type, 1, 0)
 		else do lab_con_put(&c, made, at, meta.type, 0)
 		if !c.ok do return nil
-		if meta.rep == .Held do lab_con_words(&c, "lab_release", {0})
+		if meta.rep == .Held do lab_con_let_go_held(&c, 0)
 		return give(&c, made)
 	case "get":
 		lab_con_take(&c, 0, at, meta.type, call.result)
@@ -389,14 +389,14 @@ lab_con_box :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 		else do lab_con_put(&c, 0, at, meta.type, 1)
 		if !c.ok do return nil
 		lab_con_count(&c, old, false)
-		if meta.rep == .Held do lab_con_words(&c, "lab_release", {1})
+		if meta.rep == .Held do lab_con_let_go_held(&c, 1)
 		return give(&c, num(&c, 0))
 	case "off":
 		if meta.rep != .Word || meta.kind != .Obj || !meta.ct.heap || len(c.fn.params) != 2 do return nil
 		v := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at), width = 8)
 		other := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, v, 1))
 		lab_mem_op(&c.b, .Write, .Void, 0, num(&c, 0), i64(at), 8)
-		lab_con_words(&c, "lab_release", {1})
+		lab_con_let_go_held(&c, 1)
 		lab_mem_land(&c.b, other)
 		return give(&c, num(&c, 0))
 	}

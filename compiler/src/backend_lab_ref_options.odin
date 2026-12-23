@@ -113,12 +113,12 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 			if _, lowered := l.box_locals[res.binding]; lowered do return lab_box_get(l, e, res.binding)
 		}
 		if res.binding == l.sql_watch && lab_pool_option(t) {
-			return lab_text_call(l, e, {instance = "fn_pool_watch_get", result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
+			return lab_text_call(l, e, {instance = "fn_pool_watch_get", result = .Obj, no_unwind = true, params = slice.clone([]Lab_Kind{.Obj}),
 			                            records = slice.clone([]string{key, lab_watch_key()}), takes = make([]bool, 1),
 			                            args = slice.clone([]int{l.locals[res.binding]})}), true
 		}
 		if cell, held := l.defer_refs[res.binding]; held {
-			return lab_text_call(l, e, {instance = lab_defer_ref_instance("fn_defer_ref_get", key), result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
+			return lab_text_call(l, e, {instance = lab_defer_ref_instance("fn_defer_ref_get", key), result = .Obj, no_unwind = true, params = slice.clone([]Lab_Kind{.Obj}),
 			                            records = slice.clone([]string{key, lab_defer_key()}), takes = make([]bool, 1),
 			                            args = slice.clone([]int{cell})}), true
 		}
@@ -211,13 +211,13 @@ lab_ref_borrow_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, succes
 }
 
 lab_ref_none :: proc(l: ^Lab_Lowering, e: ^Expr, key: string) -> int {
-	return lab_text_call(l, e, {instance = aprintf("fn_ref_none_%s", key), result = .Obj, records = slice.clone([]string{key})})
+	return lab_text_call(l, e, {instance = aprintf("fn_ref_none_%s", key), result = .Obj, no_unwind = true, records = slice.clone([]string{key})})
 }
 
 lab_ref_some :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, id: int) -> int {
 	key, kind := lab_record_key(t), l.fn.code[id].kind
 	layout := kind == .Obj ? lab_record_key(t.args[0]) : ""
-	return lab_text_call(l, e, {instance = aprintf("fn_ref_some_%s", key), result = .Obj, records = slice.clone([]string{key, layout}),
+	return lab_text_call(l, e, {instance = aprintf("fn_ref_some_%s", key), result = .Obj, no_unwind = true, records = slice.clone([]string{key, layout}),
 	                            params = slice.clone([]Lab_Kind{kind}), takes = slice.clone([]bool{true}), args = slice.clone([]int{id})})
 }
 
@@ -227,7 +227,7 @@ lab_ref_some :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, id: int) -> int {
 lab_ref_cast :: proc(l: ^Lab_Lowering, e: ^Expr, from, to: ^Type, id: int) -> int {
 	from_key, to_key := lab_record_key(from), lab_record_key(to)
 	name := aprintf("fn_ref_cast_%s_%s", to_key, from_key)
-	return lab_text_call(l, e, {instance = name, result = .Obj,
+	return lab_text_call(l, e, {instance = name, result = .Obj, no_unwind = true,
 	                            records = slice.clone([]string{to_key, from_key}),
 	                            params = slice.clone([]Lab_Kind{l.fn.code[id].kind}),
 	                            takes = slice.clone([]bool{false}), args = slice.clone([]int{id})})
@@ -249,7 +249,7 @@ lab_ref_read :: proc(l: ^Lab_Lowering, t: ^Type, id: int, pos: Pos, present: boo
 		if kind == .Obj do layout = lab_record_key(t.args[0])
 	}
 	name := aprintf("fn_ref_%s_%s", present ? "present" : "get", key)
-	append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = kind, records = slice.clone([]string{layout, key}),
+	append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = kind, no_unwind = true, records = slice.clone([]string{layout, key}),
 	                            params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{id})})
 	return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = int(pos.line)})
 }
@@ -262,7 +262,7 @@ lab_ref_bind :: proc(l: ^Lab_Lowering, e: ^Expr, opt: int, b: ^Binding) -> bool 
 	if l.fn.code[opt].op == .Arg && lab_kind(t) == .Obj && !lab_interface_option(lab_body_type(l, e)) && !lab_http_reader(t) && !lab_movable_owner(prune(t)) {
 		key := lab_record_key(lab_body_type(l, e))
 		name := aprintf("fn_ref_lend_%s", key)
-		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj, lent = true, records = slice.clone([]string{lab_record_key(t), key}),
+		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj, lent = true, no_unwind = true, records = slice.clone([]string{lab_record_key(t), key}),
 		                            params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{opt})})
 		value := lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls) - 1, line = int(e.pos.line)})
 		lab_end_expr(l)

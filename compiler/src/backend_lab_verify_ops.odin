@@ -140,7 +140,7 @@ lab_verify_op :: proc(v: ^Lab_Verifier) -> string {
 		if call.deferred {
 			if state.defers == nil || state.defers.site != a do return "wrong defer order"
 			state.defers = state.defers.prev
-		} else if v.tasks && (next >= len(code) || code[next].op != .Guard) && !lab_cannot_unwind(call.instance) {
+		} else if v.tasks && (next >= len(code) || code[next].op != .Guard) && !call.no_unwind {
 			return "missing unwind guard"
 		}
 		if err := lab_verify_args(v, call); err != "" do return err
@@ -156,7 +156,7 @@ lab_verify_op :: proc(v: ^Lab_Verifier) -> string {
 		} else if lab_reference(result) {
 			state.owned[pc] = 1
 		}
-		state.pending = v.tasks && !state.failed && (call.deferred || !lab_cannot_unwind(call.instance))
+		state.pending = v.tasks && !state.failed && (call.deferred || !call.no_unwind)
 	case .Payload:
 		if pc == 0 || a != pc - 1 || code[a].op != .Call || f.calls[code[a].a].result != .Optional {
 			return "invalid call payload"

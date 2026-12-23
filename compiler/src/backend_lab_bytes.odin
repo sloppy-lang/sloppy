@@ -36,7 +36,7 @@ lab_bytes_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, 
 	a := lab_expr(l, v.left) or_return
 	b := lab_expr(l, v.right) or_return
 	key := lab_record_key(t)
-	call := Lab_Call{instance = "fn_bytes_equal", result = .Bool, params = slice.clone([]Lab_Kind{.Obj, .Obj}),
+	call := Lab_Call{instance = "fn_bytes_equal", result = .Bool, no_unwind = true, params = slice.clone([]Lab_Kind{.Obj, .Obj}),
 	                 args = slice.clone([]int{a, b}), takes = make([]bool, 2), records = slice.clone([]string{"", key, key})}
 	id := lab_text_call(l, e, call)
 	return v.op == .Ne ? lab_not(l, id) : id, true
@@ -47,7 +47,7 @@ lab_bytes_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, 
 // the backing string, which needn't be UTF-8.
 lab_bytes_cast :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (result: int, success: bool) {
 	from, to := lab_body_type(l, arg), lab_body_type(l, e)
-	call := Lab_Call{takes = slice.clone([]bool{true}), records = make([]string, 2)}
+	call := Lab_Call{no_unwind = true, takes = slice.clone([]bool{true}), records = make([]string, 2)}
 	if lab_bytes(to) && types_equal(from, t_string) {
 		call.instance, call.records[0] = "fn_bytes_wrap", lab_record_key(to)
 	} else if lab_bytes(from) && types_equal(to, t_string) && gf.emitting.f.library == "prelude" {
@@ -96,7 +96,7 @@ lab_bytes_codec :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: i
 		kind = .Obj
 	case: return 0, false
 	}
-	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, params = make([]Lab_Kind, n),
+	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, no_unwind = true, params = make([]Lab_Kind, n),
 	                 args = make([]int, n), takes = make([]bool, n)}
 	if kind == .Obj do call.records = slice.clone([]string{lab_record_key(f.ret), "", ""})
 	for arg, i in res.slots {
@@ -154,7 +154,7 @@ lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index :=
 		lab_text_call(l, e, check)
 		unchecked = true
 	}
-	call := Lab_Call{instance = "fn_bytes_length", result = .I64, params = make([]Lab_Kind, n),
+	call := Lab_Call{instance = "fn_bytes_length", result = .I64, no_unwind = index < 0 || unchecked, params = make([]Lab_Kind, n),
 	                 takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
 	call.params[0], call.records[1], call.args[0] = .Obj, key, a
 	if index >= 0 {

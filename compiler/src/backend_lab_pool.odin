@@ -76,7 +76,7 @@ lab_pool_watch :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr) -> bool {
 	}
 	none, ok := e.res.(Res_Unit)
 	if !ok || none.info != option_info || none.index != 1 do return false
-	id := lab_text_call(l, e, {instance = "fn_pool_watch", result = .Obj, records = slice.clone([]string{lab_watch_key()})})
+	id := lab_text_call(l, e, {instance = "fn_pool_watch", result = .Obj, no_unwind = true, records = slice.clone([]string{lab_watch_key()})})
 	lab_take(l, id)
 	append(&l.owned, id)
 	l.sql_watch, l.locals[b] = b, id
@@ -108,7 +108,7 @@ lab_defer_ref_new :: proc(l: ^Lab_Lowering, read: ^Expr, b: ^Binding) -> (int, b
 	key := lab_record_key(t)
 	value := lab_join_value(l, slot, .Obj)
 	l.owned[at] = -1
-	cell := lab_text_call(l, read, {instance = lab_defer_ref_instance("fn_defer_ref", key), result = .Obj,
+	cell := lab_text_call(l, read, {instance = lab_defer_ref_instance("fn_defer_ref", key), result = .Obj, no_unwind = true,
 	    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{lab_defer_key(), key}),
 	    takes = slice.clone([]bool{true}), args = slice.clone([]int{value})})
 	lab_take(l, cell)
@@ -199,7 +199,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 					id = existing
 				} else {
 					value := lab_expr(l, read) or_return
-					id = lab_text_call(l, read, {instance = "fn_sql_flag", result = .Obj,
+					id = lab_text_call(l, read, {instance = "fn_sql_flag", result = .Obj, no_unwind = true,
 					    params = slice.clone([]Lab_Kind{.Bool}), records = slice.clone([]string{lab_defer_key(), ""}),
 					    takes = make([]bool, 1), args = slice.clone([]int{value})})
 					lab_take(l, id)
@@ -222,7 +222,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 					id = existing
 				} else {
 					value := lab_expr(l, read) or_return
-					id = lab_text_call(l, read, {instance = "fn_defer_i64", result = .Obj,
+					id = lab_text_call(l, read, {instance = "fn_defer_i64", result = .Obj, no_unwind = true,
 					    params = slice.clone([]Lab_Kind{.I64}), records = slice.clone([]string{lab_defer_key(), ""}),
 					    takes = make([]bool, 1), args = slice.clone([]int{value})})
 					lab_take(l, id)
@@ -248,7 +248,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 	gf.fc.name = name
 	defer gf.fc.name = parent
 	for b in flags {
-		cleanup.locals[b] = lab_text_call(cleanup, e, {instance = "fn_sql_flag_get", result = .Bool,
+		cleanup.locals[b] = lab_text_call(cleanup, e, {instance = "fn_sql_flag_get", result = .Bool, no_unwind = true,
 			params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			takes = make([]bool, 1), args = slice.clone([]int{cleanup.locals[b]})})
 	}

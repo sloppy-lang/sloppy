@@ -1,7 +1,8 @@
 #+build !wasi
 package sloppy
 
-// Holds `C_THAT_WAITS` in waits.odin to the C, by which functions there can come to the runtime's `cancel_due`.
+// Holds `C_THAT_WAITS` in waits.odin to the C, by which functions there can come to the runtime's `cancel_due`, and `LAB_C_NO_UNWIND` in
+// backend_lab_unwind.odin, by which can come to `sl_unwinding`.
 
 import "core:fmt"
 import "core:os"
@@ -17,6 +18,7 @@ C_Mentions :: struct {
 	own:     map[string]bool,
 	home:    map[string]string,
 	headers: map[string]string, // the header that has a `static` of this name
+	kept:    map[string]bool, // the functions it keeps, as `void (*name)(void);`, so a call by that name can be of anything
 }
 
 // The text without comments, strings and characters, and each line that goes on after a `\` joined with the next.
@@ -78,7 +80,9 @@ note_mentions :: proc(m: ^C_Mentions, file, name, text: string, static: bool) {
 		for start > 0 && (text[start - 1] == '_' || text[start - 1] >= 'a' && text[start - 1] <= 'z' || text[start - 1] >= '0' && text[start - 1] <= '9') do start -= 1
 		if start == end || start == 0 do continue
 		if text[start - 1] != '.' && !(start > 1 && text[start - 2:start] == "->") do continue
-		if field := text[start:end]; field != "drop" && field != "trace" do into["a call through a field"] = true
+		field := text[start:end]
+		if field == "drop" do into["a call of a drop"] = true
+		else if field != "trace" do into["a call through a field"] = true
 	}
 }
 
@@ -128,7 +132,12 @@ read_mentions :: proc(m: ^C_Mentions, file, text: string) {
 				break
 			}
 		case ';':
-			if depth == 0 do last = i + 1
+			if depth > 0 do continue
+			head := strings.trim_space(s[last:i])
+			last = i + 1
+			if open := strings.index_byte(head, '('); open >= 0 && strings.has_prefix(head[open:], "(*") && !strings.has_prefix(head, "typedef") {
+				m.kept[c_words(head[open:])[0]] = true
+			}
 		}
 	}
 }
@@ -158,9 +167,9 @@ read_the_c :: proc(t: ^testing.T) -> (m: C_Mentions) {
 	return
 }
 
-// Everything that can come to `cancel_due`, by any way at all, and what each comes to it by.
+// Everything that can come to one of `queue`, by any way at all but through `past`, and what each comes to it by.
 @(private = "file")
-what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
+what_comes_to :: proc(m: ^C_Mentions, queue: ^[dynamic]string, past: []string) -> map[string]string {
 	by := make(map[string][dynamic]string)
 	for key, words in m.of {
 		file := key in m.own ? key[:strings.index_byte(key, ':')] : m.home[key]
@@ -170,23 +179,62 @@ what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
 			append(&by[node], key)
 		}
 	}
-	// The runtime's hooks that a program with tasks gives something that waits, and a closure run from C.
-	queue := make([dynamic]string)
-	append(&queue, "runtime/tasks.c:cancel_due", "a call through a field", "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
-	testing.expect(t, queue[0] in m.own, "tasks.c has no `cancel_due`")
-	waits := make(map[string]string)
-	for node in queue do waits[node] = ""
+	come := make(map[string]string)
+	for node in queue do come[node] = ""
 	for i := 0; i < len(queue); i += 1 {
 		from := queue[i]
 		callers := by[from]
 		for key in callers {
-			// It asks whether it's held first, and then doesn't wait.
-			if key in waits || key == "sl_chan_try_send" do continue
-			waits[key] = from
-			append(&queue, key)
+			if key in come || slice.contains(past, key) do continue
+			come[key] = from
+			append(queue, key)
 		}
 	}
-	return waits
+	return come
+}
+
+@(private = "file")
+what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
+	// The runtime's hooks that a program with tasks gives something that waits, and a closure run from C.
+	queue := make([dynamic]string)
+	append(&queue, "runtime/tasks.c:cancel_due", "a call through a field", "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
+	testing.expect(t, queue[0] in m.own, "tasks.c has no `cancel_due`")
+	// It asks whether it's held first, and then doesn't wait.
+	return what_comes_to(m, &queue, {"sl_chan_try_send"})
+}
+
+// No C that a call has no guard after can come to `sl_unwinding`, to a function the C keeps, or to letting go of what could have a package's `drop`.
+@(test)
+c_with_no_guard_cannot_unwind :: proc(t: ^testing.T) {
+	m := read_the_c(t)
+	// A string and a decimal's digits hold nothing, so what lets go of one lets go of nothing else.
+	for name in ([]string{"sl_b_adopt", "runtime/sl_decimal.h:sl_dec_release_wide"}) {
+		testing.expectf(t, name in m.of, "`%s` wasn't found in the C", name)
+		delete_key(&m.of[name], "sl_release")
+	}
+	testing.expect(t, "sl_panic_soft_hook" in m.kept && "sl_weak_freed" in m.kept, "the functions the runtime keeps weren't found")
+	delete_key(&m.of["sl_weak_new"], "sl_weak_freed") // which it only sets
+	queue := make([dynamic]string)
+	append(&queue, "sl_unwinding", "a call of a drop", "a call through a field", "sl_stdin_read_hook", c_node(&m, "", "SL_CLOSURE_RUN"))
+	for name in m.kept do append(&queue, name)
+	// These end the process.
+	past := make([dynamic]string)
+	header, err := os.read_entire_file("runtime/sloppy.h", context.allocator)
+	testing.expect(t, err == nil)
+	for line in strings.split_lines(string(header)) {
+		if strings.has_prefix(line, "_Noreturn ") do append(&past, strings.clone(c_words(line)[2]))
+	}
+	testing.expect(t, slice.contains(past[:], "sl_panic"), "sloppy.h has no `sl_panic`")
+	come := what_comes_to(&m, &queue, past[:])
+	testing.expect(t, "sl_panic_soft" in come && "sl_release_slow" in come && "sl_json_key" in come, "the C that can set `sl_unwinding` wasn't found")
+	for name in LAB_C_NO_UNWIND {
+		node := c_node(&m, "", name)
+		if node not_in m.of do testing.expectf(t, !strings.has_prefix(name, "sl_"), "`%s` wasn't found in the C", name)
+		if node not_in come do continue
+		way := strings.builder_make()
+		for at := node; at != ""; at = come[at] do fmt.sbprintf(&way, " > %s", at)
+		testing.expectf(t, false, "`%s` is in LAB_C_NO_UNWIND and can start a panic:%s", name, strings.to_string(way))
+	}
 }
 
 // Each C function of a package that can come to `cancel_due`, by any way at all, is on the list, so what calls it while held is said to be unknown, and

@@ -218,7 +218,7 @@ lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: 
 
 lab_sql_flag :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, success: bool) {
 	value := lab_expr(l, e) or_return
-	id := lab_text_call(l, e, {instance = "fn_sql_flag", result = .Obj, params = slice.clone([]Lab_Kind{.Bool}),
+	id := lab_text_call(l, e, {instance = "fn_sql_flag", result = .Obj, no_unwind = true, params = slice.clone([]Lab_Kind{.Bool}),
 	                           records = slice.clone([]string{lab_defer_key(), ""}), takes = make([]bool, 1), args = slice.clone([]int{value})})
 	lab_take(l, id)
 	append(&l.owned, id)
@@ -233,7 +233,7 @@ lab_sqlite_set_flag :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 	if v.op != .Set || !types_equal(lab_body_type(l, v.value), t_bool) do return false
 	value, ok := lab_expr(l, v.value)
 	if !ok do return false
-	lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = .I64, params = slice.clone([]Lab_Kind{.Obj, .Bool}),
+	lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = .I64, no_unwind = true, params = slice.clone([]Lab_Kind{.Obj, .Bool}),
 	                           records = slice.clone([]string{"", lab_defer_key(), ""}), takes = make([]bool, 2),
 	                           args = slice.clone([]int{l.sql_flag, value})})
 	lab_end_expr(l)
@@ -334,7 +334,7 @@ lab_sql_open :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Loop
 	id, ok := lab_extern_call(l, v.value, res, .Open)
 	if !ok do return false
 	key := lab_record_key(db)
-	present := lab_text_call(l, v.value, {instance = aprintf("fn_ref_present_%s", key), result = .Bool,
+	present := lab_text_call(l, v.value, {instance = aprintf("fn_ref_present_%s", key), result = .Bool, no_unwind = true,
 	                         params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                         records = slice.clone([]string{"", key}), args = slice.clone([]int{id})})
 	if !lab_option_pass(l, present, v.otherwise, loop) do return false

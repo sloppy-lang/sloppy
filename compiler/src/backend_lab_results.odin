@@ -217,7 +217,7 @@ lab_box_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type, conve
 	name := aprintf("fn_%s_%s_%s", lab_interface(to) ? "interface" : "set", lab_kind_names[kind], convert)
 	key := kind == .Obj ? lab_record_key(from) : ""
 	l.results[name] = {op = .Convert, type = to, convert = convert, from = from}
-	return lab_text_call(l, e, {instance = name, result = .Obj, records = slice.clone([]string{lab_record_key(to), key}),
+	return lab_text_call(l, e, {instance = name, result = .Obj, no_unwind = true, records = slice.clone([]string{lab_record_key(to), key}),
 	                            params = slice.clone([]Lab_Kind{kind}), takes = slice.clone([]bool{lab_reference(kind)}),
 	                            args = slice.clone([]int{id})}), true
 }
@@ -262,7 +262,7 @@ lab_result_convert :: proc(l: ^Lab_Lowering, e: ^Expr, box: int, to: ^Type, op: 
 	symbol := aprintf("fn_result_%s_%s_%s", op == .Propagate ? "propagate" : "widen", src, dest)
 	prev, seen := l.results[symbol]
 	l.results[symbol] = {op = op, type = to, from = from, reuse = reuse && (!seen || prev.reuse)}
-	append(&l.fn.calls, Lab_Call{instance = symbol, symbol = symbol, result = .Obj,
+	append(&l.fn.calls, Lab_Call{instance = symbol, symbol = symbol, result = .Obj, no_unwind = true,
 	                            params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                            args = slice.clone([]int{box}), records = slice.clone([]string{dest, src})})
 	return lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls) - 1, line = int(e.pos.line)})
@@ -301,7 +301,7 @@ lab_result_access :: proc(l: ^Lab_Lowering, t: ^Type, line: int, op: Lab_Result_
 	symbol := aprintf("fn_result_%s_%s", name, key)
 	prev, seen := l.results[symbol]
 	l.results[symbol] = {op = op, type = t, member = member, reuse = reuse && (!seen || prev.reuse)}
-	call := Lab_Call{instance = symbol, symbol = symbol, result = kind}
+	call := Lab_Call{instance = symbol, symbol = symbol, result = kind, no_unwind = true}
 	if id < 0 || param == .Void {
 		call.records = slice.clone([]string{key})
 	} else if param == .Optional {
@@ -478,7 +478,7 @@ lab_check_rule :: proc(l: ^Lab_Lowering, e: ^Expr, made: ^Type, value: int) -> (
 	dest := lab_record_key(t)
 	name := aprintf("fn_result_ruled_%s", dest)
 	l.results[name] = {op = .Ruled, type = t, refusal = refusal}
-	return lab_text_call(l, e, {instance = name, result = .Obj, params = slice.clone([]Lab_Kind{kind, .Bool}),
+	return lab_text_call(l, e, {instance = name, result = .Obj, no_unwind = !lab_reference(kind), params = slice.clone([]Lab_Kind{kind, .Bool}),
 	                            takes = slice.clone([]bool{lab_reference(kind), false}), args = slice.clone([]int{value, valid}),
 	                            records = slice.clone([]string{dest, key, ""})}), true
 }
