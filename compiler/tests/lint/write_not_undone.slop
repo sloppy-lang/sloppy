@@ -1,4 +1,6 @@
+import std/fetch
 import std/http
+import std/log
 import std/queue
 import std/resilience
 import std/sql { Db, DbError, ForeignKeyViolation, Pool, UniqueViolation }
@@ -13,6 +15,8 @@ schema sqlite {
   create table tags (item text not null references items (id) on delete cascade, tag text not null, primary key (item, tag));
   create table tries (email text not null, at int not null);
 }
+
+let logger = log.Logger("items")
 
 type Item = { id: string, title: string, state: string }
 type NoSuchItem = { id: string }
@@ -352,6 +356,41 @@ fn waitsForItsTasks(db: Db, id: string, other: string): Result<void, NoSuchItem 
   return holds(db, other)
 }
 
+// One transaction can't have all of it, as it would be open while another server answers: each turn takes one, tells of it, and says that it has.
+fn tellsOfEach(db: Db, client: fetch.Client, ids: List<string>): Result<void, NoSuchItem | DbError> {
+  for id in ids {
+    let item = try take(db, id)
+    let told = client.post("https://example.com/", item.title)
+    if told.isOk() { try rename(db, id, "told") }
+  }
+  return Ok()
+}
+
+fn take(db: Db, id: string): Result<Item, NoSuchItem | DbError> {
+  let taken = try db.sql<Item> { update items set state = 'taken' where id = ${id} returning id, title, state }
+  let item = taken else { return Err(NoSuchItem { id }) }
+  return Ok(item)
+}
+
+fn asksInBetween(db: Db, client: fetch.Client, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "a")
+  if client.get("https://example.com/").isOk() { print("it's there") }
+  return holds(db, other)
+}
+
+// Named: whether or not it tells anyone, it could have looked first.
+fn asksSometimes(db: Db, client: fetch.Client, id: string, other: string, tells: bool): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "a") // related: written by then
+  if tells { let _ = client.post("https://example.com/", "a") }
+  return holds(db, other) // lint: One around all of this would be open while it waits for something else.
+}
+
+fn saysSoInALog(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "a") // related: written by then
+  logger.info("${id} is renamed")
+  return holds(db, other) // lint: or do it all in `db.transaction(() => { ... })`
+}
+
 fn undoesItself(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
   try rename(db, id, "waits")
   if let Err(e) = holds(db, other) {
@@ -440,6 +479,7 @@ fn main(): Result<void, NoSuchItem | DbError> {
   let db = try Db.open(":memory:")
   let change = Change { title: "a", waitsOn: ["b"], parent: None }
   let answers: Channel<string> = Channel.bounded(1)
+  let client = fetch.client()
   let all = [
     answered(looksAfter(db, "a", change)), answered(asksForVoid(db, "a", change)), answered(refusesItself(db, "a", change)), answered(saysItOver(db, "a", change)),
     answered(byAnArm(db, "a", "b")), answered(byARule(db, "a", "b")), answered(onALaterTurn(db, [change])), answered(sameTagTwice(db, "a", ["b"])),
@@ -451,6 +491,8 @@ fn main(): Result<void, NoSuchItem | DbError> {
     answered(saysItAsAnother(db, "a", "b")), answered(saysThereIsNone(db, "a", "b")), answered(triesAFewTimes(db, "a", "b")),
     answered(asRows(db, "a", ["b"], "b")), answered(asAChange(db, "a", Edit {}, "b")), answered(readsBackWhatItMade(db, ["open"], "a")),
     answered(waitsForItsTasks(db, "a", "b")), answered(callsItself(db, "a", 2)),
+    answered(tellsOfEach(db, client, ["a", "b"])), answered(asksInBetween(db, client, "a", "b")), answered(asksSometimes(db, client, "a", "b", tells: answers.trySend("a"))),
+    answered(saysSoInALog(db, "a", "b")),
     answered(whicheverItIs(db, Whole {}, "a", "b")), answered(whicheverItIs(db, Half {}, "a", "b")),
     answered(undoesItself(db, "a", "b")), answered(undoesItLater(db, "a", "b")), answered(unlessItsThere(db, "a", "b")), answered(ofTheRowItMade(db, "a", 1)),
     answered(eachOnItsOwn(db, ["a"])), answered(asTheyCome(db, answers)), answered(toldOf(db, Loud {}, "a", "b")), answered(toldOf(db, Quiet {}, "a", "b")),
