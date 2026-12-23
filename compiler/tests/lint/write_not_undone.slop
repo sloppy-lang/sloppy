@@ -1,0 +1,469 @@
+import std/http
+import std/queue
+import std/resilience
+import std/sql { Db, DbError, ForeignKeyViolation, Pool, UniqueViolation }
+
+// `write-not-undone`: what can be left half done, as an `Err` that the program decides on comes after a write with no transaction open. Each
+// function says in its name why it's one, or why it isn't.
+schema sqlite {
+  create table items (id text primary key not null, title text not null, state text not null default 'open', parent text);
+  create table waits (item text not null, other text not null, primary key (item, other));
+  create table people (id integer primary key, email text not null unique);
+  create table notes (id text primary key not null, item text not null references items (id) on delete cascade, writer integer not null references people (id), body text not null);
+  create table tags (item text not null references items (id) on delete cascade, tag text not null, primary key (item, tag));
+  create table tries (email text not null, at int not null);
+}
+
+type Item = { id: string, title: string, state: string }
+type NoSuchItem = { id: string }
+type Refused = { why: string }
+type Change = { title: string, waitsOn: List<string>, parent: string? }
+type Edit = changes Item { title, state }
+type Title(string) where self.length <= 80 else "it's too long"
+
+fn oneItem(db: Db, id: string): Result<Item, NoSuchItem | DbError> {
+  let found = try db.sql<Item> { select id, title, state from items where id = ${id} }
+  let item = found else { return Err(NoSuchItem { id }) } // related: what's returned then
+  return Ok(item)
+}
+
+fn holds(db: Db, id: string): Result<void, NoSuchItem | DbError> {
+  let _ = try oneItem(db, id)
+  return Ok()
+}
+
+fn rename(db: Db, id: string, title: string): Result<void, DbError> {
+  try db.sql { update items set title = ${title} where id = ${id} }
+  return Ok()
+}
+
+fn wait(db: Db, id: string, other: string): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into waits (item, other) values (${id}, ${other}) }
+  return Ok()
+}
+
+// Named: the other item may not be there, and the title's been changed by then.
+fn looksAfter(db: Db, id: string, change: Change): Result<void, NoSuchItem | UniqueViolation | DbError> {
+  try db.sql { update items set title = ${change.title} where id = ${id} } // related: written by then
+  for other in change.waitsOn {
+    let _ = try oneItem(db, other) // lint: this can return `NoSuchItem` after `looksAfter` has written
+    try db.sql { insert into waits (item, other) values (${id}, ${other}) }
+  }
+  return Ok()
+}
+
+fn asksForVoid(db: Db, id: string, change: Change): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, change.title) // related: written by then
+  if let parent = change.parent { try holds(db, parent) } // lint: `NoSuchItem` after `asksForVoid` has written
+  return Ok()
+}
+
+fn refusesItself(db: Db, id: string, change: Change): Result<void, Refused | DbError> {
+  try rename(db, id, change.title) // related: written by then
+  if change.waitsOn.length > 10 { return Err(Refused { why: "that's too many" }) } // lint: `Refused` after `refusesItself` has written
+  return Ok()
+}
+
+fn saysItOver(db: Db, id: string, change: Change): Result<void, Refused | DbError> {
+  try rename(db, id, change.title) // related: written by then
+  for other in change.waitsOn {
+    let _ = oneItem(db, other) else e {
+      return Err(match e { // lint: `NoSuchItem` after `saysItOver` has written
+        _: NoSuchItem => Refused { why: "there's no ${other}" }
+        d: DbError => d
+      })
+    }
+  }
+  return Ok()
+}
+
+fn byAnArm(db: Db, id: string, other: string): Result<void, Refused | DbError> {
+  try rename(db, id, "waits") // related: written by then
+  return match oneItem(db, other) {
+    Ok(_) => Ok()
+    Err(_: NoSuchItem) => Err(Refused { why: "there's no ${other}" }) // lint: `Refused` after `byAnArm` has written
+    Err(d: DbError) => Err(d)
+  }
+}
+
+fn saysItAsAnother(db: Db, id: string, other: string): Result<void, Refused | DbError> {
+  try rename(db, id, "waits") // related: written by then
+  let _ = try oneItem(db, other).mapErr(e => Refused { why: "${debug(e)}" }) // lint: `Refused` after `saysItAsAnother` has written
+  return Ok()
+}
+
+fn saysThereIsNone(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "waits") // related: written by then
+  let found = try db.sql<Item> { select id, title, state from items where id = ${other} }
+  let next = try found.orErr(NoSuchItem { id: other }) // lint: `NoSuchItem` after `saysThereIsNone` has written
+  try rename(db, next.id, "next")
+  return Ok()
+}
+
+fn triesAFewTimes(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "waits") // related: written by then
+  try resilience.retry(resilience.retryEvery(Duration.millis(10), retries: 2), () => holds(db, other)) // lint: `NoSuchItem` after `triesAFewTimes` has written
+  return Ok()
+}
+
+fn byARule(db: Db, id: string, title: string): Result<void, Refusal | DbError> {
+  try rename(db, id, "") // related: written by then
+  let title = try Title(title) // lint: this can return `Refusal` after `byARule` has written
+  try rename(db, id, title.value)
+  return Ok()
+}
+
+fn onALaterTurn(db: Db, all: List<Change>): Result<void, NoSuchItem | DbError> {
+  for change in all {
+    let id = change.title
+    try holds(db, id) // lint: `NoSuchItem` after `onALaterTurn` has written
+    try rename(db, id, "done") // related: written by then
+  }
+  return Ok()
+}
+
+fn sameTagTwice(db: Db, id: string, tags: List<string>): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
+  try db.sql { insert into items (id, title) values (${id}, 'new') } // related: written by then
+  for tag in tags {
+    try db.sql { insert into tags (item, tag) values (${id}, ${tag}) } // lint: this can return `UniqueViolation` after `sameTagTwice` has written
+  }
+  return Ok()
+}
+
+fn someoneWhoIsnt(db: Db, id: string, writer: int): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
+  try db.sql { insert into items (id, title) values (${id}, 'new') } // related: written by then
+  try db.sql { insert into notes (id, item, writer, body) values (${"n${id}"}, ${id}, ${writer}, '') } // lint: this can return `ForeignKeyViolation` after `someoneWhoIsnt` has written
+  return Ok()
+}
+
+fn asRows(db: Db, id: string, tags: List<string>, other: string): Result<void, NoSuchItem | UniqueViolation | ForeignKeyViolation | DbError> {
+  try db.sql { insert into tags (item, tag) values ${tags.map(tag => (id, tag))} } // related: written by then
+  return holds(db, other) // lint: `NoSuchItem` after `asRows` has written
+}
+
+fn asAChange(db: Db, id: string, edit: Edit, other: string): Result<void, NoSuchItem | DbError> {
+  try db.sql { update items set ${edit} where id = ${id} } // related: written by then
+  return holds(db, other) // lint: `NoSuchItem` after `asAChange` has written
+}
+
+fn afterTheRow(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  let gone = try db.sql { delete from items where id = ${id} returning id } // related: written by then
+  if gone == None { return Err(NoSuchItem { id }) }
+  let next = try oneItem(db, other) // lint: `NoSuchItem` after `afterTheRow` has written
+  try rename(db, next.id, "next")
+  return Ok()
+}
+
+fn onALentConnection(pool: Pool<Db>, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  return pool.use(db => {
+    try rename(db, id, "waits") // related: written by then
+    return holds(db, other) // lint: this can return `NoSuchItem` after this closure has written
+  })
+}
+
+fn fromARoute(db: Db, id: string, other: string): Result<string, NoSuchItem | DbError> {
+  try rename(db, id, "waits") // related: written by then
+  try holds(db, other) // lint: `NoSuchItem` after `fromARoute` has written
+  try rename(db, id, "moved")
+  return Ok("moved")
+}
+
+fn routes(pool: Pool<Db>): http.App {
+  return http.app().post("/items/:id", req => match pool.use(db => fromARoute(db, req.param("id") ?? "", req.body())) {
+    Ok(said) => said
+    Err(_) => "no"
+  })
+}
+
+type Store = { db: Db }
+fn Store.move(self, id: string, parent: string): Result<void, NoSuchItem | DbError> {
+  try self.db.sql { update items set state = 'moved' where id = ${id} } // related: written by then
+  let to = try oneItem(self.db, parent) // lint: this can return `NoSuchItem` after `Store.move` has written
+  try self.db.sql { update items set parent = ${to.id} where id = ${id} }
+  return Ok()
+}
+
+// Not named, as something else undoes it, or there's nothing to undo.
+fn inATransaction(db: Db, id: string, change: Change): Result<void, NoSuchItem | UniqueViolation | DbError> {
+  return db.transaction(() => {
+    try rename(db, id, change.title)
+    for other in change.waitsOn {
+      try holds(db, other)
+      try wait(db, id, other)
+    }
+    return Ok()
+  })
+}
+
+fn onlyInOne(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "")
+  try holds(db, other)
+  return rename(db, id, "waits")
+}
+
+fn opensIt(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> { return db.transaction(() => onlyInOne(db, id, other)) }
+
+fn asJob(db: Db, id: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "")
+  try holds(db, "other")
+  return rename(db, id, "waits")
+}
+
+fn checksFirst(db: Db, id: string, change: Change): Result<void, NoSuchItem | UniqueViolation | DbError> {
+  for other in change.waitsOn { try holds(db, other) }
+  try rename(db, id, change.title)
+  return Ok()
+}
+
+fn checkedBefore(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try holds(db, other)
+  try rename(db, id, "waits")
+  try holds(db, other)
+  return rename(db, id, "waited")
+}
+
+fn readsBack(db: Db, id: string, title: string): Result<Item, NoSuchItem | DbError> {
+  try rename(db, id, title)
+  return oneItem(db, id)
+}
+
+fn readsBackToGoOn(db: Db, id: string, title: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, title)
+  let item = try oneItem(db, id)
+  if item.state != "open" { try db.sql { update items set state = 'open' where id = ${id} } }
+  return Ok()
+}
+
+// What gives it can write too, and is given more than which one it is. What's refused is still about the one that was written.
+fn healed(db: Db, states: List<string>, id: string): Result<Item, NoSuchItem | DbError> {
+  let item = try oneItem(db, id)
+  if !states.contains(item.state) { try rename(db, id, "healed") }
+  return Ok(item)
+}
+
+fn added(db: Db, title: string): Result<string, UniqueViolation | DbError> {
+  let id = "a ${title}"
+  try db.sql { insert into items (id, title) values (${id}, ${title}) }
+  return Ok(id)
+}
+
+fn readsBackWhatItMade(db: Db, states: List<string>, title: string): Result<void, NoSuchItem | UniqueViolation | DbError> {
+  let id = try added(db, title)
+  let item = try healed(db, states, id)
+  return rename(db, item.id, "made")
+}
+
+fn readsForTheAnswer(db: Db, id: string, other: string): Result<Item, NoSuchItem | DbError> {
+  try rename(db, id, "")
+  let next = try oneItem(db, other)
+  return Ok(next with { state: "next" })
+}
+
+fn noRowToWrite(db: Db, id: string, title: string): Result<Item, NoSuchItem | DbError> {
+  let changed = try db.sql<Item> { update items set title = ${title} where id = ${id} returning id, title, state }
+  let item = changed else { return Err(NoSuchItem { id }) }
+  return Ok(item)
+}
+
+fn noneChanged(db: Db, id: string): Result<void, NoSuchItem | DbError> {
+  let n = try db.sql { update items set state = 'done' where id = ${id} }
+  if n == 0 { return Err(NoSuchItem { id }) }
+  return Ok()
+}
+
+fn whyNoneChanged(db: Db, id: string): Result<Item, NoSuchItem | Refused | DbError> {
+  if let changed = try db.sql<Item> { update items set state = 'done' where id = ${id} and state = 'open' returning id, title, state } { return Ok(changed) }
+  let _ = try oneItem(db, id)
+  return Err(Refused { why: "it isn't open" })
+}
+
+fn notSureItWrote(db: Db, id: string): Result<void, Refused> {
+  let _ = rename(db, id, "")
+  return Err(Refused { why: "it's always refused" })
+}
+
+fn countsTheTry(db: Db, email: string, right: bool): Result<void, Refused | DbError> {
+  if !right {
+    try db.sql { insert into tries (email, at) values (${email}, 1) }
+    return Err(Refused { why: "that's not the password" })
+  }
+  return Ok()
+}
+
+fn countsEachTry(db: Db, email: string, right: bool): Result<void, Refused | DbError> {
+  try db.transaction(() => {
+    try db.sql { insert into tries (email, at) values (${email}, 1) }
+    return Ok()
+  })
+  if !right { return Err(Refused { why: "that's not the password" }) }
+  return Ok()
+}
+
+// One statement in a transaction of its own is meant to stay, for whoever calls this too.
+fn countTry(db: Db, email: string): Result<int, DbError> {
+  let now = 2
+  let _ = try db.transaction(() => db.sql { insert into tries (email, at) values (${email}, ${now}) })
+  return Ok(now)
+}
+
+fn afterACount(db: Db, email: string, id: string): Result<void, NoSuchItem | DbError> {
+  let _ = try countTry(db, email)
+  return holds(db, id)
+}
+
+// More than one belong together, so for a caller they're a write like any other.
+fn renameBoth(db: Db, id: string, other: string): Result<void, DbError> {
+  return db.transaction(() => {
+    try rename(db, id, "a")
+    return rename(db, other, "b")
+  })
+}
+
+fn afterBoth(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try renameBoth(db, id, "first") // related: written by then
+  return holds(db, other) // lint: `NoSuchItem` after `afterBoth` has written
+}
+
+fn onlyTheDatabaseFails(db: Db, id: string, other: string): Result<void, DbError> {
+  try rename(db, id, "a")
+  try rename(db, other, "b")
+  return Ok()
+}
+
+fn saysWhatFailed(db: Db, id: string, other: string): Result<void, Refused> {
+  if let Err(_) = rename(db, id, "a") { return Err(Refused { why: "the database failed" }) }
+  if rename(db, other, "b").isErr() { return Err(Refused { why: "the database failed" }) }
+  return match rename(db, id, "c") {
+    Ok(_) => Ok()
+    Err(e) => Err(Refused { why: "${e}" })
+  }
+}
+
+fn waitsForAnswer(db: Db, id: string, answers: Channel<string>): Result<void, Refused | DbError> {
+  try rename(db, id, "asked")
+  let said = answers.recv() ?? ""
+  if said != "yes" { return Err(Refused { why: said }) }
+  return rename(db, id, "agreed")
+}
+
+fn waitsForItsTasks(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "asked")
+  scope s { s.spawn(() => print("asking")) }
+  return holds(db, other)
+}
+
+fn undoesItself(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "waits")
+  if let Err(e) = holds(db, other) {
+    try rename(db, id, "open")
+    return Err(e)
+  }
+  return Ok()
+}
+
+fn undoesItLater(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  defer tidy(db, id)
+  try rename(db, id, "busy")
+  try holds(db, other)
+  return rename(db, id, "done")
+}
+
+fn tidy(db: Db, id: string) { let _ = db.sql { update items set state = 'open' where id = ${id} } }
+
+fn unlessItsThere(db: Db, id: string, other: string): Result<void, NoSuchItem | ForeignKeyViolation | DbError> {
+  try db.sql { insert into waits (item, other) values (${id}, 'all') on conflict do nothing }
+  try db.sql { insert into tags (item, tag) values (${id}, 'all') on conflict (item, tag) do update set tag = excluded.tag }
+  return holds(db, other)
+}
+
+fn ofTheRowItMade(db: Db, id: string, writer: int): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
+  try db.sql { insert into people (id, email) values (${writer}, 'a') }
+  try db.sql { insert into notes (id, item, writer, body) select ${"n${id}"}, id, ${writer}, '' from items where id = ${id} }
+  return Ok()
+}
+
+fn eachOnItsOwn(db: Db, names: List<string>): Result<void, UniqueViolation | DbError> {
+  for name in names { try db.sql { insert into people (email) values (${name}) } }
+  return Ok()
+}
+
+fn asTheyCome(db: Db, ids: Channel<string>): Result<void, NoSuchItem | DbError> {
+  while let id = ids.recv() {
+    try holds(db, id)
+    try rename(db, id, "seen")
+  }
+  return Ok()
+}
+
+// Nothing's known of one that calls itself, as it is what would have to be known.
+fn callsItself(db: Db, id: string, left: int): Result<void, NoSuchItem | DbError> {
+  try holds(db, id)
+  try rename(db, id, "${left}")
+  if left > 0 { try callsItself(db, "${id}${left}", left - 1) }
+  return Ok()
+}
+
+fn nobodyCallsIt(db: Db, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try rename(db, id, "")
+  return holds(db, other)
+}
+
+// An interface's method can be any of its types', so what comes after one that writes is only named if every one of them does.
+interface Told { fn tell(self, db: Db, id: string): Result<void, DbError> }
+type Loud: Told = {}
+type Quiet: Told = {}
+fn Loud.tell(self, db: Db, id: string): Result<void, DbError> { return rename(db, id, "LOUD") }
+fn Quiet.tell(self, db: Db, id: string): Result<void, DbError> { return Ok() }
+
+interface Kept {
+  fn keep(self, db: Db, id: string): Result<void, DbError> { return rename(db, id, "kept") }
+}
+type Whole: Kept = {}
+type Half: Kept = {}
+fn Half.keep(self, db: Db, id: string): Result<void, DbError> { return rename(db, id, "half kept") }
+
+fn whicheverItIs(db: Db, kept: Kept, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try kept.keep(db, id) // related: written by then
+  return holds(db, other) // lint: `NoSuchItem` after `whicheverItIs` has written
+}
+
+fn toldOf(db: Db, told: Told, id: string, other: string): Result<void, NoSuchItem | DbError> {
+  try told.tell(db, id)
+  return holds(db, other)
+}
+
+let MAIL: queue.Kind<string> = .{ name: "mail" }
+
+fn answered<T, E>(r: Result<T, E>): string { return if r.isOk() { "ok" } else { "no" } }
+
+fn main(): Result<void, NoSuchItem | DbError> {
+  let db = try Db.open(":memory:")
+  let change = Change { title: "a", waitsOn: ["b"], parent: None }
+  let answers: Channel<string> = Channel.bounded(1)
+  let all = [
+    answered(looksAfter(db, "a", change)), answered(asksForVoid(db, "a", change)), answered(refusesItself(db, "a", change)), answered(saysItOver(db, "a", change)),
+    answered(byAnArm(db, "a", "b")), answered(byARule(db, "a", "b")), answered(onALaterTurn(db, [change])), answered(sameTagTwice(db, "a", ["b"])),
+    answered(someoneWhoIsnt(db, "a", 1)), answered(afterTheRow(db, "a", "b")), answered(Store { db }.move("a", "b")),
+    answered(inATransaction(db, "a", change)), answered(opensIt(db, "a", "b")), answered(checksFirst(db, "a", change)), answered(checkedBefore(db, "a", "b")),
+    answered(readsBack(db, "a", "b")), answered(readsBackToGoOn(db, "a", "b")), answered(readsForTheAnswer(db, "a", "b")), answered(noRowToWrite(db, "a", "b")),
+    answered(noneChanged(db, "a")), answered(whyNoneChanged(db, "a")), answered(notSureItWrote(db, "a")), answered(countsTheTry(db, "a", right: false)),
+    answered(countsEachTry(db, "a", right: false)), answered(afterACount(db, "a", "b")), answered(afterBoth(db, "a", "b")), answered(onlyTheDatabaseFails(db, "a", "b")), answered(saysWhatFailed(db, "a", "b")), answered(waitsForAnswer(db, "a", answers)),
+    answered(saysItAsAnother(db, "a", "b")), answered(saysThereIsNone(db, "a", "b")), answered(triesAFewTimes(db, "a", "b")),
+    answered(asRows(db, "a", ["b"], "b")), answered(asAChange(db, "a", Edit {}, "b")), answered(readsBackWhatItMade(db, ["open"], "a")),
+    answered(waitsForItsTasks(db, "a", "b")), answered(callsItself(db, "a", 2)),
+    answered(whicheverItIs(db, Whole {}, "a", "b")), answered(whicheverItIs(db, Half {}, "a", "b")),
+    answered(undoesItself(db, "a", "b")), answered(undoesItLater(db, "a", "b")), answered(unlessItsThere(db, "a", "b")), answered(ofTheRowItMade(db, "a", 1)),
+    answered(eachOnItsOwn(db, ["a"])), answered(asTheyCome(db, answers)), answered(toldOf(db, Loud {}, "a", "b")), answered(toldOf(db, Quiet {}, "a", "b")),
+  ]
+  print(all.join(" "))
+  scope s {
+    let pool: Pool<Db> = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    print(answered(onALentConnection(pool, "a", "b")))
+    print(answered(routes(pool).start(s, "127.0.0.1", 0)))
+  }
+  let worker = queue.worker(() => Db.open(":memory:")).handle(MAIL, (db, _, id) => asJob(db, id))
+  print("${debug(worker.runDue(db))}")
+  // It ends the program, which says why.
+  try rename(db, "a", "last")
+  return holds(db, "b")
+}

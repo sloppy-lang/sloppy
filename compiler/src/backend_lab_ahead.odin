@@ -39,6 +39,7 @@ Tree_Visit :: struct {
 	stmt: proc(v: ^Tree_Visit, s: ^Stmt),
 	data: rawptr,
 	lambdas: int, // how many lambdas what's visited is in
+	skip: bool, // which `expr` sets, to not go into the one it was given
 }
 
 tree_visit_block :: proc(v: ^Tree_Visit, b: ^Block) {
@@ -78,7 +79,11 @@ tree_visit_stmt :: proc(v: ^Tree_Visit, s: ^Stmt) {
 
 tree_visit_expr :: proc(v: ^Tree_Visit, e: ^Expr) {
 	if e == nil do return
-	if v.expr != nil do v.expr(v, e)
+	if v.expr != nil {
+		v.skip = false
+		v.expr(v, e)
+		if v.skip do return
+	}
 	switch x in e.v {
 	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr, Into_Expr, Ident, Match_Type:
 	case String_Lit:

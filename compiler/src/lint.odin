@@ -35,7 +35,8 @@ start_linting :: proc() {
 }
 
 // Lints a program that checked with no errors, reporting each finding as the checker reports an error, with `lint` set to the rule's name.
-lint_program :: proc(file: ^Source_File) -> int {
+// They're all in its own package, but for what only the whole program can tell of the project's others, which `of_project` asks for too.
+lint_program :: proc(file: ^Source_File, of_project := false) -> int {
 	pkg := c.root
 	if pkg == nil || pkg.ast == nil || pkg.file != file do return 0
 	before := len(file.diagnostics)
@@ -77,6 +78,7 @@ lint_program :: proc(file: ^Source_File) -> int {
 		for place in q.related do relate(d, place.pos, place.end, place.label, place.file)
 		for other in others do relate(d, other.pos, other.end, "written so here too", other.file == file ? nil : other.file)
 	}
+	lint_undone(file, of_project)
 	return len(file.diagnostics) - before
 }
 
@@ -837,23 +839,39 @@ run_lint :: proc(args: []string) -> int {
 			append(&command, shown_path(target))
 			append(&commands, command[:])
 		}
+		// Two programs of the project's can both find something in a package that they share, which is said once.
+		said := make(map[string]bool)
+		said_before :: proc(said: ^map[string]bool, finding: string, findings: ^int) -> bool {
+			if finding in said {
+				findings^ -= 1
+				return true
+			}
+			said[finding] = true
+			return false
+		}
 		for run, i in run_children(commands[:], capture = true, at_most = 4) {
 			exit_if_told_to_stop()
 			if run.cant_start != "" {
 				fmt.eprintfln("sloppy: can't run %s: %s", commands[i][0], run.cant_start)
 				return 1
 			}
-			counted := false
+			counted, again := false, false
 			for line in strings.split_lines(strings.trim_right(string(run.stdout), "\n")) {
 				if fields := strings.split(line, "\t"); len(fields) == 3 && fields[0] == "found" {
 					findings += strconv.parse_int(fields[1]) or_else 0
 					errors += strconv.parse_int(fields[2]) or_else 0
 					counted = true
 				} else if line != "" {
-					fmt.println(line)
+					// What a finding relates comes after it, and is left out with it.
+					if !strings.has_prefix(line, "related\t") do again = strings.has_prefix(line, "lint\t") && said_before(&said, line, &findings)
+					if !again do fmt.println(line)
 				}
 			}
-			fmt.eprint(string(run.stderr))
+			for block in strings.split_after(string(run.stderr), "\n\n") {
+				first := block[:max(0, strings.index_byte(block, '\n'))]
+				if strings.contains(first, "lint:") && said_before(&said, block, &findings) do continue
+				fmt.eprint(block)
+			}
 			if !counted do errors += 1
 		}
 	} else {
@@ -863,7 +881,7 @@ run_lint :: proc(args: []string) -> int {
 		ask_rules_to_check(file)
 		if !program_has_errors(file) do check_as_built(file)
 		broken := program_has_errors(file)
-		if !broken do lint_program(file)
+		if !broken do lint_program(file, of_project = true)
 		for source in files_with_errors(file) {
 			if machine {
 				print_machine_diagnostics(source)

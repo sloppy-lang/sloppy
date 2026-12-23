@@ -1,0 +1,37 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table orders (id integer primary key, state text not null default 'open');
+}
+
+pub type NoSuchOrder = { id: int }
+
+pub fn one(db: Db, id: int): Result<string, NoSuchOrder | DbError> {
+  let state = try db.sql { select state from orders where id = ${id} } else { return Err(NoSuchOrder { id }) } // related: what's returned then
+  return Ok(state)
+}
+
+fn put(db: Db, id: int, state: string): Result<void, DbError> {
+  try db.sql { update orders set state = ${state} where id = ${id} }
+  return Ok()
+}
+
+// Only a program that has it in a transaction calls this one, so there's nothing to say of it.
+pub fn swap(db: Db, id: int, other: int): Result<void, NoSuchOrder | DbError> {
+  try put(db, id, try one(db, other))
+  let _ = try one(db, other + 1)
+  return put(db, other, "swapped")
+}
+
+pub fn follow(db: Db, id: int, other: int): Result<void, NoSuchOrder | DbError> {
+  try put(db, id, "follows") // related: what it has written by then
+  let state = try one(db, other) // lint: this can return `NoSuchOrder` after `follow` has written to the database
+  return put(db, id, state)
+}
+
+// Nothing here calls it, so it isn't known whether whoever does has a transaction.
+pub fn drop(db: Db, id: int, other: int): Result<void, NoSuchOrder | DbError> {
+  try put(db, id, "dropped")
+  let state = try one(db, other)
+  return put(db, id, state)
+}

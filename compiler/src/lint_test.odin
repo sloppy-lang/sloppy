@@ -174,13 +174,17 @@ lint_with_no_path_is_every_package_of_the_project :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 1 && strings.count(output, "\n") == 3 && !strings.contains(output, "found\t"), "for an editor, exit code %d:\n%s", code, output)
 }
 
-// `rule-wider-than-column` over tests/lint: each file, or directory that's a program, says on a line what's found there with `// lint: TEXT`,
-// which the finding's message or help has, and each place a finding relates with `// related: LABEL`, which its label has. Every finding of the
-// rule is said there, everything said there is found, and each program checks: a lint never fails a build.
+// Over tests/lint, where each file, or directory that's a program, is named for the rule it tries. It says on a line what's found there with
+// `// lint: TEXT`, which the finding's message or help has, and a place that findings relate with `// related: LABEL`, which their label has.
+// Every finding of the rule is said there, everything said there is found, and each program checks: a lint never fails a build.
 @(test)
-lint_finds_rules_wider_than_their_columns :: proc(t: ^testing.T) {
+lint_finds_what_its_programs_say :: proc(t: ^testing.T) {
 	cwd, _ := os.get_working_directory(context.allocator)
-	marks :: proc(source, mark: string, into: ^map[string][dynamic]string) {
+	Mark :: struct {
+		text:  string,
+		found: bool,
+	}
+	marks :: proc(source, mark: string, into: ^map[string][dynamic]Mark) {
 		text, read := os.read_entire_file(source, context.allocator)
 		if read != nil do return
 		for line, i in strings.split_lines(string(text)) {
@@ -192,19 +196,19 @@ lint_finds_rules_wider_than_their_columns :: proc(t: ^testing.T) {
 				said := rest
 				if end := strings.index(said, " // "); end >= 0 do said = said[:end]
 				key := fmt.aprintf("%s:%d", source, i + 1)
-				if key not_in into do into[key] = make([dynamic]string)
-				append(&into[key], strings.trim_space(said))
+				if key not_in into do into[key] = make([dynamic]Mark)
+				append(&into[key], Mark{text = strings.trim_space(said)})
 			}
 		}
 	}
-	matched :: proc(wanted: ^map[string][dynamic]string, key, text: string) -> bool {
-		list, ok := &wanted[key]
-		if !ok do return false
-		for each, i in list do if strings.contains(text, each) {
-			ordered_remove(list, i)
-			return true
+	// Each of a line's findings is said there, but a place can be what several findings relate.
+	matched :: proc(wanted: ^map[string][dynamic]Mark, key, text: string, by_many: bool) -> (is_said: bool) {
+		for &mark in wanted[key] do if strings.contains(text, mark.text) && (by_many || !mark.found) {
+			mark.found = true
+			if !by_many do return true
+			is_said = true
 		}
-		return false
+		return
 	}
 	for path in list_slop(TESTS_DIR + "/lint") {
 		dir, target := path, "."
@@ -217,7 +221,8 @@ lint_finds_rules_wider_than_their_columns :: proc(t: ^testing.T) {
 			dir, target = path[:cut], path[cut + 1:]
 			append(&sources, whole(cwd, path))
 		}
-		lints, related := make(map[string][dynamic]string), make(map[string][dynamic]string)
+		rule, _ := strings.replace_all(target == "." ? path[strings.last_index_byte(path, '/') + 1:] : target, "_", "-")
+		lints, related := make(map[string][dynamic]Mark), make(map[string][dynamic]Mark)
 		for source in sources {
 			marks(source, "// lint: ", &lints)
 			marks(source, "// related: ", &related)
@@ -235,15 +240,34 @@ lint_finds_rules_wider_than_their_columns :: proc(t: ^testing.T) {
 			case "error":
 				testing.expectf(t, false, "%s doesn't check: %s", key, fields[5])
 			case "lint":
-				ours = len(fields) >= 8 && fields[7] == "rule-wider-than-column"
-				if ours do testing.expectf(t, matched(&lints, key, strings.concatenate({fields[5], " ", fields[6]})), "%s: found and not said there: %s %s", key, fields[5], fields[6])
+				ours = len(fields) >= 8 && strings.has_prefix(rule, fields[7])
+				if ours do testing.expectf(t, matched(&lints, key, strings.concatenate({fields[5], " ", fields[6]}), by_many = false), "%s: found and not said there: %s %s", key, fields[5], fields[6])
 			case "related":
-				if ours do testing.expectf(t, matched(&related, key, fields[5]), "%s: related and not said there: %s", key, fields[5])
+				if ours do testing.expectf(t, matched(&related, key, fields[5], by_many = true), "%s: related and not said there: %s", key, fields[5])
 			}
 		}
-		for key, list in lints do for each in list do testing.expectf(t, false, "%s: said and not found: %s", key, each)
-		for key, list in related do for each in list do testing.expectf(t, false, "%s: said to be related and isn't: %s", key, each)
+		for key, list in lints do for mark in list do testing.expectf(t, mark.found, "%s: said and not found: %s", key, mark.text)
+		for key, list in related do for mark in list do testing.expectf(t, mark.found, "%s: said to be related and isn't: %s", key, mark.text)
 	}
+}
+
+// What two programs of a project find in a package they share is said once, for a person and for an editor, and counted once.
+@(test)
+lint_says_once_what_two_programs_find :: proc(t: ^testing.T) {
+	dir := TESTS_DIR + "/lint/write_not_undone_packages"
+	SAID :: "orders/orders.slop:28:15: lint: this can return `NoSuchOrder` after `follow` has written to the database, and nothing undoes that\n"
+	code, output := sloppy_in(dir, "lint")
+	testing.expectf(t, code == 1 && strings.count(output, SAID) == 1 && strings.has_suffix(output, "\n1 thing to look at\n"), "exit code %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "lint", "--machine")
+	testing.expectf(t, code == 1 && strings.count(output, "lint\t") == 1 && strings.count(output, "related\t") == 2 && strings.count(output, "\n") == 3, "for an editor, exit code %d:\n%s", code, output)
+	// Each finds it on its own.
+	for program in ([]string{".", "seed"}) {
+		code, output = sloppy_in(dir, "lint", program)
+		testing.expectf(t, code == 1 && strings.count(output, SAID) == 1, "`%s`, exit code %d:\n%s", program, code, output)
+	}
+	// Nothing calls it in a program of the package alone, so it isn't known where it's called from.
+	code, output = sloppy_in(dir, "lint", "orders")
+	testing.expectf(t, code == 0 && output == "", "the package alone, exit code %d:\n%s", code, output)
 }
 
 // Every `.slop` file in a directory and the ones in it.
