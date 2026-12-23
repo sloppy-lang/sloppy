@@ -431,7 +431,8 @@ Concrete_Walk :: struct {
 	marks:        map[string]bool,
 	unmarked:     map[string]bool, // each `$mark` that a branch was told there isn't
 	from_main:    map[string]bool, // the `$mark`s of what `main` reaches, as far as it's walked before the tests are
-	shown:        map[string]bool, // each type shown, and whether inside another value
+	shown:        map[string]bool, // each type shown, by what `walk_show_name` calls it
+	show_names:   [2]map[u32]string, // that, by the number of the interned type, on its own and inside another value
 	shows:        [dynamic]Walk_Shows, // each interface whose values are shown by what they hold
 	asked:        [dynamic]^Walk_Asked, // each interface whose values are asked for another
 	made:         map[^Expr][dynamic]Box_Use, // of the body being walked, by where it's made
@@ -481,7 +482,7 @@ Walk_Table :: struct {
 // An interface whose values are shown by what they hold, as each table of it has its type shown.
 @(private = "file")
 Walk_Shows :: struct {
-	name:    string, // as `walk_show` has it
+	name:    string, // as `walk_show_name` has it
 	iface:   ^Type,
 	covered: int,
 }
@@ -863,14 +864,14 @@ walk_interpolated :: proc(w: ^Concrete_Walk, t: ^Type) {
 walk_show :: proc(w: ^Concrete_Walk, t: ^Type, inside: bool) {
 	t := shown_as(canon(t), inside)
 	if t.kind == .Variant do t = canon(parent_of(t))
-	key := fmt.tprintf("%s|%t", key_telling_variants(t), inside)
-	waits_call(w.waits, w.at, fmt.tprintf("show %s", key))
-	if key in w.shown do return
-	w.shown[strings.clone(key)] = true
-	outer := waits_enter(w.waits, fmt.tprintf("show %s", key), nil, w.in_file)
+	name := walk_show_name(w, t, inside)
+	waits_call(w.waits, w.at, name)
+	if name in w.shown do return
+	w.shown[name] = true
+	outer := waits_enter(w.waits, name, nil, w.in_file)
 	defer waits_leave(w.waits, outer)
 	if inside && shows_what_it_holds(t) {
-		append(&w.shows, Walk_Shows{iface = t, name = strings.clone(key)})
+		append(&w.shows, Walk_Shows{iface = t, name = name})
 		return
 	}
 	f := show_method(t, inside)
@@ -896,6 +897,16 @@ walk_show :: proc(w: ^Concrete_Walk, t: ^Type, inside: bool) {
 			for field in t.info.fields do walk_show(w, canon_in(field.type, t.info.params, t.args), true)
 		}
 	}
+}
+
+// The node for showing a value of `t`, on its own or inside another. It's written once for each type, as a program shows the same few all over.
+@(private = "file")
+walk_show_name :: proc(w: ^Concrete_Walk, t: ^Type, inside: bool) -> string {
+	names := &w.show_names[int(inside)]
+	if is_interned(t) do if name, ok := names[t.canon_id]; ok do return name
+	name := aprintf("show %s|%s", key_telling_variants(t), inside ? "inside" : "alone")
+	if is_interned(t) do names[t.canon_id] = name
+	return name
 }
 
 @(private = "file")
@@ -1333,13 +1344,13 @@ walk_made_for :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type) -> ^Ins
 		}
 	}
 	key := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&key, "%p", f)
+	sbprintf(&key, "%d", uint(uintptr(f)))
 	of := f.specialization != nil ? f.specialization.template : f
 	for t, i in concrete {
 		part := t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) ? variant_part(of, t) : ""
-		fmt.sbprintf(&key, ",%s%s", type_key(t), part)
+		sbprintf(&key, ",%s%s", type_key(t), part)
 	}
-	for t in concrete do if has_a_fn_type(t) do fmt.sbprintf(&key, ";%s", described_name(t))
+	for t in concrete do if has_a_fn_type(t) do sbprintf(&key, ";%s", described_name(t))
 	if inst, ok := w.instances[strings.to_string(key)]; ok {
 		if remembered do w.quick[quick] = inst
 		walk_needs(w, inst.name, f)
@@ -1360,7 +1371,7 @@ walk_made_for :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type) -> ^Ins
 	inst.f, inst.from, inst.to = f, from, concrete
 	inst.asked_in, inst.asked_by = w.in_file, w.by
 	if w.at != nil do inst.asked_at, inst.asked_end = w.at.pos, w.at.end
-	inst.name = fmt.aprintf("fn_%d", len(w.instances) + 1)
+	inst.name = aprintf("fn_%d", len(w.instances) + 1)
 	inst.ret = canon_in(f.ret != nil ? f.ret : t_void, from, concrete)
 	w.instances[strings.clone(strings.to_string(key))] = inst
 	if remembered do w.quick[quick] = inst
@@ -1487,7 +1498,7 @@ walk_cover :: proc(w: ^Concrete_Walk) -> bool {
 			table := w.tables_of[iface_key][w.shows[i].covered]
 			w.shows[i].covered += 1
 			w.at, w.in_file, w.by, w.node = table.at, table.file, table.by, table.name
-			outer := waits_enter(w.waits, fmt.tprintf("show %s", w.shows[i].name), nil, table.file)
+			outer := waits_enter(w.waits, w.shows[i].name, nil, table.file)
 			walk_show(w, table.concrete, true)
 			waits_leave(w.waits, outer)
 			added = true

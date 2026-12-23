@@ -30,6 +30,28 @@ fn Skips.go(self, f: fn(int): int, n: int): int { return n + self.x }
 
 type Loud = { n: int }
 fn Loud.toString(self): string { yield(); return "loud" }
+type Shy = { n: int }
+fn Shy.toString(self): string { return "shy" }
+fn Shy.debug(self): string { yield(); return "Shy" }
+type Brash = { n: int }
+fn Brash.toString(self): string { yield(); return "brash" }
+fn Brash.debug(self): string { return "Brash" }
+type Kinds = | Gone { what: string } | Late
+type Boxed<T> = { v: T }
+fn Boxed.toString(self): string { return said(self.v) }
+// A union's value shows what it is in a box of its own, and only that one gives way.
+fn said<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = ""
+      inline for v in variantsOf<E>() {
+        if let part = v.of(x) { out = "${Boxed { v: part }}" }
+      }
+      out
+    }
+    _ => { yield(); "leaf" }
+  }
+}
 type Late(int) where late(self)
 fn late(n: int): bool { yield(); return n >= 0 }
 type Ranked = { n: int }
@@ -67,6 +89,12 @@ fn main() {
   held("kept and called", n => { let f = keep(waitHere); f(); n }) // expect: kept and called: gave way
   held("made before", supply()) // expect: made before: fine
   held("shown", n => "${Loud { n: n }}".length) // expect: shown: gave way
+  held("shown alone", n => "${Shy { n: n }}".length) // expect: shown alone: fine
+  held("shown in a list", n => "${[Shy { n: n }]}".length) // expect: shown in a list: gave way
+  held("the other way round", n => "${[Brash { n: n }]}".length) // expect: the other way round: fine
+  held("and alone", n => "${Brash { n: n }}".length) // expect: and alone: gave way
+  let kind: Kinds = Kinds.Late
+  held("a variant in a box", n => "${Boxed { v: kind }}".length + n) // expect: a variant in a box: gave way
   held("a rule", n => { let _ = Late(n); n }) // expect: a rule: gave way
   held("put in order", n => if (Ranked { n }) < (Ranked { n: 2 }) { 1 } else { 2 }) // expect: put in order: gave way
   let either: List<Step> = [Fast { x: 1 }, Slow { x: 1 }]
