@@ -52,7 +52,8 @@ flags="-O2 -g0 -ffunction-sections -fdata-sections -fstack-protector-strong -fno
 export SOURCE_DATE_EPOCH=1767225600
 
 fetch() { # a URL, where it goes and its SHA-256
-	curl -fsSL -o "$2" "$1"
+	# A server can be away for a moment.
+	curl -fsSL --retry 5 --retry-connrefused -o "$2" "$1" || { echo "kit/libs.sh: couldn't fetch $1" >&2; exit 1; }
 	local got
 	got=$(sha256sum "$2" | cut -d' ' -f1)
 	[ "$got" = "$3" ] || { echo "kit/libs.sh: $1 isn't what was pinned: its SHA-256 is $got" >&2; exit 1; }

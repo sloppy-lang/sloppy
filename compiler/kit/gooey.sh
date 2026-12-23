@@ -61,9 +61,14 @@ for tool in cc c++; do printf '#!/bin/sh\nexec "%s" %s -target %s.2.31 "$@"\n' "
 for tool in ar ranlib; do printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$zig" "$tool" >"$work/bin/$tool"; done
 chmod +x "$work"/bin/*
 
-fetch() { # a name, a URL and its SHA-256: unpacked into $work/NAME
-	local got
-	curl -fsSL -o "$work/$1.tar" "$2"
+fetch() { # a name, a URL, its SHA-256, and another URL with the same file if there's one: unpacked into $work/NAME
+	local got url ok=
+	# A server can be away for a moment.
+	for url in "$2" ${4:+"$4"}; do
+		if curl -fsSL --retry 5 --retry-connrefused -o "$work/$1.tar" "$url"; then ok=1; break; fi
+		echo "kit/gooey.sh: couldn't fetch $url" >&2
+	done
+	[ -n "$ok" ] || exit 1
 	got=$(sha256sum "$work/$1.tar" | cut -d' ' -f1)
 	[ "$got" = "$3" ] || { echo "kit/gooey.sh: $2 isn't what was pinned: its SHA-256 is $got" >&2; exit 1; }
 	mkdir "$work/$1"
@@ -146,7 +151,8 @@ sdl() {
 fonts() {
 	fetch zlib "https://github.com/madler/zlib/releases/download/v$ZLIB/zlib-$ZLIB.tar.gz" "$ZLIB_SHA256"
 	fetch libpng "https://github.com/pnggroup/libpng/archive/refs/tags/v$LIBPNG.tar.gz" "$LIBPNG_SHA256"
-	fetch freetype "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE.tar.xz" "$FREETYPE_SHA256"
+	fetch freetype "https://download.savannah.gnu.org/releases/freetype/freetype-$FREETYPE.tar.xz" "$FREETYPE_SHA256" \
+		"https://downloads.sourceforge.net/project/freetype/freetype2/$FREETYPE/freetype-$FREETYPE.tar.xz"
 	fetch harfbuzz "https://github.com/harfbuzz/harfbuzz/releases/download/$HARFBUZZ/harfbuzz-$HARFBUZZ.tar.xz" "$HARFBUZZ_SHA256"
 	mkdir "$work/own" "$work/own/z" "$work/own/png"
 	cp "$work"/zlib/{zlib,zconf}.h "$work"/libpng/{png,pngconf}.h "$work/own/"
