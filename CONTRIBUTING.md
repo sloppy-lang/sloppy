@@ -107,6 +107,8 @@ build/sloppy check ../examples/window/window.slop
 - `./test.sh --all` runs the apps' tests too.
 - `SLOPPY_TEST_JOBS=1` runs the programs in `tests/run` one at a time.
 
+Runs share a cache of their own, `sloppy-tests` beside the `sloppy` that your builds use. What LLVM wrote is kept there by what it was made from, so the first run after a change to what the compiler writes takes longer than the next. It's safe to delete.
+
 ### What to run for a change
 
 Run `./test.sh --quick`, then the step that covers your change, which can run on its own: for example `tests/fetch/test.sh` or `examples/gallery/test.sh`. `./test.sh --changed` runs every step the change touches. Before landing, `./test.sh --all` has to pass, plus `./test_alpine.sh --suite` if C that musl compiles changed.

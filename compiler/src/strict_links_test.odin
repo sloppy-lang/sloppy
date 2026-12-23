@@ -585,6 +585,7 @@ what_a_build_uses_again_isnt_pruned :: proc(t: ^testing.T) {
 @(test)
 a_release_build_looks_through_whats_kept_only_after_adding_to_it :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("kept_objects")
+	env = overriding(env, {"LAB_LLVM_PRUNE=1"}) // which `test.sh` turns off
 	dir := fmt.aprintf("%s/program", cache)
 	write_program(t, dir, {{"a.slop", "fn main() {\n  print(\"one\")\n}\n"}})
 	left := fmt.aprintf("%s/sloppy/strict-objects/0123.o.tmp.1.0", cache)

@@ -2860,8 +2860,8 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
     for (size_t p = 0; p < count; ++p)
         if (!results[p].error.empty())
             return fail(results[p].error);
-    // It looks at every object there, and only a new one can make them too many.
-    if (cache && *cache && std::any_of(results.begin(), results.end(), [](const Part &r) { return !r.hit; }))
+    // It looks at every object there, and only a new one can make them too many. The tests, whose cache has far more, look once a run.
+    if (cache && *cache && setting("LAB_LLVM_PRUNE", 1) != 0 && std::any_of(results.begin(), results.end(), [](const Part &r) { return !r.hit; }))
         prune(cache);
     if (timing()) {
         size_t hits = 0;

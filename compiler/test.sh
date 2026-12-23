@@ -26,6 +26,17 @@ elif [ -z "${SLOPPY_TEST_CAPPED:-}" ] && command -v systemd-run >/dev/null && sy
 elif [ -z "${SLOPPY_TEST_CAPPED:-}" ]; then
 	echo "note: no memory limit on this run, because systemd-run can't reach a user session. Under env -i, wrap it yourself and set SLOPPY_TEST_CAPPED=1." >&2
 fi
+# Most of what a program here costs to build is LLVM, and what it wrote is kept by what it was made from, so a run pays only for what a change changed. That
+# takes a cache of the tests' own: in the one your builds use, which stays under a gigabyte, each run pushed out what the last one had written. All else in
+# that is here too, by a link, as the steps' tools look there for what's theirs: zig, node, fontconfig.
+if ! $which && [ -z "${SLOPPY_TEST_CACHE:-}" ]; then
+	yours=${XDG_CACHE_HOME:-${HOME:-$PWD/build}/.cache}
+	export SLOPPY_TEST_CACHE=$yours/sloppy-tests
+	mkdir -p "$SLOPPY_TEST_CACHE/sloppy"
+	find "$yours" -mindepth 1 -maxdepth 1 ! -name 'sloppy*' -exec ln -sfn -t "$SLOPPY_TEST_CACHE" {} +
+	# A build that added to it doesn't look through it all for what to remove either, as a run does that once, in `prune_cache`.
+	export XDG_CACHE_HOME=$SLOPPY_TEST_CACHE LAB_LLVM_PRUNE=0
+fi
 # Not until now, because the step above needs the session. See that file for what this does: it clears what could reach the real desktop, gives this run a time
 # limit, and fails it if anything it started is still alive at the end.
 if ! $which; then
@@ -583,6 +594,13 @@ if ! $all && ! $changed && ! $quick; then
 	echo "Without the apps, which --all runs too: ${apps//|/, }"
 fi
 
+# What's kept from run to run in the tests' cache: what one used in the last two days, and of what LLVM wrote, which is most of it, the last four gigabytes used.
+prune_cache() {
+	build/sloppy __prune "$SLOPPY_TEST_CACHE/sloppy" 2
+	find "$SLOPPY_TEST_CACHE/sloppy/strict-objects" -name '*.o' -printf '%T@ %s %p\n' 2>/dev/null | sort -rn |
+		awk -v most=$((4 << 30)) '{ kept += $2 } kept > most { print $3 }' | xargs -r rm -f
+}
+
 mkdir -p build/steps
 rm -f build/steps/* build/tests.log build/tests.built build/sweep_*
 : >build/steps/report
@@ -596,6 +614,7 @@ if $sweeping || { chose compiler && lane_on compiler; }; then
 	building=$!
 fi
 build_compiler "${OPTIMISED[@]}" -debug || { wait; exit 1; }
+prune_cache
 if $sweeping; then
 	for s in "${!SWEEPS[@]}"; do
 		run_sweep "$s" &
