@@ -34,6 +34,7 @@
 #include <llvm/Support/Path.h>
 #include <llvm/Support/ToolOutputFile.h>
 #include <llvm/Support/TargetSelect.h>
+#include <llvm/Support/thread.h>
 #include <llvm/Target/TargetMachine.h>
 #include <llvm/Transforms/IPO/AlwaysInliner.h>
 #include <llvm/Transforms/Instrumentation/AddressSanitizer.h>
@@ -51,12 +52,12 @@
 #include <link.h>
 #include <sched.h>
 #include <sys/stat.h>
-#include <thread>
 #include <unistd.h>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 using namespace llvm;
@@ -1494,6 +1495,10 @@ unsigned threads(size_t parts) {
     return std::max(1u, std::min<unsigned>(cpus, parts));
 }
 
+// The stack each of them gets, which is what a program's first thread has. How much one gets that isn't told is up to the C library, and musl's 128 KB is
+// too little for LLVM: optimizing a function of a few hundred blocks ran past the end of it.
+const std::optional<unsigned> thread_stack = 8 << 20;
+
 // What an object of the link defines that never changes once the program has
 // started: a symbol in .rodata or .data.rel.ro, as its bytes, with the pointers
 // in it as other symbols plus an addend. Units, literals and their tables are.
@@ -1782,9 +1787,9 @@ Plan plan(const LabModule &input, size_t parts, const StringMap<Datum> *data, st
         size += input.functions[i].count;
     const unsigned workers = size < 100000 ? 1 : threads(SIZE_MAX);
     std::vector<StringMap<double>> sites(workers);
-    std::vector<std::thread> running;
+    std::vector<llvm::thread> running;
     for (unsigned w = 1; w < workers; ++w)
-        running.emplace_back(scan, n * w / workers, n * (w + 1) / workers, std::ref(sites[w]));
+        running.emplace_back(thread_stack, scan, n * w / workers, n * (w + 1) / workers, std::ref(sites[w]));
     scan(0, n / workers, sites[0]);
     for (auto &thread : running)
         thread.join();
@@ -2090,9 +2095,9 @@ std::string outside(const LabRelease &release, StringSet<> &names, StringMap<Dat
         for (size_t i; (i = next++) < release.other_count;)
             read(i);
     };
-    std::vector<std::thread> workers;
+    std::vector<llvm::thread> workers;
     for (unsigned t = 1; t < threads(release.other_count); ++t)
-        workers.emplace_back(run);
+        workers.emplace_back(thread_stack, run);
     run();
     for (auto &worker : workers)
         worker.join();
@@ -2864,9 +2869,9 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
             write_part(*input, parts, order[at], paths[order[at]], cache, runtime, &larger,
                        release && release->others ? &seen : nullptr, release && release->others ? &data : nullptr, results[order[at]], mode);
     };
-    std::vector<std::thread> workers;
+    std::vector<llvm::thread> workers;
     for (unsigned t = 1; t < threads(count); ++t)
-        workers.emplace_back(run);
+        workers.emplace_back(thread_stack, run);
     run();
     for (auto &worker : workers)
         worker.join();

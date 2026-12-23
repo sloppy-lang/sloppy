@@ -135,19 +135,22 @@ of_a_shape() { # which, and how many
 code_and_data() { # which, and how many: the size of that program, without its symbols and the like
     of_a_shape "$1" "$2" >"$work/shape.slop"
     rm -f "$work/shape"
-    build/sloppy build --release -o "$work/shape" "$work/shape.slop" 2>"$work/err" || return 1
+    build/sloppy build --release -o "$work/shape" "$work/shape.slop" 2>"$work/err" || { echo "exit $?" >>"$work/err"; return 1; }
     size "$work/shape" | awk 'NR == 2 { print $1 + $2 }'
 }
 for each in record:770 union:700 closure:220 captures:430; do
     what=${each%:*} most=${each#*:}
-    few=$(code_and_data "$what" 10) many_more=$(code_and_data "$what" 110)
-    cost=$(((${many_more:-0} - ${few:-0}) / 100))
+    if ! few=$(code_and_data "$what" 10) || ! many_more=$(code_and_data "$what" 110); then
+        fail "a release build of 10 or 110 of one shape ($what): $(head -3 "$work/err")"
+        continue
+    fi
+    cost=$(((many_more - few) / 100))
     # A closure is a pointer in constant data too, which takes 24 bytes more to relocate where that isn't packed, as with musl (lab_libc_packs).
     if [ "$what" = closure ] && ! readelf -d "$work/shape" | grep '(RELR)' >/dev/null; then most=$((most + 24)); fi
-    if [ -n "$few" ] && [ "$cost" -gt 0 ] && [ "$cost" -lt "$most" ]; then
+    if [ "$cost" -gt 0 ] && [ "$cost" -lt "$most" ]; then
         pass "one more $what of a shape there is costs a release build $cost bytes, under $most"
     else
-        fail "one more $what of a shape there is costs a release build $cost bytes, and it should be under $most: $(head -3 "$work/err")"
+        fail "one more $what of a shape there is costs a release build $cost bytes, and it should be under $most"
     fi
 done
 

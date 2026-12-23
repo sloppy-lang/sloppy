@@ -4047,6 +4047,29 @@ a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) 
 	_ = os.remove_all(cache)
 }
 
+// A long function is optimized on whichever thread gets to it. What a C library gives a thread that isn't told how much stack to have is its own choice,
+// and musl's 128 KB was too little for LLVM: a `main` that compares a text with 50 words was a segmentation fault, wherever a worker got to it before the
+// first thread did. With this many, one always does.
+@(test)
+a_long_function_is_optimized_on_any_thread :: proc(t: ^testing.T) {
+	source := strings.builder_make()
+	strings.write_string(&source, "fn main(args: List<string>) {\n  let word = args.first() ?? \"\"\n  var found = 0\n")
+	for i in 1 ..= 75 do fmt.sbprintfln(&source, "  if word == \"w%d\" {{ found += %d }}", i, i)
+	strings.write_string(&source, "  print(\"${found}\")\n}\n")
+	given, cache := fresh_cache("long_function")
+	env := make([dynamic]string)
+	append(&env, ..given)
+	append(&env, "LAB_LLVM_THREADS=32")
+	path, binary := fmt.aprintf("%s/long.slop", cache), fmt.aprintf("%s/long", cache)
+	_ = os.write_entire_file(path, strings.to_string(source))
+	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "--release", "-o", binary, path}, env = env[:]})
+	if testing.expectf(t, state.exit_code == 0, "it didn't build, and ended with %d:\n%s", state.exit_code, string(stderr)) {
+		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {binary, "w7"}})
+		testing.expect_value(t, string(stdout), "7\n")
+	}
+	_ = os.remove_all(cache)
+}
+
 // A server with no streams or `Atom` has none of what's behind them made, and `Stream` isn't there to be found if nothing's asked for one. The
 // runtime's streams are linked with the rest of its file, so it's what the program has of them that's looked for.
 @(test)
