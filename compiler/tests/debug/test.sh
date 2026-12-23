@@ -32,6 +32,15 @@ is "a lambda taking a decimal builds with -g" 0 "$?"
 "$work/decimals" >"$work/decimals.out" 2>&1
 is "and says what it should" "$(sed -n 's|.*// expect: ||p' tests/run/decimal_function_values.slop)" "$(cat "$work/decimals.out")"
 
+# The same program in two directories, as in two checkouts, built with one cache: each has its own source, which is what an editor asks for a breakpoint in.
+for checkout in one two; do
+    mkdir -p "$work/$checkout"
+    cp tests/debug/waits.slop "$work/$checkout/"
+    (cd "$work/$checkout" && "$sloppy" build -g -o waits waits.slop) || fail "waits.slop builds in $checkout"
+    session "$checkout" "$work/$checkout/waits" 'list main' 'info source'
+    check "a program is debugged by the source it was built from, in directory $checkout" has "$work/$checkout.out" "^Located in $work/$checkout/waits.slop$"
+done
+
 session lines "$work/shop" 'break shop.slop:39' 'run' 'step' 'next' 'next' 'next' 'backtrace' 'next' 'next'
 check "a breakpoint on a line is hit" has "$work/lines.out" 'Breakpoint 1, .*main.* at .*shop.slop:39'
 check "step goes into a function, at its first line" has "$work/lines.out" 'parseAge.* (text=.* at .*shop.slop:20'

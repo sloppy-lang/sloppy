@@ -2407,6 +2407,19 @@ void hash_type(BLAKE3 &h, const LabModule &input, uint32_t at, std::vector<uint3
 void hash_ir(BLAKE3 &h, const LabModule &input, const std::vector<uint32_t> &own) {
     std::vector<uint32_t> seen(input.types ? input.type_count : 0);
     uint32_t types_seen = 0;
+    // The file a function is from, and the directory that's from unless it's from the root, as the debug information has both (`DebugLines::file`): without
+    // it, the same program in another checkout was given this one's, and a debugger there showed and stopped at the wrong files.
+    SmallString<256> dir;
+    auto hash_file = [&](StringRef file) {
+        h.update(file);
+        h.update(StringRef("\0", 1));
+        if (file.starts_with("/"))
+            return;
+        if (dir.empty())
+            sys::fs::current_path(dir);
+        h.update(StringRef(dir));
+        h.update(StringRef("\0", 1));
+    };
     for (uint32_t i : own) {
         const LabFn &f = input.functions[i];
         hash_sig(h, f.sig);
@@ -2438,12 +2451,12 @@ void hash_ir(BLAKE3 &h, const LabModule &input, const std::vector<uint32_t> &own
         // A name without lines, from ABI 10: only in builds that give one (see `begin`).
         if (!f.lines && f.file && f.name) {
             h.update(StringRef("frame", 6));
-            h.update(StringRef(f.file, std::strlen(f.file) + 1));
+            hash_file(f.file);
             h.update(StringRef(f.name, std::strlen(f.name) + 1));
         }
         if (f.lines && f.file) {
             h.update(StringRef("lines", 6));
-            h.update(StringRef(f.file, std::strlen(f.file) + 1));
+            hash_file(f.file);
             h.update(StringRef(f.name ? f.name : "", f.name ? std::strlen(f.name) + 1 : 1));
             h.update(ArrayRef<uint8_t>((const uint8_t *)f.lines, f.count * sizeof(uint32_t)));
             for (size_t k = 0; f.names && k < f.name_count; ++k) {
