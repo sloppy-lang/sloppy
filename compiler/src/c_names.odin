@@ -140,6 +140,11 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 	line_start := true
 	i := 0
 	for i < len(text) {
+		if braces > 0 && enum_depth < 0 {
+			i = next_in_braces(text, i)
+			if i == len(text) do break
+			if text[i] == '#' do line_start = true
+		}
 		ch := text[i]
 		switch {
 		case ch == '\n':
@@ -221,7 +226,7 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 				for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') do j += 1
 				// `name __attribute__((weak));` is `name;`.
 				said := ""
-				for each in ([]string{"__attribute__", "__asm__", "__asm"}) do if strings.has_prefix(text[j:], each) && (j + len(each) >= len(text) || !is_part(text[j + len(each)])) do said = each
+				if j < len(text) && text[j] == '_' do for each in ([]string{"__attribute__", "__asm__", "__asm"}) do if strings.has_prefix(text[j:], each) && (j + len(each) >= len(text) || !is_part(text[j + len(each)])) do said = each
 				if said == "" || word == said do break
 				j += len(said)
 				for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
@@ -291,6 +296,30 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 			i += 1
 		}
 	}
+}
+
+// Where the next thing is, from `i` on, that matters inside braces that aren't an enum's: a bracket, a `;`, a quote, a comment, a directive or an
+// `enum`. A function's body and a table declare nothing else, and they're most of the headers, which are read whenever a program has an `extern`.
+@(private = "file")
+next_in_braces :: proc(text: string, i: int) -> int #no_bounds_check {
+	i := i
+	for {
+		for i < len(text) && C_CHARACTERS[text[i]] <= .Digit do i += 1
+		if i == len(text) || C_CHARACTERS[text[i]] == .Matters do return i
+		from := i
+		for i < len(text) && (C_CHARACTERS[text[i]] == .Letter || C_CHARACTERS[text[i]] == .Digit) do i += 1
+		if text[from:i] == "enum" do return from
+	}
+}
+
+@(private = "file")
+C_Character :: enum u8 {Other, Digit, Letter, Matters} // up to a digit, each is passed over
+
+@(rodata, private = "file")
+C_CHARACTERS := #partial [256]C_Character {
+	'0' ..= '9' = .Digit,
+	'a' ..= 'z' = .Letter, 'A' ..= 'Z' = .Letter, '_' = .Letter,
+	'{' = .Matters, '}' = .Matters, '(' = .Matters, ')' = .Matters, ';' = .Matters, '"' = .Matters, '\'' = .Matters, '/' = .Matters, '#' = .Matters,
 }
 
 // What C won't take as a name, which no header declares.

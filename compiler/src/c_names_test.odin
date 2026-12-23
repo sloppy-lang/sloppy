@@ -59,10 +59,24 @@ int hidden_deeper(void);
 #else
 int shown_instead(void);
 #endif
+struct Holder {
+	enum Kind kind, other_kind;
+	struct { int64_t held; } inner;
+	enum Inside { INSIDE_A = 0x1F, INSIDE_B } inside;
+	void (*run)(int64_t n);
+};
+static const uint16_t table[2][2] = { {0x1f, 2}, {3, 4} }, after_table;
+static int quoted(void) {
+	// It isn't over at this }, nor at this "
+	int enumerated = '}' /* or this } */, enum_most = '\'', renum[] = {0, not_a_value};
+	#define IN_A_BODY 1
+	return strcmp("}\"{", "\\") ? enumerated : renum[1];
+}
+int after_quoted;
 `
 	got := make(map[string]bool, context.temp_allocator)
 	declared_in_c(sample, &got)
-	want := []string{"ONE", "TWO", "Pair", "KIND_A", "KIND_B", "KIND_C", "Kind", "SHADE_DARK", "SHADE_LIGHT", "Shade", "hook", "Reader", "names", "other", "uses_system", "kind_of", "attributed", "weakly", "once", "twice", "computed", "shown_instead"}
+	want := []string{"ONE", "TWO", "Pair", "KIND_A", "KIND_B", "KIND_C", "Kind", "SHADE_DARK", "SHADE_LIGHT", "Shade", "hook", "Reader", "names", "other", "uses_system", "kind_of", "attributed", "weakly", "once", "twice", "computed", "shown_instead", "Holder", "INSIDE_A", "INSIDE_B", "table", "after_table", "quoted", "IN_A_BODY", "after_quoted"}
 	for name in want do testing.expectf(t, name in got, "`%s` is declared", name)
 	testing.expectf(t, len(got) == len(want), "only those are declared, and found %v", got)
 	// As clang has them: a weak one with its attribute after its name, nothing an initializer uses, and nothing in http.h's part for http.c.
