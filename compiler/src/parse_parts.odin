@@ -8,8 +8,8 @@ import "core:sync"
 import "core:thread"
 
 // A package of many files is most of what there is to parse, and each is read alone, so a big one's are read on several threads. Each file
-// has a tree of its own, which `join_tree` puts after those before it as if one parser had read them all. With anything to report, or where one
-// file's tree depends on another's, what they read is dropped and the files are read in turn, so what's said is always the same.
+// has a tree of its own, which `join_tree` puts after those before it as if one parser had read them all, and what's wrong in it, which is said in the
+// same order. Where one file's tree depends on another's, what they read is dropped and the files are read in turn.
 
 PARSE_WORKERS :: 8
 parse_parts_from := 256 * 1024 // bytes: below this, starting threads takes about what it saves. A test makes it less
@@ -67,12 +67,13 @@ parse_parts :: proc(file: ^Source_File) -> ^File_AST {
 
 	with_steps := 0
 	for &job in jobs {
-		if len(job.file.diagnostics) > 0 || job.file.gave_up do return nil
+		if job.file.gave_up do return nil // and then nothing's said of the files after it
 		if len(job.ast.steps) > 0 do with_steps += 1
 	}
 	if with_steps > 1 do return nil // a step's name counts those before it with the same sentence
 	ast := new(File_AST)
 	for &job in jobs {
+		append(&file.diagnostics, ..job.file.diagnostics[:])
 		append(&file.samples, ..job.file.samples[:])
 		join_tree(ast, &job.ast, file)
 	}

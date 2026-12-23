@@ -48,8 +48,18 @@ files_read_at_once_make_one_tree :: proc(t: ^testing.T) {
 	testing.expect(t, len(b.sql.queries) == 4 && len(b.links) == 2 && len(b.includes) == 1 && len(b_file.samples) == 1)
 
 	bad := []string{"fn one( {\n", "fn ok() {}\n", "let = 3\n\"never closed\n"}
-	c_file, _ := read(bad, false)
-	d_file, _ := read(bad, true)
+	c_file, c := read(bad, false)
+	d_file, d := read(bad, true)
 	testing.expect(t, len(c_file.diagnostics) > 1)
 	testing.expectf(t, format_diagnostics(c_file) == format_diagnostics(d_file), "in turn:\n%s\nat once:\n%s", format_diagnostics(c_file), format_diagnostics(d_file))
+	testing.expectf(t, describe(c_file, c) == describe(d_file, d), "in turn:\n%s\nat once:\n%s", describe(c_file, c), describe(d_file, d))
+	// What's half written is what an editor has most of the time, so it isn't read twice.
+	testing.expect(t, parse_parts(join_files("pkg", {"a", "b"}, {"fn a( {\n", "fn b() {}\n"})) != nil)
+
+	// The rest isn't read after one that's too deep, so it's said to be, and nothing of the files after it.
+	deep := strings.concatenate({"fn a() { let x = ", strings.repeat("(", 300), "1 }\n"})
+	e_file, _ := read({deep, "let = 3\n"}, false)
+	f_file, _ := read({deep, "let = 3\n"}, true)
+	testing.expect(t, e_file.gave_up && f_file.gave_up && len(e_file.diagnostics) == 1)
+	testing.expectf(t, format_diagnostics(e_file) == format_diagnostics(f_file), "in turn:\n%s\nat once:\n%s", format_diagnostics(e_file), format_diagnostics(f_file))
 }
