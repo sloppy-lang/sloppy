@@ -393,7 +393,10 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 		again := false
 		for mark in w.unmarked do if mark in w.marks do again = true
 		if program_has_errors(file) || !again {
-			if !program_has_errors(file) do waits_finish(w.waits)
+			if !program_has_errors(file) {
+				waits_finish(w.waits)
+				if linting do c.waits = w.waits
+			}
 			break
 		}
 	}
@@ -549,6 +552,7 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 			if ret := canon(inst.ret); ret.kind == .Named && ret.info == result_info do walk_show(w, ret.args[1], !lab_says_text(ret.args[1]))
 		}
 		walk_drain(w)
+		waits_main_walked(w.waits)
 		alone := program_has_errors(w.file) || !tests
 		if alone do walk_asking(w)
 		w.from_main = make(map[string]bool, len(w.marks))
@@ -565,6 +569,7 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 			walk_collect(w, d.made[:])
 			outer := waits_enter(w.waits, fmt.tprintf("test %d", d.pos.offset), nil, w.file)
 			defer waits_leave(w.waits, outer)
+			w.waits.body.block = d.body
 			walk_expr(w, d.timeout_value)
 			walk_block(w, d.body)
 		}
@@ -649,6 +654,7 @@ walk_let :: proc(w: ^Concrete_Walk, b: ^Binding) {
 	walk_collect(w, d.made[:])
 	outer := waits_enter(w.waits, w.node, nil, w.in_file)
 	defer waits_leave(w.waits, outer)
+	w.waits.body.value = d.value
 	walk_expr(w, d.value)
 }
 
@@ -666,6 +672,7 @@ walk_default :: proc(w: ^Concrete_Walk, d: ^Walk_Default) {
 	walk_collect(w, d.made)
 	outer := waits_enter(w.waits, d.name, d.inst.f, d.file)
 	defer waits_leave(w.waits, outer)
+	w.waits.body.value = d.value
 	walk_expr(w, d.value)
 }
 
@@ -958,6 +965,7 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 			if field.from_default do walk_field_left_out(w, e, field)
 			else do walk_expr(w, field.value)
 		}
+		waits_makes(w.waits, e)
 		walk_rule(w, e)
 	case With_Expr:
 		walk_expr(w, v.base)
@@ -1245,6 +1253,7 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 	}
 	if inst := walk_instance(w, f, from, to, called = false); inst != nil {
 		waits_call(w.waits, e, inst.name, inst.f, res.slots)
+		waits_goes_to(w.waits, e, inst.name, inst.f, res.slots)
 		walk_arguments_left_out(w, res, inst)
 	}
 }
@@ -1482,6 +1491,7 @@ walk_dispatch :: proc(w: ^Concrete_Walk, e: ^Expr, iface: ^Type, f: ^Fn_Info, gi
 	}
 	walk_needs(w, d.name)
 	waits_call(w.waits, e, d.name, f, slots)
+	waits_goes_to(w.waits, e, d.name, f, slots)
 }
 
 // Gives each dispatch what each table of its interface made since it last looked makes of its method. Whether there was any, as that can make more.

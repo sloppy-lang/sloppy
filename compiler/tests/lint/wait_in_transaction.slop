@@ -1,0 +1,385 @@
+import std/fetch
+import std/fs
+import std/http { App }
+import std/net
+import std/process
+import std/queue
+import std/resilience
+import std/session
+import std/sql { Db, DbError, Pool }
+
+// `wait-in-transaction`: what's waited for while a transaction is open, other than the database. Each function says in its name what it does, and
+// one that's named here is named where the call is that's written in the transaction.
+schema sqlite {
+  create table notes (id integer primary key, body text not null, told integer not null default 0) strict;
+}
+
+type Note = { id: int, body: string }
+
+fn add(db: Db, body: string): Result<void, DbError> {
+  try db.sql { insert into notes (body) values (${body}) }
+  return Ok()
+}
+
+// The three ways to wait for somebody else that a program writes itself.
+fn runs(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    try add(db, "a")
+    let _ = process.run(["true"]) // lint: `process.run` can wait for another program while a transaction is open
+    return Ok()
+  })
+}
+
+fn requests(db: Db, client: fetch.Client): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    try add(db, "a")
+    let _ = client.post("https://example.com/", "a") // lint: `client.post` can wait for another server while
+    return Ok()
+  })
+}
+
+fn sleeps(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    try add(db, "a")
+    sleep(Duration.millis(1)) // lint: this sleeps while a transaction is open
+    return Ok()
+  })
+}
+
+fn before(db: Db): Result<void, DbError> {
+  let _ = process.run(["true"])
+  return db.transaction(() => add(db, "a"))
+}
+
+fn after(db: Db): Result<void, DbError> {
+  try db.transaction(() => add(db, "a"))
+  let _ = process.run(["true"])
+  return Ok()
+}
+
+// ---- Through what it calls
+
+fn tell(body: string): bool { return process.run(["echo", body]).isOk() } // related: what waits
+
+fn tellAgain(body: string): bool { return tell(body) || tell(body) }
+
+fn twoCallsAway(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    try add(db, "a")
+    let _ = tellAgain("a") // lint: `tellAgain` can wait for another program
+    return Ok()
+  })
+}
+
+fn forEach(db: Db): Result<int, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    let notes = try db.sql<Note> { select id, body from notes where told = 0 }
+    return Ok(notes.filter(n => tell(n.body)).length) // lint: `tell` can wait for another program
+  })
+}
+
+fn retries(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    let _ = resilience.retry(resilience.backoff(Duration.seconds(1), retries: 3), () => fs.readText("a")) // lint: `resilience.retry` can sleep while
+    return Ok()
+  })
+}
+
+// The transaction waits for a task in its own scope, or on another core, and not for one in a scope that's outside it.
+fn inTasks(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    scope s { s.spawn(() => { let _ = tell("a") }) } // lint: `tell` can wait
+    let _ = ["a", "b"].parallelMap(body => tell(body)) // lint: `tell` can wait
+    return Ok()
+  })
+}
+
+fn inTaskOutside(db: Db): Result<void, DbError> {
+  scope s {
+    try db.transaction(() => {
+      s.spawn(() => { let _ = tell("a") })
+      return add(db, "a")
+    })
+  }
+  return Ok()
+}
+
+// ---- By what's passed
+
+fn tellIf(body: string, loud: bool): bool { return loud && tell(body) }
+
+fn tellBy(body: string, by: (fn(string): bool)? = None): bool {
+  let how = by else { return false }
+  return how(body)
+}
+
+fn mustBeOn(on: bool): Result<void, Error> {
+  if !on { return Err(Error("it's off")) }
+  return Ok()
+}
+
+// Where it's off, the `try` is as far as it goes.
+fn tellWhen(body: string, on: bool): Result<bool, Error> {
+  try mustBeOn(on)
+  return Ok(tell(body))
+}
+
+fn saysNo(db: Db): Result<void, DbError> {
+  return db.transaction(() => {
+    let _ = tellIf("a", loud: false)
+    let _ = tellWhen("a", on: false)
+    let _ = tellBy("a")
+    let _ = tellBy("a", by: None)
+    let _ = tellBy("a", by: body => body == "a")
+    return add(db, "a")
+  })
+}
+
+fn saysYes(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    let _ = tellIf("a", loud: true) // lint: `tellIf` can wait
+    let _ = tellWhen("a", on: true) // lint: `tellWhen` can wait
+    let _ = tellBy("a", by: tell) // lint: `tellBy` can wait
+    let _ = tellBy("a", by: body => tell(body)) // lint: `tell` can wait
+    return add(db, "a")
+  })
+}
+
+// Each call of it passes `false`, but for a test's.
+fn neverLoud(db: Db, body: string, loud: bool): Result<void, DbError> {
+  return db.transaction(() => {
+    if loud { let _ = tell(body) }
+    return add(db, body)
+  })
+}
+
+fn onceLoud(db: Db, body: string, loud: bool): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    if loud { let _ = tell(body) } // lint: `tell` can wait
+    return add(db, body)
+  })
+}
+
+// ---- An answer to what was asked before the transaction was opened
+
+fn writesDownItsLines(db: Db): Result<void, DbError | Error> {
+  let child = try process.start(["ls"])
+  return db.transaction(() => {
+    while let line = child.readLine() { try add(db, line) }
+    if child.wait() != 0 { return Err(Error("ls failed")) }
+    return Ok()
+  })
+}
+
+fn startsItThere(db: Db): Result<void, DbError | Error> {
+  return db.transaction(() => { // related: the transaction it's in
+    let child = try process.start(["ls"])
+    while let line = child.readLine() { try add(db, line) } // lint: `child.readLine` can wait for another program
+    return Ok()
+  })
+}
+
+// What one way starts isn't what the other waits for.
+fn startsOrWaits(db: Db, child: process.Child, starts: bool): Result<void, DbError> {
+  try db.transaction(() => {
+    if starts { let _ = process.start(["ls"]) } else { let _ = child.wait() }
+    return add(db, "a")
+  })
+  return db.transaction(() => {
+    match starts {
+      true => { let _ = process.start(["ls"]) }
+      false => { let _ = child.wait() }
+    }
+    return add(db, "b")
+  })
+}
+
+fn startsAndWaits(db: Db, child: process.Child, starts: bool): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    if starts { let _ = process.start(["ls"]) }
+    let _ = child.wait() // lint: `child.wait` can wait for another program
+    return add(db, "a")
+  })
+}
+
+// The first line can have been on its way, but not the one after `next`.
+fn asksForEach(db: Db, child: process.Child): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    while let line = child.readLine() { // lint: `child.readLine` can wait for another program
+      try add(db, line)
+      let _ = child.write("next\n")
+    }
+    return Ok()
+  })
+}
+
+fn readsWhatComes(db: Db, from: net.Connection): Result<void, DbError | Error> {
+  return db.transaction(() => {
+    if let Ok(Some(line)) = from.readLine() { try add(db, line) }
+    return Ok()
+  })
+}
+
+fn asksThere(db: Db, from: net.Connection): Result<void, DbError | Error> {
+  return db.transaction(() => { // related: the transaction it's in
+    let _ = from.write("next\n")
+    if let Ok(Some(line)) = from.readLine() { try add(db, line) } // lint: `from.readLine` can wait for another server
+    return Ok()
+  })
+}
+
+// A client can send as slowly as it likes.
+fn uploads(app: App, pool: Pool<Db>): App {
+  return app.upload("/notes", (_, form) => {
+    let kept = pool.use(db => db.transaction(() => { // related: the transaction it's in
+      while let Ok(Some(part)) = form.next() { // lint: `form.next` can wait for the client
+        if let Ok(text) = part.text() { try add(db, text) } // lint: `part.text` can wait for the client
+      }
+      return Ok()
+    }))
+    return if kept.isOk() { "kept" } else { "not kept" }
+  })
+}
+
+// ---- Through an interface
+
+interface Teller {
+  fn tellThem(self, body: string): bool
+}
+
+type Web: Teller = { client: fetch.Client }
+
+fn Web.tellThem(self, body: string): bool { return self.client.post("https://example.com/", body).isOk() } // related: what waits
+
+// Only a test makes one, so it says nothing of the program.
+type Fake: Teller = { tells: bool }
+
+fn Fake.tellThem(self, _: string): bool { return self.tells }
+
+fn tellAll(db: Db, by: Teller): Result<int, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    let notes = try db.sql<Note> { select id, body from notes where told = 0 }
+    return Ok(notes.filter(n => by.tellThem(n.body)).length) // lint: `by.tellThem` can wait for another server
+  })
+}
+
+// ---- What a library runs in a transaction, and a program's own helper
+
+let TOLD: queue.Kind<Note> = queue.Kind { name: "told" }
+let QUIET: queue.Kind<Note> = queue.Kind { name: "quiet" }
+
+fn work(): Result<void, DbError> {
+  return queue.worker(() => Db.open("notes.db"))
+    .handle(TOLD, (_, _, n) => { // related: `handle` runs it in a transaction
+      let _ = tell(n.body) // lint: Pass `transaction: false` to `handle`
+      return Ok()
+    })
+    .handle(QUIET, (db, _, n) => {
+      let _ = tell(n.body)
+      return add(db, n.body)
+    }, transaction: false)
+    .run()
+}
+
+fn changes(pool: Pool<Db>) {
+  let _ = session.database(pool).change("a", row => { // related: `change` runs it in a transaction
+    let _ = tell("changed") // lint: `tell` can wait
+    return Some(row)
+  })
+}
+
+fn inTransaction<T>(pool: Pool<Db>, work: fn(Db): Result<T, DbError>): Result<T, DbError> {
+  return pool.use(db => db.transaction(() => work(db)))
+}
+
+fn handsItOn(pool: Pool<Db>): Result<void, DbError> {
+  try inTransaction(pool, db => add(db, "a"))
+  return inTransaction(pool, db => { // related: `inTransaction` runs it in a transaction
+    let _ = tell("b") // lint: `tell` can wait
+    return add(db, "b")
+  })
+}
+
+// ---- One inside another is told of once, in the inner one
+
+fn nested(db: Db): Result<void, DbError> {
+  return db.transaction(() => {
+    try add(db, "a")
+    return runsAgain(db)
+  })
+}
+
+fn runsAgain(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    let _ = process.run(["true"]) // lint: `process.run` can wait
+    return Ok()
+  })
+}
+
+// ---- What isn't followed: a function in a list, as it isn't known which
+
+fn oneOfSeveral(db: Db): Result<void, DbError> {
+  let ways = [tell, tellAgain]
+  return db.transaction(() => {
+    for way in ways { let _ = way("a") }
+    return add(db, "a")
+  })
+}
+
+// ---- Tests hold transactions open to see what happens
+
+test "what a test does is its own" {
+  let db = Db.open(":memory:").expect("a database")
+  db.migrate().expect("a table")
+  db.transaction(() => {
+    sleep(Duration.millis(1))
+    return add(db, "a")
+  }).expect("it's added")
+  neverLoud(db, "a", loud: true).expect("it's added")
+  assert tellAll(db, Fake { tells: true }).expect("they're told") == 2
+}
+
+fn main(): Result<void, DbError | Error> {
+  let client = fetch.client()
+  scope s {
+    let pool = Pool.new(s, () => Db.open("notes.db"), max: 2)
+    let from = try net.connect("example.com", 80)
+    try pool.use(db => {
+      try runs(db)
+      try requests(db, client)
+      try sleeps(db)
+      try before(db)
+      try after(db)
+      try twoCallsAway(db)
+      let _ = try forEach(db)
+      try retries(db)
+      try inTasks(db)
+      try inTaskOutside(db)
+      try saysNo(db)
+      try saysYes(db)
+      try neverLoud(db, "a", loud: false)
+      try onceLoud(db, "a", loud: false)
+      try onceLoud(db, "b", loud: true)
+      try nested(db)
+      try oneOfSeveral(db)
+      let _ = try tellAll(db, Web { client })
+      return Ok()
+    })
+    try pool.use(db => {
+      try writesDownItsLines(db)
+      try startsItThere(db)
+      let child = try process.start(["cat"])
+      let starts = fs.readText("starts").isOk()
+      try startsOrWaits(db, child, starts)
+      try startsAndWaits(db, child, starts)
+      try asksForEach(db, child)
+      try readsWhatComes(db, from)
+      return asksThere(db, from)
+    })
+    changes(pool)
+    try handsItOn(pool)
+    try work()
+    uploads(http.app(), pool).serve(try http.bind("127.0.0.1", 0))
+  }
+  return Ok()
+}

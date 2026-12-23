@@ -1,0 +1,36 @@
+import std/process
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null) strict;
+}
+
+type Note = { id: int, body: string }
+
+pub interface Teller {
+  fn tell(self, body: string): bool
+}
+
+pub fn migrate(db: Db): Result<void, DbError> { return db.migrate() }
+
+// What it's handed is written down in the same transaction.
+pub fn keep(db: Db, body: string, tidy: fn(string): string): Result<void, DbError> {
+  return db.transaction(() => {
+    try db.sql { insert into notes (body) values (${tidy(body)}) }
+    return Ok()
+  })
+}
+
+pub fn tellAll(db: Db, by: Teller): Result<int, DbError> {
+  return db.transaction(() => {
+    let all = try db.sql<Note> { select id, body from notes }
+    return Ok(all.filter(n => by.tell(n.body)).length)
+  })
+}
+
+pub fn publish(db: Db): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    let _ = process.run(["true"]) // lint: `process.run` can wait for another program
+    return Ok()
+  })
+}

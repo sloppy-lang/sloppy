@@ -1,0 +1,21 @@
+import std/process
+import std/sql { Db, DbError }
+import notes
+
+// The transaction is opened in a package, and what's done in it comes from here, or from there. main_test.slop's stand-in is slow, and says nothing of
+// what the program does.
+type Quick: notes.Teller = {}
+
+fn Quick.tell(self, body: string): bool { return body == "" }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open("notes.db")
+  try notes.migrate(db)
+  try notes.keep(db, "a", body => body.trim())
+  try notes.keep(db, "b", body => { // related: `keep` runs it in a transaction
+    let _ = process.run(["true"]) // lint: `process.run` can wait for another program
+    return body
+  })
+  let _ = try notes.tellAll(db, Quick {})
+  return notes.publish(db)
+}

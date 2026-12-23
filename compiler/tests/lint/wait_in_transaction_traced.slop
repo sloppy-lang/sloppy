@@ -1,0 +1,22 @@
+import std/fetch
+import std/otel
+import std/sql { Db, DbError }
+
+// In a program that's traced, `std/otel` puts a span around each request, by a function in place of the C that makes it, and what that replaced is
+// found all the same.
+schema sqlite {
+  create table notes (id integer primary key, body text not null) strict;
+}
+
+fn requests(db: Db, client: fetch.Client): Result<void, DbError> {
+  return db.transaction(() => { // related: the transaction it's in
+    try db.sql { insert into notes (body) values ('a') }
+    let _ = client.post("https://example.com/", "a") // lint: `client.post` can wait for another server while
+    return Ok()
+  })
+}
+
+fn main(): Result<void, DbError> {
+  let telemetry = otel.exporter("notes")
+  return telemetry.run(() => requests(try Db.open("notes.db"), fetch.client()))
+}

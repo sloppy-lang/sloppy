@@ -66,6 +66,81 @@ Any of these answers it:
 
 The lint follows the calls from `main` to find what runs with no transaction open, so it has nothing to say of what no program calls. It reports an `Err` that the program makes, or a constraint that a later statement breaks, and not that the database failed, which can come at any time. Reading back the row that was just written isn't reported, nor is what comes after waiting for something else, as another server's answer, since a transaction shouldn't stay open over that. An insert with an `on conflict` doesn't count as a write, as doing it again does no harm.
 
+## What a transaction shouldn't wait for
+
+For as long as a transaction is open, it keeps its connection and what it has locked, and on SQLite every other write waits for it. Here that's for as long as another server takes to answer, once for each reminder:
+
+```slop fragment
+import std/fetch
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table reminders (id integer primary key, text text not null, sent integer not null default 0);
+}
+
+type Reminder = { id: int, text: string }
+
+fn sendAll(db: Db, client: fetch.Client, to: string): Result<void, DbError> {
+  return db.transaction(() => {
+    let due = try db.sql<Reminder> { select id, text from reminders where sent = 0 }
+    for r in due {
+      if let Ok(res) = client.post(to, r.text), res.ok() {
+        try db.sql { update reminders set sent = 1 where id = ${r.id} }
+      }
+    }
+    return Ok()
+  })
+}
+```
+
+In a program that calls `sendAll`, [`sloppy lint`](/docs/tools#format-and-lint) reports that as `wait-in-transaction`:
+
+```text
+reminders.slop:14:24: lint: `client.post` can wait for another server while a transaction is open
+        if let Ok(res) = client.post(to, r.text), res.ok() {
+                         ^^^^^^^^^^^
+```
+
+Ask before the transaction, or after it. Where several copies of a program share the work, each can claim a row in one short statement, ask with no transaction open, and then write down that it's done:
+
+```slop fragment
+import std/fetch
+import std/sql { Db, DbError }
+import std/time { Instant, Now }
+
+schema sqlite {
+  create table reminders (id integer primary key, text text not null, sent integer not null default 0, claimed text);
+}
+
+column reminders.claimed: Instant
+
+type Reminder = { id: int, text: string }
+
+// Takes one, so that nobody else does for a minute.
+fn claim(db: Db): Result<Reminder?, DbError> {
+  let now = Now.instant()
+  let taken = try db.sql<Reminder> {
+    update reminders set claimed = ${now}
+    where id = (select id from reminders where sent = 0 and coalesce(claimed < ${now.subtract(Duration.minutes(1))}, true) limit 1)
+    returning id, text
+  }
+  return Ok(taken.first())
+}
+
+fn sendAll(db: Db, client: fetch.Client, to: string): Result<void, DbError> {
+  while let r = try claim(db) {
+    if let Ok(res) = client.post(to, r.text), res.ok() {
+      try db.sql { update reminders set sent = 1 where id = ${r.id} }
+    }
+  }
+  return Ok()
+}
+```
+
+A reminder that couldn't be sent is claimed again after a minute. So is one that was sent by a program that stopped before it wrote that down, so each is sent at least once, and now and then twice.
+
+The lint reports a request to another server, running another program, reading an upload as it comes, and `sleep`, in the transaction or in anything it calls. It goes by what each call passes, so a function that only waits when it's told to isn't reported where it's told not to. Reading what was asked for before the transaction isn't reported either: a program can start another one, and then write down each line it says in one transaction. Nor is a task in a scope that's outside the transaction, or a function that the lint can't follow, as one from a list. What tests do is left alone.
+
 ## One task at a time
 
 A connection runs one statement at a time, and another task's statements mustn't land inside a transaction. So a `Db` counts as mutable, and a task can't capture one:
