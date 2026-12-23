@@ -636,8 +636,8 @@ if $sweeping; then
 fi
 lane_pids=()
 for lane in "${LANES[@]}"; do
-	# A quick run is the compiler's lane alone.
-	{ [ "$lane" = compiler_lane ] || ! $quick; } && lane_on "${lane%_lane}" || continue
+	# A quick run is the compiler's lane alone, and the apps' waits for the rest.
+	{ [ "$lane" = compiler_lane ] || ! $quick; } && [ "$lane" != apps_lane ] && lane_on "${lane%_lane}" || continue
 	"$lane" &
 	lane_pids+=($!)
 done
@@ -649,6 +649,8 @@ if $sweeping; then
 		sweep_codes[i]=$?
 	done
 fi
+# Once nothing else here is running, as some of what they check has to be on time to 20 ms, and beside the rest it was late.
+if ! $quick && lane_on apps; then (apps_lane); fi
 
 while IFS=$'\t' read -r line code; do
 	report+=("$line")

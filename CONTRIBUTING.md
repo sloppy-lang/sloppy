@@ -104,7 +104,7 @@ build/sloppy check ../examples/window/window.slop
 - `./test.sh --only a,b` runs only those compiler tests.
 - `./test.sh --lanes a,b` runs only those lanes of `LANES` in `test.sh`, or `sweeps`. The Nightly runs a few lanes on each runner.
 - `./test.sh --changed` runs the steps that your changes touch since this branch left master, or since `--changed BASE`. It prints which steps it chose and why. The map from paths to steps is `CHANGED` in `test.sh`. `./test.sh --which PATH...` shows what it would choose.
-- `./test.sh --all` runs the apps' tests too.
+- `./test.sh --all` runs the apps' tests too, once the rest is done.
 - `SLOPPY_TEST_JOBS=1` runs the programs in `tests/run` one at a time.
 
 One run goes at a time on a machine, whichever checkout it's in. Another waits for it, and says where it is. `--quick` and `--only` don't wait.
