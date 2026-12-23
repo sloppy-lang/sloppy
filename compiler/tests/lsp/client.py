@@ -812,17 +812,15 @@ def case_lint():
 
 
 def case_not_built_yet():
-    # What `build` can't make yet is a warning, as `check` says it, where the program asks for it: more words of arguments than strict
-    # lowering takes, for now.
+    # What `build` can't make yet isn't wrong with the program, so nothing's said of it: more words of arguments than strict lowering takes,
+    # for now.
     path = fresh("not_built_yet") + "/a.slop"
     params = ", ".join(f"a{i}: int" for i in range(33))
     args = ", ".join(str(i) for i in range(33))
     text = f"fn sum({params}): int {{\n  return a0 + a32\n}}\n\nfn main() {{\n  print(\"${{sum({args})}}\")\n}}\n"
     client = Client()
     client.open(path, text)
-    found = [d for d in client.diagnostics(path, 1) if d.get("code") == "not-built-yet"]
-    equal([(d["severity"], d["range"]["start"]["line"]) for d in found], [(2, 0), (2, 5)], f"two warnings, at `sum` and at the call in `main`: {found}")
-    expect(found[1]["message"].startswith("`build` can't make `main` yet: it stops at this call to `sum`\nhelp: "), f"what it says: {found[1]}")
+    equal(client.diagnostics(path, 1), [], "nothing said")
     equal(client.stop(), 0, "the exit code")
 
 

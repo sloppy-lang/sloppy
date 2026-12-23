@@ -1003,11 +1003,6 @@ answer_check :: proc(job: ^Job) -> string {
 			format_diagnostics(source) // which puts them in order
 			for d in source.diagnostics do add(&found, source, d)
 		}
-		// What `build` can't make yet, as `check` warns of it: a warning, as a lint finding is.
-		for said in not_built_found() {
-			warning := Diagnostic{pos = said.pos, end = said.end, message = said.message, help = said.help, lint = NOT_BUILT_CODE}
-			add(&found, said.file, warning)
-		}
 	}
 	// The file asked about always gets an answer, so its old errors go away.
 	own := whole_path(job.path)

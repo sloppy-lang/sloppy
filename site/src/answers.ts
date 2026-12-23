@@ -163,9 +163,9 @@ function types(tool: Tool, code: string, as: string, beside: Files): Types | und
   return { queries, tables };
 }
 
-// A check, and whether the program is one that can be run: no mistakes. A warning doesn't stop it. The only one `check --machine` gives
-// is of what `build` can't make yet, and then it's the build that refuses, in its own words, which are what Run shows. With `sigs`, what
-// `emit-ll` reads, the compiler writes a program of rules as LLVM IR, as `emit-ll` does.
+// A check, and whether the program is one that can be run: no mistakes. A warning wouldn't stop it, but `check --machine` gives none. What
+// `build` can't make yet, it refuses in its own words, which are what Run shows. With `sigs`, what `emit-ll` reads, the compiler writes a
+// program of rules as LLVM IR, as `emit-ll` does.
 function checked(tool: Tool, code: string, file: string, beside: Files, sigs?: string) {
   const said =
     sigs === undefined

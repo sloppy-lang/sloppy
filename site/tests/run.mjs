@@ -12,7 +12,7 @@
 //   tests/run.sh --table                 only the program with a file beside it, which a package is made from
 //   tests/run.sh --gherkin               only the steps with a `.feature` file beside them
 //   tests/run.sh --vim                   Vim keys in the playground and on cards
-//   tests/run.sh --warnings              only a program with warnings, of what `build` can't make yet
+//   tests/run.sh --not-built             only a program that `build` can't make yet
 //   tests/run.sh --programs FILE...      only these programs, each run in the page and natively, which have to agree. One named
 //                                        `_test.slop` is a file of tests
 import { spawnSync } from "node:child_process";
@@ -315,8 +315,8 @@ async function vim(page) {
 }
 
 /*
-What `build` can't make yet, which `check` warns of: a warning, which isn't a mistake in the program, so it's shown as a warning and
-not as a problem, and it doesn't stop Run. The build then refuses, in its own words, as it does natively, and that's what Run shows.
+What `build` can't make yet isn't a mistake in the program, so the page has no problem to show for it. Run shows the build's refusal, in its
+own words, as it does natively.
 */
 const ARGUMENTS = Array.from({ length: 33 }, (_, at) => at);
 const NOT_BUILT = `fn sum(${ARGUMENTS.map(at => `a${at}: int`).join(", ")}): int {
@@ -328,27 +328,15 @@ fn main() {
 }
 `;
 
-async function warnings(page) {
+async function notBuilt(page) {
   await example(page, "Rows with types");
-  await write(page, NOT_BUILT);
-  await page.waitForFunction(() => document.querySelector(".tools .status")?.innerText === "2 warnings", null, { timeout: 60_000 }).catch(() => {});
-  const warned = await shown(page);
-  holds(
-    "what `build` can't make yet is a warning, and not counted as a problem",
-    warned.status === "2 warnings" && (warned.tab ?? "").startsWith("Problems") && (warned.output ?? "").includes("can't make main yet"),
-    JSON.stringify(warned),
-  );
-  holds("the status says so in a warning's colour", (await page.locator(".tools .status.warned").count()) === 1 && (await page.locator(".tools .status.bad").count()) === 0);
-  same("it's marked as a warning in the code", await page.locator(".cm-lintRange-warning").count(), 2);
-  same("and not as an error", await page.locator(".cm-lintRange-error").count(), 0);
-  same("its rows are a warning's", await page.locator(".panel .problems li.warning").count(), 2);
-  const refused = await agrees(page, "Run builds a program with only warnings", NOT_BUILT);
-  holds("and what it shows is the build's refusal", /error: `build` can't make `main` yet: it stops at this call to `sum`/.test(refused.output ?? "") && (refused.tab ?? "").startsWith("Output"), JSON.stringify(refused));
-  same("the warnings are still counted", refused.status, "2 warnings");
+  const refused = await agrees(page, "a program that can't be built yet", NOT_BUILT);
+  holds("Run shows the build's refusal", /error: `build` can't make `main` yet: it stops at this call to `sum`/.test(refused.output ?? "") && (refused.tab ?? "").startsWith("Output"), JSON.stringify(refused));
+  same("and it isn't counted as a problem", refused.status, "No problems");
 }
 
-if (process.argv.includes("--warnings")) {
-  await warnings(page);
+if (process.argv.includes("--not-built")) {
+  await notBuilt(page);
   await browser.close();
   await server.close();
   for (const complaint of complaints) fail("the page complained", complaint);
@@ -520,7 +508,7 @@ await write(page, 'import std/http\n\nfn main(): Result<void> {\n  return http.a
 const sockets = await run(page);
 holds("a program that needs sockets fails with the compiler's own words", /`std\/http` isn't available in a build for WebAssembly, as the playground's is: it serves over sockets/.test(sockets.output ?? "") && exit(sockets.meta) === 1, JSON.stringify(sockets));
 
-await warnings(page);
+await notBuilt(page);
 
 // A declaration its header disagrees with is a mistake in the program, said where it is, in the words a native build says it in, and
 // nothing runs.

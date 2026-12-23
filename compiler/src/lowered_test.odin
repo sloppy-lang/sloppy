@@ -22,7 +22,6 @@ lowered :: proc(file: ^Source_File, library_errors := false) -> (text: string, t
 	start := Lab_IR_Start{walked = true}
 	why = lab_ir_program(file, &p, nil, &start)
 	defer if p.gen != nil do p.gen^ = {}
-	say_gen_errors()
 	if len(file.diagnostics) > 0 || !library_errors && program_has_errors(file) {
 		said := make([dynamic]string)
 		for source in files_with_errors(file) do append(&said, format_diagnostics(source))

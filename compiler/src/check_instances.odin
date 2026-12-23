@@ -8,9 +8,9 @@ import "core:strings"
 What's only wrong once a generic function, or an interface's default, is made for its types. The checker takes a `T` to be what its bounds
 say, so a `T` that turns out to be something that can change, or that isn't an object, passes there, and is caught here, where it's known.
 
-Whatever walks the program's instances calls `check_instance` as it comes to each one, before lowering it, in a build and
-in `lower_to_check`. So each says the same, in the same place. What's said points
-at the call that made the instance, as `users_place_of` and `default_taker_of` find it from the instance itself.
+The walk of the program's instances (`walk_concrete`) calls `check_instance` as it comes to each one, for `check` and for a build before it
+lowers anything. So each says the same, in the same place. What's said points at the call that made the instance, as `users_place_of` and
+`default_taker_of` find it from the instance itself.
 
 An instance with no types of its own is what the checker checked already, so there's nothing to find.
 */
@@ -384,6 +384,8 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 		w := Concrete_Walk{file = file, codecs = codecs, waits = waits_graph()}
 		walk_gen_fresh(file)
 		walk_pass(&w, has_main ? main : nil, with_tests)
+		// What the pass kept to say, as of a type that can't be encoded (`marshal_target_of`). A build stops on it here too, before it lowers anything.
+		say_gen_errors()
 		c.walked = w.made_order
 		from_main = w.from_main
 		grew := false

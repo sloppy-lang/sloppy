@@ -76,6 +76,5 @@ main :: proc() {
 	check_externs(file)
 	if !program_has_errors(file) do check_as_built(file)
 	if show_time do fmt.eprintfln("%v", time.tick_since(started))
-	say_not_built()
 	stop_on_errors(file)
 }

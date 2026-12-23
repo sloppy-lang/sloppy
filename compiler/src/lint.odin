@@ -862,7 +862,6 @@ run_lint :: proc(args: []string) -> int {
 		check_program(file)
 		ask_rules_to_check(file)
 		if !program_has_errors(file) do check_as_built(file)
-		say_not_built()
 		broken := program_has_errors(file)
 		if !broken do lint_program(file)
 		for source in files_with_errors(file) {

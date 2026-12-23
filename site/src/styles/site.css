@@ -2388,7 +2388,7 @@ body.app::before {
   text-decoration-skip-ink: none;
 }
 
-/* A warning, which isn't a mistake in the program, as what `build` can't make yet, is marked the same in its own colour. */
+/* A warning, which isn't a mistake in the program, is marked the same in its own colour. */
 .cm-editor .cm-lintRange-warning {
   text-decoration-color: var(--warning);
 }

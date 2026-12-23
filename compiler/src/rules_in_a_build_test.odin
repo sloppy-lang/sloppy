@@ -158,7 +158,7 @@ a_pattern_thats_written_out_is_judged_by_a_check :: proc(t: ^testing.T) {
 	file := load_file(fmt.tprintf("%s/a.slop", dir))
 	check_program(file)
 	if !program_has_errors(file) do testing.expect_value(t, check_rules_strictly(file), "")
-	if !program_has_errors(file) do lower_to_check(file)
+	if !program_has_errors(file) do walk_concrete(file)
 	testing.expect_value(t, check_rules_strictly(file), "")
 	said := file.diagnostics[:]
 	slice.stable_sort_by(said, proc(a, b: Diagnostic) -> bool {return a.pos.offset < b.pos.offset})

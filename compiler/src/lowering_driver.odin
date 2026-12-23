@@ -272,44 +272,16 @@ lab_ir_analyze_walked :: proc(file: ^Source_File) {
 	}
 }
 
-// For `check`: what `main` reaches, lowered as a build lowers it and thrown away, for what's only said then. False
-// with no `main` to start from. A body that can't be lowered is passed over, so what comes after it is still come to, and noted in
-// `c.not_built`. What only the tests reach isn't lowered: that's a `test` build's, and would cost a check on a large program a third again.
-lower_to_check :: proc(file: ^Source_File) -> bool {
-	f, ok := c.root.fns["main"]
-	if !ok || f.decl.body == nil || f.owner != nil do return false
-	walk_concrete(file)
-	strict := ir_only_build
-	lowering_to_check, ir_only_build = true, true
-	defer lowering_to_check, ir_only_build = false, strict
-	p: Lab_IR_Program
-	start := Lab_IR_Start{walked = true}
-	_ = lab_ir_program(file, &p, nil, &start)
-	// What the last pass kept to say, as a build's last pass says it. Nothing's being made after, which a report would point at.
-	say_gen_errors()
-	gf = &g.fn_state
-	gf.emitting, gf.fc, gf.at = nil, nil, nil
-	// A program with a mistake in it isn't lowered by a build, which stops at the mistake, and what lowering couldn't make of it is the mistake's.
-	if program_has_errors(file) do clear(&c.not_built)
-	// In the order they're written, as errors are said.
-	slice.stable_sort_by(c.not_built[:], proc(a, b: Not_Built) -> bool {
-		if a.file != b.file do return a.file.path < b.file.path
-		return a.pos.offset < b.pos.offset
-	})
-	return true
-}
-
-// What `build` and `test` would say, for `check`, `lint`, `fix` and an editor's questions, short of making anything: what `main` and the tests reach
-// (`walk_concrete`), what `main` reaches lowered as a build lowers it and thrown away (`lower_to_check`), and then the rules of the instances
-// the walk made. A file with no `main` is fine, as it isn't a program yet, and its tests are walked. What the lowering can't lower yet is a
-// gap of the compiler's, and not a mistake of the program's, so it's a warning (`say_not_built`) and `build` is what refuses it.
+// What `build` and `test` would say is wrong with a program, for `check`, `lint`, `fix` and an editor's questions: what `main` and the tests
+// reach (`walk_concrete`), and then the rules of the instances the walk made. A file with no `main` is fine, as it isn't a program yet, and its
+// tests are walked. Nothing's lowered, so what the lowering can't make yet, which is a gap of the compiler's, is only said by what builds it.
 check_as_built :: proc(file: ^Source_File) {
-	if !lower_to_check(file) do walk_concrete(file)
+	walk_concrete(file)
 	ask_instance_rules(file, checking = true)
 }
 
 // What a template's instances made of their types' rules, asked once the program is walked, as that's when their types are known. Making the program
-// of rules lowers again, so what compiling this program reads of it is kept. `checking`, for `check_as_built`, asks them
+// of rules lowers that one, so what compiling this program reads of it is kept. `checking`, for `check_as_built`, asks them
 // as `check` asks the rest (`ask_rules_to_check`).
 ask_instance_rules :: proc(file: ^Source_File, checking := false) {
 	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return
@@ -319,31 +291,16 @@ ask_instance_rules :: proc(file: ^Source_File, checking := false) {
 	g, gf, program_embeds = kept, kept_fn, embeds
 }
 
-// Set while `lower_to_check` walks, which goes on past what it can't lower.
-@(private = "file")
-lowering_to_check: bool
-
-// A place in the program `build` can't make yet, as `lower_to_check` found it, which `check` says as a warning and not as an error: there's
-// nothing wrong with the program, and the compiler is what has to change. What `build` says of it is `lab_fallback`'s.
+// A place in the program that a build can't make yet. There's nothing wrong with the program, and the compiler is what has to change.
 Not_Built :: struct {
-	file:          ^Source_File,
-	pos:           Pos,
-	end:           int,
-	message, help: string,
+	file:    ^Source_File,
+	pos:     Pos,
+	end:     int,
+	message: string,
 }
 
 // What `inst`'s lowering stopped at, said where the program asks for it: at the gap if that's in the program's own code, and otherwise at the
-// call in the program's code that the instance was made for, as the walk found it. Once for each place and message.
-@(private = "file")
-note_not_built :: proc(inst: ^Instance, gap: Lab_Gap) {
-	// A build lowers a call into the program's own C from what its headers say, which `check` doesn't read: see `calls_own_c`.
-	if calls_own_c(inst.f) do return
-	said := not_built_at(inst, gap)
-	for each in c.not_built do if each.file == said.file && each.pos.offset == said.pos.offset && each.message == said.message do return
-	append(&c.not_built, said)
-}
-
-// Where and in what words `inst`'s lowering stopped at `gap`, as `check` warns of it and `build` refuses it. A test's body is named as the test.
+// call in the program's code that the instance was made for, as the walk found it. A test's body is named as the test.
 @(private = "file")
 not_built_at :: proc(inst: ^Instance, gap: Lab_Gap) -> Not_Built {
 	f := inst.f
@@ -366,39 +323,14 @@ not_built_at :: proc(inst: ^Instance, gap: Lab_Gap) -> Not_Built {
 	if f.decl.is_test do for root in lab_test_roots do if root.f == f do name = fmt.aprintf("the test \"%s\"", root.decl.name)
 	command := lab_testing ? "test" : "build"
 	message := what != "" ? fmt.aprintf("`%s` can't make %s yet: %s", command, name, what) : fmt.aprintf("`%s` can't make %s yet", command, name)
-	return Not_Built{file, pos, end, message, NOT_BUILT_HELP}
+	return Not_Built{file, pos, end, message}
 }
 
-// Whether `f` calls a function or reads a constant of the program's own C, as `extern` declares it, rather than a library's, or holds one of
-// its types. A build lowers those from what the headers say, which it prepares first (`lab_ir_imports`), and `check` doesn't, so it can't tell
-// what a build of it would stop at.
-@(private = "file")
-calls_own_c :: proc(f: ^Fn_Info) -> bool {
-	if f.decl == nil || f.decl.body == nil do return false
-	own :: proc(t: ^Type) -> bool {
-		t := prune(t)
-		return t != nil && t.kind == .Named && t.info.kind == .Foreign && t.info.pkg != nil && t.info.pkg.lib == nil
-	}
-	for b in f.bindings do if b != nil && own(b.type) do return true
-	found := false
-	visit := Tree_Visit{data = &found, expr = proc(v: ^Tree_Visit, e: ^Expr) {
-		call, is_call := e.res.(Res_Call)
-		if is_call && call.f != nil && call.f.decl != nil && call.f.decl.is_extern && call.f.library == "" || own(e.type) do (^bool)(v.data)^ = true
-	}}
-	tree_visit_block(&visit, f.decl.body)
-	return found
-}
+NOT_BUILT_HELP :: "There's nothing wrong with the program: it's the compiler that can't build this yet. Until it can, this part may build written another way."
 
-NOT_BUILT_HELP :: "There's nothing wrong with the program: it's the compiler that can't build this yet, and `build` stops here until it can."
-// The same, as `build` refuses it: what to do until the compiler can. `check` doesn't lower what only the tests reach, so a test build doesn't send
-// anyone to it.
-NOT_BUILT_BUILD_HELP :: "There's nothing wrong with the program: it's the compiler that can't build this yet. Until it can, this part may build written another way, and `check` warns of every place like it."
-NOT_BUILT_TEST_HELP :: "There's nothing wrong with the program: it's the compiler that can't build this yet. Until it can, this part may build written another way."
-
-// What a build that stopped at something the compiler can't make yet says of it: an error there, in the words `check` warns of it in, and
-// LAB_IR_REPORTED for the caller to stop on.
+// What a build that stopped at something the compiler can't make yet says of it: an error there, and LAB_IR_REPORTED for the caller to stop on.
 lab_ir_say_stopped :: proc(said: Not_Built) -> string {
-	report(said.file, said.pos, said.end, said.message, said.help)
+	report(said.file, said.pos, said.end, said.message, NOT_BUILT_HELP)
 	return LAB_IR_REPORTED
 }
 
@@ -441,8 +373,6 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 	}
 	if !lab_testing && (main == nil || main.decl.body == nil || main.owner != nil || len(main.params) > 1) do return "expected a main function"
 	g = Gen{ir_only = program, tasks = tasks}
-	// Only the last pass's are what `build` would refuse.
-	if lowering_to_check do clear(&c.not_built)
 	gen_fn_start(file)
 	program.gen = &g
 	c.generating = true
@@ -506,10 +436,6 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 		   f.taken != nil || f.default_of != nil && (len(inst.from) == 0 || inst.from[0] != f.default_self) ||
 		   f.decl.reads_types && f.specialization == nil ||
 		   (f.decl.is_fixture || f.decl.fixture_host) && !lab_test_fixture(&g, inst) {
-			if lowering_to_check {
-				note_not_built(inst, Lab_Gap{pos = f.decl.pos})
-				continue
-			}
 			return aprintf("unsupported function `%s`", f.name)
 		}
 		lab_ir_analyze_ahead(f)
@@ -567,17 +493,12 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 			// cleanup edges, including bodies already verified.
 			return ""
 		}
-		if !lowered && lowering_to_check {
-			note_not_built(inst, gap)
-			continue
-		}
 		if !lowered {
 			said := not_built_at(inst, gap)
-			said.help = lab_testing ? NOT_BUILT_TEST_HELP : NOT_BUILT_BUILD_HELP
 			program.stopped = said
 			return aprintf("%s:%d: %s", path_at(said.file, said.pos.offset), said.pos.line, said.message)
 		}
-		if (len(pending_rules) != 0 || len(comptime_uses) != 0) && !lowering_to_check {
+		if len(pending_rules) != 0 || len(comptime_uses) != 0 {
 			return "compile-time evaluations need IR"
 		}
 	}

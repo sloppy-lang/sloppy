@@ -38,7 +38,7 @@ a_type_that_grows_without_end_is_said :: proc(t: ^testing.T) {
 		file.path, file.text = "nested.slop", each[0]
 		check_program(file)
 		testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-		lower_to_check(file)
+		walk_concrete(file)
 		testing.expectf(t, strings.contains(format_diagnostics(file), each[1]), "%s", format_diagnostics(file))
 	}
 }

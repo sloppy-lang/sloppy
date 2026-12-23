@@ -146,8 +146,8 @@ Found :: struct {
 // that the error underline exactly `x`. `// related: text` is the same for the other places errors point at. Whatever the line says, every
 // error's line and column have to be where its offset is, and its span has to end in the same file, after it starts, on the same line.
 // A migration or a settings file with a mistake in it is held to the same, from its own comments: `-- // error: text` in SQL.
-// Every mistake in tests/err is said where its line asks for it: by the checker, by its walk of what `main` and the tests reach
-// (`walk_concrete`), or as what `main` reaches is lowered and thrown away, as `check` does it.
+// Every mistake in tests/err is said where its line asks for it, by the checker or by its walk of what `main` and the tests reach
+// (`walk_concrete`), as `check` does it.
 //
 // What a rule says of a value written out is asked by the evaluator, as a build asks it, where there's a writer and a runtime for it
 // (`strict_kit`). Without them it's left out: see `NOT_WITHOUT_A_KIT`.
@@ -166,7 +166,7 @@ NOT_WITHOUT_A_KIT := [][2]string{
 	{"build_in_a_build.slop", "a rule asked in a build"},
 }
 
-// Holds each program in `tests/err` to the errors its lines ask for, after the checker and the lowering. Gives how many were asked for.
+// Holds each program in `tests/err` to the errors its lines ask for, after the checker and the walk. Gives how many were asked for.
 @(private = "file")
 held_to_their_errors :: proc(t: ^testing.T) -> int {
 	paths := list_slop(TESTS_DIR + "/err")
@@ -190,7 +190,7 @@ held_to_their_errors :: proc(t: ^testing.T) -> int {
 			// The rules of what's written out, then what the walk comes to, and then the rules of what's in the instances it made, as `check`
 			// asks them. With nothing to make a program of the rules, they wait for when the program runs, as they do where nothing can be built.
 			ask_strictly(t, file, kit)
-			if !program_has_errors(file) do lower_to_check(file)
+			if !program_has_errors(file) do walk_concrete(file)
 			ask_strictly(t, file, kit)
 		}
 		// Errors in code made from a query are shown at the query, as they are to a person.
@@ -2434,7 +2434,7 @@ errors_in_an_instance_name_the_right_file :: proc(t: ^testing.T) {
 	file := in_memory("fn main() { go() }\n", "// a line\nfn go() { spawned(MutList.empty<int>()) }\nfn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\n")
 	check_program(file)
 	testing.expectf(t, len(file.diagnostics) == 0, "should check:\n%s", format_diagnostics(file))
-	lower_to_check(file)
+	walk_concrete(file)
 	text := format_diagnostics(file)
 	testing.expectf(t, strings.contains(text, "dir/b.slop:3:") && strings.contains(text, "which here is `MutList<int>`") && strings.contains(text, "\n  fn spawned<T>(x: T)"), "got:\n%s", text)
 }
@@ -2472,7 +2472,7 @@ fn viaAtom<T>(x: T) {
 `)
 	check_program(file)
 	testing.expectf(t, len(file.diagnostics) == 0, "should check, since nothing's known about T yet:\n%s", format_diagnostics(file))
-	lower_to_check(file)
+	walk_concrete(file)
 	text := format_diagnostics(file)
 	// Each capture is said where it's used, with the closure beside it.
 	testing.expectf(t, strings.contains(text, "dir/b.slop:5:29: error: this closure captures `x`, which here is `MutList<int>`") && strings.contains(text, "  dir/b.slop:5:13: the closure\n"), "got:\n%s", text)
@@ -2798,11 +2798,10 @@ imports_start_in_src_unless_the_manifest_says :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
-// What `build` can't make yet is a warning from `check`, where the program asks for it, and not an error, as there's nothing wrong with the
-// program: `check` exits as it would without it, `--machine` gives it as a `warning` line, which a page and an editor show as one, `lint` says
-// it too, and `build` refuses the same place. A function with more words of arguments than the lowering takes is one, for now.
+// What the compiler can't build yet isn't wrong with the program, so `check` and `lint` say nothing of it, and `build` and `test` refuse it where
+// the program asks for it, with what to do until the compiler can. A function with more words of arguments than the lowering takes is one, for now.
 @(test)
-what_cant_be_built_yet_is_a_warning :: proc(t: ^testing.T) {
+what_cant_be_built_yet_is_said_by_the_build :: proc(t: ^testing.T) {
 	dir := "build/not_built_yet"
 	params := make([dynamic]string)
 	args := make([dynamic]string)
@@ -2810,38 +2809,27 @@ what_cant_be_built_yet_is_a_warning :: proc(t: ^testing.T) {
 		append(&params, fmt.aprintf("a%d: int", i))
 		append(&args, fmt.aprintf("%d", i))
 	}
-	text := fmt.aprintf("fn sum(%s): int {{\n  return a0 + a%d\n}}\n\nfn main() {{\n  print(\"${{sum(%s)}}\")\n}}\n", strings.join(params[:], ", "), LAB_MAX_PARAMS, strings.join(args[:], ", "))
-	write_program(t, dir, {{"many.slop", text}})
-	sum_said := fmt.aprintf("many.slop:1:4: warning: `build` can't make `sum` yet: it takes more than %d words of arguments\n  help: %s\n", LAB_MAX_PARAMS, NOT_BUILT_HELP)
-	main_said := fmt.aprintf("many.slop:6:12: warning: `build` can't make `main` yet: it stops at this call to `sum`\n  help: %s\n", NOT_BUILT_HELP)
-	code, output := sloppy_in(dir, "check", "many.slop")
-	testing.expectf(t, code == 0 && output == strings.concatenate({sum_said, main_said}), "check warns of each, and exits 0. exit %d:\n%s", code, output)
-	testing.expectf(t, !strings.contains(output, "--backend"), "and names no backend:\n%s", output)
-	code, output = sloppy_in(dir, "check", "--machine", "many.slop")
-	lines := strings.split_lines(strings.trim_right(output, "\n"))
-	testing.expectf(t, code == 0 && len(lines) == 2, "two lines. exit %d:\n%s", code, output)
-	if len(lines) == 2 {
-		fields := strings.split(lines[1], "\t")
-		testing.expectf(t, len(fields) == 10 && fields[0] == "warning" && strings.has_suffix(fields[1], "/many.slop") && fields[2] == "6" && fields[3] == "12" &&
-			fields[5] == "`build` can't make `main` yet: it stops at this call to `sum`" && fields[7] == NOT_BUILT_CODE, "as an error's fields:\n%s", lines[1])
+	sum := fmt.aprintf("fn sum(%s): int {{\n  return a0 + a%d\n}}\n\n", strings.join(params[:], ", "), LAB_MAX_PARAMS)
+	call := fmt.aprintf("sum(%s)", strings.join(args[:], ", "))
+	write_program(t, dir, {
+		{"many.slop", fmt.aprintf("%sfn main() {{\n  print(\"${{%s}}\")\n}}\n", sum, call)},
+		{"many_test.slop", fmt.aprintf("%stest \"adds\" {{\n  assert %s == %d\n}}\n", sum, call, LAB_MAX_PARAMS)},
+	})
+	for command in ([]string{"check", "lint"}) {
+		code, output := sloppy_in(dir, command, "many.slop")
+		testing.expectf(t, code == 0 && output == "", "%s says nothing. exit %d:\n%s", command, code, output)
+		code, output = sloppy_in(dir, command, "--machine", "many.slop")
+		testing.expectf(t, code == 0 && output == "", "nor does %s --machine. exit %d:\n%s", command, code, output)
 	}
-	code, output = sloppy_in(dir, "lint", "many.slop")
-	testing.expectf(t, strings.contains(output, main_said), "lint says it too. exit %d:\n%s", code, output)
-	// `build` stops at the first, and says it there in the same words, with what can be done until the compiler can.
-	code, output = sloppy_in(dir, "build", "-o", "many", "many.slop")
-	built_said := fmt.aprintf("many.slop:6:12: error: `build` can't make `main` yet: it stops at this call to `sum`\n")
-	testing.expectf(t, code == 1 && strings.has_prefix(output, built_said) && strings.contains(output, fmt.aprintf("  help: %s\n", NOT_BUILT_BUILD_HELP)),
-	                "and build refuses it there. exit %d:\n%s", code, output)
+	help := fmt.aprintf("  help: %s\n", NOT_BUILT_HELP)
+	code, output := sloppy_in(dir, "build", "-o", "many", "many.slop")
+	testing.expectf(t, code == 1 && strings.has_prefix(output, "many.slop:6:12: error: `build` can't make `main` yet: it stops at this call to `sum`\n") && strings.contains(output, help),
+	                "build refuses it there. exit %d:\n%s", code, output)
 	testing.expectf(t, !strings.contains(output, "--backend") && !strings.contains(output, "can't lower"), "in the program's words:\n%s", output)
 	// A test's body is named as the test, and `test` says it.
-	write_program(t, dir, {{"many_test.slop", strings.concatenate({text[:strings.index(text, "fn main")], fmt.aprintf("test \"adds\" {{\n  assert sum(%s) == %d\n}}\n", strings.join(args[:], ", "), LAB_MAX_PARAMS)})}})
 	code, output = sloppy_in(dir, "test", "many_test.slop")
-	testing.expectf(t, code == 1 && strings.contains(output, "error: `test` can't make the test \"adds\" yet: it stops at this call to `sum`") &&
-	                strings.contains(output, fmt.aprintf("  help: %s\n", NOT_BUILT_TEST_HELP)), "and test refuses a test that calls it. exit %d:\n%s", code, output)
-	// With a mistake in it, the mistake is what's said, as a build stops at it.
-	write_program(t, dir, {{"many.slop", strings.concatenate({text, "fn wrong(): int { return \"no\" }\n"})}})
-	code, output = sloppy_in(dir, "check", "many.slop")
-	testing.expectf(t, code == 1 && !strings.contains(output, "warning") && strings.contains(output, "1 error"), "a mistake alone. exit %d:\n%s", code, output)
+	testing.expectf(t, code == 1 && strings.contains(output, "error: `test` can't make the test \"adds\" yet: it stops at this call to `sum`") && strings.contains(output, help),
+	                "and test refuses a test that calls it. exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 }
 

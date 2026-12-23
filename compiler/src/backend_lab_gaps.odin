@@ -7,7 +7,7 @@ Lab_Gap :: struct {
 	reason, detail: string,
 	param: ^Type,
 	pos: Pos,
-	end: int, // where what `pos` starts ends, when it's an expression or a statement, for a warning to underline it: see `note_not_built`
+	end: int, // where what `pos` starts ends, when it's an expression or a statement, for an error to underline it: see `not_built_at`
 }
 
 lab_gap_expr :: proc(gap: ^Lab_Gap, e: ^Expr) {

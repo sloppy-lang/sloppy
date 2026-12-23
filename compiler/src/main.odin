@@ -489,7 +489,6 @@ main :: proc() {
 		fmt.eprintfln("%v", time.tick_since(started))
 		print_phases()
 	}
-	say_not_built()
 	stop_on_errors(file)
 }
 

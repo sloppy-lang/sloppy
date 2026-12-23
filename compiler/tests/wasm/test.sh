@@ -116,8 +116,6 @@ asks_rules() { grep -qxF "$1" "$work/rule-programs"; }
     one editor "" symbols tests/run/inline_for.slop
     one editor "" complete --machine tests/run/atom_sqlite.slop:11:3
     one editor tests/wasm/wide_int_mistakes.slop check --machine --stdin-as "$wide" "$wide"
-    # What `build` can't make yet, as warnings, for an editor and the page too.
-    one "check --machine" "" check --machine tests/wasm/not_built_yet.slop
 } >"$work/cases"
 
 # Shared out over a few Nodes, each of which runs its share of the native ones alongside.
