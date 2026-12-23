@@ -3404,6 +3404,40 @@ fn main() { hold(Shared { n: 1 }) }
 	_ = os.remove_all(dir)
 }
 
+// A format's writer and reader of a type are written once something reaches them, and until then they're only declared: a type that says `: Marshal`
+// has them from the start, and any other once it's written or read at all.
+@(test)
+a_formats_writers_and_readers_wait_to_be_reached :: proc(t: ^testing.T) {
+	file := in_memory(`import std/format { Casing }
+import std/json
+
+type Written: Marshal = { orderId: int }
+type Read = { orderId: int }
+type Both: Marshal = | Dot | Line { lineLength: int } | Note(string)
+type Unused: Marshal = { orderId: int }
+
+fn main() {
+  let snake = json.format(casing: .SnakeCase)
+  print(snake.encode(Written { orderId: 1 }))
+  print(debug(snake.decode<Read>("{}")))
+  print(debug(snake.decode<Both>(snake.encode(Both.Line { lineLength: 2 }))))
+}
+`)
+	check_program(file)
+	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+	walk_concrete(file)
+	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+	for want in ([]struct { type: string, writer, reader: bool }{{"Written", true, false}, {"Read", false, true}, {"Both", true, true}, {"Unused", false, false}}) {
+		info := c.root.types[want.type]
+		for method in ([]struct { name: string, written: bool }{{"$writeJsonSpelled", want.writer}, {"$readJsonSpelled", want.reader}}) {
+			f := info.methods[method.name]
+			if !testing.expectf(t, f != nil, "`%s` has no `%s`", want.type, method.name) do continue
+			written := f.decl.format_of == nil && len(f.decl.body.stmts) > 0
+			testing.expectf(t, written == method.written, "`%s.%s` is written: %v", want.type, method.name, written)
+		}
+	}
+}
+
 // A branch on a mark is walked if there's one anywhere in the program, and it takes a second walk only where something had to ask before it was found.
 @(test)
 a_mark_is_known_to_whatever_asks :: proc(t: ^testing.T) {

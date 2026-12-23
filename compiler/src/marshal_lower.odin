@@ -14,8 +14,9 @@ import "core:unicode/utf8"
 // read, the checker says whether what it's made of can be. A type that says so, and a type of one primitive, gets them here; the rest get them the
 // first time code generation needs them, since making them for every record of every library was most of lowering's time. Either way a body is
 // only checked once code generation reaches it, so a type that's never written or read costs nothing past its declarations. See
-// `make_wire_methods` and `ready_wire_method`. An opaque type doesn't get them, since its package decides what can be seen of it and has to say
-// what it is with `Marshal<string>`. A mutable one isn't on the wire yet.
+// `make_wire_methods` and `ready_wire_method`. A format's writer and reader of a record or a union would be most of what's written here, and few are
+// ever reached, so their bodies aren't written until then either: see `write_format_body`. An opaque type doesn't get any of them, since its package
+// decides what can be seen of it and has to say what it is with `Marshal<string>`. A mutable one isn't on the wire yet.
 lower_marshal :: proc(file: ^Source_File, ast: ^File_AST) {
 	before := enter_phase(.Lower)
 	defer enter_phase(before)
@@ -28,8 +29,47 @@ lower_marshal :: proc(file: ^Source_File, ast: ^File_AST) {
 			continue
 		}
 		text := marshal_source(file, ast, d)
-		if text != "" do parse_generated(file, text, d.pos, d.end, ast)
+		if text != "" do parse_wire_methods(file, text, d, ast)
 	}
+}
+
+// Reads what was written of a type's wire methods, and gives them. One with nothing in it was only declared: see `declare_format`.
+parse_wire_methods :: proc(file: ^Source_File, text: string, d: ^Type_Decl, ast: ^File_AST) -> []^Fn_Decl {
+	before := len(ast.fns)
+	parse_generated(file, text, d.pos, d.end, ast)
+	for f in ast.fns[before:] do if f.body != nil && len(f.body.stmts) == 0 do f.format_of = d
+	return ast.fns[before:]
+}
+
+// A format's writer and reader of a record or a union, whose bodies `write_format_body` writes.
+@(private = "file")
+declare_format :: proc(b: ^strings.Builder, d: ^Type_Decl) {
+	fmt.sbprintf(b, "fn %s.$writeJsonSpelled(self, $o: $JsonOut) {{\n}}\n", d.name)
+	fmt.sbprintf(b, "fn %s.$readJsonSpelled($r: $JsonIn): %s? {{\n}}\n", d.name, self_source(d))
+}
+
+// Writes the body of a format's writer or reader that was only declared, as it's about to be checked.
+write_format_body :: proc(f: ^Fn_Info) {
+	// As `make_wire_methods`.
+	lab_door(.Checker)
+	defer lab_door_close()
+	before := enter_phase(.Lower)
+	defer enter_phase(before)
+	d, file := f.decl.format_of, f.pkg.file
+	f.decl.format_of = nil
+	spelled_pass = true
+	defer spelled_pass = false
+	b := strings.builder_make(context.temp_allocator)
+	if f.name == writer_name() {
+		if d.kind == .Record do write_record_writer(&b, d)
+		else do write_union_writer(&b, d)
+	} else {
+		if d.kind == .Record do write_record_reader(&b, file, d)
+		else do write_union_reader(&b, file, d)
+	}
+	made := new(File_AST)
+	parse_generated(file, strings.to_string(b), d.pos, d.end, made)
+	for m in made.fns do f.decl.body, f.decl.returns_value = m.body, m.returns_value
 }
 
 // What a type's declaration says that no field or variant can: what its rule allows, as `ruleOf<T>()` gives it, and what its methods return where
@@ -655,8 +695,7 @@ write_literal :: proc(b: ^strings.Builder, target: string, fields: []Field_Decl)
 }
 
 // Which of a type's two JSON writers and readers is being written: the one with keys built in, used by `json.encode` and `json.decode`, or the one a `json.Format` uses,
-// which asks the `$JsonOut` or `$JsonIn` how to spell each key. Both are generated for every type, and only what a program reaches is lowered, so a program that
-// never uses a format has none of the second.
+// which asks the `$JsonOut` or `$JsonIn` how to spell each key. Only what a program reaches is lowered, so one that never uses a format has none of the second.
 @(private = "file")
 spelled_pass: bool
 
@@ -873,12 +912,6 @@ write_read_fields :: proc(b: ^strings.Builder, fields: []Read_Field, mark := "")
 @(private = "file")
 record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	names := make([dynamic]string, context.temp_allocator)
-	values := make([dynamic]string, context.temp_allocator)
-	for f in d.fields {
-		append(&names, key_of(f))
-		append(&values, fmt.tprintf("self.%s", f.name))
-	}
 	// A change is JSON Merge Patch: a kept field is left out, which the prelude's `$marshalChanges` does. It's written from that tree and
 	// read into one, since the readers that go straight from text know nothing of leaving a field out. What it's read from can't name a
 	// field of the changed type that the change doesn't list, since the sender expected that to change.
@@ -898,42 +931,52 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	}
 	// The tree is the prelude's `$marshalRecord`, which the code generator calls directly; this is what an interface's table holds.
 	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn $marshalRecord(self)\n}}\n", d.name)
-	view := d.derived != nil && !d.derived.changes
+	// The plain writer and reader are the prelude's `$writeJsonRecord` and `$readJsonRecord`, and the tree reader its `$unmarshalRecord`, made for each
+	// record that's written or read. A format's are made here.
+	if d.derived == nil {
+		declare_format(&b, d)
+		return strings.to_string(b)
+	}
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
 		clash := spelled ? spelling_clash(d) : ""
-		// The plain writer is the prelude's `$writeJsonRecord`, made for each record that's written. A format's writer is still made here.
-		if spelled {
-			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
-			write_clash_guard(&b, d, clash)
-			write_spelled_entries(&b, "", names[:], values[:])
-			strings.write_string(&b, "}\n")
-		}
-		if clash != "" {
-			write_clash_reader(&b, d, clash)
-			continue
-		}
-		if view {
-			write_view_reader(&b, file, d)
-			continue
-		}
-		// The plain reader is the prelude's `$readJsonRecord`, made for each record that's read. A format's reader is still made here.
-		if !spelled do continue
-
-		write_read_header(&b, d)
-		strings.write_string(&b, "if !$jsonInObject($r) { return None }\n")
-		write_read_fields(&b, read_fields_of(file, d.fields))
-		strings.write_string(&b, "let $made = ")
-		write_literal(&b, d.name, d.fields)
-		strings.write_string(&b, "\n")
-		if d.rule != nil do fmt.sbprintf(&b, "if !%s($made) {{ return None }}\n", rule_fn_name(d.name))
-		strings.write_string(&b, "return Some($made)\n}\n")
+		if spelled do write_record_writer(&b, d)
+		if clash != "" do write_clash_reader(&b, d, clash)
+		else do write_view_reader(&b, file, d)
 	}
-
-	// The tree reader is the prelude's `$unmarshalRecord`, made for each record that's read.
-	if view do write_view_tree_reader(&b, file, d)
+	write_view_tree_reader(&b, file, d)
 	return strings.to_string(b)
+}
+
+@(private = "file")
+write_record_writer :: proc(b: ^strings.Builder, d: ^Type_Decl) {
+	names := make([dynamic]string, context.temp_allocator)
+	values := make([dynamic]string, context.temp_allocator)
+	for f in d.fields {
+		append(&names, key_of(f))
+		append(&values, fmt.tprintf("self.%s", f.name))
+	}
+	fmt.sbprintf(b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
+	write_clash_guard(b, d, spelling_clash(d))
+	write_spelled_entries(b, "", names[:], values[:])
+	strings.write_string(b, "}\n")
+}
+
+@(private = "file")
+write_record_reader :: proc(b: ^strings.Builder, file: ^Source_File, d: ^Type_Decl) {
+	if clash := spelling_clash(d); clash != "" {
+		write_clash_reader(b, d, clash)
+		return
+	}
+	write_read_header(b, d)
+	strings.write_string(b, "if !$jsonInObject($r) { return None }\n")
+	write_read_fields(b, read_fields_of(file, d.fields))
+	strings.write_string(b, "let $made = ")
+	write_literal(b, d.name, d.fields)
+	strings.write_string(b, "\n")
+	if d.rule != nil do fmt.sbprintf(b, "if !%s($made) {{ return None }}\n", rule_fn_name(d.name))
+	strings.write_string(b, "return Some($made)\n}\n")
 }
 
 // A view is read back into what it's of: its fields are read, what its methods gave is ignored, what it's of is made from them and checked
@@ -1029,89 +1072,77 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 
 	// The tree is the prelude's `$marshalNames` or `$marshalUnion`, as with a record's.
 	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn %s(self)\n}}\n", d.name, only_names ? "$marshalNames" : "$marshalUnion")
+	// The plain writer and reader are the prelude's `$writeJsonNames` and `$readJsonNames`, or `$writeJsonUnion` and `$readJsonUnion`, and the tree reader
+	// its `$unmarshalNames` or `$unmarshalUnion`, made for each union that's written or read. A format's are made here. A union of names has no keys, so a
+	// format writes and reads it with the plain ones, which the code generator falls back to.
+	if only_names do write_keyless(&b, d)
+	else do declare_format(&b, d)
+	return strings.to_string(b)
+}
 
-	// A union of names has no keys, so a format writes and reads it with the plain ones, which the code generator falls back to.
-	for spelled in ([]bool{false, true}) {
-		spelled_pass = spelled
-		defer spelled_pass = false
-		if spelled && only_names && write_keyless(&b, d) do continue
-		clash := spelled ? spelling_clash(d) : ""
-		// The plain writer is the prelude's `$writeJsonNames` or `$writeJsonUnion`, made for each union that's written. A format's writer is still made here.
-		if spelled {
-			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
-			write_clash_guard(&b, d, clash)
-			strings.write_string(&b, "match self {\n")
-			for v in d.variants {
-				switch {
-				case len(v.fields) > 0:
-					fmt.sbprintf(&b, "%s.%s {{ ", d.name, v.name)
-					names := make([dynamic]string, context.temp_allocator)
-					values := make([dynamic]string, context.temp_allocator)
-					for f, i in v.fields {
-						fmt.sbprintf(&b, "%s%s: $v%d", i > 0 ? ", " : "", f.name, i)
-						append(&names, f.name)
-						append(&values, fmt.tprintf("$v%d", i))
-					}
-					strings.write_string(&b, " } => {\n")
-					write_spelled_entries(&b, v.name, names[:], values[:])
-					strings.write_string(&b, "}\n")
-				case len(v.payload) > 0:
-					fmt.sbprintf(&b, "%s.%s($v0) => {{\n", d.name, v.name)
-					write_spelled_entries(&b, v.name, []string{"value"}, []string{"$v0"})
-					strings.write_string(&b, "}\n")
-				case:
-					fmt.sbprintf(&b, "%s.%s => {{\n", d.name, v.name)
-					write_spelled_entries(&b, v.name, nil, nil)
-					strings.write_string(&b, "}\n")
-				}
+@(private = "file")
+write_union_writer :: proc(b: ^strings.Builder, d: ^Type_Decl) {
+	fmt.sbprintf(b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
+	write_clash_guard(b, d, spelling_clash(d))
+	strings.write_string(b, "match self {\n")
+	for v in d.variants {
+		switch {
+		case len(v.fields) > 0:
+			fmt.sbprintf(b, "%s.%s {{ ", d.name, v.name)
+			names := make([dynamic]string, context.temp_allocator)
+			values := make([dynamic]string, context.temp_allocator)
+			for f, i in v.fields {
+				fmt.sbprintf(b, "%s%s: $v%d", i > 0 ? ", " : "", f.name, i)
+				append(&names, f.name)
+				append(&values, fmt.tprintf("$v%d", i))
 			}
-			strings.write_string(&b, "}\n}\n")
-		}
-		// The plain reader is the prelude's `$readJsonNames` or `$readJsonUnion`, made for each union that's read. A format's reader is
-		// still made here.
-		if !spelled do continue
-		if clash != "" {
-			write_clash_reader(&b, d, clash)
-			continue
-		}
-
-		write_read_header(&b, d)
-		if only_names {
-			strings.write_string(&b, "let $tag = $jsonInText($r) else { return None }\n")
-			for v in d.variants do fmt.sbprintf(&b, "if $tag == %s {{ return Some(%s.%s) }}\n", quoted(v.name), d.name, v.name)
-			strings.write_string(&b, "return None\n}\n")
-		} else {
-			fmt.sbprintf(&b, "if !$jsonInObject($r) || $jsonInKey($r) != 1 || !%s {{ return None }}\nlet $tagMark = $jsonInMark($r)\nif !$jsonInNote($r, $tagMark) {{ return None }}\nlet $tag = $jsonInText($r) else {{ return None }}\n", spelled_pass ? "$jsonInTagIs($r)" : "$jsonInKeyIs($r, \"type\")")
-			for v in d.variants {
-				fmt.sbprintf(&b, "if $tag == %s {{\n", quoted(v.name))
-				if spelled_pass {
-					own := make([dynamic]string, context.temp_allocator)
-					for f in v.fields do append(&own, f.name)
-					if len(v.payload) > 0 do append(&own, "value")
-					if len(own) > 0 do fmt.sbprintf(&b, "$jsonInTagFree($r, %s, \"%s\")\n", quoted(v.name), variant_spellings(own[:]))
-				}
-				switch {
-				case len(v.fields) > 0:
-					write_read_fields(&b, read_fields_of(file, v.fields), "$tagMark")
-					strings.write_string(&b, "return Some(")
-					write_literal(&b, fmt.tprintf("%s.%s", d.name, v.name), v.fields)
-					strings.write_string(&b, ")\n")
-				case len(v.payload) > 0:
-					one := []Read_Field{{"value", source_of(file, v.payload[0]), ""}}
-					write_read_fields(&b, one, "$tagMark")
-					fmt.sbprintf(&b, "return Some(%s.%s($v0))\n", d.name, v.name)
-				case:
-					write_read_fields(&b, nil, "$tagMark")
-					fmt.sbprintf(&b, "return Some(%s.%s)\n", d.name, v.name)
-				}
-				strings.write_string(&b, "}\n")
-			}
-			strings.write_string(&b, "return None\n}\n")
+			strings.write_string(b, " } => {\n")
+			write_spelled_entries(b, v.name, names[:], values[:])
+			strings.write_string(b, "}\n")
+		case len(v.payload) > 0:
+			fmt.sbprintf(b, "%s.%s($v0) => {{\n", d.name, v.name)
+			write_spelled_entries(b, v.name, []string{"value"}, []string{"$v0"})
+			strings.write_string(b, "}\n")
+		case:
+			fmt.sbprintf(b, "%s.%s => {{\n", d.name, v.name)
+			write_spelled_entries(b, v.name, nil, nil)
+			strings.write_string(b, "}\n")
 		}
 	}
+	strings.write_string(b, "}\n}\n")
+}
 
-	// The tree reader is the prelude's `$unmarshalNames` or `$unmarshalUnion`, made for each union that's read.
-	return strings.to_string(b)
+@(private = "file")
+write_union_reader :: proc(b: ^strings.Builder, file: ^Source_File, d: ^Type_Decl) {
+	if clash := spelling_clash(d); clash != "" {
+		write_clash_reader(b, d, clash)
+		return
+	}
+	write_read_header(b, d)
+	strings.write_string(b, "if !$jsonInObject($r) || $jsonInKey($r) != 1 || !$jsonInTagIs($r) { return None }\nlet $tagMark = $jsonInMark($r)\nif !$jsonInNote($r, $tagMark) { return None }\nlet $tag = $jsonInText($r) else { return None }\n")
+	for v in d.variants {
+		fmt.sbprintf(b, "if $tag == %s {{\n", quoted(v.name))
+		own := make([dynamic]string, context.temp_allocator)
+		for f in v.fields do append(&own, f.name)
+		if len(v.payload) > 0 do append(&own, "value")
+		if len(own) > 0 do fmt.sbprintf(b, "$jsonInTagFree($r, %s, \"%s\")\n", quoted(v.name), variant_spellings(own[:]))
+		switch {
+		case len(v.fields) > 0:
+			write_read_fields(b, read_fields_of(file, v.fields), "$tagMark")
+			strings.write_string(b, "return Some(")
+			write_literal(b, fmt.tprintf("%s.%s", d.name, v.name), v.fields)
+			strings.write_string(b, ")\n")
+		case len(v.payload) > 0:
+			one := []Read_Field{{"value", source_of(file, v.payload[0]), ""}}
+			write_read_fields(b, one, "$tagMark")
+			fmt.sbprintf(b, "return Some(%s.%s($v0))\n", d.name, v.name)
+		case:
+			write_read_fields(b, nil, "$tagMark")
+			fmt.sbprintf(b, "return Some(%s.%s)\n", d.name, v.name)
+		}
+		strings.write_string(b, "}\n")
+	}
+	strings.write_string(b, "return None\n}\n")
 }
 
 // Its base on the wire, so what it holds still has to pass its rule, or whatever `of` the type has written for itself.

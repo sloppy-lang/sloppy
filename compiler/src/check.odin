@@ -5733,6 +5733,7 @@ fn_return :: proc(f: ^Fn_Info, pos: Pos, end: int) -> ^Type {
 }
 
 check_fn_body :: proc(f: ^Fn_Info) {
+	if f.decl.format_of != nil do write_format_body(f)
 	// A rule that gives a `string?` and not a `bool`, which is only known from what its other function turns out to return.
 	if d := f.decl.rule_of; d != nil && f.decl.is_generated && f.pkg != nil && f.name == rule_fn_name(d.name) {
 		if why := f.pkg.fns[rule_why_name(d.name)]; why != nil && why.decl.rule_of == d {
@@ -15263,9 +15264,7 @@ make_wire_methods :: proc(info: ^Named_Info) {
 	ast := info.pkg.ast
 	text := wire_source(info.pkg.file, ast, d)
 	if text == "" do return
-	before := len(ast.fns)
-	parse_generated(info.pkg.file, text, d.pos, d.end, ast)
-	for decl in ast.fns[before:] {
+	for decl in parse_wire_methods(info.pkg.file, text, d, ast) {
 		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
 	}
 }
