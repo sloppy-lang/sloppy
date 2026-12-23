@@ -2763,22 +2763,10 @@ void sl_b_int(SlBuilder *b, int64_t value) {
 
 /*
  * The shortest digits that read back as the same value, laid out as JavaScript does: plain from 1e-6 up to 1e21, otherwise with an
- * exponent. Unlike JavaScript, a whole number keeps its ".0", so a float never reads as an int. `text` holds "d.ddde+xx".
+ * exponent. Unlike JavaScript, a whole number keeps its ".0", so a float never reads as an int. There are `n` digits, the last one not a zero
+ * unless it's the only one, and the first is worth ten to the `exponent`.
  */
-static void sl_show_float(SlBuilder *b, const char *text) {
-    if (!isdigit((unsigned char)text[text[0] == '-'])) { /* inf and -inf, and nan, whose sign means nothing */
-        sl_b_text(b, strstr(text, "nan") ? "nan" : text);
-        return;
-    }
-    const char *p = text;
-    if (*p == '-') sl_b_text(b, "-"), p++;
-    char digits[32];
-    int n = 0;
-    for (; *p != 'e'; p++) {
-        if (*p != '.') digits[n++] = *p;
-    }
-    int exponent = atoi(p + 1);
-    while (n > 1 && digits[n - 1] == '0') n--;
+static void show_digits(SlBuilder *b, const char *digits, int n, int exponent) {
     if (exponent < -6 || exponent >= 21) {
         sl_b_bytes(b, digits, 1);
         if (n > 1) {
@@ -2802,9 +2790,77 @@ static void sl_show_float(SlBuilder *b, const char *text) {
     }
 }
 
-/* ponytail: tries 15, 16 and 17 digits, so right next to a power of two it can print one digit more than a Ryu would. It always
- * reads back exactly. Worth replacing if printing floats ever shows up in a profile. */
+/* From snprintf's "d.ddde+xx". */
+static void sl_show_float(SlBuilder *b, const char *text) {
+    if (!isdigit((unsigned char)text[text[0] == '-'])) { /* inf and -inf, and nan, whose sign means nothing */
+        sl_b_text(b, strstr(text, "nan") ? "nan" : text);
+        return;
+    }
+    const char *p = text;
+    if (*p == '-') sl_b_text(b, "-"), p++;
+    char digits[32];
+    int n = 0;
+    for (; *p != 'e'; p++) {
+        if (*p != '.') digits[n++] = *p;
+    }
+    while (n > 1 && digits[n - 1] == '0') n--;
+    show_digits(b, digits, n, atoi(p + 1));
+}
+
+/* The digits of a `value` that isn't negative, without zeros at the end, and what power of ten the first is worth: 15 of them, or 16 or 17 where fewer
+   don't read back as it. This is exact, so they're the ones `sl_b_float` finds with snprintf and strtod, for a small part of the work. From 1e-10 up to
+   1e17, a float times the power of ten that leaves 17 digits before the point is a whole number over a power of two, and both fit in 128 bits. */
+static bool float_digits(double value, uint64_t *digits, int *exponent) {
+    static const uint64_t fives[] = {1, 5, 25, 125, 625, 3125, 15625, 78125, 390625, 1953125, 9765625, 48828125, 244140625, 1220703125, 6103515625,
+                                     30517578125, 152587890625, 762939453125, 3814697265625, 19073486328125, 95367431640625, 476837158203125,
+                                     2384185791015625, 11920928955078125, 59604644775390625, 298023223876953125, 1490116119384765625, 7450580596923828125};
+    if (!(value >= 1e-10 && value < 1e17)) return *digits = 0, *exponent = 0, value == 0;
+    uint64_t bits;
+    memcpy(&bits, &value, sizeof bits);
+    const uint64_t top = (uint64_t)1 << 52, whole = (bits & (top - 1)) | top;
+    const int power = (int)(bits >> 52) - 1075; /* `value` is `whole` times two to this */
+    const uint64_t limit = 100000000000000000;
+    unsigned __int128 scaled;
+    uint64_t before; /* the point: `scaled` is over two to the `shift` */
+    int shift, first = (power + 52) * 78913 >> 18; /* 78913 / 2^18 is the logarithm of 2, so this is the first digit's power of ten, or one less */
+    for (;; first++) {
+        scaled = (unsigned __int128)whole * fives[16 - first] << 8;
+        shift = 8 - power - (16 - first);
+        before = (uint64_t)(scaled >> shift);
+        if (before < limit) break;
+    }
+    /* What's nearer to this than to the next float reads back as it, and so does what's half way if its last bit is 0. The one below a power of two is only
+       half as far off as the one above. */
+    const unsigned __int128 above = (unsigned __int128)fives[16 - first] << 7, below = whole == top ? above / 2 : above;
+    for (uint64_t unit = 100;; unit /= 10) {
+        uint64_t count = before / unit;
+        const unsigned __int128 step = (unsigned __int128)unit << shift, rest = scaled - count * step;
+        const bool up = rest > step / 2 || (rest == step / 2 && count % 2 == 1);
+        const unsigned __int128 off = up ? step - rest : rest, reach = up ? above : below;
+        if (unit > 1 && (off > reach || (off == reach && whole % 2 == 1))) continue;
+        count += up;
+        if (count == limit / unit) first++;
+        if (count % 100000000 == 0) count /= 100000000;
+        if (count % 10000 == 0) count /= 10000;
+        if (count % 100 == 0) count /= 100;
+        if (count % 10 == 0) count /= 10;
+        return *digits = count, *exponent = first, true;
+    }
+}
+
+/* What float_digits leaves, the very large, the very small and what isn't a number, tries 15, 16 and 17 digits. Right next to a power of two either can
+   print one digit more than a Ryu would. It always reads back exactly. */
 void sl_b_float(SlBuilder *b, double value) {
+    uint64_t found;
+    int exponent;
+    if (float_digits(fabs(value), &found, &exponent)) {
+        char digits[20], *at = digits + sizeof digits;
+        do *--at = (char)('0' + found % 10);
+        while (found /= 10);
+        if (signbit(value)) sl_b_text(b, "-");
+        show_digits(b, at, (int)(digits + sizeof digits - at), exponent);
+        return;
+    }
     char text[64];
     /* Up to 15 digits always survive the trip, so 15 is the shortest and only needs its zeros dropped. Subnormals have fewer. */
     for (int precision = fabs(value) < DBL_MIN ? 0 : 14; precision <= 16; precision++) {

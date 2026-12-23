@@ -1,0 +1,38 @@
+import std/decimal { Decimal }
+
+// A float's text has the fewest digits that read back as it. From 1e-10 up to 1e17 they're worked out exactly with whole numbers, and `Decimal` finds them
+// by printing and reading back, so the two have to agree.
+fn alike(x: float): bool {
+  let text = "${x}"
+  if Decimal.parse(text).ok() == Decimal.fromFloat(x) && text.toFloat() == Some(x) { return true }
+  print("${x.bits()} is written as ${text}")
+  return false
+}
+
+fn main() {
+  // Every power of two in reach, whose neighbour below is half as far as the one above, and the floats on either side of it.
+  var right = 0
+  for power in 985..1085 {
+    for step in -20..21 {
+      if alike(float.fromBits(power * 4503599627370496 + step)) { right += 1 }
+    }
+  }
+  print("${right}") // expect: 4100
+
+  // The last that are worked out and the first that aren't, those just under the power of ten they're written as, and zero.
+  let edges = [1e-10, 9.999999999999999e-11, 99999999999999984.0, 1e17, 1e-6, 1e-7, 0.9999999999999999, 9999999999999998.0, 9007199254740993.0, 0.0, -0.0]
+  print("${edges.filter(alike).length} ${edges.slice(0, to: 4)}") // expect: 11 [1e-10, 9.999999999999999e-11, 99999999999999980.0, 100000000000000000.0]
+  print("${edges.slice(4)}") // expect: [0.000001, 1e-7, 0.9999999999999999, 9999999999999998.0, 9007199254740992.0, 0.0, -0.0]
+
+  // Made up: all their bits, a few digits, and what dividing leaves.
+  var seed = 20261223
+  right = 0
+  for _ in 0..20000 {
+    seed = seed *% 6364136223846793005 +% 1442695040888963407
+    let bits = seed & 9223372036854775807
+    let any = float.fromBits((985 + bits % 100) * 4503599627370496 + bits / 2048)
+    let short = float(bits % 1000000) / 1000
+    if alike(any) && alike(-short) && alike(short / 7) { right += 1 }
+  }
+  print("${right}") // expect: 20000
+}
