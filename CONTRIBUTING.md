@@ -107,6 +107,8 @@ build/sloppy check ../examples/window/window.slop
 - `./test.sh --all` runs the apps' tests too.
 - `SLOPPY_TEST_JOBS=1` runs the programs in `tests/run` one at a time.
 
+One run goes at a time on a machine, whichever checkout it's in. Another waits for it, and says where it is. `--quick` and `--only` don't wait.
+
 Runs share a cache of their own, `sloppy-tests` beside the `sloppy` that your builds use. What LLVM wrote is kept there by what it was made from, so the first run after a change to what the compiler writes takes longer than the next. It's safe to delete.
 
 ### What to run for a change

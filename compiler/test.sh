@@ -37,6 +37,18 @@ if ! $which && [ -z "${SLOPPY_TEST_CACHE:-}" ]; then
 	# A build that added to it doesn't look through it all for what to remove either, as a run does that once, in `prune_cache`.
 	export XDG_CACHE_HOME=$SLOPPY_TEST_CACHE LAB_LLVM_PRUNE=0
 fi
+# One at a time on a machine, but for --quick and --only, which are short. Two take each other's cores, and then what has a time to finish in fails in both. The
+# wait is before the guard, whose time limit is for the run. The copy of this script above the guard has the turn, and what a run starts can't keep it.
+if ! $which && [[ " $* " != *" --quick "* && " $* " != *" --only "* ]] && command -v flock >/dev/null; then
+	if [ -z "${SLOPPY_TEST_TURN:-}" ]; then
+		exec 8>>"$SLOPPY_TEST_CACHE/turn"
+		flock --nonblock 8 || { echo "waiting for the run in $(cat "$SLOPPY_TEST_CACHE/turn")"; flock 8; }
+		echo "$PWD, which started at $(date +%H:%M)" >"$SLOPPY_TEST_CACHE/turn"
+		export SLOPPY_TEST_TURN=1
+	else
+		exec 8>&-
+	fi
+fi
 # Not until now, because the step above needs the session. See that file for what this does: it clears what could reach the real desktop, gives this run a time
 # limit, and fails it if anything it started is still alive at the end.
 if ! $which; then
@@ -230,6 +242,7 @@ compiler_lane() {
 	step "mutate.sh" tests/mutate_test.sh
 	step "lib.sh" tests/lib_test.sh
 	step "changed" tests/changed/test.sh
+	step "turns" tests/turns/test.sh
 	step "container" tests/container/test.sh
 	step "install" tests/install/test.sh
 	step "csv" tests/csv/test.sh
