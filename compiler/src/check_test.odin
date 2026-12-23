@@ -3404,6 +3404,46 @@ fn main() { hold(Shared { n: 1 }) }
 	_ = os.remove_all(dir)
 }
 
+// A branch on a mark is walked if there's one anywhere in the program, and it takes a second walk only where something had to ask before it was found.
+@(test)
+a_mark_is_known_to_whatever_asks :: proc(t: ^testing.T) {
+	cases := []struct { calls, tests: string, walks, marks: int, taken: bool }{
+		{"ask()", "", 1, 0, false},
+		{"$mark<bool, bool>(); ask()", "", 1, 1, false},
+		{"mark(); ask()", "", 1, 1, true},
+		{"ask(); mark()", "", 1, 1, true},
+		{"ask(); let made = [1].map(n => through(n)); print(\"${made}\")", "", 1, 1, true},
+		{"passOn(); $mark<bool, bool>()", "", 1, 2, false},
+		// `main` asks, and nothing's found before it.
+		{"if $marked<int, int>() { marked() }; mark()", "", 2, 1, true},
+		// What marks it asks too, and is come to after `ask`.
+		{"passOn(); ask(); $mark<bool, bool>()", "", 2, 2, true},
+		// Only the tests mark it, so lowering `main` doesn't start from it.
+		{"ask()", "test \"marks\" { mark() }", 1, 0, true},
+		{"if $marked<int, int>() { marked() }", "test \"marks\" { mark() }", 1, 0, true},
+		{"mark()", "test \"asks\" { ask() }", 1, 1, true},
+		{"mark()", "test \"asks\" { if $marked<int, int>() { marked() } }", 1, 1, true},
+		{"passOn()", "test \"marks\" { ask(); $mark<bool, bool>() }", 2, 0, true},
+	}
+	for want in cases {
+		file := new(Source_File)
+		file.path, file.internal = "marks.slop", true
+		file.text = strings.concatenate({`
+fn marked() { print("A") }
+fn ask() { if $marked<int, int>() { marked() } }
+fn mark() { $mark<int, int>() }
+fn through<T>(value: T): T { mark(); return value }
+fn passOn() { if $marked<bool, bool>() { mark() } }
+fn main() { `, want.calls, " }\n", want.tests, "\n"})
+		check_program(file)
+		testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+		walk_concrete(file)
+		taken := false
+		for inst in c.walked do if inst.f.name == "marked" do taken = true
+		testing.expectf(t, c.walks == want.walks && len(c.walked_marks) == want.marks && taken == want.taken, "%s %s: %d walks, marks %v, taken %v", want.calls, want.tests, c.walks, c.walked_marks, taken)
+	}
+}
+
 // What's marked is what the finished program marks, in whatever order its calls are come to: a build is lowered again where it's found to have tasks or a
 // mark, and what only a pass that was thrown away came to isn't kept. `pick` and `cleanup` mark `bool` only in the branch that isn't there once `int` is.
 @(test)

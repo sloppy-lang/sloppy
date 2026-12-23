@@ -311,6 +311,7 @@ Checker :: struct {
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
 	walked:       [dynamic]^Instance, // each instance `walk_concrete` made, in the order it made them
 	walked_marks: []string, // each `$mark` `walk_concrete` came to, which lowering starts from: see `Lab_IR_Start`
+	walks:        int, // how many times it went over the program to find them, which is once for nearly all
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own
 	// What `sloppy fix` needs to make a function that fails with a rule's `Refusal` declare it: see `offer_refusal_fixes`.
@@ -9951,7 +9952,14 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	if f.decl.is_component && !c.in_component && c.lambda_depth == 0 {
 		error(at, end, fmt.tprintf("`%s` is a component, so it can only be called from another component or a closure", label), "Make this a `component`, or pass a closure to something like `gooey.run`. A plain function runs outside any frame.")
 	}
-	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil && (f.name == "callerName" || f.name == "panicAtCaller" || f.name == "callerPlace") do check_about_caller(e, f.name, at, end)
+	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil {
+		switch f.name {
+		case "callerName", "panicAtCaller", "callerPlace":
+			check_about_caller(e, f.name, at, end)
+		case "$marked":
+			if c.in_fn != nil do c.in_fn.asks_mark = true
+		}
+	}
 	// Explicit type arguments belong to the function, or else to its type, as in `MutMap.empty<string, int>()`.
 	fresh := fresh_vars(len(f.tparams))
 	owner_args := owner_args

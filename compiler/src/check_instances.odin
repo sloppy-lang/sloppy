@@ -378,23 +378,21 @@ walk_concrete :: proc(file: ^Source_File, program := true, tests := true, codecs
 	}
 	c.generating = true
 	marks_known = make(map[string]bool)
-	// Again for each `$mark` found, as a branch on one is only taken once it's known there's one.
+	// Again if there's a `$mark` that a branch was told there isn't. What asks is come to last, so that's rare: see `walk_asking`.
 	from_main: map[string]bool
+	c.walks = 0
 	for {
 		w := Concrete_Walk{file = file, codecs = codecs, waits = waits_graph()}
 		walk_gen_fresh(file)
 		walk_pass(&w, has_main ? main : nil, with_tests)
+		c.walks += 1
 		// What the pass kept to say, as of a type that can't be encoded (`marshal_target_of`). A build stops on it here too, before it lowers anything.
 		say_gen_errors()
 		c.walked = w.made_order
 		from_main = w.from_main
-		grew := false
-		for mark in w.marks {
-			if mark in marks_known do continue
-			marks_known[strings.clone(mark)] = true
-			grew = true
-		}
-		if program_has_errors(file) || !grew {
+		again := false
+		for mark in w.unmarked do if mark in w.marks do again = true
+		if program_has_errors(file) || !again {
 			if !program_has_errors(file) do waits_finish(w.waits)
 			break
 		}
@@ -415,6 +413,7 @@ Concrete_Walk :: struct {
 	instances:    map[string]^Instance,
 	quick:        map[Walk_Key]^Instance, // the same, by `f` and the numbers of up to four interned types
 	work:         [dynamic]^Instance,
+	asking:       [dynamic]^Instance, // the ones that ask about a `$mark`, still to come to
 	made_order:   [dynamic]^Instance, // each instance, as it's made
 	let_work:     [dynamic]^Binding,
 	left_out:     [dynamic]^Walk_Default, // the defaults still to be walked
@@ -430,7 +429,8 @@ Concrete_Walk :: struct {
 	dispatch_of:  map[string]^Walk_Dispatch,
 	said:         map[^Specialization]bool,
 	marks:        map[string]bool,
-	from_main:    map[string]bool, // the `$mark`s of what `main` reaches, before the tests are walked
+	unmarked:     map[string]bool, // each `$mark` that a branch was told there isn't
+	from_main:    map[string]bool, // the `$mark`s of what `main` reaches, as far as it's walked before the tests are
 	shown:        map[string]bool, // each type shown, and whether inside another value
 	shows:        [dynamic]Walk_Shows, // each interface whose values are shown by what they hold
 	asked:        [dynamic]^Walk_Asked, // each interface whose values are asked for another
@@ -548,9 +548,11 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 			if ret := canon(inst.ret); ret.kind == .Named && ret.info == result_info do walk_show(w, ret.args[1], !lab_says_text(ret.args[1]))
 		}
 		walk_drain(w)
+		alone := program_has_errors(w.file) || !tests
+		if alone do walk_asking(w)
 		w.from_main = make(map[string]bool, len(w.marks))
 		for mark in w.marks do w.from_main[mark] = true
-		if program_has_errors(w.file) || !tests {
+		if alone {
 			walk_order_lets(w)
 			return
 		}
@@ -567,7 +569,17 @@ walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
 		}
 		walk_drain(w)
 	}
+	walk_asking(w)
 	walk_order_lets(w)
+}
+
+// Walks what asks about a `$mark`, once there's nothing else left, as by then nearly every one has been found.
+@(private = "file")
+walk_asking :: proc(w: ^Concrete_Walk) {
+	for len(w.asking) > 0 {
+		walk_body(w, pop(&w.asking))
+		walk_drain(w)
+	}
 }
 
 @(private = "file")
@@ -966,8 +978,12 @@ walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
 		// A branch on what's known of the types is only the branch taken.
 		if len(if_clauses(v)) == 0 {
 			if taken, known := lab_ir_condition(v.cond); known {
-				if taken do walk_block(w, v.then)
-				else do walk_expr(w, v.otherwise)
+				if taken {
+					walk_block(w, v.then)
+				} else {
+					if res := v.cond.res.(Res_Call); res.f.name == "$marked" do w.unmarked[strings.clone(marked_key(res.to))] = true
+					walk_expr(w, v.otherwise)
+				}
 				break
 			}
 		}
@@ -1201,7 +1217,10 @@ walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
 	if f.decl.body == nil {
 		waits_builtin(w.waits, e, f, res.slots)
 		// Its being in the program is all a `$mark` does.
-		if f.pkg == c.prelude && f.owner == nil && f.name == "$mark" && len(to) == 2 do w.marks[strings.clone(marked_key(to))] = true
+		if f.pkg == c.prelude && f.owner == nil && f.name == "$mark" && len(to) == 2 {
+			mark := strings.clone(marked_key(to))
+			w.marks[mark], marks_known[mark] = true, true
+		}
 		if w.codecs && f.pkg == c.prelude && f.owner == nil && len(to) == 1 do walk_codec(w, f, to[0])
 		// What `debug` and a list's `join` show.
 		if f.pkg == c.prelude && f.owner == nil && f.name == "debug" && len(res.slots) > 0 && res.slots[0] != nil do walk_show(w, walk_type(w, res.slots[0].type), true)
@@ -1345,7 +1364,7 @@ walk_made_for :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type) -> ^Ins
 	inst.ret = canon_in(f.ret != nil ? f.ret : t_void, from, concrete)
 	w.instances[strings.clone(strings.to_string(key))] = inst
 	if remembered do w.quick[quick] = inst
-	append(&w.work, inst)
+	append(f.asks_mark ? &w.asking : &w.work, inst)
 	append(&w.made_order, inst)
 	walk_needs(w, inst.name, f)
 	return inst

@@ -98,7 +98,8 @@ say_gen_errors :: proc() {
 // Whether the standard libraries' functions say where they're from too, as for `sloppy loops --std`, which reports their loops by their own lines.
 lines_in_libraries: bool
 
-// What the pass before found to be marked, which a pass takes `$marked` to say. The walk fills it: see check_instances.odin.
+// What's been found to be marked, which `$marked` says. The walk adds to it as it goes, and lowering after each pass: see `walk_concrete` and
+// `lab_ir_program`.
 marks_known: map[string]bool
 
 // Whether the program has a library's C: only if something it reaches calls it, or calls another library whose C does. So importing a library

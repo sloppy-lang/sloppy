@@ -332,6 +332,7 @@ Fn_Info :: struct {
 	taken_as: ^Type,
 	// Its body calls `panicAtCaller` or `callerPlace`, so each call to it says where it is first, and its panics name that place: see `check_about_caller`.
 	about_caller: bool,
+	asks_mark:    bool, // its body has a `$marked`, so `walk_concrete` comes to it last: see `walk_asking`
 	// Where its body makes an interface's value of what's still a type parameter, which is checked for each instance: see `check_instance`.
 	boxes: [dynamic]Box_Use,
 	// Every value its body makes one of a type that holds an interface's value, which `walk_concrete` makes the tables of: see `note_made_value`.
