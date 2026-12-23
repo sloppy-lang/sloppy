@@ -10,6 +10,7 @@ work=$PWD/build/fixture_run
 rm -rf "$work"
 mkdir -p "$work"
 export FIXTURE_LOG=$work/log
+export XDG_CACHE_HOME=$work/cache # its own, to see which test programs stay there
 
 within() { # seconds, then a command to keep trying
     local deadline=$((SECONDS + $1))
@@ -25,6 +26,9 @@ log_has_start() { grep -qx "start server" "$FIXTURE_LOG" 2>/dev/null; }
 starts() { grep -c "^start server$" "$FIXTURE_LOG"; }
 stops() { grep -c "^stop server$" "$FIXTURE_LOG"; }
 fresh_log() { : >"$FIXTURE_LOG"; }
+test_programs() { # how many of a program's are there, with those its hosts run
+    find "$XDG_CACHE_HOME/sloppy" -path "*/programs/$1-*" -name "$1*-tests*" | wc -l
+}
 
 project=$work/project
 mkdir -p "$project/shared" "$project/one" "$project/two"
@@ -85,6 +89,40 @@ is "and stopped it once" 1 "$(stops)"
 check "what uses it stops before it does" grep -q "stop schema" "$FIXTURE_LOG"
 is "the schema's stop comes before the server's" "stop server" "$(tail -1 "$FIXTURE_LOG")"
 is "one for each test that asked, and they're not shared" "$(grep -c '^start perTest$' "$FIXTURE_LOG")" "$(grep -c '^stop perTest$' "$FIXTURE_LOG")"
+is "and no test program is left, nor a host's" "0 0" "$(test_programs one) $(test_programs two)"
+
+# A host can go on once its package's tests have passed and their program has gone. It still has the file, which a sanitizer reads to say where.
+outlasts=$work/outlasts
+mkdir -p "$outlasts/one" "$outlasts/two"
+echo 'source: "."' >"$outlasts/sloppy.scoop"
+cat >"$outlasts/one/one.slop" <<'EOF'
+link "late.c"
+
+extern "late.h" {
+  fn readFreed(): int
+}
+
+fixture server(lifetime: .Run): int {
+  defer print("${readFreed()}")
+  provide 1
+}
+
+test "one" { assert try use(server) == 1 }
+EOF
+printf '#include <stdint.h>\nint64_t readFreed(void);\n' >"$outlasts/one/late.h"
+cat >"$outlasts/one/late.c" <<'EOF'
+#include <stdlib.h>
+#include "late.h"
+int64_t readFreed(void) {
+    int64_t *at = malloc(sizeof *at);
+    free(at);
+    return *(volatile int64_t *)at;
+}
+EOF
+echo 'test "two" { assert true }' >"$outlasts/two/two.slop"
+(cd "$outlasts" && "$sloppy" test --sanitize >"$work/out" 2>&1)
+check "a mistake in C as a host ends, after its package's run: the report says where" grep -q "in readFreed .*/one/late.c:6" "$work/out"
+is "and then its program has gone too" 0 "$(test_programs one)"
 
 single=$work/single
 mkdir -p "$single"
@@ -229,6 +267,7 @@ for signal in INT TERM; do
     code=$?
     if [ "$signal" = INT ]; then is "Ctrl-C ends the run" 130 "$code"; else is "SIGTERM ends the run" 143 "$code"; fi
     is "$signal: the host has ended by the time the run has" 1 "$(stops)"
+    is "$signal: the test program stays to be looked at, as one that failed does, and the host's has gone" 1 "$(test_programs hang)"
 done
 
 # Nothing's left to say so, so what's looked at is that it gets done by itself.
@@ -405,6 +444,9 @@ watch_tests_in "$warm" .
 passing_again 1 "under --watch, the first run"
 is "under --watch: each is set up once" "1 1" "$(count_of "start base") $(count_of "start second")"
 is "and not ended between runs" 0 "$(count_of "stop base")"
+has_its_program() { [ -e "$(readlink "/proc/$(host_of "$1")/exe")" ]; }
+check "and has the program it runs, though the run's has gone" has_its_program base
+is "which leaves one for each" 2 "$(test_programs warm)"
 
 write_warm_test "2 == 2"
 passing_again 2 "an edit to a test"
@@ -418,6 +460,7 @@ write_warm_fixtures changed id more ""
 passing_again 4 "an edit to what a fixture calls"
 is "an edit to what one calls replaces it, and what's using it" "2 2" "$(count_of "start base") $(count_of "start second")"
 is "having ended them first" "1 1" "$(count_of "stop base") $(count_of "stop second")"
+is "with what they ran" 2 "$(test_programs warm)"
 check "and says which" grep -q "the fixture base changed, so it's being set up again\|the fixture second changed, so it's being set up again" "$warm_out"
 
 write_warm_fixtures changed id extra ""
@@ -438,6 +481,7 @@ wait "$watcher"
 is "SIGTERM ends the watcher" 143 "$?"
 is "and everything it was keeping, which is all but the one that was killed" "3 5" "$(count_of "stop base") $(count_of "stop second")"
 check "with nothing left" within 15 nothing_of_this_case
+is "nor any test program" 0 "$(test_programs warm)"
 
 base_has_stopped() { [ "$(count_of "stop base")" = 1 ]; }
 

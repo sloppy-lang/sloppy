@@ -57,13 +57,14 @@ finish_tests() {
     exit $((failures > 0 ? 1 : 0))
 }
 
-# The test program `SLOPPY test` builds for FILE, built and run in a cache of its own in DIR, which is where it's found, as `NAME-tests`. Prints
-# its path, or nothing if there's none. What its run said and how it ended aren't kept: this is for what the program is made of, as `nm` says it.
+# The test program `SLOPPY test` builds for FILE, built and run in a cache of its own in DIR, which is where it's found, as `NAME-tests`, as
+# SLOPPY_TEST_KEEP_PROGRAM has it stay once its tests have passed. Prints its path, or nothing if there's none. What its run said and how it
+# ended aren't kept: this is for what the program is made of, as `nm` says it.
 built_test_program() { # SLOPPY FILE DIR [FLAG...]
     local name sloppy=$1 file=$2 dir=$3
     name=$(basename "$2" .slop)
     shift 3
-    XDG_CACHE_HOME="$dir" "$sloppy" test "$@" "$file" >/dev/null 2>&1
+    XDG_CACHE_HOME="$dir" SLOPPY_TEST_KEEP_PROGRAM=1 "$sloppy" test "$@" "$file" >/dev/null 2>&1
     find "$dir" -path "*/programs/$name-*" -type f -executable -name "$name-tests" | head -1
 }
 

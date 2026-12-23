@@ -13,6 +13,7 @@ import "core:time"
 // Holds a whole run's fixtures: its own process, started by the outermost `sloppy test`, which test programs ask over a socket named in SLOPPY_TEST_BROKER.
 // A fixture runs in a host: the test program that first asked, run again as `--fixture KEY` in its own session. It writes what it provides on descriptor 3, and
 // ends when its stdin does. So whatever dies takes the right things with it: if the run is killed, the broker's stdin ends, and if the broker is, the hosts' do.
+// A host can outlast the run of the package it's from, which removes its test program, so it's started by a name of its own for it, which goes when it ends.
 
 @(private = "file")
 Broker :: struct {
@@ -144,7 +145,12 @@ Host :: struct {
 	tells:   posix.FD, // what `out` was, once it has said what it provides: it says `failed` there if a task of its scope panics, or -1 once that's ended
 	failed:  bool, // and it has, which fails the run and has it set up again before the next
 	said_failed: bool, // a watcher has been told
+	program: string, // its own name for the program it runs, or "" if it couldn't be given one
 }
+
+// How many this broker has started, for each to have a name of its own.
+@(private = "file")
+hosts_started: int
 
 @(private = "file")
 Asker :: struct {
@@ -175,7 +181,10 @@ start_host :: proc(key, binary, cwd: string) -> ^Host {
 	posix.pipe(&out)
 	close_on_exec(into[1])
 	close_on_exec(out[0])
-	argv := []cstring{strings.clone_to_cstring(binary), "--fixture", strings.clone_to_cstring(key), nil}
+	hosts_started += 1
+	program := private_name(fmt.tprintf("%s.host-%d", binary, hosts_started))
+	if posix.link(strings.clone_to_cstring(binary), strings.clone_to_cstring(program)) != .OK do program = ""
+	argv := []cstring{strings.clone_to_cstring(program != "" ? program : binary), "--fixture", strings.clone_to_cstring(key), nil}
 	where_ := strings.clone_to_cstring(cwd)
 	pid := posix.fork()
 	if pid == 0 {
@@ -196,7 +205,7 @@ start_host :: proc(key, binary, cwd: string) -> ^Host {
 	posix.close(into[0])
 	posix.close(out[1])
 	host := new(Host)
-	host.key, host.pid, host.stdin, host.out, host.tells = key, pid, into[1], out[0], -1
+	host.key, host.pid, host.stdin, host.out, host.tells, host.program = key, pid, into[1], out[0], -1, program
 	return host
 }
 
@@ -220,6 +229,7 @@ answered :: proc(host: ^Host, answer: string, finished: ^[dynamic]^Host) {
 // Says whether the host's process said that what it provided failed while it was in use, as when a task of a fixture's scope panicked, which fails the run.
 @(private = "file")
 end_host :: proc(host: ^Host) -> (failed: bool) {
+	defer if host.program != "" do os.remove(host.program)
 	posix.close(host.stdin)
 	if host.tells >= 0 do posix.close(host.tells)
 	host.tells = -1

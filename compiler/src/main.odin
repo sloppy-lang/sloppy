@@ -523,8 +523,9 @@ run_test_program :: proc(file: ^Source_File, path, binary: string, options: Opti
 		if left > 0 && !machine do fmt.printfln("%d of %d tests are as they were, with everything they use, and aren't run", left, asked)
 	}
 	if options.jobs > 1 {
-		code := run_test_shards(path, chosen[:], options)
-		os.exit(since_finish(path, run_fixtures_ended(code), options))
+		code := run_fixtures_ended(run_test_shards(path, chosen[:], options))
+		if code == 0 do remove_test_program(binary)
+		os.exit(since_finish(path, code, options))
 	}
 	run := run_child(chosen[:], timeout_seconds = options.timeout)
 	exit_if_told_to_stop()
@@ -537,7 +538,16 @@ run_test_program :: proc(file: ^Source_File, path, binary: string, options: Opti
 		fmt.eprintfln("sloppy: the tests in %s didn't finish in %d second%s, so they were stopped. Give them longer with `--timeout`, or `--timeout 0` for no limit.", path, options.timeout, options.timeout == 1 ? "" : "s")
 		os.exit(since_finish(path, 124, options))
 	}
+	if run.code == 0 do remove_test_program(binary)
 	os.exit(since_finish(path, run.code, options))
+}
+
+// Once its tests have passed. It's as big as all they reach, and the next run links it again whatever's there, so a project's would only add up. One whose
+// tests failed or were stopped stays to be looked at, until the next run puts its own in its place. It can't be another run's, as this process holds the
+// program's directory until it ends: see hold_program_dir.
+@(private = "file")
+remove_test_program :: proc(binary: string) {
+	if os.get_env("SLOPPY_TEST_KEEP_PROGRAM", context.temp_allocator) == "" do os.remove(binary)
 }
 
 // Ends the fixtures for the whole run, and gives the run's exit code: a failure if one of them failed while the tests were using it or as it ended, which it has said why.

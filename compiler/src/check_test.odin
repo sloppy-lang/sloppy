@@ -4673,6 +4673,51 @@ tests_can_run_in_several_processes :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// A test program goes once its tests have passed, whichever way they were run, as the next run links it again whatever's there. One whose tests failed
+// or ran out of time stays to be looked at, until the next run's takes its place, so a package leaves at most one of each kind. SLOPPY_TEST_KEEP_PROGRAM has
+// it stay, for the tests that look at what it's made of.
+@(test)
+a_test_program_goes_once_its_tests_pass :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("passed_tests")
+	DIR :: "build/passed_tests"
+	run :: proc(t: ^testing.T, env: []string, cache, dir: string, args: []string, wanted: int, left: ..string) {
+		code, output := sloppy_in_env(dir, env, ..args)
+		found := make([dynamic]string)
+		for file in cache_entries(cache) do if file.type == .Regular && .Execute_User in file.mode do append(&found, file.name)
+		slice.sort(found[:])
+		testing.expectf(t, code == wanted && slice.equal(found[:], left), "%v: exit %d, and what's left is %v, not %v:\n%s", args, code, found, left, output)
+	}
+	PASSES :: "test \"one\" {\n  bench() { let _ = 1 + 1 }\n  assert true\n}\n\ntest \"two\" { assert true }\n"
+	FAILS :: "test \"one\" {\n  bench() { let _ = 1 + 1 }\n  assert false\n}\n\ntest \"two\" { assert true }\n"
+	Case :: struct {
+		flags:   []string,
+		program: string,
+	}
+	for c in ([]Case{{{"--jobs", "2"}, "a-tests"}, {{"--repeat", "2"}, "a-tests"}, {{"--counters"}, "a-tests"}, {{"--release"}, "a-release-tests"}, {{"--bench"}, "a-release-tests"}}) {
+		args := slice.concatenate([][]string{{"test"}, c.flags, {"a.slop"}})
+		write_program(t, DIR, {{"a.slop", FAILS}})
+		run(t, env, cache, DIR, args, 1, c.program)
+		write_program(t, DIR, {{"a.slop", PASSES}})
+		run(t, env, cache, DIR, args, 0)
+	}
+	run(t, overriding(env, {"SLOPPY_TEST_KEEP_PROGRAM=1"}), cache, DIR, {"test", "a.slop"}, 0, "a-tests")
+	write_program(t, DIR, {{"a.slop", FAILS}})
+	run(t, env, cache, DIR, {"test", "a.slop"}, 1, "a-tests")
+	run(t, env, cache, DIR, {"test", "a.slop"}, 1, "a-tests")
+	write_program(t, DIR, {{"a.slop", "test \"hangs\" { sleep(Duration.seconds(600)) }\n"}})
+	run(t, env, cache, DIR, {"test", "--timeout", "1", "a.slop"}, 124, "a-tests")
+	write_program(t, DIR, {{"a.slop", PASSES}})
+	run(t, env, cache, DIR, {"test", "a.slop"}, 0)
+
+	// A project's are each a run of their own, and so are those of several projects.
+	write_program(t, DIR + "/project", {{"sloppy.scoop", "source: \".\"\n"}, {"one/one.slop", FAILS}, {"two/two.slop", PASSES}, {"three/three.slop", PASSES}})
+	run(t, env, cache, DIR + "/project", {"test"}, 1, "one-tests")
+	write_program(t, DIR + "/project", {{"sloppy.scoop", "source: \".\"\n"}, {"one/one.slop", PASSES}, {"two/two.slop", FAILS}})
+	run(t, env, cache, DIR, {"test", "./..."}, 1, "two-tests")
+	_ = os.remove_all(cache)
+	_ = os.remove_all(DIR)
+}
+
 // An `assert` that isn't in a test's own body unwinds like a panic, so a test whose closure checks something fails, and the next one runs.
 // A UI test's steps are in one, as the scope around an app's tasks is.
 @(test)
@@ -4685,11 +4730,12 @@ an_assert_in_a_closure_fails_only_its_test :: proc(t: ^testing.T) {
 }
 
 // `--bench` and `--counters` measure the program as it ships, so a test program for them has tasks only where the program needs them, as it did
-// before every test program had them. Said by the test program that's built, which the cache keeps: the scheduler's name or its own words
-// are in it only if it's linked.
+// before every test program had them. Said by the test program that's built, which SLOPPY_TEST_KEEP_PROGRAM keeps: the scheduler's name or its
+// own words are in it only if it's linked.
 @(test)
 measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("measured_tests")
+	env = overriding(env, {"SLOPPY_TEST_KEEP_PROGRAM=1"})
 	dir := "build/measured_tests"
 	write_program(t, dir, {{"a.slop", "fn add(a: int, b: int): int { return a + b }\ntest \"adds\" {\n  bench() { let _ = add(1, 2) }\n  assert add(1, 2) == 3\n}\n"}})
 	has_tasks :: proc(t: ^testing.T, env: []string, cache: string, dir: string, flag: string) -> bool {
