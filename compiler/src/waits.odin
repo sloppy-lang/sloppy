@@ -32,6 +32,11 @@ Wait_Body :: struct {
 	gives:    ^Expr, // what it returns, if that's always one expression
 	gives_many: bool,
 	any:      bool, // stands for whichever of an interface's tables a call comes to, and what's called from it is one of those
+	one_of:   [dynamic]^Wait_Body, // which are these, while linting
+	method:   string, // or whichever has this method, as in `Wait_Graph.methods`
+	closure:  ^Expr, // the closure it's the body of
+	block:    ^Block, // of a test
+	value:    ^Expr, // of a `let` that's worked out at start, or of a default
 	tables:   int, // how many those are
 	agreed:   map[Wait_Said]int, // and how many of them say this
 }
@@ -52,7 +57,6 @@ Wait_Said :: struct {
 	param: int,
 }
 
-@(private = "file")
 Wait_Reach :: enum {
 	Call, // of a function, with `slots`
 	Closure, // invoked, or handed to what invokes it
@@ -60,7 +64,6 @@ Wait_Reach :: enum {
 }
 
 // Where a body is called from.
-@(private = "file")
 Wait_Use :: struct {
 	by:    ^Wait_Body,
 	at:    ^Expr,
@@ -69,7 +72,6 @@ Wait_Use :: struct {
 	held:  bool,
 }
 
-@(private = "file")
 Wait_Site :: struct {
 	body: ^Wait_Body,
 	at:   ^Expr,
@@ -88,7 +90,6 @@ Wait_Invoke :: struct {
 	held:      bool,
 }
 
-@(private = "file")
 Wait_Dispatch :: struct {
 	body:   ^Wait_Body,
 	method: string, // as in `Wait_Graph.methods`
@@ -123,6 +124,12 @@ Wait_Graph :: struct {
 	reports:    [dynamic]Wait_Report,
 	reported:   map[Wait_Site]int,
 	calls, closures, holds: int,
+	// While linting, for `lint_waits`.
+	goes_to:      map[Wait_Site]^Wait_Body, // the body that a call goes to, or one that stands for several
+	outside:      map[Wait_Site]bool, // each call of what has no body here
+	transactions: [dynamic]Wait_Site, // where one's opened
+	makes:        map[^Named_Info][dynamic]Wait_Site, // where each type of record with a function in it is made
+	of_main:      map[string]int, // how many of `methods` there were once `main` was walked, before the tests
 }
 
 // What `walk_concrete` tells.
@@ -156,7 +163,7 @@ waits_enter :: proc(g: ^Wait_Graph, name: string, f: ^Fn_Info = nil, file: ^Sour
 waits_enter_closure :: proc(g: ^Wait_Graph, e: ^Expr) -> ^Wait_Body {
 	outer := g.body
 	b := new(Wait_Body)
-	b^ = {name = outer.name, f = outer.f, file = outer.file, outer = outer, of = outer.of}
+	b^ = {name = outer.name, f = outer.f, file = outer.file, outer = outer, of = outer.of, closure = e}
 	g.values[Wait_Site{outer, e}] = b
 	g.closures += 1
 	g.body = b
@@ -182,6 +189,31 @@ waits_call :: proc(g: ^Wait_Graph, at: ^Expr, name: string, f: ^Fn_Info = nil, s
 	if g.body.any do g.body.tables += 1
 	if at != nil do g.called[Wait_Site{g.body, at}] = b
 	g.calls += 1
+	if linting && g.body.any do append(&g.body.one_of, b)
+}
+
+// Which body the call at `at` goes to, for `lint_waits`.
+waits_goes_to :: proc(g: ^Wait_Graph, at: ^Expr, name: string, f: ^Fn_Info, slots: []^Expr) {
+	if !linting || g.body == nil || at == nil do return
+	g.goes_to[Wait_Site{g.body, at}] = g.bodies[name]
+	if opens_transaction(f) && len(slots) > 0 do append(&g.transactions, Wait_Site{g.body, at})
+}
+
+// Notes what `main` has come to, which is less than what the tests do.
+waits_main_walked :: proc(g: ^Wait_Graph) {
+	if linting do for key, methods in g.methods do g.of_main[key] = len(methods)
+}
+
+// A record written out at `at`, for `lint_waits`.
+waits_makes :: proc(g: ^Wait_Graph, at: ^Expr) {
+	if !linting || g.body == nil do return
+	res, ok := at.res.(Res_Record)
+	if !ok || res.info == nil || res.variant >= 0 do return
+	for field in res.info.fields do if t := prune(field.type); t != nil && t.kind == .Fn {
+		if res.info not_in g.makes do g.makes[res.info] = make([dynamic]Wait_Site)
+		append(&g.makes[res.info], Wait_Site{g.body, at})
+		return
+	}
 }
 
 // A call through an interface, which is to what any of its tables has.
@@ -189,8 +221,12 @@ waits_dispatch :: proc(g: ^Wait_Graph, at: ^Expr, iface: ^Type, f: ^Fn_Info, slo
 	if g.body == nil do return
 	method := fmt.tprintf("%s.%s", type_key(iface), f.name)
 	name := fmt.tprintf("any %s", method)
-	if name not_in g.bodies do append(&g.dispatches, Wait_Dispatch{waits_body(g, name, f), strings.clone(method)})
+	if name not_in g.bodies {
+		append(&g.dispatches, Wait_Dispatch{waits_body(g, name, f), strings.clone(method)})
+		g.bodies[name].method = g.dispatches[len(g.dispatches) - 1].method
+	}
 	waits_call(g, at, name, f, slots)
+	waits_goes_to(g, at, name, f, slots)
 }
 
 waits_table_method :: proc(g: ^Wait_Graph, iface: ^Type, method: string, inst: ^Instance) {
@@ -239,7 +275,9 @@ waits_invoke :: proc(g: ^Wait_Graph, at, value: ^Expr, held := false) {
 
 // A call of a function with no body, or of C.
 waits_builtin :: proc(g: ^Wait_Graph, e: ^Expr, f: ^Fn_Info, slots: []^Expr) {
-	if g.body != nil do waits_leaf(g, g.body, e, f, slots)
+	if g.body == nil do return
+	waits_leaf(g, g.body, e, f, slots)
+	if linting do g.outside[Wait_Site{g.body, e}] = true
 }
 
 @(private = "file")

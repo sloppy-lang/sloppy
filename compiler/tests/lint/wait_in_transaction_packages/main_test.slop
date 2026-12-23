@@ -1,0 +1,19 @@
+import std/sql { Db }
+import notes
+
+type Slow: notes.Teller = {}
+
+fn Slow.tell(self, _: string): bool {
+  sleep(Duration.millis(1))
+  return true
+}
+
+test "everybody is told" {
+  let db = Db.open(":memory:").expect("a database")
+  notes.migrate(db).expect("a table")
+  notes.keep(db, "a", body => {
+    sleep(Duration.millis(1))
+    return body
+  }).expect("it's kept")
+  assert notes.tellAll(db, Slow {}).expect("they're told") == 1
+}

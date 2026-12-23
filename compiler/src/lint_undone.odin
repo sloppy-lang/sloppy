@@ -312,7 +312,6 @@ is_function :: proc(t: ^Type) -> bool {
 	return t != nil && prune(t).kind == .Fn
 }
 
-@(private = "file")
 opens_transaction :: proc(f: ^Fn_Info) -> bool {
 	return f.name == "transaction" && f.owner != nil && is_sql_pkg(f.pkg)
 }

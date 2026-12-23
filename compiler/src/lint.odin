@@ -79,6 +79,7 @@ lint_program :: proc(file: ^Source_File, of_project := false) -> int {
 		for other in others do relate(d, other.pos, other.end, "written so here too", other.file == file ? nil : other.file)
 	}
 	lint_undone(file, of_project)
+	lint_waits(file, of_project)
 	return len(file.diagnostics) - before
 }
 

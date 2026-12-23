@@ -3,6 +3,7 @@ package sloppy
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -203,7 +204,9 @@ lint_finds_what_its_programs_say :: proc(t: ^testing.T) {
 	}
 	// Each of a line's findings is said there, but a place can be what several findings relate.
 	matched :: proc(wanted: ^map[string][dynamic]Mark, key, text: string, by_many: bool) -> (is_said: bool) {
-		for &mark in wanted[key] do if strings.contains(text, mark.text) && (by_many || !mark.found) {
+		list, any_said := &wanted[key]
+		if !any_said do return
+		for &mark in list do if strings.contains(text, mark.text) && (by_many || !mark.found) {
 			mark.found = true
 			if !by_many do return true
 			is_said = true
@@ -249,6 +252,12 @@ lint_finds_what_its_programs_say :: proc(t: ^testing.T) {
 		for key, list in lints do for mark in list do testing.expectf(t, mark.found, "%s: said and not found: %s", key, mark.text)
 		for key, list in related do for mark in list do testing.expectf(t, mark.found, "%s: said to be related and isn't: %s", key, mark.text)
 	}
+}
+
+// Where a name in `C_THAT_ASKS_OTHERS` was written wrong, `wait-in-transaction` would say nothing of what calls it, and nothing would tell.
+@(test)
+lint_knows_the_c_that_asks_others :: proc(t: ^testing.T) {
+	for one in C_THAT_ASKS_OTHERS do testing.expectf(t, slice.contains(C_THAT_WAITS[:], one.name), "`%s` isn't on the list of C that waits", one.name)
 }
 
 // What two programs of a project find in a package they share is said once, for a person and for an editor, and counted once.

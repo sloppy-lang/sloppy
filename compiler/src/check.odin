@@ -311,6 +311,7 @@ Checker :: struct {
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
 	walked:       [dynamic]^Instance, // each instance `walk_concrete` made, in the order it made them
 	walked_marks: []string, // each `$mark` `walk_concrete` came to, which lowering starts from: see `Lab_IR_Start`
+	waits:        ^Wait_Graph, // what the walk found each body calls, while linting: see `lint_waits`
 	walks:        int, // how many times it went over the program to find them, which is once for nearly all
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own

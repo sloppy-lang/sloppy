@@ -16,7 +16,7 @@ order: 4
 
 `queue.enqueueAll` adds many jobs, of any kinds, in one statement: `queue.enqueueAll(db, orders.map(id => RECEIPT.job(SendReceipt { orderId: id })))`.
 
-A handler runs in a transaction too, and marking its job done is its last statement, so what it wrote and the job being done commit together. A handler that calls another server shouldn't hold a transaction open while it waits. `transaction: false` on `handle` runs it without one, but then a job that fails late and runs again does some of its work twice.
+A handler runs in a transaction too, and marking its job done is its last statement, so what it wrote and the job being done commit together. A handler that calls another server [shouldn't hold a transaction open while it waits](/docs/connections#what-a-transaction-shouldnt-wait-for), and `sloppy lint` reports one that does. `transaction: false` on `handle` runs it without one, but then a job that fails late and runs again does some of its work twice.
 
 ## A worker
 
