@@ -4,6 +4,7 @@ package sloppy
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 
 // A build for another target than this machine, `--target TRIPLE`, which a kit can hold besides this machine's: kit/TRIPLE/, made by
 // `compiler/kit/build.sh --target TRIPLE` with a zig that's there (kit/prepare.py). It has
@@ -96,7 +97,15 @@ kit_cant_link_here :: proc(kit: string) -> bool {
 	return problem != ""
 }
 
-// Why a build that didn't ask for a target is for the kit's musl one (kit_own_target), to end what's said when that's in the way.
+// Why a build that didn't ask for a target is for one, to end what's said when that's in the way: the kit's musl one (kit_own_target), or its glibc one, for
+// a program with a window (kit_runs_gooey).
+kit_target_why :: proc() -> string {
+	return strings.has_suffix(lab_target.triple, "-gnu") ? KIT_DESKTOP_HERE : KIT_STATIC_HERE
+}
+
+@(private = "file")
+KIT_DESKTOP_HERE :: "This compiler's kit was made without SDL, so a program with `import std/gooey` is built here with the kit's own SDL, and with only what the kit holds. A compiler and kit built here with install.sh, where SDL's development files and the library's own are, builds it for this machine."
+@(private = "file")
 KIT_STATIC_HERE :: "This machine has no C library to link with, so what's built here is static, with only what the kit holds. With the C library's development files and GCC's (`libc6-dev` and `gcc` on Debian and Ubuntu), and the library's own, it can be built for this machine."
 
 // What libpq.a leaves to who links it, of the libraries a target's kit has where it was given them (kit/prepare.py's TARGET_LIBS).
@@ -169,7 +178,7 @@ lab_writer_target :: proc(entry: rawptr) -> string {
 // The libraries' kit stamp a target's kit leaves out, because they need one of this machine's libraries: what a build that
 // imports one says.
 lab_target_lacks :: proc(name: string) -> string {
-	if cross_target == "" do return fmt.tprintf("%s needs a library the kit for %s has none of. %s", name, lab_target.triple, KIT_STATIC_HERE)
+	if cross_target == "" do return fmt.tprintf("%s needs a library the kit for %s has none of. %s", name, lab_target.triple, kit_target_why())
 	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it: a build for another target links only what its kit holds", name, lab_target.triple)
 }
 
@@ -194,12 +203,62 @@ kit_lacks_gooey :: proc() -> string {
 	} else if lab_target.triple != "" {
 		why = fmt.tprintf("`import std/gooey` takes SDL, and the kit for %s was made without it.", lab_target.triple)
 	}
-	triple := kit_target_arch(lab_target.triple) == .AArch64 ? "aarch64-linux-gnu" : "x86_64-linux-gnu"
-	if dir := kit_target_dir(kit_dir, triple); dir != "" && path_exists(fmt.tprintf("%s/runtime/gooey.abi", dir)) {
-		return fmt.tprintf("%s `--target %s` builds it with SDL in it, for a Linux desktop with glibc 2.31 or newer.", why, triple)
+	triple := kit_gooey_triple(kit_target_arch(lab_target.triple))
+	if kit_gooey_dir(triple) != "" {
+		return fmt.tprintf("%s `--target %s` builds it with SDL in it, for a Linux desktop with glibc 2.31 or newer.%s", why, triple, kit_cant_run_gooey)
 	}
 	if lab_target.triple == "" do return fmt.tprintf("%s Install them, then build the compiler and its kit here with install.sh.", why)
 	return fmt.tprintf("%s `KIT_GOOEY=1 compiler/kit/build.sh --target %s` prepares a kit that builds it.", why, triple)
+}
+
+@(private = "file")
+kit_gooey_triple :: proc(arch: Lab_Arch) -> string {
+	return arch == .AArch64 ? "aarch64-linux-gnu" : "x86_64-linux-gnu"
+}
+
+// The kit's directory for that target, where it has Gooey, or "".
+@(private = "file")
+kit_gooey_dir :: proc(triple: string) -> string {
+	dir := kit_target_dir(kit_dir, triple)
+	return dir != "" && path_exists(fmt.tprintf("%s/runtime/gooey.abi", dir)) ? dir : ""
+}
+
+// Why `run`, `test` and `debug` didn't take that target by themselves, a sentence after a space, or "": see kit_runs_gooey.
+@(private = "file")
+kit_cant_run_gooey: string
+
+// `run`, `test` and `debug` of a program that uses Gooey, with a kit that has it only for its glibc target, as a release's has: the program is built for
+// that, since it's run here and nowhere else, whatever it has in it. `build` makes a file to keep, and is told to say what for. It's asked once the program
+// is walked, as one that imports Gooey and reaches nothing of it is built for this machine as any other is.
+//
+// Only where the program would start: on glibc 2.31 or newer, with the desktop's libwayland-client. Elsewhere the build goes on as it was, and if it needs
+// Gooey, kit_lacks_gooey says why it can't be had.
+kit_runs_gooey :: proc(command: string, options: Options, runtime: ^string) {
+	when LAB_HOST {
+		if command != "run" && command != "test" && command != "debug" do return
+		if !kit_beside || cross_target != "" || options.sanitize || options.tsan || !c.libraries_imported["gooey"] do return
+		if path_exists(fmt.tprintf("%s/gooey.abi", runtime^)) do return
+		triple := kit_gooey_triple(LAB_HOST_ARCH)
+		dir := kit_gooey_dir(triple)
+		if dir == "" do return
+		reached := false
+		for inst in c.walked do if inst.f.library == "gooey" {
+			reached = true
+			break
+		}
+		if !reached do return
+		if has := machine_glibc(); has == "" || glibc_older(has, "2.31") {
+			kit_cant_run_gooey = fmt.aprintf(" `sloppy %s` does that by itself where it can run the program, and this machine %s.", command,
+			                                 has == "" ? "has no glibc" : fmt.tprintf("has glibc %s", has))
+			return
+		}
+		if posix.dlopen("libwayland-client.so.0", {.LAZY}) == nil {
+			kit_cant_run_gooey = fmt.aprintf(" `sloppy %s` does that by itself where it can run the program, which takes libwayland-client, as a desktop has, and this machine has none. It's `libwayland-client0` on Debian and Ubuntu.", command)
+			return
+		}
+		lab_target = {triple = triple, arch = LAB_HOST_ARCH, dir = strings.clone(dir), host_runtime = aprintf("%s/runtime", kit_dir), host_plugin = options.lab_plugin}
+		runtime^ = aprintf("%s/runtime", lab_target.dir)
+	}
 }
 
 // What a package's own C is compiled for the target with, after the flags it's always prepared with: the kit's runtime/cflags.txt, which

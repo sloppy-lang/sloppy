@@ -81,6 +81,8 @@ A build links with `ld.lld` or `ld`, whichever the kit was built with, or with t
 
 Where those files are missing and the kit has a musl runtime for the machine's own architecture, `build`, `run` and `test` use that instead, and the program is one static file. The image to build programs in works like that. So what a build makes depends on whether the machine has a C library to link with: `--static` or `--target` says which you want.
 
+A kit can have no SDL for the machine it's on, as a release's hasn't, and have it for the glibc target of its architecture. Then `run`, `test` and `debug` use that target for a program that uses Gooey, and `build` says to name it.
+
 A program needs `clang` only for C that isn't the standard library's: a file it `link`s, as `link "x.c"`, and a header an `extern` block names. The compiler has clang compile the file and read what the header declares and lays out the first time a build or a check needs it, and again when the file or a header it reads changes. It's the kit's own clang where the kit has one, as one built with `KIT_LLVM` has, and otherwise the one on the `PATH`. `SLOPPY_CC` names another, with flags if it needs any.
 
 ## Format and lint

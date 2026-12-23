@@ -130,6 +130,8 @@ docker run --rm -v "$PWD:/src" sloppy-build:0 sloppy build --release --target x8
 
 The app runs on a Linux desktop with glibc 2.31 or newer, on Wayland or X11. It needs `libwayland-client` there on both, and SDL opens the rest of the desktop's libraries as the app runs. It can't be static, as a static program can't open those, so it doesn't run on Alpine.
 
+`sloppy run`, `sloppy test` and `sloppy debug` build a program that uses Gooey this way without being told to, where the kit has no SDL for the machine it's on, as a release's hasn't. The machine then needs `libwayland-client`, which a desktop has. For tests on one without a desktop, as in CI, it's the package `libwayland-client0` on Debian and Ubuntu.
+
 ## On an older Linux
 
 A program built without `--static` uses the libc of the machine it runs on, which has to be as new as what the program was built to ask of it. Built with glibc, that's glibc 2.34 at least, and for most programs built with glibc 2.38 or newer it's 2.38, whose `strtol` its headers ask for. `readelf -V app` lists what a program needs, as `GLIBC_2.38` and the like.

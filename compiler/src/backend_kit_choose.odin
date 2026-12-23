@@ -174,17 +174,21 @@ kit_glibc_problem :: proc(dir: string) -> string {
 	data, err := os.read_entire_file(fmt.tprintf("%s/glibc", dir), context.temp_allocator)
 	if err != nil do return ""
 	needs := strings.trim_space(string(data))
-	buf: [64]u8
-	// _CS_GNU_LIBC_VERSION, "glibc 2.44"; musl knows no such name.
-	n := posix.confstr(posix.CS(2), raw_data(buf[:]), len(buf))
-	if n == 0 || int(n) > len(buf) do return ""
-	has := strings.trim_prefix(string(cstring(raw_data(buf[:]))), "glibc ")
-	if !glibc_older(has, needs) do return ""
+	has := machine_glibc()
+	if has == "" || !glibc_older(has, needs) do return ""
 	return fmt.tprintf("the kit at %s was built with glibc %s, and its writers and the programs it builds need that or newer, and this machine has glibc %s.", dir, needs, has)
 }
 
+// This machine's glibc, as "2.44", or "" where its C library isn't glibc.
+machine_glibc :: proc() -> string {
+	@(static) buf: [64]u8
+	// _CS_GNU_LIBC_VERSION, "glibc 2.44"; musl knows no such name.
+	n := posix.confstr(posix.CS(2), raw_data(buf[:]), len(buf))
+	if n == 0 || int(n) > len(buf) do return ""
+	return strings.trim_prefix(string(cstring(raw_data(buf[:]))), "glibc ")
+}
+
 // Whether glibc version `a` is older than `b`, number by number: 2.9 before 2.36.
-@(private = "file")
 glibc_older :: proc(a, b: string) -> bool {
 	x, y := strings.split(a, ".", context.temp_allocator), strings.split(b, ".", context.temp_allocator)
 	for i in 0 ..< max(len(x), len(y)) {

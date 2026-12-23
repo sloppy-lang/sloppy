@@ -617,7 +617,7 @@ pkg_config :: proc(names: []string, complaint: string) -> []string {
 	// Its answer describes this machine, and a program linked with it wouldn't be for the target, if it linked at all. The kit answers for what it has.
 	if flags, held := kit_target_packages(names); held do return flags
 	if cross_target == "" && lab_target.triple != "" {
-		fmt.eprintfln("sloppy: %s, and the kit for %s has none. %s", complaint, lab_target.triple, KIT_STATIC_HERE)
+		fmt.eprintfln("sloppy: %s, and the kit for %s has none. %s", complaint, lab_target.triple, kit_target_why())
 		os.exit(1)
 	}
 	if cross_target != "" {
