@@ -314,6 +314,37 @@ git commit -qm "and back"
 check "a submodule that can't be followed: it's said" grep -q "the program has a submodule \`--since\` can't follow there (src/sub)" "$out"
 check "and not kept as not checking" sh -c "! find '$XDG_CACHE_HOME/sloppy/since' -name '*.failed' -newer src/app/sub_test.slop | grep -q ."
 
+# Cleaning the cache while a run goes on takes nothing it uses: not the program at the commit, which git writes there, nor what each program is made of,
+# nor the package's records. Here git cleans it first, whatever it's asked, and so does the C compiler, which the program at the commit needs for its C.
+mkdir -p "$work/bin"
+for tool in git clang; do
+    cat >"$work/bin/$tool" <<EOF
+#!/bin/sh
+PATH=$PATH
+[ ! -e "$work/cleaned" ] || "$sloppy" clean >>"$work/cleaned"
+exec $tool "\$@"
+EOF
+    chmod +x "$work/bin/$tool"
+done
+cd "$plain" || exit 1
+printf '#include <stdint.h>\nint64_t k(void);\n' >prog/k.h
+printf '#include "k.h"\nint64_t k(void) { return 3; }\n' >prog/k.c
+printf 'link "k.c"\n\nextern "k.h" {\n  fn k(): int\n}\n\ntest "k" { assert k() == 3 }\n' >prog/c.slop
+git add -A
+git commit -qm "with C"
+printf '#include "k.h"\nint64_t k(void) { return 1 + 2; }\n' >prog/k.c
+printf 'fn unused(): int { return 2 }\n' >>prog/a.slop
+: >"$work/cleaned"
+PATH=$work/bin:$PATH "$sloppy" test --since master prog >"$out" 2>&1
+is "the cache cleaned meanwhile: it says what it would have" "0changed since master and not run by any test:
+  prog/a.slop:2  fn unused
+1 of 1 changed function wasn't run" "$?$(sed -n '/^changed since/,$p' "$out")"
+check "and it was cleaned while in use" grep -q "that builds running now are using" "$work/cleaned"
+rm "$work/cleaned"
+PATH=$work/bin:$PATH "$sloppy" test --since master prog >"$out" 2>&1
+check "and what that run kept is there for the next" grep -qx "2 of 2 tests are as they were, with everything they use, and aren't run" "$out"
+cd "$repo" || exit 1
+
 # What's kept for `--since` goes with `sloppy clean`, and what's old with the pruner.
 mkdir -p "$XDG_CACHE_HOME/sloppy/since/0000000000000000"
 touch -d '30 days ago' "$XDG_CACHE_HOME/sloppy/since/0000000000000000"

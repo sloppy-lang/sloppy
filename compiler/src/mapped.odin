@@ -8,7 +8,6 @@ import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strings"
-import "core:time"
 
 // `pub let shop = openapi.client("shop.json")`: a top-level name that's a package, made when the program is built by a function that gives
 // a `build.PackageSource`, which is Sloppy source. The function is ordinary, `pub fn client(path: string): Result<build.PackageSource, Error>`, in a library or
@@ -181,7 +180,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 	cache := cache_dir(context.temp_allocator)
 	if cache == "" do return failed(pkg, d, "there's nowhere to keep what it makes, as neither HOME nor XDG_CACHE_HOME is set", "Set XDG_CACHE_HOME to a directory for it.")
 	dir := fmt.aprintf("%s%s%x", filepath.dir(cache), MAPPER_DIR, key)
-	_ = os.change_times(dir, time.now(), time.now()) // when it was last used, which is what pruning goes by: see cache.odin
+	_ = hold_cache_dir(dir) // until this ends, as the package is made there and read from there
 	made := fmt.aprintf("%s/%s/%s.slop", dir, d.name, d.name)
 	reads := fmt.tprintf("%s/reads", dir)
 	remade := false

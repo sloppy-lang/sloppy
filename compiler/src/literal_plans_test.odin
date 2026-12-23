@@ -180,7 +180,7 @@ fn main() {{
 	testing.expect(t, len(runners) == 1)
 	for runner in runners {
 		files, _ := read_directory(runner.fullpath)
-		testing.expectf(t, len(files) == 3, "only the runner, its source and one snapshot: %v", files)
+		testing.expectf(t, len(files) == 4, "only the runner, its source, one snapshot and the directory's lock: %v", files)
 	}
 }
 

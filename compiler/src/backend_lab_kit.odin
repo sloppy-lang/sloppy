@@ -79,6 +79,7 @@ lab_kit_open :: proc(runtime: string) -> ^Lab_Kit {
 	if base == "" || compiler == "" do return kit
 	kit.trust = fmt.aprintf("%s/kit/%016x", base, hash.fnv64a(transmute([]u8)fmt.tprintf("%s\x00%s", compiler, runtime)))
 	if !kit.hash_all do lab_kit_read_trust(kit, kit.trust, compiler)
+	posix.utimes(strings.clone_to_cstring(kit.trust, context.temp_allocator), nil) // used now, which pruning goes by
 	return kit
 }
 

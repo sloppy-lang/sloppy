@@ -349,6 +349,290 @@ compilers_can_share_what_they_prepare :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// A kit like build/kit whose linker is a script that does what `before` says and is then the real one, for SLOPPY_KIT: a build runs the linker that
+// link.txt names first.
+@(private = "file")
+watched_linker :: proc(t: ^testing.T, dir, before: string) -> (kit: string) {
+	kit = kit_without(t, dir, "linker", {"link.txt", "artifacts.sha256"})
+	cwd, _ := os.get_working_directory(context.allocator)
+	recipe, _ := os.read_entire_file("build/kit/runtime/link.txt", context.allocator)
+	real, _, rest := strings.partition(string(recipe), "\n")
+	switch real { // as kit_link_lines finds a carried kit's
+	case "@LLD@": real = fmt.aprintf("%s/build/kit/ld.lld", cwd)
+	case "@LD@": real = path_exists(KIT_LINKERS[0]) ? KIT_LINKERS[0] : KIT_LINKERS[1]
+	}
+	script := fmt.aprintf("%s/watched/ld.lld", kit)
+	_ = os.make_directory_all(filepath.dir(script))
+	testing.expect(t, os.write_entire_file(script, fmt.tprintf("#!/bin/sh\n%s\nexec %s \"$@\"\n", before, real)) == nil, script)
+	testing.expect(t, os.chmod(script, {.Read_User, .Write_User, .Execute_User}) == nil, script)
+	watched := fmt.aprintf("%s\n%s", script, rest)
+	artifacts, _ := os.read_entire_file("build/kit/runtime/artifacts.sha256", context.allocator)
+	named, renamed := strings.replace_all(string(artifacts), fmt.tprintf("link.txt %s\n", sha256_hex(recipe)), fmt.tprintf("link.txt %s\n", sha256_hex(transmute([]u8)watched)))
+	testing.expect(t, renamed, "the kit doesn't say what's in its link.txt")
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/runtime/link.txt", kit), watched) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/runtime/artifacts.sha256", kit), named) == nil)
+	return kit
+}
+
+// The files in a cache, or in one of its folders, by where they are in it, but for those whose name or directory's starts with a dot, as a lock's does.
+@(private = "file")
+files_kept :: proc(cache: string) -> []string {
+	found := make([dynamic]string)
+	walk :: proc(dir, inside: string, found: ^[dynamic]string) {
+		entries, _ := os.read_all_directory_by_path(dir, context.allocator)
+		for e in entries {
+			if strings.has_prefix(e.name, ".") do continue
+			at := inside == "" ? e.name : fmt.aprintf("%s/%s", inside, e.name)
+			if e.type == .Directory do walk(e.fullpath, at, found)
+			else do append(found, at)
+		}
+	}
+	walk(cache, "", &found)
+	slice.sort(found[:])
+	return found[:]
+}
+
+@(private = "file")
+C_AND_A_MADE_PACKAGE := [][2]string {
+	{"sloppy.scoop", "source: \".\"\n"},
+	{"main.slop", `import maker
+
+link "k.c"
+
+extern "k.h" {
+  fn k(): int
+  fn TWICE(n: cint): cint
+}
+
+let made = maker.make()
+
+fn main() {
+  print("${k()} ${TWICE(4)} ${made.said()}")
+}
+
+test "all of it" {
+  assert k() == 3 && TWICE(4) == 8 && made.said() == "made"
+}
+`},
+	{"k.h", "#include <stdint.h>\nint64_t k(void);\n#define TWICE(n) ((n) * 2)\n"},
+	{"k.c", "#include \"sloppy.h\"\n#include \"k.h\"\nint64_t k(void) { return 3; }\n"},
+	{"maker/maker.slop", `import std/build
+
+pub fn make(): Result<build.PackageSource, Error> {
+  return Ok(build.PackageSource.of("pub fn said(): string { return \"made\" }\n"))
+}
+`},
+}
+
+// `sloppy clean` takes nothing from a build that's running, whatever that's doing. Here the C compiler and the linker clean the cache before they start, so
+// it's cleaned at each step of preparing the C a program links and the entry for its macro, as what makes a package is linked, and as the program is.
+// What the build used is still there once it's done, so the next prepares nothing, though the cache is cleaned as that one links too. With no build
+// running, everything goes: what several used, what a single one made, and what one that was killed was making.
+@(test)
+a_build_goes_on_while_its_cache_is_cleaned :: proc(t: ^testing.T) {
+	ROOT :: "build/cleaned_meanwhile"
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/program", ROOT)
+	write_program(t, dir, C_AND_A_MADE_PACKAGE)
+	cleaned := fmt.aprintf("%s/%s/cleaned", cwd, ROOT)
+	clean := fmt.aprintf("%s/build/sloppy clean >>%s 2>&1", cwd, cleaned)
+	kit := watched_linker(t, ROOT, clean)
+	Case :: struct {
+		args: []string,
+		says: string,
+	}
+	for c in ([]Case {
+		{{"run", "."}, "3 8 made\n"},
+		{{"run", "--release", "."}, "3 8 made\n"},
+		{{"test", "."}, "ok      all of it\n1 passed, 0 failed\n"},
+		{{"loops", "."}, "no loops in this program's own code that LLVM compiled\n"},
+	}) {
+		cached, cache := fresh_cache("cleaned_meanwhile")
+		env, log := watched_clang(t, cached, fmt.aprintf("%s/bin", ROOT), clean)
+		env = overriding(env, {fmt.aprintf("SLOPPY_KIT=%s", kit)})
+		for time in ([]string{"first", "second"}) {
+			_ = os.remove(cleaned)
+			code, output := sloppy_in_env(dir, env, ..c.args)
+			testing.expectf(t, code == 0 && output == c.says, "%v, the %s time: exit %d:\n%s", c.args, time, code, output)
+			said, _ := os.read_entire_file(cleaned, context.allocator)
+			testing.expectf(t, strings.contains(string(said), " that builds running now are using\n"), "%v, the %s time: the cache should have been cleaned meanwhile:\n%s", c.args, time, string(said))
+			starts := clang_starts(log)
+			testing.expectf(t, (starts > 0) == (time == "first"), "%v, the %s time: a C compiler was started %d times", c.args, time, starts)
+		}
+		everything_goes(t, dir, cache, env, c.args)
+		_ = os.remove_all(cache)
+	}
+	everything_goes :: proc(t: ^testing.T, dir, cache: string, env, after: []string) {
+		code, output := sloppy_in_env(dir, env, "clean")
+		testing.expectf(t, code == 0 && !strings.contains(output, "running now"), "clean after %v: exit %d:\n%s", after, code, output)
+		left := files_kept(fmt.tprintf("%s/sloppy", cache))
+		testing.expectf(t, len(left) == 0 || len(left) == 1 && left[0] == "pruned", "%v: cleaning with nothing running left %v", after, left)
+	}
+	cached, cache := fresh_cache("cleaned_meanwhile")
+	env, _ := watched_clang(t, cached, fmt.aprintf("%s/bin", ROOT), "case \" $* \" in *\" -c \"*) kill -9 $PPID ;; esac")
+	unfinished :: proc(cache: string) -> []string {
+		found := make([dynamic]string)
+		for folder in ([]string{"prepared-c/plain", "."}) {
+			entries, _ := os.read_all_directory_by_path(fmt.tprintf("%s/sloppy/%s", cache, folder), context.allocator)
+			for e in entries do if strings.has_prefix(e.name, ".") || strings.has_prefix(e.name, "loops-") do append(&found, e.name)
+		}
+		return found[:]
+	}
+	sloppy_in_env(dir, env, "loops", ".")
+	left := unfinished(cache)
+	testing.expectf(t, len(left) == 3, "the build should have been killed with a lock and two directories there: %v", left)
+	code, output := sloppy_in_env(dir, env, "clean")
+	left = unfinished(cache)
+	testing.expectf(t, code == 0 && len(left) == 0, "clean: exit %d, and it left what a killed build was making: %v\n%s", code, left, output)
+	env, _ = watched_clang(t, cached, fmt.aprintf("%s/bin", ROOT))
+	code, output = sloppy_in_env(dir, env, "run", ".")
+	testing.expectf(t, code == 0 && output == "3 8 made\n", "after one that was killed: exit %d:\n%s", code, output)
+	everything_goes(t, dir, cache, env, {"a single build"})
+	_ = os.remove_all(cache)
+	_ = os.remove_all(ROOT)
+}
+
+// Holding what it uses of the cache takes a build an open file for each C file it links, and a program can link more of those than a process may have open.
+// With most of its files open from the start, as if it had linked many already, a build still prepares twelve, and then finds them prepared. With 64 to
+// itself it holds all twelve, so they're still there once the cache is cleaned as it links.
+@(test)
+a_build_can_link_more_c_than_it_may_have_open :: proc(t: ^testing.T) {
+	ROOT :: "build/many_links"
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/program", ROOT)
+	links, externs, sum: strings.Builder
+	files := make([dynamic][2]string)
+	for i in 0 ..< 12 {
+		fmt.sbprintf(&links, "link \"c%d.c\"\n", i)
+		fmt.sbprintf(&externs, "extern \"c%d.h\" {{\n  fn given%d(): int\n}}\n\n", i, i)
+		fmt.sbprintf(&sum, "%sgiven%d()", i == 0 ? "" : " + ", i)
+		append(&files, [2]string{fmt.aprintf("c%d.h", i), fmt.aprintf("#include <stdint.h>\nint64_t given%d(void);\n", i)})
+		append(&files, [2]string{fmt.aprintf("c%d.c", i), fmt.aprintf("#include \"c%d.h\"\nint64_t given%d(void) {{ return %d; }}\n", i, i, i)})
+	}
+	append(&files, [2]string{"main.slop", fmt.aprintf("%s\n%sfn main() {{\n  print(\"${{%s}}\")\n}}\n", strings.to_string(links), strings.to_string(externs), strings.to_string(sum))})
+	write_program(t, dir, files[:])
+	runs_with :: proc(t: ^testing.T, dir: string, env: []string, limited, what: string) {
+		cwd, _ := os.get_working_directory(context.allocator)
+		command := fmt.aprintf("%s; exec %s/build/sloppy run .", limited, cwd)
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"bash", "-c", command}, working_dir = dir, env = env})
+		testing.expectf(t, state.exit_code == 0 && string(stdout) == "66\n", "%s: exit %d:\n%s%s", what, state.exit_code, string(stdout), string(stderr))
+	}
+	env, cache := fresh_cache("many_links")
+	for time in ([]string{"first", "second"}) {
+		runs_with(t, dir, env, "ulimit -n 64; for n in {3..42}; do eval \"exec $n</dev/null\"; done", fmt.tprintf("with few files left, the %s time", time))
+	}
+	env, cache = fresh_cache("many_links")
+	cleaned := fmt.aprintf("%s/%s/cleaned", cwd, ROOT)
+	kit := watched_linker(t, ROOT, fmt.aprintf("%s/build/sloppy clean >%s 2>&1", cwd, cleaned))
+	runs_with(t, dir, overriding(env, {fmt.aprintf("SLOPPY_KIT=%s", kit)}), "ulimit -n 64", "cleaned as it links")
+	said, _ := os.read_entire_file(cleaned, context.allocator)
+	testing.expectf(t, strings.contains(string(said), " that builds running now are using\n"), "the cache should have been cleaned as it was linked:\n%s", string(said))
+	_ = os.remove_all(cache)
+	_ = os.remove_all(ROOT)
+}
+
+// What a build uses again is as good as new to pruning, however long ago it was made: a package's prepared C and a macro's entry, which take a C compiler
+// to make, what LLVM wrote, and what of the kit was checked. What none has used goes.
+@(test)
+what_a_build_uses_again_isnt_pruned :: proc(t: ^testing.T) {
+	cached, cache := fresh_cache("used_again")
+	env, log := watched_clang(t, cached, fmt.aprintf("%s/bin", cache))
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"k.c\"\n\nextern \"k.h\" {\n  fn k(): int\n  fn TWICE(n: cint): cint\n}\n\nfn main() {\n  print(\"${k()} ${TWICE(4)}\")\n}\n"},
+		{"k.h", "#include <stdint.h>\nint64_t k(void);\n#define TWICE(n) ((n) * 2)\n"},
+		{"k.c", "#include \"k.h\"\nint64_t k(void) { return 3; }\n"},
+	})
+	base := fmt.aprintf("%s/sloppy", cache)
+	run_both :: proc(t: ^testing.T, dir: string, env: []string) {
+		for flags in ([][]string{{"run", "main.slop"}, {"run", "--release", "main.slop"}}) {
+			code, output := sloppy_in_env(dir, env, ..flags)
+			testing.expectf(t, code == 0 && output == "3 8\n", "%v: exit %d:\n%s", flags, code, output)
+		}
+	}
+	// As if everything was made and last used a month ago.
+	made_a_month_ago :: proc(dir: string) {
+		entries, _ := os.read_all_directory_by_path(dir, context.allocator)
+		for e in entries do if e.type == .Directory do made_a_month_ago(e.fullpath)
+		at := time.time_add(time.now(), -30 * 24 * time.Hour)
+		for e in entries do _ = os.change_times(e.fullpath, at, at)
+	}
+	run_both(t, dir, env)
+	testing.expect(t, clang_starts(log) > 0, "nothing was prepared")
+	made_a_month_ago(base)
+	run_both(t, dir, env)
+	before := files_kept(base)
+	for folder in ([]string{"prepared-c/", "macros/", "strict-objects/", "kit/"}) {
+		there := false
+		for f in before do there ||= strings.has_prefix(f, folder)
+		testing.expectf(t, there, "nothing in %s: %v", folder, before)
+	}
+	code, output := sloppy_in_env(".", env, "__prune", base, "14")
+	testing.expectf(t, code == 0 && output == "", "exit %d:\n%s", code, output)
+	after := files_kept(base)
+	testing.expectf(t, slice.equal(before, after), "a build used all of\n%v\nand pruning left\n%v", before, after)
+	run_both(t, dir, env)
+	testing.expectf(t, clang_starts(log) == 0, "the C was prepared again")
+	made_a_month_ago(base)
+	code, output = sloppy_in_env(".", env, "__prune", base, "14")
+	after = files_kept(base)
+	testing.expectf(t, code == 0 && len(after) == 0, "exit %d, and pruning left what nothing had used for a month: %v\n%s", code, after, output)
+	_ = os.remove_all(cache)
+}
+
+// Looking through all that LLVM wrote takes as long as there's much of it, so a build does that only when it has added to it. What a writer that was stopped
+// left there, an hour ago or more, shows when it does.
+@(test)
+a_release_build_looks_through_whats_kept_only_after_adding_to_it :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("kept_objects")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {{"a.slop", "fn main() {\n  print(\"one\")\n}\n"}})
+	left := fmt.aprintf("%s/sloppy/strict-objects/0123.o.tmp.1.0", cache)
+	build :: proc(t: ^testing.T, dir, left: string, env: []string) -> bool {
+		_ = os.make_directory_all(filepath.dir(left))
+		testing.expect(t, os.write_entire_file(left, "x") == nil)
+		ago := time.time_add(time.now(), -2 * time.Hour)
+		_ = os.change_times(left, ago, ago)
+		code, output := sloppy_in_env(dir, env, "build", "--release", "-o", "out", "a.slop")
+		testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+		return path_exists(left)
+	}
+	testing.expect(t, !build(t, dir, left, env), "a build that wrote every part looks")
+	testing.expect(t, build(t, dir, left, env), "one that wrote none has no need to")
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/a.slop", dir), "fn main() {\n  print(\"two\")\n}\n") == nil)
+	testing.expect(t, !build(t, dir, left, env), "one that wrote a part again looks")
+	_ = os.remove_all(cache)
+}
+
+// A build checks the kit's files against its manifest, and remembers which it found right. Once that's cleaned they're all checked again, and not taken as
+// right: a kit whose runtime was changed meanwhile is refused.
+@(test)
+a_cleaned_kit_record_is_checked_again :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("kit_record")
+	kit := kit_without(t, cache, "changed", {"runtime.o"})
+	runtime := fmt.aprintf("%s/runtime/runtime.o", kit)
+	object, _ := os.read_entire_file("build/kit/runtime/runtime.o", context.allocator)
+	testing.expect(t, os.write_entire_file(runtime, object) == nil)
+	env = overriding(env, {fmt.aprintf("SLOPPY_KIT=%s", kit)})
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {{"a.slop", "fn main() {\n  print(\"hello\")\n}\n"}})
+	build :: proc(dir: string, env: []string) -> (code: int, output: string) {return sloppy_in_env(dir, env, "build", "-o", "out", "a.slop")}
+	records := fmt.aprintf("%s/sloppy/kit", cache)
+	code, output := build(dir, env)
+	testing.expectf(t, code == 0 && len(files_kept(records)) == 1, "exit %d, and what was checked is in %v:\n%s", code, files_kept(records), output)
+	code, output = sloppy_in_env(".", env, "clean")
+	testing.expectf(t, code == 0 && len(files_kept(records)) == 0, "exit %d, and cleaning left %v:\n%s", code, files_kept(records), output)
+	object[len(object) / 2] ~= 1
+	testing.expect(t, os.write_entire_file(runtime, object) == nil)
+	code, output = build(dir, env)
+	testing.expectf(t, code == 1 && strings.contains(output, "missing or stale runtime.o"), "a changed runtime: exit %d:\n%s", code, output)
+	object[len(object) / 2] ~= 1
+	testing.expect(t, os.write_entire_file(runtime, object) == nil)
+	code, output = build(dir, env)
+	testing.expectf(t, code == 0 && len(files_kept(records)) == 1, "the runtime set back: exit %d, %v:\n%s", code, files_kept(records), output)
+	_ = os.remove_all(cache)
+}
+
 // A header that defines something, which an `extern` block names, is compiled beside what a program links, so a linked file that includes it too
 // defines it again. The link fails, and the compiler says why first, for what the header can be seen to define, with the linker's lines after.
 // Alone it's defined once, and works. Something two linked files define, which a header only declares, gets nothing more.

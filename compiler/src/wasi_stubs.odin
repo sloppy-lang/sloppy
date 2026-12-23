@@ -1,8 +1,10 @@
 #+build wasi
 package sloppy
 
-// Calls from the rest of the compiler that mean nothing in WebAssembly, where there's no other program to start, no signal to stop on and no watcher
-// to tell what was read. processes.odin and watch.odin have the real ones.
+import "core:os"
+
+// Calls from the rest of the compiler that mean nothing in WebAssembly, where there's no other program to start, no signal to stop on, no watcher to
+// tell what was read and nothing that prunes a cache. processes.odin, watch.odin and cache.odin have the real ones.
 
 Child_Run :: struct {
 	code:       int,
@@ -40,3 +42,4 @@ Input_Kind :: enum {
 note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {return false}
 read_identity :: proc(path: string) -> string {return "-"}
 read_link :: proc(path: string) -> (to: string, is_link: bool) {return "", false}
+hold_cache_dir :: proc(dir: string) -> os.Error {return nil}

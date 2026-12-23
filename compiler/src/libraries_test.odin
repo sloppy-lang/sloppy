@@ -8,7 +8,9 @@ import "core:os"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 // Every piece of C, and every file, that a build writes into the cache is hashed into the cache's name, so changing one can't reuse an object built from the old.
@@ -179,7 +181,43 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	made(base + "/mapper/fedc", time.now())
 	made(base + "/mapper/fedc/reads.told.4242.tmp", month_ago, false)
 	made(base + "/mapper/fedc/reads", month_ago, false)
+	made(base + "/mapper/fedc/.lock", time.now(), false)
 	_ = os.change_times(base + "/mapper/fedc", time.now(), time.now())
+	// Each preparation is in a directory named for a hash, in a folder for how it was compiled, which is in another for a target. Beside it is the lock
+	// of whoever makes it, and what that needs meanwhile.
+	GONE :: "0123456789abcdef01234567"
+	HELD :: "123456789abcdef012345678"
+	USED :: "23456789abcdef0123456789"
+	made(base + "/prepared-c/plain/" + GONE, month_ago)
+	made(base + "/prepared-c/plain/." + GONE + ".lock", month_ago, false)
+	made(base + "/prepared-c/plain/.prepare-a1B2c3", month_ago)
+	made(base + "/prepared-c/.headers-0123456789abcdef", month_ago)
+	making := hold_exclusively(base + "/prepared-c/plain/." + HELD + ".lock")
+	defer let_go(making)
+	_ = os.change_times(base + "/prepared-c/plain/." + HELD + ".lock", month_ago, month_ago)
+	testing.expect(t, hold_cache_dir(base + "/prepared-c/plain/" + HELD) == nil)
+	_ = os.change_times(base + "/prepared-c/plain/" + HELD, month_ago, month_ago)
+	made(base + "/prepared-c/x86_64-linux-musl/plain/" + USED, time.now())
+	made(base + "/prepared-c/x86_64-linux-musl/plain/" + USED + "/.lock", time.now(), false)
+	_ = os.change_times(base + "/prepared-c/x86_64-linux-musl/plain", month_ago, month_ago)
+	made(base + "/macros/" + GONE + ".a", month_ago, false) // from before each was in a directory
+	made(base + "/macros/" + USED, time.now())
+	made(base + "/macros/" + USED + "/.lock", time.now(), false)
+	made(base + "/strict-objects", time.now())
+	made(base + "/strict-objects/gone.o", month_ago, false)
+	made(base + "/strict-objects/used.o", time.now(), false)
+	made(base + "/kit", time.now())
+	made(base + "/kit/0123", month_ago, false)
+	made(base + "/kit/4567", time.now(), false)
+	made(base + "/loops-1", month_ago)
+	testing.expect(t, hold_cache_dir(base + "/loops-2") == nil)
+	_ = os.change_times(base + "/loops-2", month_ago, month_ago)
+	made(base + "/since/0123", month_ago)
+	made(base + "/since/records", time.now())
+	made(base + "/since/records/0123.ran", month_ago, false)
+	made(base + "/since/records/4567.ran", time.now(), false)
+	made(base + "/since/records/.lock", time.now(), false)
+	_ = os.change_times(base + "/since/records", time.now(), time.now())
 	made(base + "/89ab", time.now()) // from before there were locks, used today
 	made(base + "/rule-runner", time.now())
 	made(base + "/rule-runner/aaaa", month_ago, false)
@@ -193,8 +231,18 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	made(base + "/notes.txt", month_ago, false) // not the cache's
 	code, output := sloppy_in(".", "__prune", base, "14")
 	testing.expectf(t, code == 0 && output == "", "exit %d:\n%s", code, output)
-	for gone in ([]string{"0123abcd", "4567/programs/gone-1", "rule-runner/aaaa", "source-1"}) do testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s wasn't pruned", gone)
-	for kept in ([]string{"4567", "4567/programs/held-2", "4567/programs/used-3", "89ab", "rule-runner/bbbb", "notes.txt"}) do testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was pruned", kept)
+	for gone in ([]string {
+		"0123abcd", "4567/programs/gone-1", "rule-runner/aaaa", "source-1", "prepared-c/plain/" + GONE, "prepared-c/plain/." + GONE + ".lock", "prepared-c/plain/.prepare-a1B2c3",
+		"prepared-c/.headers-0123456789abcdef", "macros/" + GONE + ".a", "strict-objects/gone.o", "kit/0123", "loops-1", "since/0123", "since/records/0123.ran",
+	}) {
+		testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s wasn't pruned", gone)
+	}
+	for kept in ([]string {
+		"4567", "4567/programs/held-2", "4567/programs/used-3", "89ab", "rule-runner/bbbb", "notes.txt", "prepared-c/plain/" + HELD, "prepared-c/plain/." + HELD + ".lock",
+		"prepared-c/x86_64-linux-musl/plain/" + USED, "macros/" + USED, "strict-objects/used.o", "kit/4567", "loops-2", "since/records/4567.ran",
+	}) {
+		testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was pruned", kept)
+	}
 	for gone in ([]string{"4567/programs/used-3/used-0123456789abcdef.o.4242.tmp", "4567/programs/used-3/used-0123456789abcdef.o.4242.tmp.d", "4567/sloppy.o.4242.tmp", "mapper/fedc/reads.told.4242.tmp", "source-2/nest/http/deep.slop.4242.tmp"}) {
 		testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s, left by a build that was killed, wasn't pruned", gone)
 	}
@@ -203,14 +251,28 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	}
 	for name in ([]string{"x.c", "x.tmp", ".1.tmp", "x.1a.tmp", "x.c.tmp"}) do testing.expectf(t, !is_private_name(name), "%s was taken for a private name", name)
 
+	// A run that goes on with what's in `records` keeps all of it.
+	testing.expect(t, hold_cache_dir(base + "/since/records") == nil)
+	made(base + "/since/records/89ab.ran", month_ago, false)
+	code, output = sloppy_in(".", "__prune", base, "14")
+	testing.expectf(t, code == 0 && path_exists(base + "/since/records/89ab.ran"), "records in use were pruned: exit %d:\n%s", code, output)
+
 	// `clean` takes what nothing holds, however new, but not a directory with no lock from the last hour, which a compiler from before there were locks could be using.
 	here, _ := os.get_working_directory(context.allocator)
 	sloppy := fmt.tprintf("%s/build/sloppy", here)
 	env := []string{fmt.tprintf("PATH=%s", os.get_env("PATH", context.temp_allocator)), fmt.tprintf("XDG_CACHE_HOME=%s/%s", here, root)}
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {sloppy, "clean"}, env = env})
-	testing.expectf(t, state.exit_code == 0 && strings.has_prefix(string(stdout), "removed ") && strings.contains(string(stdout), "and left 3 directories that builds running now are using"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
-	for gone in ([]string{"4567/programs/used-3", "rule-runner/bbbb"}) do testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s wasn't cleaned", gone)
-	for kept in ([]string{"4567", "4567/programs/held-2", "89ab"}) do testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was cleaned", kept)
+	testing.expectf(t, state.exit_code == 0 && strings.has_prefix(string(stdout), "removed ") && strings.contains(string(stdout), "and left 6 directories that builds running now are using"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
+	for gone in ([]string {
+		"4567/programs/used-3", "rule-runner/bbbb", "mapper/fedc", "prepared-c/x86_64-linux-musl/plain/" + USED, "macros/" + USED, "strict-objects/used.o", "kit/4567",
+	}) {
+		testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s wasn't cleaned", gone)
+	}
+	for kept in ([]string {
+		"4567", "4567/programs/held-2", "89ab", "prepared-c/plain/" + HELD, "prepared-c/plain/." + HELD + ".lock", "loops-2", "since/records/89ab.ran", "since/records/4567.ran",
+	}) {
+		testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was cleaned", kept)
+	}
 
 	// A build prunes once a day, beside itself, so it's waited for here.
 	_ = os.write_entire_file(root + "/hello.slop", "fn main() {\n  print(\"hi\")\n}\n")
@@ -226,6 +288,24 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	info, _ := os.stat(base + "/pruned", context.temp_allocator)
 	testing.expect(t, time.since(info.modification_time) < time.Hour, "and it didn't say when it had")
 	_ = os.remove_all(root)
+}
+
+// A lock can be pruned while someone waits for it. They get the one that's made in its place, so two never hold it at once.
+@(test)
+a_lock_thats_pruned_is_made_again :: proc(t: ^testing.T) {
+	path :: "build/pruned_lock"
+	first := hold_exclusively(path)
+	second: posix.FD = -1
+	waiting := thread.create_and_start_with_poly_data(&second, proc(second: ^posix.FD) {second^ = hold_exclusively(path)})
+	time.sleep(200 * time.Millisecond)
+	testing.expect(t, os.remove(path) == nil)
+	let_go(first)
+	thread.join(waiting)
+	thread.destroy(waiting)
+	held, there: posix.stat_t
+	testing.expect(t, posix.fstat(second, &held) == .OK && posix.stat(path, &there) == .OK && held.st_ino == there.st_ino, "what's held isn't what the next to ask would wait for")
+	let_go(second)
+	_ = os.remove(path)
 }
 
 // Libraries written only with what a package of a program's own can write, so a user's package can do what they do: no `$` name from the prelude or

@@ -28,7 +28,7 @@ start_loop_remarks :: proc() -> string {
 	base := os.get_env("XDG_CACHE_HOME", context.allocator)
 	if base == "" do base = strings.concatenate({os.get_env("HOME", context.allocator), "/.cache"})
 	loops_dir = fmt.aprintf("%s/sloppy/loops-%d", base, os.get_pid())
-	if err := make_directories(loops_dir); err != nil {
+	if err := hold_cache_dir(loops_dir); err != nil {
 		fmt.eprintfln("sloppy: can't create %s: %v", loops_dir, err)
 		os.exit(1)
 	}

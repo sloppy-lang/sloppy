@@ -27,7 +27,6 @@ kit_test_run :: proc(dir, compiler: string, more: []string, args: ..string) -> (
 }
 
 // A kit like build/kit, made of links to its files, with what `drop` names left out, and `glibc` for its glibc where that's not "".
-@(private = "file")
 kit_without :: proc(t: ^testing.T, dir, name: string, drop: []string, glibc := "") -> string {
 	cwd, _ := os.get_working_directory(context.allocator)
 	kit := fmt.aprintf("%s/%s/kits/%s", cwd, dir, name)

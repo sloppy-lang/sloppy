@@ -217,11 +217,8 @@ since_tree :: proc(path: string, projects: []string) -> (tree: string) {
 	}
 	dir := fmt.aprintf("%s/%016x", since_cache(), hash.fnv64a(transmute([]u8)fmt.tprintf("%s\n%s\n%s", top, sha, strings.join(kept[:], "\n"))))
 	tree = fmt.aprintf("%s/tree", dir)
-	if path_is_dir(tree) {
-		posix.utimes(strings.clone_to_cstring(dir), nil)
-		return tree
-	}
-	make_directories(dir)
+	_ = hold_cache_dir(dir)
+	if path_is_dir(tree) do return tree
 	unfinished := fmt.aprintf("%s/tree.%d.tmp", dir, posix.getpid())
 	index := fmt.aprintf("%s/index.%d.tmp", dir, posix.getpid())
 	given_up :: proc(unfinished, index, said: string) -> ! {
@@ -350,7 +347,7 @@ since_identities :: proc(roots, projects: []string, options: Options, one_packag
 		if now_next < len(ordered) {
 			now_root = ordered[now_next]
 			now_next += 1
-			now_file = fmt.aprintf("%s/now.%d.%d.tmp", since_cache(), posix.getpid(), now_next)
+			now_file = fmt.aprintf("%s/now.%d.%d.tmp", filepath.dir(tree), posix.getpid(), now_next)
 			append(&commands, child(now_root, now_file, since_top_dir, options))
 		}
 		// At REV: what's kept is read as it's come to, and what's missing there is new.
@@ -433,8 +430,7 @@ since_stem: string
 
 since_records_dir :: proc() -> string {
 	dir := fmt.aprintf("%s/records", since_cache())
-	make_directories(dir)
-	posix.utimes(strings.clone_to_cstring(dir), nil)
+	_ = hold_cache_dir(dir)
 	return dir
 }
 

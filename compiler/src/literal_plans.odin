@@ -6,7 +6,6 @@ import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:time"
 
 // The parameter, not the name of the call or an import in the caller, picks
 // the checker. A method named check with any other signature is ordinary.
@@ -424,7 +423,7 @@ literal_answers :: proc(g: ^Literal_Group, facts: string) -> (lines: []string, f
 	}
 	key := hash.fnv64a(transmute([]u8)strings.join(parts[:], "\x00", context.temp_allocator))
 	dir := fmt.aprintf("%s%s%x", filepath.dir(cache), LITERAL_DIR, key)
-	_ = os.change_times(dir, time.now(), time.now())
+	_ = hold_cache_dir(dir)
 	instance := ""
 	if by := g.uses[0].in_fn; by != nil && by.specialization != nil do instance = by.specialization.label
 	slot := strings.join({c.project_root, c.pkg.dir, instance, facts}, "\x00", context.temp_allocator)

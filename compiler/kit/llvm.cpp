@@ -1403,6 +1403,7 @@ bool load(const std::string &file, SmallVectorImpl<char> &object) {
     if (std::memcmp(digest.data(), all.data() + body.size(), 32) != 0)
         return false;
     object.assign(body.begin(), body.end());
+    utimensat(AT_FDCWD, file.c_str(), nullptr, 0); // used now, which pruning goes by
     return true;
 }
 
@@ -2635,7 +2636,6 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
         if (load(kept, object)) {
             out.hit = true;
             out.own = plan.own[p].size();
-            utimensat(AT_FDCWD, kept.c_str(), nullptr, 0);
             save(path, object, out.error);
             out.hashed = since(clock);
             return;
@@ -2726,7 +2726,6 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
         SmallVector<char, 0> object;
         if (load(kept, object)) {
             out.hit = true;
-            utimensat(AT_FDCWD, kept.c_str(), nullptr, 0);
             if (!save(path, object, out.error))
                 return;
             out.hashed = since(clock);
@@ -2861,7 +2860,8 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
     for (size_t p = 0; p < count; ++p)
         if (!results[p].error.empty())
             return fail(results[p].error);
-    if (cache && *cache)
+    // It looks at every object there, and only a new one can make them too many.
+    if (cache && *cache && std::any_of(results.begin(), results.end(), [](const Part &r) { return !r.hit; }))
         prune(cache);
     if (timing()) {
         size_t hits = 0;

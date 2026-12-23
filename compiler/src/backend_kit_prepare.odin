@@ -51,6 +51,7 @@ Kit_Prep :: struct {
 	flags:   [dynamic]string, // LAB_IR_PREPARED_FLAGS, with the sanitizer's
 	sugar:   map[string]string, // clang's names for size_t and ptrdiff_t's types, with no typedef in any header
 	headers: string, // the compiler's own runtime and library headers, written out
+	held:    [dynamic]posix.FD, // the locks on `work` and `headers`, which nothing reads once it's done
 	problem: string,
 	archived: map[string][dynamic]Kit_Archive_Member, // what each archive it writes holds so far
 	read:     ^map[string]string, // what each file the last try read held before this one: see kit_prepare_source
@@ -115,25 +116,27 @@ kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
 	template := strings.clone_to_cstring(fmt.tprintf("%s/.prepare-XXXXXX", prepared), context.temp_allocator)
 	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil do return k, fmt.aprintf("can't make a directory in %s", prepared)
 	k.work = kit_realpath(string(template))
+	if held, err := hold_cache_dir_for_now(k.work); err == nil do append(&k.held, held)
 	append(&k.flags, ..LAB_IR_PREPARED_FLAGS)
 	append(&k.flags, ..lab_ir_prepared_sanitized())
 	append(&k.flags, ..lab_ir_cc_flags())
 	target_flags, target_why := lab_ir_target_flags()
 	if target_why != "" do return k, target_why
 	append(&k.flags, ..target_flags)
-	k.headers, why = kit_runtime_headers(prepared)
+	k.headers, why = kit_runtime_headers(&k, prepared)
 	return k, why
 }
 
 @(private = "file")
 kit_prep_end :: proc(k: ^Kit_Prep) {
 	os.remove_all(k.work)
+	for held in k.held do let_go(held)
 }
 
 // The compiler's own runtime and library headers, which a package's C may include as `"sloppy.h"`, written out once beside what's prepared, in a
 // directory named for what's in it. lab_ir_prepared checks each one a preparation read against the compiler's copy.
 @(private = "file")
-kit_runtime_headers :: proc(prepared: string) -> (string, string) {
+kit_runtime_headers :: proc(k: ^Kit_Prep, prepared: string) -> (string, string) {
 	names := make([dynamic]string, context.temp_allocator)
 	for name in ([]string{"sloppy.h", "sloppy_db.h", "sloppy_vector.h", "sl_decimal.h", "tasks.h", "sl_unicode.h", "websocket.h", "sl_sha1.h", "sl_crc32.h",
 	                      "h2.h", "hpack.h", "tls_client.h", "ktls.h"}) {
@@ -147,17 +150,15 @@ kit_runtime_headers :: proc(prepared: string) -> (string, string) {
 		fmt.sbprintf(&digest, "%s\x00%s\x00", name, text)
 	}
 	dir := fmt.aprintf("%s/.headers-%s", filepath.dir(prepared), sha256_hex(transmute([]u8)strings.to_string(digest))[:16])
-	if path_is_dir(dir) do return kit_realpath(dir), ""
-	unfinished := private_name(dir)
-	if err := make_directories(unfinished); err != nil do return "", fmt.aprintf("can't make %s: %s", unfinished, os.error_string(err))
+	held, err := hold_cache_dir_for_now(dir)
+	if err != nil do return "", fmt.aprintf("can't make %s: %s", dir, os.error_string(err))
+	append(&k.held, held)
 	for name in names {
+		path := fmt.tprintf("%s/%s", dir, name)
+		if path_exists(path) do continue
 		text, _ := lab_ir_embedded_header(name)
-		if err := os.write_entire_file(fmt.tprintf("%s/%s", unfinished, name), transmute([]u8)text); err != nil {
-			return "", fmt.aprintf("can't write %s/%s: %s", unfinished, name, os.error_string(err))
-		}
+		if !try_write_atomic(path, text) do return "", fmt.aprintf("can't write %s", path)
 	}
-	// Another build may have made it meanwhile, with the same contents.
-	if os.rename(unfinished, dir) != nil do os.remove_all(unfinished)
 	return kit_realpath(dir), ""
 }
 
@@ -1210,9 +1211,10 @@ kit_compile :: proc(k: ^Kit_Prep, words: ..[]string) -> bool {
 	return ok
 }
 
-// Puts what was made in `work/out` where it's kept, in place of any older preparation.
+// Puts what was made in `work/out` where it's kept, in place of any older preparation, and held already, as the build that made it goes on to link it.
 @(private = "file")
 kit_publish :: proc(k: ^Kit_Prep, made, target: string) -> bool {
+	_ = hold_cache_dir(made)
 	old := fmt.tprintf("%s.old.%d", target, os.get_pid())
 	had := path_exists(target)
 	if had && os.rename(target, old) != nil {
@@ -1712,11 +1714,14 @@ kit_prepared_headers :: proc(dir: string) -> []string {
 	return found[:]
 }
 
-// One preparation at a time for a link, whichever build asks for it.
+// One preparation at a time for a link, whichever build asks for it. What's prepared already is used by this build, whose link reads it by where it is, so
+// it's held until this process ends: see hold_cache_dir.
 kit_hold_preparation :: proc(prepared, key: string) -> posix.FD {
 	if prepared == "" do return -1
 	_ = make_directories(prepared)
-	return hold_exclusively(fmt.tprintf("%s/.%s.lock", prepared, key))
+	held := hold_exclusively(fmt.tprintf("%s/.%s.lock", prepared, key))
+	if kept := fmt.tprintf("%s/%s", prepared, key); path_is_dir(kept) do _ = hold_cache_dir(kept)
+	return held
 }
 
 // A build with the kit prepares what it links of a package's C itself: a link of the package's `link "x.c"`, with each of the package's headers that
@@ -1777,8 +1782,8 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, r
 // gives, `int64_t sloppy_macro_0_shout(int64_t a0) { return shout(a0); }`, after the headers its preparation read, compiled as preparation
 // compiles a package's C (LAB_IR_PREPARED_FLAGS, a sanitizer's, the package's directory, root and defines, and `-g` for `-g`) into an archive
 // for the program. A `checked` block's has the checks for it before it, whose words are what's said when it's
-// refused. The archive is in the cache's `macros`, named for a hash of all it's made from: the entries' text, each
-// preparation's manifest, which names every file its headers read, and the flags. Which clang made it is written beside it, as KEY.clang:
+// refused. The archive is in a directory of the cache's `macros`, named for a hash of all it's made from: the entries' text, each
+// preparation's manifest, which names every file its headers read, and the flags. Which clang made it is written beside it, in `clang`:
 // where there's a clang, another one makes it again, and where there's none, what's there is used, as a package's prepared C is. A build
 // whose macros haven't changed runs no C compiler, and needs none. One that declares no macro makes nothing here. Preparation itself doesn't
 // change: it reads the headers alone, for every program. The archive is written here (kit_archive), so it takes clang and no ar.
@@ -1888,9 +1893,11 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 		fmt.sbprintf(&digest, "%s\x00", strings.to_string(u.text))
 	}
 	key := sha256_hex(transmute([]u8)strings.to_string(digest))[:24]
-	archive := fmt.aprintf("%s/%s.a", dir, key)
-	tasks := runtime ? fmt.aprintf("%s/%s-tasks.a", dir, key) : ""
-	made_by := fmt.tprintf("%s/%s.clang", dir, key)
+	kept := fmt.tprintf("%s/%s", dir, key)
+	_ = hold_cache_dir(kept) // the link reads it there
+	archive := fmt.aprintf("%s/object.a", kept)
+	tasks := runtime ? fmt.aprintf("%s/object-tasks.a", kept) : ""
+	made_by := fmt.tprintf("%s/clang", kept)
 	made = Lab_IR_Prepared{source = "macros", archive = archive, archive_tasks = tasks, manifest = strings.clone(key), runtime = runtime}
 	clang, no_clang := kit_clang()
 	which := ""
@@ -1901,12 +1908,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 	}
 	if path_exists(archive) && (tasks == "" || path_exists(tasks)) {
 		recorded, _ := os.read_entire_file(made_by, context.temp_allocator)
-		if clang == "" || string(recorded) == which {
-			// Used now, which pruning goes by.
-			posix.utimes(strings.clone_to_cstring(archive, context.temp_allocator), nil)
-			if tasks != "" do posix.utimes(strings.clone_to_cstring(tasks, context.temp_allocator), nil)
-			return made, ""
-		}
+		if clang == "" || string(recorded) == which do return made, ""
 	}
 	if clang == "" {
 		return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, fmt.tprintf("can't prepare it: it's a C macro, which a build with `--backend` calls through an entry it compiles with clang, once, and %s", no_clang))
@@ -1916,15 +1918,14 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 	k, begun := kit_prep_begin(fmt.tprintf("%s/made", dir))
 	defer kit_prep_end(&k)
 	if begun != "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, fmt.tprintf("can't compile the program's macro entries: %s", begun))
-	posix.utimes(strings.clone_to_cstring(k.headers, context.temp_allocator), nil)
 	if ir_only_symbols do append(&k.flags, "-g")
 	for variant, n in ([]string{archive, tasks}) {
 		if variant == "" do continue
 		members := make([dynamic]Kit_Archive_Member, context.temp_allocator)
 		for u, j in units {
-			// Named for the key, not in the temporary directory: a sanitizer's report and `-g` name the source, so the same entries make the
+			// Beside what's made of it, not in the temporary directory: a sanitizer's report and `-g` name the source, so the same entries make the
 			// same archive. Another build of the same entries waits for this one, above.
-			source := fmt.tprintf("%s/made/macros-%s-%d.c", dir, key, j)
+			source := fmt.tprintf("%s/macros-%d.c", kept, j)
 			if os.write_entire_file(source, transmute([]u8)strings.to_string(u.text)) != nil do return made, fmt.aprintf("can't write %s", source)
 			defer os.remove(source)
 			object := fmt.tprintf("%s/macros-%d-%d.o", k.work, j, n)
