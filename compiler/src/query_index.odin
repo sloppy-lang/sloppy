@@ -137,19 +137,21 @@ part_start :: proc(file: ^Source_File, offset: int) -> int {
 // What identifies a file: its whole path or, for what's embedded in the compiler, `<name>` as `library_files` extracts it.
 path_key :: proc(file: ^Source_File, offset: int) -> string {
 	shown := path_at(file, offset)
+	if real, known := real_paths[shown]; known do return real
+	key := shown
 	if !strings.has_prefix(shown, "<") {
-		if real, known := real_paths[shown]; known do return real
-		whole, err := absolute_path(shown, context.allocator)
-		real_paths[shown] = err == nil ? whole : shown
-		return real_paths[shown]
+		if whole, err := absolute_path(shown, context.allocator); err == nil do key = whole
+	} else {
+		switch shown {
+		case "<prelude>": key = "<prelude.slop>"
+		case "<generated from SQL>":
+		case "<sql prelude>": key = "<prelude_sql.slop>"
+		case "<sql postgres>", "<sql sqlite>": key = "<prelude_engine.slop>"
+		case: key = fmt.aprintf("<%s.slop>", shown[1:len(shown) - 1])
+		}
 	}
-	switch shown {
-	case "<prelude>": return "<prelude.slop>"
-	case "<generated from SQL>": return shown
-	case "<sql prelude>": return "<prelude_sql.slop>"
-	case "<sql postgres>", "<sql sqlite>": return "<prelude_engine.slop>"
-	}
-	return fmt.aprintf("<%s.slop>", shown[1:len(shown) - 1])
+	real_paths[shown] = key
+	return key
 }
 
 // An offset's line and column, from 1, counting characters as the compiler's other answers do.
@@ -528,6 +530,13 @@ Walker :: struct {
 	taken:      ^Type, // in a `match type` arm checked with a type in place of `T`: that `T`, with `taken_as` what replaced it
 	taken_as:   ^Type,
 	has_method: string, // in a `match type` arm such as `has toWire`, the method it asks for, which is the language's own there
+	imports:    map[Import_Key]int, // which of the package's imports gives a file a name
+}
+
+@(private = "file")
+Import_Key :: struct {
+	part: int, // where the file starts
+	name: string,
 }
 
 @(private = "file")
@@ -587,12 +596,7 @@ symbol_of_const :: proc(w: ^Walker, b: ^Binding) -> Symbol {
 // The import that gives a file this name for a package, which says whether it's the package's own name or one the file chose.
 @(private = "file")
 import_named :: proc(w: ^Walker, name: string, offset: int) -> (Import_Decl, bool) {
-	start := part_start(w.file, offset)
-	for d in w.pkg.ast.imports {
-		if part_start(w.file, d.pos.offset) != start do continue
-		given := d.alias != "" ? d.alias : d.path[strings.last_index_byte(d.path, '/') + 1:]
-		if given == name do return d, true
-	}
+	if i, found := w.imports[Import_Key{part_start(w.file, offset), name}]; found do return w.pkg.ast.imports[i], true
 	return {}, false
 }
 
@@ -1589,6 +1593,12 @@ walk_package :: proc(index: ^Index, pkg: ^Package) {
 		value_at = -1,
 	}
 	ast := pkg.ast
+	// Room for a name in every 10 bytes, where programs have one in 11 to 25. The list is the largest thing here, and growing it copies it.
+	reserve(&index.uses, len(index.uses) + len(pkg.file.text) / 10)
+	for d, i in ast.imports {
+		key := Import_Key{part_start(pkg.file, d.pos.offset), d.alias != "" ? d.alias : d.path[strings.last_index_byte(d.path, '/') + 1:]}
+		if key not_in w.imports do w.imports[key] = i
+	}
 	for &d in ast.imports do walk_import(&w, &d)
 	for d in ast.sql.bindings {
 		append(&index.unnamed, Span{pkg.file, d.pos.offset, d.type_pos.offset})

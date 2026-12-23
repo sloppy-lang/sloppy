@@ -635,7 +635,7 @@ sort_uses :: proc(l: ^Lint) -> Uses {
 		}
 		if key not_in uses.of_key do uses.of_key[key] = make([dynamic]^Use)
 		append(&uses.of_key[key], &use)
-		if s := use.symbol; s.info != nil && (s.kind == .Variant || s.kind == .Field || s.kind == .Method) {
+		if s := &use.symbol; s.info != nil && (s.kind == .Variant || s.kind == .Field || s.kind == .Method) {
 			if s.info not_in uses.of_type do uses.of_type[s.info] = make([dynamic]^Use)
 			append(&uses.of_type[s.info], &use)
 		}
@@ -760,7 +760,7 @@ lint_imports :: proc(l: ^Lint, uses: ^Uses) {
 		written_here := uses.in_file[path_key(l.file, d.pos.offset)]
 		for use in written_here {
 			if use.offset >= d.pos.offset && use.offset < own_to do continue
-			s := use.symbol
+			s := &use.symbol
 			from_it := (s.kind == .Package || s.kind == .Import_Alias) && s.pkg == target || s.def_file == target.file || s.fn != nil && s.fn.pkg == target || s.info != nil && s.info.pkg == target
 			// `collections`, `tasks` and `sql` name what's another package's, and what's on it, as `fs` does the prelude's `fs.Info`.
 			from_it = from_it || s.info != nil && target.types[s.info.name] == s.info || s.fn != nil && s.fn.owner != nil && target.types[s.fn.owner.name] == s.fn.owner || s.fn != nil && target.fns[s.fn.name] == s.fn
@@ -775,7 +775,7 @@ lint_imports :: proc(l: ^Lint, uses: ^Uses) {
 			space, is_space := target.spaces[name.name]
 			if !is_space || space.file == nil do continue
 			for use in written_here {
-				s := use.symbol
+				s := &use.symbol
 				if (s.kind == .Package || s.kind == .Import_Alias) && s.pkg == space || s.def_file == space.file || s.fn != nil && s.fn.pkg == space || s.info != nil && s.info.pkg == space {
 					any = true
 					used_names[name.name] = true
