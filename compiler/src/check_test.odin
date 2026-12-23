@@ -1,6 +1,7 @@
 #+build !wasi
 package sloppy
 
+import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:mem"
@@ -290,34 +291,109 @@ sweep_takes :: proc(i: int) -> bool {
 	return !shard_ok || !shards_ok || shards < 1 || i % shards == shard
 }
 
+// How long checking one broken program can take before it counts as a blow-up: a few milliseconds is usual, so this is room for a machine running
+// everything else at once. Past `SWEEP_HANG_SECONDS` it isn't going to end, and it's stopped.
+SWEEP_SLOW_SECONDS :: 3
+SWEEP_HANG_SECONDS :: 30
+
+// Does `work` with `given` in a process forked from this one, and says how that went wrong, or nothing if it didn't. A sweep has each of its cases in one, from
+// where what the program imports is checked, which is most of the time a case would take. It's how `sloppy lsp` answers too: a case finds nothing that another
+// left, and one that crashes, doesn't end or ends the process is said by name, while the rest go on.
+in_a_fork :: proc(given: $T, work: proc(given: T), seconds: u32 = SWEEP_HANG_SECONDS) -> (wrong: string) {
+	pid := posix.fork()
+	if pid < 0 do return fmt.tprintf("couldn't be forked for: %v", posix.errno())
+	if pid == 0 {
+		// The test runner's handlers and its logger want its other threads, and a fork has only this one. How it ends is for the parent to say, with no dump of it.
+		no_dump: posix.rlimit
+		posix.setrlimit(.CORE, &no_dump)
+		for sig in ([]posix.Signal{.SIGILL, .SIGSEGV, .SIGBUS, .SIGTRAP, .SIGFPE, .SIGABRT, .SIGALRM}) do posix.signal(sig, auto_cast posix.SIG_DFL)
+		context.logger = {}
+		context.assertion_failure_proc = runtime.default_assertion_failure_proc
+		arena: virtual.Arena
+		if virtual.arena_init_growing(&arena) != nil do _exit(1)
+		context.allocator = virtual.arena_allocator(&arena)
+		posix.alarm(seconds)
+		work(given)
+		_exit(0)
+	}
+	status: i32
+	for posix.waitpid(pid, &status, {}) < 0 do if posix.errno() != .EINTR do return fmt.tprintf("couldn't be waited for: %v", posix.errno())
+	// Not asked whether a signal ended it, as Odin's `WIFSIGNALED` says so of every one that exits.
+	if posix.WIFEXITED(status) {
+		code := posix.WEXITSTATUS(status)
+		return code == 0 ? "" : fmt.tprintf("ended the process, with exit code %d", code)
+	}
+	sig := posix.WTERMSIG(status)
+	return sig == .SIGALRM ? fmt.tprintf("was still going after %d s", seconds) : fmt.tprintf("crashed, with %v", sig)
+}
+
+// Checks what `program` imports, for each of its cases to go on from in a fork, until `forget_imports`. All of it's in `arena`, as a case still wants what
+// would be temporary in a command that checks one program.
+check_imports_for_forks :: proc(arena: ^virtual.Arena, program: ^Source_File) {
+	context.allocator = virtual.arena_allocator(arena)
+	context.temp_allocator = context.allocator
+	check_imports(program)
+}
+
+forget_imports :: proc(arena: ^virtual.Arena) {
+	imports_checked = false
+	free_all(virtual.arena_allocator(arena))
+}
+
+// A sweep passes when nothing's said to be wrong, so what goes wrong has to be.
+@(test)
+a_fork_says_how_it_went_wrong :: proc(t: ^testing.T) {
+	Case :: struct {
+		work: proc(given: int),
+		said: string,
+	}
+	cases := []Case {
+		{proc(given: int) {}, ""},
+		// Each closes stderr first, so what Odin says of these isn't in the suite's log.
+		{proc(given: int) {posix.close(2); assert(given == 0, "given isn't 0")}, "crashed, with "},
+		{proc(given: int) {posix.close(2); xs := make([]int, given); xs[given] = 1}, "crashed, with "},
+		{proc(given: int) {posix.raise(.SIGSEGV)}, "crashed, with SIGSEGV"},
+		{proc(given: int) {os.exit(given)}, "ended the process, with exit code 3"},
+		{proc(given: int) {for do posix.pause()}, "was still going after 1 s"},
+	}
+	for k, i in cases {
+		said := in_a_fork(3, k.work, seconds = 1)
+		testing.expectf(t, k.said == "" ? said == "" : strings.has_prefix(said, k.said), "case %d: wanted %q, and it said %q", i, k.said, said)
+	}
+}
+
 // A compiler spends most of its life looking at half-typed code, so it has to survive any of it.
 @(test)
 broken_code_does_not_crash :: proc(t: ^testing.T) {
 	if TEST_TIER != "all" do return
+	Case :: struct {
+		program:  ^Source_File,
+		part:     Source_Part,
+		from, to: int, // the bytes of the part that are missing
+	}
 	paths := slice.concatenate([][]string{list_slop(TESTS_DIR + "/ok"), list_slop(TESTS_DIR + "/err")})
-	// The compiler never frees anything: right for one program, but tens of gigabytes for all of these.
 	arena: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
 	defer virtual.arena_destroy(&arena)
-	check_alone :: proc(arena: ^virtual.Arena, program: ^Source_File, part: Source_Part, pieces: ..string) {
-		context.allocator = virtual.arena_allocator(arena)
-		check_program(with_text(program, part, strings.concatenate(pieces)))
-		free_all(context.allocator)
-		free_all(context.temp_allocator)
-	}
 	runs := 0
 	for path, i in paths {
 		if !sweep_takes(i) do continue
 		program := load_file(path)
+		check_imports_for_forks(&arena, program)
+		defer forget_imports(&arena)
 		for part in parts_of(program) {
-			original := program.text[part.start:part.end]
-			step := max(len(original) / 150, 1)
-			for cut := 0; cut < len(original); cut += step {
-				// Cut short, as if still typing.
-				check_alone(&arena, program, part, original[:cut])
-				// With a piece missing from the middle.
-				check_alone(&arena, program, part, original[:cut], original[min(cut + 7, len(original)):])
-				runs += 2
+			length := part.end - part.start
+			step := max(length / 150, 1)
+			for from := 0; from < length; from += step {
+				// Cut short, as if still typing, and with a piece missing from the middle.
+				for to in ([]int{length, min(from + 7, length)}) {
+					wrong := in_a_fork(Case{program, part, from, to}, proc(k: Case) {
+						text := original_part(k.program, k.part)
+						check_program(with_text(k.program, k.part, strings.concatenate({text[:k.from], text[k.to:]})))
+					})
+					if wrong != "" do testing.expectf(t, false, "checking %s without its bytes %d to %d %s", part.path, from, to, wrong)
+					runs += 1
+				}
 			}
 		}
 	}
@@ -450,45 +526,18 @@ breakage_said :: proc(b: Breakage) -> string {
 	return ""
 }
 
-// How long checking one broken file can take before it counts as a blow-up: a few milliseconds is usual, so this is room for a machine running
-// everything else at once. Past `SWEEP_HANG_SECONDS` it isn't going to end, and the process says which case it was and stops.
-@(private = "file")
-SWEEP_SLOW_SECONDS :: 3
-@(private = "file")
-SWEEP_HANG_SECONDS :: 30
-
-// What the case being checked is, said by a signal handler if it doesn't end or it crashes, as the crash itself only says where in the compiler.
-@(private = "file")
-sweep_case: [1024]u8
-@(private = "file")
-sweep_case_len: int
-@(private = "file")
-SWEEP_CRASHES :: [?]posix.Signal{.SIGILL, .SIGSEGV, .SIGBUS, .SIGTRAP, .SIGFPE, .SIGABRT}
-@(private = "file")
-sweep_runners: [len(SWEEP_CRASHES)]posix.sigaction_t
-
-@(private = "file")
-sweep_hung :: proc "c" (sig: posix.Signal) {
-	said := " didn't end in time\n"
-	posix.write(2, &sweep_case[0], uint(sweep_case_len))
-	posix.write(2, raw_data(said), len(said))
-	_exit(1)
-}
-
-// Says which case it was, then gives the signal back to the test runner's handler, which it meets again as the crash happens again.
-@(private = "file")
-sweep_crashed :: proc "c" (sig: posix.Signal) {
-	said := " crashed\n"
-	posix.write(2, &sweep_case[0], uint(sweep_case_len))
-	posix.write(2, raw_data(said), len(said))
-	for crash, i in SWEEP_CRASHES do if crash == sig do posix.sigaction(sig, &sweep_runners[i], nil)
-}
-
 // A `.feature` file is text someone types too, so checking one never crashes or takes ages, however it's broken, and nor does checking its steps
 // while it's whole. A table row that was a lone `|` crashed the compiler, and a long line took 42 s, both found by reading the code.
 @(test)
 broken_features_do_not_crash :: proc(t: ^testing.T) {
 	if TEST_TIER != "all" do return
+	Case :: struct {
+		program:     ^Source_File,
+		part:        Source_Part,
+		whole, text: string, // the file that's broken: its path, and what it held
+		is_feature:  bool,
+		breakage:    Breakage,
+	}
 	programs := make([dynamic]string)
 	for dir in ([]string{TESTS_DIR + "/ok", TESTS_DIR + "/gherkin"}) {
 		entries, _ := os.read_all_directory_by_path(dir, context.allocator)
@@ -506,20 +555,11 @@ broken_features_do_not_crash :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
 	defer virtual.arena_destroy(&arena)
-	posix.signal(.SIGALRM, sweep_hung)
-	// On a stack of its own, as running out of stack is one way to crash, and the handler couldn't run on the one that ran out.
-	handler_stack := make([]byte, 256 * 1024)
-	alternate := posix.stack_t{ss_sp = raw_data(handler_stack), ss_size = len(handler_stack)}
-	previous_stack: posix.stack_t
-	posix.sigaltstack(&alternate, &previous_stack)
-	defer posix.sigaltstack(&previous_stack, nil)
-	crashed := posix.sigaction_t{sa_handler = sweep_crashed, sa_flags = {.ONSTACK}}
-	for crash, i in SWEEP_CRASHES do posix.sigaction(crash, &crashed, &sweep_runners[i])
-	defer for crash, i in SWEEP_CRASHES do posix.sigaction(crash, &sweep_runners[i], nil)
-	if source_overrides == nil do source_overrides = make(map[string]string)
 	runs, number := 0, 0
 	for dir in programs {
 		program := load_file(dir)
+		check_imports_for_forks(&arena, program)
+		defer forget_imports(&arena)
 		files := make([dynamic]string)
 		for part in parts_of(program) do append(&files, part.path)
 		entries, _ := os.read_all_directory_by_path(dir, context.allocator)
@@ -537,21 +577,15 @@ broken_features_do_not_crash :: proc(t: ^testing.T) {
 			for b in breakages(original, is_feature) {
 				number += 1
 				if !sweep_takes(number) do continue
-				{
-					context.allocator = virtual.arena_allocator(&arena)
-					text := broken_text(original, b)
-					sweep_case_len = copy(sweep_case[:], fmt.tprintf("checking %s with %s", path, breakage_said(b)))
-					if is_feature do source_overrides[whole] = text
-					started := time.tick_now()
-					posix.alarm(SWEEP_HANG_SECONDS)
-					check_program(with_text(program, part, is_feature ? original_part(program, part) : text))
-					posix.alarm(0)
-					took := time.duration_seconds(time.tick_since(started))
-					testing.expectf(t, took < SWEEP_SLOW_SECONDS, "checking %s with %s took %.1f s", path, breakage_said(b), took)
-					if is_feature do delete_key(&source_overrides, whole)
-				}
-				free_all(virtual.arena_allocator(&arena))
-				free_all(context.temp_allocator)
+				started := time.tick_now()
+				wrong := in_a_fork(Case{program, part, whole, original, is_feature, b}, proc(k: Case) {
+					text := broken_text(k.text, k.breakage)
+					if k.is_feature do source_overrides[k.whole] = text
+					check_program(with_text(k.program, k.part, k.is_feature ? original_part(k.program, k.part) : text))
+				})
+				took := time.duration_seconds(time.tick_since(started))
+				if wrong == "" && took >= SWEEP_SLOW_SECONDS do wrong = fmt.tprintf("took %.1f s", took)
+				if wrong != "" do testing.expectf(t, false, "checking %s with %s %s", path, breakage_said(b), wrong)
 				runs += 1
 			}
 		}

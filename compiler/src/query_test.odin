@@ -859,52 +859,58 @@ renaming_the_second_of_two_declarations_changes_only_its_file :: proc(t: ^testin
 	_ = os.remove_all(dir)
 }
 
-// Answering an editor must never crash, so the broken programs are asked every question, in this process, wherever the cursor is.
+// Answering an editor must never crash, so the broken programs are asked every question, wherever the cursor is, each in a fork, as `sloppy lsp` answers one.
 @(test)
 broken_code_gets_answers_or_nothing_but_no_crash :: proc(t: ^testing.T) {
 	if TEST_TIER != "all" do return
+	Question :: struct {
+		command, whole, text: string,
+		cursor:               int,
+	}
+	ask :: proc(q: Question) {
+		line, column := 1, 1
+		for i in 0 ..< min(q.cursor, len(q.text)) {
+			if q.text[i] == '\n' {
+				line += 1
+				column = 1
+			} else if q.text[i] & 0xC0 != 0x80 {
+				column += 1
+			}
+		}
+		source_overrides[q.whole] = q.text
+		_, _ = query_answer_lines(q.command, q.command == "symbols" ? q.whole : fmt.tprintf("%s:%d:%d", q.whole, line, column), "renamed")
+	}
 	paths := slice.concatenate([][]string{list_slop(TESTS_DIR + "/ok"), list_slop(TESTS_DIR + "/err"), {QUERY_PROJECT + "/main.slop", QUERY_PROJECT + "/shapes/shapes.slop", QUERY_PROJECT + "/store/store.slop"}})
 	arena: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
 	defer virtual.arena_destroy(&arena)
-	ask :: proc(arena: ^virtual.Arena, whole, text: string, cursor: int) {
-		context.allocator = virtual.arena_allocator(arena)
-		query_reset()
-		source_overrides[whole] = text
-		line, column := 1, 1
-		for i in 0 ..< min(cursor, len(text)) {
-			if text[i] == '\n' {
-				line += 1
-				column = 1
-			} else if text[i] & 0xC0 != 0x80 {
-				column += 1
-			}
-		}
-		place := fmt.tprintf("%s:%d:%d", whole, line, column)
-		_, _ = query_answer_lines("definition", place)
-		_, _ = query_answer_lines("hover", place)
-		_, _ = query_answer_lines("complete", place)
-		source_overrides[whole] = text
-		_, _ = query_answer_lines("references", place)
-		_, _ = query_answer_lines("rename", place, "renamed")
-		_, _ = query_answer_lines("symbols", whole)
-		query_reset()
-		free_all(context.allocator)
-		free_all(context.temp_allocator)
-	}
 	runs := 0
 	for path, i in paths {
 		if !sweep_takes(i) || path_is_dir(path) do continue
 		whole, _ := absolute_path(path, context.allocator)
 		data, err := os.read_entire_file(path, context.allocator)
 		if err != nil do continue
+		{
+			context.allocator = virtual.arena_allocator(&arena)
+			check_imports_for_forks(&arena, load_file(target_of_file(whole).path))
+		}
+		defer {
+			query_reset()
+			forget_imports(&arena)
+		}
 		original := string(data)
 		step := max(len(original) / 12, 1)
 		for cut := 0; cut < len(original); cut += step {
 			// Cut short with the cursor at the cut, and with a piece missing and the cursor somewhere before it.
-			ask(&arena, whole, original[:cut], cut)
-			ask(&arena, whole, strings.concatenate({original[:cut], original[min(cut + 7, len(original)):]}, context.temp_allocator), cut / 2)
-			runs += 2
+			for to, k in ([]int{len(original), min(cut + 7, len(original))}) {
+				text := strings.concatenate({original[:cut], original[to:]})
+				defer delete(text)
+				for command in ([]string{"definition", "hover", "complete", "references", "rename", "symbols"}) {
+					wrong := in_a_fork(Question{command, whole, text, k == 0 ? cut : cut / 2}, ask)
+					if wrong != "" do testing.expectf(t, false, "asking for the %s in %s without its bytes %d to %d %s", command, path, cut, to, wrong)
+				}
+				runs += 1
+			}
 		}
 	}
 	fmt.printfln("asked %d broken programs everything", runs)

@@ -1029,7 +1029,6 @@ resolve_imports :: proc(pkg: ^Package) {
 			}
 		}
 	}
-	mapped_spaces(pkg)
 }
 
 // The package a file already calls this, if it has one.

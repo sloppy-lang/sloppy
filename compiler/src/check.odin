@@ -368,10 +368,71 @@ Scanned_Import :: struct {
 
 c: Checker
 
+// A program is checked in two halves: what it imports, and then what's its own.
 check_program :: proc(file: ^Source_File) {
-	c = Checker {
-		file = file,
+	if !goes_on_from_imports(file) do check_imports(file)
+	imports_checked = false
+	if !file.gave_up do check_own(c.root)
+	offer_refusal_fixes()
+	refuse_library_c_names()
+	check_linked_defines()
+	say_interface_values(file)
+}
+
+// Whether `c` is as `check_imports` left it, with nothing wrong in how the program imports what it does.
+imports_checked: bool
+
+// The first half: starts the checker afresh, with the prelude and all that `file`'s program imports, which is most of the time a small program takes. It's the
+// same for the program however the rest of it changes, so what checks one again and again can do this once, and then `check_program` in a fork for each, which
+// goes on from here. In a fork, as checking what's the program's own adds to what it imports. The tests' sweeps through broken code do.
+check_imports :: proc(file: ^Source_File) {
+	check_prelude()
+	c.project_root = find_project_root(file.path)
+	c.project = load_project(c.project_root)
+	c.root = new_root_package(file)
+	scan_for_sql(file)
+	said := len(file.diagnostics)
+	imports_checked = check_imports_of(c.root) && len(file.diagnostics) == said
+}
+
+// Makes `file` the program whose imports `check_imports` checked, if it's the same one with something else in it, and what was checked would come to the same.
+@(private = "file")
+goes_on_from_imports :: proc(file: ^Source_File) -> bool {
+	if !imports_checked || file.path != c.root.file.path || len(file.parts) != len(c.root.file.parts) do return false
+	unread := file^
+	check_source_is_text(file)
+	ast := parse_file(file)
+	if file.gave_up || !imports_the_same(file, ast) {
+		file^ = unread
+		return false
 	}
+	if named, found := c.scanned_imports[c.root.ast]; found do c.scanned_imports[ast] = named
+	c.root.file, c.root.ast, c.user_ast = file, ast, ast
+	return true
+}
+
+// Whether this imports what the root package does, from the same files of it, and has what `scan_for_sql` looks for where that has it.
+@(private = "file")
+imports_the_same :: proc(file: ^Source_File, ast: ^File_AST) -> bool {
+	was := c.root.ast
+	if len(ast.imports) != len(was.imports) || len(ast.sql.schemas) != len(was.sql.schemas) do return false
+	if (len(ast.sql.queries) > 0) != (len(was.sql.queries) > 0) || (len(ast.sql.names) > 0) != (len(was.sql.names) > 0) do return false
+	for schema, i in ast.sql.schemas {
+		before := was.sql.schemas[i]
+		if schema.engine != before.engine || (schema.name == "") != (before.name == "") do return false
+	}
+	for d, i in ast.imports {
+		before := was.imports[i]
+		if d.path != before.path || d.alias != before.alias || d.star != before.star || len(d.names) != len(before.names) do return false
+		if part_index(file, d.pos.offset) != part_index(c.root.file, before.pos.offset) do return false
+		for name, k in d.names do if name.name != before.names[k].name do return false
+	}
+	return true
+}
+
+@(private = "file")
+check_prelude :: proc() {
+	c = Checker{}
 	pending_rules = make([dynamic]Pending_Rule) // not cleared: what held the last program's may be gone, as a test's allocator is after it
 	comptime_uses = make([dynamic]Comptime_Use)
 	merged_sources, sql_row_origins = nil, nil
@@ -420,21 +481,20 @@ check_program :: proc(file: ^Source_File) {
 	c.next_binding = 75
 	c.prelude_ast = prelude
 	c.in_prelude = false
-
-	c.project_root = find_project_root(file.path)
-	c.project = load_project(c.project_root)
-	c.root = new_root_package(file)
-	scan_for_sql(file)
-	check_package(c.root)
-	offer_refusal_fixes()
-	refuse_library_c_names()
-	check_linked_defines()
-	say_interface_values(file)
 }
 
 // Reads a package and what it imports. Imports can't go in a circle, so each package is done before what needs it: a package is only ever
 // checked on its own, and anything it looks at elsewhere is finished.
 check_package :: proc(pkg: ^Package) {
+	// As with the prelude: a library's names needn't differ from anything outside it, so adding to a library doesn't rename everything in the program using it.
+	numbered_from := c.next_binding
+	defer if pkg.lib != nil do c.next_binding = numbered_from
+	if check_imports_of(pkg) do check_own(pkg)
+}
+
+// Everything a package imports, which its own part is declared and checked against. False if the package can't be read to the end.
+@(private = "file")
+check_imports_of :: proc(pkg: ^Package) -> bool {
 	c.pkg, c.file = pkg, pkg.file
 	// A package of the program's own has been parsed already, to see what it imports and whether it has SQL. See scan_for_sql.
 	if pkg.ast == nil {
@@ -443,18 +503,26 @@ check_package :: proc(pkg: ^Package) {
 	}
 	ast := pkg.ast
 	if (pkg.lib != nil && len(pkg.lib.with) > 0) || (is_sql_pkg(pkg) && (c.libraries_imported["otel"] || c.libraries_imported["notify"])) do keep_last_of_each(pkg.file, ast)
-	// As with the prelude: a library's names needn't differ from anything outside it, so adding to a library doesn't rename everything in the program using it.
-	numbered_from := c.next_binding
-	defer if pkg.lib != nil do c.next_binding = numbered_from
 	// It stopped reading partway, so what comes next would only be errors about what it hasn't seen.
 	if pkg.file.gave_up {
 		pkg.failed = true
 		append(&c.packages, pkg)
-		return
+		return false
 	}
 	if pkg == c.root do c.user_ast = ast
 	append(&c.loading, pkg)
 	resolve_imports(pkg)
+	pop(&c.loading)
+	return true
+}
+
+// The rest of a package, once what it imports is checked.
+@(private = "file")
+check_own :: proc(pkg: ^Package) {
+	ast := pkg.ast
+	c.pkg, c.file = pkg, pkg.file
+	append(&c.loading, pkg)
+	mapped_spaces(pkg)
 	pop(&c.loading)
 	c.pkg, c.file = pkg, pkg.file
 	// After its imports, which are checked by now, so a query here can use a database one of them named, against that one's schema.

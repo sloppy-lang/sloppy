@@ -194,7 +194,6 @@ query_library_files :: proc() -> Answer {
 	return answer
 }
 
-@(private = "file")
 Target :: struct {
 	path:    string,
 	library: string, // or what's embedded: a library's name, or `prelude`
@@ -211,7 +210,7 @@ has_many_mains :: proc(files: []string) -> bool {
 	return mains > 1
 }
 
-@(private = "file")
+// The program that a query about this file checks.
 target_of_file :: proc(key: string) -> Target {
 	if strings.has_prefix(key, "<") {
 		name := strings.trim_suffix(key[1:len(key) - 1], ".slop")
