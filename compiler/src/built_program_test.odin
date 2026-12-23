@@ -109,7 +109,6 @@ built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (buil
 }
 
 // What a tool says of a program. One that isn't there is said to be missing, as what it would have found looks like nothing having been built.
-@(private = "file")
 built_read_with :: proc(t: ^testing.T, command: []string) -> string {
 	state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = command})
 	testing.expectf(t, err == nil && state.exit_code == 0, "the tests read what's built with `%s`, which has to be on the PATH: %v, exit %d: %s", command[0], err, state.exit_code, string(stderr))

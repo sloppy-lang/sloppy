@@ -3608,6 +3608,19 @@ fn main() {
 	}
 	ran, out := sloppy_in(".", "run", dir)
 	testing.expectf(t, ran == 0 && out == "5 Box(2, 2) 2 p1 3 3 p4\n", "exit %d:\n%s", ran, out)
+	// LLVM wrote those, for the names. The writer of a plain debug build has the flag read where it's asked about, with no call.
+	when ODIN_ARCH == .amd64 {
+		plain := fmt.aprintf("%s/out", dir)
+		state, said := sloppy_in(".", "build", "-o", plain, dir)
+		if testing.expectf(t, state == 0, "it didn't build:\n%s", said) {
+			calls, reads := 0, 0
+			for line in strings.split_lines(built_read_with(t, {"objdump", "-d", "--no-show-raw-insn", plain})) {
+				if strings.contains(line, "call ") && strings.contains(line, "<lab_unwound>") do calls += 1
+				if strings.contains(line, "cmpb ") && strings.contains(line, "$0x0,%fs:") do reads += 1
+			}
+			testing.expectf(t, calls == 0 && reads > 0, "%d calls ask whether a call began a panic, and %d reads", calls, reads)
+		}
+	}
 	_ = os.remove_all(dir)
 }
 

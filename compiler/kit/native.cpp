@@ -233,8 +233,8 @@ struct Object {
     std::vector<Object> runs;
 
     void say_tls(uint32_t s) {
-        if (defined) said.push_back({current, s, true});
-        else symbols[s].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_TLS);
+        if (!defined) symbols[s].st_info = ELF64_ST_INFO(STB_GLOBAL, STT_TLS);
+        else if (said.empty() || said.back().fn != current || said.back().symbol != s) said.push_back({current, s, true});
     }
     void say_weak(uint32_t s) {
         if (defined) { said.push_back({current, s, false}); return; }
@@ -722,7 +722,19 @@ struct Object {
                 text.push_back(ins.op == OP_WHEN ? '\x85' : '\x84'); // jne / je
                 branch(ins.target);
                 break;
-            case OP_CALL: case OP_CALL_PTR: case OP_GUARD: case OP_BYTE_AT: case OP_PANIC: {
+            case OP_GUARD: {
+                // Whether the call before began a panic, as `lab_unwound` says it in two dozen instructions. A program is an executable
+                // with the runtime in it, so the linker knows where the flag is from the thread's pointer.
+                const uint32_t flag = symbol("sl_unwinding");
+                say_tls(flag);
+                bytes("\x64\x80\x3c\x25"); // cmpb $0,%fs:sl_unwinding; jne cleanup
+                references.push_back({text.size(), ELF64_R_INFO(flag, R_X86_64_TPOFF32), 0});
+                word(0);
+                bytes("\x00\x0f\x85");
+                branch(ins.target);
+                break;
+            }
+            case OP_CALL: case OP_CALL_PTR: case OP_BYTE_AT: case OP_PANIC: {
                 const LabSig &callee = *ins.callee;
                 // Reserved physical calls after verification. Get and cast
                 // still need the runtime's retain; some transfers ownership.
@@ -805,10 +817,7 @@ struct Object {
                     bytes("\xe8");
                     reference(callee.name, R_X86_64_PLT32);
                 }
-                if (ins.op == OP_GUARD) {
-                    bytes("\x84\xc0\x0f\x85"); // test al,al; jne cleanup
-                    branch(ins.target);
-                } else if (ins.op == OP_BYTE_AT) {
+                if (ins.op == OP_BYTE_AT) {
                     bytes("\x48\x85\xc0\x0f\x88"); // test rax,rax; js cleanup
                     branch(ins.target);
                 } else if (callee.result == LAB_BOOL) {
