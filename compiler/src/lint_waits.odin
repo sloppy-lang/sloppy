@@ -182,6 +182,21 @@ lint_waits :: proc(file: ^Source_File, of_project: bool) {
 	for said in w.said do say_wait(said)
 }
 
+// The calls written in `f`, or in `closure` if it's that, that wait for somebody else who's asked there, for `write-not-undone`.
+waits_in :: proc(file: ^Source_File, f: ^Fn_Info, closure: ^Expr) -> (out: map[^Expr]bool) {
+	if c.waits == nil do return
+	w := Waits_Walk{g = c.waits, cut = max(int), file = file}
+	run_as_root :: proc(w: ^Waits_Walk, body: ^Wait_Body, out: ^map[^Expr]bool) {
+		clear(&w.found)
+		w.root, w.asked = new(Frame), {}
+		run_in(w, w.root, body, nil, {}, nil)
+		for r in w.found do out[r.at] = true
+	}
+	if closure == nil do for _, body in w.g.bodies do if body.f == f do run_as_root(&w, body, &out)
+	if closure != nil do for _, body in w.g.values do if body.closure == closure do run_as_root(&w, body, &out)
+	return
+}
+
 // Runs what's done in the transaction that's opened at `t`, for each way that its function is called.
 @(private = "file")
 look :: proc(w: ^Waits_Walk, t: Wait_Site, given: ^Way_In) {

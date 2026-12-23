@@ -148,6 +148,9 @@ Stand :: struct {
 	waited: bool, // it has waited on something else, whichever way led here
 	left:   bool, // nothing goes on from here
 	gave_up: bool, // as it returned an `Err`
+	// The last of `Pass.waiting` on the way here, and how many of `Pass.wrote` came before it, and before the one before it.
+	waiter: ^Expr,
+	old, older: int,
 }
 
 // What's known of a value that's a `Result`.
@@ -196,6 +199,8 @@ Pass :: struct {
 	touched: int, // how often something may have been written so far
 	out:     ^Stand, // where `break` and `continue` lead
 	loops:   int,
+	waiting: map[^Expr]bool, // the calls that wait for somebody else, as `waits_in` has them
+	waits:   int, // how many of those it has come to
 	returns: bool, // it has returned something other than an `Err`
 	quiet:   bool, // a `defer` writes, so it may undo things itself
 }
@@ -237,7 +242,15 @@ lint_undone :: proc(file: ^Source_File, of_project: bool) {
 	slice.sort_by(ours[:], proc(a, b: ^Stretch) -> bool {return a.file.path != b.file.path ? a.file.path < b.file.path : a.from < b.from})
 	for s in ours {
 		facts_of(&u, s)
-		if len(s.found) > 0 do say_undone(s)
+		if len(s.found) == 0 do continue
+		// A transaction shouldn't be held over a request or the like, so what's written before one is a piece of work of its own.
+		waiting := waits_in(file, s.f, s.closure)
+		if len(waiting) > 0 {
+			s.gone = .Checking // as it was the first time, for one that calls itself
+			pass_through(&u, s, waiting)
+			s.gone = .Done
+		}
+		if len(s.found) > 0 do say_undone(s, waiting)
 	}
 }
 
@@ -248,7 +261,7 @@ is_kept :: proc(s: ^Stretch) -> bool {
 }
 
 @(private = "file")
-say_undone :: proc(s: ^Stretch) {
+say_undone :: proc(s: ^Stretch, waiting: map[^Expr]bool) {
 	// Types are named as they are where it's written.
 	here := c.pkg
 	defer c.pkg = here
@@ -267,7 +280,11 @@ say_undone :: proc(s: ^Stretch) {
 	what := len(names) == 0 || len(names) > 3 ? "an error" : fmt.tprintf("`%s`", strings.join(names[:], "` or `", context.temp_allocator))
 	whose := "this closure"
 	if s.closure == nil do whose = s.f.owner != nil ? fmt.tprintf("`%s.%s`", s.f.owner.name, s.f.name) : fmt.tprintf("`%s`", s.f.name)
-	d := report(s.file, first.at.pos, end_on_line(s.file, first.at), fmt.aprintf("this can return %s after %s has written to the database, and nothing undoes that", what, whose), "Check for it before writing, or do it all in `db.transaction(() => { ... })`, which undoes what was written when it returns an `Err`. A write that's meant to stay can have a transaction of its own.")
+	help := "Check for it before writing, or do it all in `db.transaction(() => { ... })`, which undoes what was written when it returns an `Err`. A write that's meant to stay can have a transaction of its own."
+	for e in waiting do if e.pos.offset > wrote.at.pos.offset && e.pos.offset < first.at.end {
+		help = "Check for it before writing. A write that's meant to stay can have a transaction of its own. One around all of this would be open while it waits for something else."
+	}
+	d := report(s.file, first.at.pos, end_on_line(s.file, first.at), fmt.aprintf("this can return %s after %s has written to the database, and nothing undoes that", what, whose), help)
 	if d == nil do return
 	d.lint = "write-not-undone"
 	relate(d, wrote.at.pos, end_on_line(s.file, wrote.at), "what it has written by then")
@@ -630,25 +647,27 @@ facts_of :: proc(u: ^Undone, s: ^Stretch) -> Facts {
 	u.depth += 1
 	if s.closure == nil && s.f.decl.body == nil {
 		s.facts.waits = waits_elsewhere(s.f)
-	} else {
-		p := Pass{u = u, s = s}
-		st := Stand{asked = slice.clone([]Asked{{}})}
-		if s.closure == nil do go_through(&p, &st, s.f.decl.body)
-		else if block, is_block := s.closure.v.(Lambda).body.v.(Block_Expr); is_block do go_through(&p, &st, block.block)
-		else do evaluate(&p, &st, s.closure.v.(Lambda).body, returns = true)
-		if !st.left do end_of(&p, &st, {}, nil)
-		// What a library refuses isn't the program's to have asked first.
-		if is_users(s.file) do p.facts.refused = p.refused[:]
-		s.facts = p.facts
-		if !p.quiet {
-			kept := make([dynamic]Found)
-			for f in p.found do if !f.ends do append(&kept, f)
-			s.found = kept[:]
-		}
-	}
+	} else do s.facts = pass_through(u, s, nil)
 	u.depth -= 1
 	s.gone = .Done
 	return s.facts
+}
+
+// What `s` does, having found what it returns after it has written.
+@(private = "file")
+pass_through :: proc(u: ^Undone, s: ^Stretch, waiting: map[^Expr]bool) -> Facts {
+	p := Pass{u = u, s = s, waiting = waiting}
+	st := Stand{asked = slice.clone([]Asked{{}})}
+	if s.closure == nil do go_through(&p, &st, s.f.decl.body)
+	else if block, is_block := s.closure.v.(Lambda).body.v.(Block_Expr); is_block do go_through(&p, &st, block.block)
+	else do evaluate(&p, &st, s.closure.v.(Lambda).body, returns = true)
+	if !st.left do end_of(&p, &st, {}, nil)
+	// What a library refuses isn't the program's to have asked first.
+	if is_users(s.file) do p.facts.refused = p.refused[:]
+	kept := make([dynamic]Found)
+	if !p.quiet do for f in p.found do if !f.ends do append(&kept, f)
+	s.found = kept[:]
+	return p.facts
 }
 
 // Whether what has no body here waits on something other than the database and files: another server, a process, another task or a person.
@@ -662,7 +681,7 @@ waits_elsewhere :: proc(f: ^Fn_Info) -> bool {
 	if f.library == "" do return f.decl.is_blocking
 	if is_sql_pkg(f.pkg) do return false
 	for prefix in ([]string{"sl_brotli_", "sl_gzip_", "sl_zstd_"}) do if strings.has_prefix(f.name, prefix) do return false
-	return slice.contains(C_THAT_WAITS[:], f.name)
+	return slice.contains(C_THAT_WAITS[:], c_fn_name(f))
 }
 
 @(private = "file")
@@ -693,6 +712,7 @@ meet :: proc(a, b: Stand) -> Stand {
 	out := copy_of(a)
 	out.asked = a.asked[:common]
 	out.every, out.waited = a.every && b.every, a.waited && b.waited
+	if b.old < a.old do out.waiter, out.old, out.older = b.waiter, b.old, b.older
 	for w in b.wrote do if !slice.contains(out.wrote[:], w) do append(&out.wrote, w)
 	for f in b.ends do if !slice.contains(out.ends[:], f) do append(&out.ends, f)
 	clear(&out.passed)
@@ -803,7 +823,7 @@ go_through_for :: proc(p: ^Pass, st: ^Stand, s: ^Stmt, v: For_Stmt) {
 	evaluate(p, st, v.iterable)
 	came := came_of(p, v.iterable)
 	for key in ([]rawptr{s, rawptr(uintptr(s) + 2)}) do if b := c.bindings[key]; b != nil do p.came[b] = came
-	before := copy_of(st^)
+	before, waits := copy_of(st^), p.waits
 	turn :: proc(p: ^Pass, st: Stand, b: ^Block) -> Stand {
 		st := st
 		saved, out := p.out, Stand{left = true}
@@ -814,10 +834,10 @@ go_through_for :: proc(p: ^Pass, st: ^Stand, s: ^Stmt, v: For_Stmt) {
 	}
 	after := turn(p, copy_of(before), v.body)
 	// Once more, for what comes after an earlier turn's writes. One over a list or the like is one piece of work, where one over what comes in,
-	// as a channel's values, isn't.
+	// as a channel's values, isn't, and nor is one that waits for somebody else.
 	t := v.iterable.type != nil ? prune(v.iterable.type) : nil
 	whole := t != nil && t.kind == .Named && (t.info == list_info || t.info == range_info || is_list(t.info) || is_table(t.info))
-	if whole && p.loops < 3 && !after.left {
+	if whole && p.loops < 3 && !after.left && p.waits == waits {
 		again := copy_of(before)
 		again.ends = slice.clone_to_dynamic(after.ends[:])
 		for w in after.wrote {
@@ -861,6 +881,10 @@ evaluate :: proc(p: ^Pass, st: ^Stand, e: ^Expr, returns := false, unused := fal
 		evaluate(p, st, v.base)
 	case Call:
 		a = evaluate_call(p, st, e, v)
+		if e in p.waiting {
+			st.waiter, st.older, st.old = e, st.old, a.wrote > 0 ? a.wrote - 1 : len(p.wrote)
+			p.waits += 1
+		}
 	case Record_Lit:
 		for field in v.fields do if !field.from_default do evaluate(p, st, field.value)
 	case With_Expr:
@@ -1367,9 +1391,12 @@ refuse :: proc(p: ^Pass, st: ^Stand, a: Answer, at: ^Expr) {
 		for other in p.refused do known ||= other.pos == seen.pos && other.file == seen.file && other.what == seen.what
 		if !known do append(&p.refused, seen)
 	}
+	// What waits can be refused by whom it asks, or before it has asked.
+	old := st.waiter != nil && a.called == st.waiter ? st.older : st.old
 	for r in a.refused {
 		if same_refusal(r, st.passed[:]) do continue
 		next: for w in st.wrote {
+			if w < old do continue
 			wrote := p.wrote[w]
 			if slice.contains(a.on, w) do continue
 			for asked in st.asked do if slice.contains(asked.on, w) do continue next
