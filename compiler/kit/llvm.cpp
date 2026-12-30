@@ -690,12 +690,12 @@ struct Writer {
     static bool scalar(uint8_t kind) {
         return kind == LAB_BOOL || kind == LAB_I64 || kind == LAB_STR || kind == LAB_OBJ || kind == LAB_ADDR || kind == LAB_F64;
     }
+    // By way of a word. One that the other side says is a bool is 0 or 1 in its low byte, and can have anything above that.
     Value *convert(Value *v, uint8_t kind) {
         if (v->getType() == type(kind))
             return v;
-        if (v->getType()->isDoubleTy() || kind == LAB_F64)
-            return as(as(v, LAB_I64), kind);
-        return as(v, kind);
+        Value *word = as(v, LAB_I64);
+        return as(kind == LAB_BOOL ? ir.CreateTrunc(word, ir.getInt8Ty()) : word, kind);
     }
     // The call as the definition has it, with each value converted, or null
     // if the two differ in more than the words' types.
