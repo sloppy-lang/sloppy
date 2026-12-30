@@ -182,7 +182,6 @@ static bool llvm_verify() {
     return !text || std::atoi(text) != 0;
 }
 
-// The C bool ABI needs zeroext on both sides, including calls to lab_unwound.
 // A signature's parameters as LLVM's. A run of LAB_STACK words is one argument,
 // which a byval pointer puts in memory as it is.
 struct Params {
@@ -210,11 +209,16 @@ struct Params {
         }
     }
 
-    template<class T> void attributes(T *site, const LabSig &sig) const {
-        if (sig.result == LAB_BOOL)
+    // What a function's declaration, or a call of one, says of each value. Whoever makes a bool extends it to 32 bits, as a call can have a
+    // function's bool for a word (see `defined`). On x86-64 the other side counts on that, as C does there. On AArch64 C leaves what's above the
+    // low byte open, so nothing's said of a bool from the other side: a function's own parameters, or what a call gives. What a function gives
+    // itself, `body` says.
+    template<class T> void attributes(T *site, const LabSig &sig, bool arm64) const {
+        const bool call = std::is_same_v<T, CallInst>;
+        if (sig.result == LAB_BOOL && !arm64)
             site->addRetAttr(Attribute::ZExt);
         for (unsigned i = 0; i < sig.count; ++i)
-            if (sig.params[i] == LAB_BOOL)
+            if (sig.params[i] == LAB_BOOL && (call || !arm64))
                 site->addParamAttr(at[i].arg, Attribute::ZExt);
             else if (sig.params[i] == LAB_SRET) // which AArch64 passes in x8
                 site->addParamAttr(at[i].arg, Attribute::getWithStructRetType(site->getContext(), Type::getInt8Ty(site->getContext())));
@@ -513,6 +517,7 @@ struct Writer {
     LLVMContext context;
     Module module{"lab.ll", context};
     IRBuilder<NoFolder> ir{context};
+    bool arm64 = false; // it's for AArch64, where C's bool is only its low byte: see Params::attributes
     // With lines, the debug information (see `DebugLines`).
     std::unique_ptr<DebugLines> lines;
     // Nothing a lab function calls unwinds: C code, or other lab functions.
@@ -604,7 +609,7 @@ struct Writer {
         const Params to = params(sig);
         auto *ty = FunctionType::get(result_type(sig), to.types, false);
         auto *fn = Function::Create(ty, Function::ExternalLinkage, sig.name, module);
-        to.attributes(fn, sig);
+        to.attributes(fn, sig, arm64);
         if (nounwind)
             fn->setDoesNotThrow();
         return fn;
@@ -666,7 +671,7 @@ struct Writer {
                 if (Value *made = agree(*own, sig, args, target))
                     return made;
         result = ir.CreateCall(callee, target, args);
-        to.attributes(result, sig);
+        to.attributes(result, sig, arm64);
         if (nounwind)
             result->setDoesNotThrow();
         if (const int at = sret(sig); at >= 0)
@@ -712,7 +717,7 @@ struct Writer {
             converted.push_back(at < sig.count && own.params[at] != LAB_STACK ? convert(args[i], own.params[at]) : args[i]);
         }
         CallInst *made = ir.CreateCall(FunctionType::get(result_type(own), from.types, false), target, converted);
-        from.attributes(made, own);
+        from.attributes(made, own, arm64);
         if (nounwind)
             made->setDoesNotThrow();
         if (sig.result == LAB_VOID)
@@ -725,6 +730,8 @@ struct Writer {
 
     void body(const LabFn &f) {
         Function *fn = declare(f.sig);
+        if (f.sig.result == LAB_BOOL)
+            fn->addRetAttr(Attribute::ZExt);
         fn->addFnAttr("probe-stack", "inline-asm");
         // See `lower`: what's narrow is inlined before anything else is optimized.
         for (size_t i = 0; i < f.count; ++i)
@@ -1215,6 +1222,7 @@ static int emitModule(const LabModule *input, const char *path, char *error, siz
         return fail(target.error);
     Writer writer;
     writer.narrowed = optimized;
+    writer.arm64 = target.triple.isAArch64();
     writer.module.setTargetTriple(TRIPLE_ARG(target.triple));
     writer.module.setDataLayout(target.machine->createDataLayout());
     std::vector<uint32_t> all(input->count);
@@ -2666,6 +2674,7 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
         return;
     }
     Writer writer;
+    writer.arm64 = target.triple.isAArch64();
     writer.module.setTargetTriple(TRIPLE_ARG(target.triple));
     writer.module.setDataLayout(target.machine->createDataLayout());
     writer.nounwind = setting("LAB_LLVM_NOUNWIND", 1) != 0;
