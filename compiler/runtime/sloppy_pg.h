@@ -1284,13 +1284,14 @@ static const char *const SL_PG_STREAM_GONE = "this stream was ended before it wa
 
 /* How many rows are in the next batch, 0 once it's over, or -1 if it failed or isn't this connection's stream any more. A stream of 0 is one that's over. */
 static int64_t sl_pg_stream_next(SlPgDb *db, int64_t stream) {
-    PQclear(db->batch);
-    db->batch = NULL;
     if (!stream) return 0;
     if (db->stream != stream) {
         sl_pg_note(db, "SL003", SL_PG_STREAM_GONE, NULL);
         return -1;
     }
+    /* Only now, as the batch can be another stream's until here. */
+    PQclear(db->batch);
+    db->batch = NULL;
     SlPgWait wait = {0};
 #ifdef SLOPPY_USES_TASKS
     /* Everything else gets a turn between batches, whether or not the next is here already. */
