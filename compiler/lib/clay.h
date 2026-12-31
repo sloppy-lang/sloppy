@@ -2391,6 +2391,7 @@ void Clay__SizeContainersAlongAxis(bool xAxis) {
                         }
 
                         widthToAdd = CLAY__MAX(widthToAdd, sizeToDistribute / resizableContainerBuffer.length);
+                        bool changed = false;
 
                         for (int childIndex = 0; childIndex < resizableContainerBuffer.length; childIndex++) {
                             Clay_LayoutElement *child = Clay_LayoutElementArray_Get(&context->layoutElements, Clay__int32_tArray_GetValue(&resizableContainerBuffer, childIndex));
@@ -2402,10 +2403,15 @@ void Clay__SizeContainersAlongAxis(bool xAxis) {
                                 if (*childSize <= minSize) {
                                     *childSize = minSize;
                                     Clay__int32_tArray_RemoveSwapback(&resizableContainerBuffer, childIndex--);
+                                    changed = true;
                                 }
+                                if (*childSize != previousWidth) changed = true;
                                 sizeToDistribute -= (*childSize - previousWidth);
                             }
                         }
+                        // Added for Gooey: a share can be less than the step from one float to the next at the child's size, so adding it changes nothing.
+                        // Every pass after that would do the same, and this never ended.
+                        if (!changed) break;
                     }
                 // The content is too small, allow SIZING_GROW containers to expand
                 } else if (sizeToDistribute > 0 && growContainerCount > 0) {
@@ -2435,6 +2441,7 @@ void Clay__SizeContainersAlongAxis(bool xAxis) {
                         }
 
                         widthToAdd = CLAY__MIN(widthToAdd, sizeToDistribute / resizableContainerBuffer.length);
+                        bool changed = false;
 
                         for (int childIndex = 0; childIndex < resizableContainerBuffer.length; childIndex++) {
                             Clay_LayoutElement *child = Clay_LayoutElementArray_Get(&context->layoutElements, Clay__int32_tArray_GetValue(&resizableContainerBuffer, childIndex));
@@ -2446,10 +2453,13 @@ void Clay__SizeContainersAlongAxis(bool xAxis) {
                                 if (*childSize >= maxSize) {
                                     *childSize = maxSize;
                                     Clay__int32_tArray_RemoveSwapback(&resizableContainerBuffer, childIndex--);
+                                    changed = true;
                                 }
+                                if (*childSize != previousWidth) changed = true;
                                 sizeToDistribute -= (*childSize - previousWidth);
                             }
                         }
+                        if (!changed) break; // added for Gooey, as above
                     }
                 }
             // Sizing along the non layout axis ("off axis")

@@ -177,7 +177,7 @@ component FitsNothing(state: State) {
   if state.frame == 3 { print("in just the room for the ellipsis: ${int(gooey_item_w(it.id)) == room}") }
 }
 
-// A row that Clay never finished sharing out the room of, so the program hung. It prints how wide the box in it ended up.
+// Rows that Clay never finished sharing out the room of, so the program hung. Each prints how wide one of its boxes ended up.
 let LONG_TEXT = "text that goes on for a good deal longer than there's room for, ".repeat(5)
 
 // Characters that take no room, drawn tight, come to less than nothing. What's after them still gives way.
@@ -187,6 +187,25 @@ component NarrowText(state: State) {
     let it = interact()
     Box(width: .Fit, height: .Fit) { Text(LONG_TEXT, shorten: .End) }
     if state.frame == 3 { print("after text of no width: ${int(gooey_item_w(it.id))} of 300") }
+  }
+}
+
+// Each pass takes a little from the text, by how many boxes are beside it, until that's too little to change a float as large as its width.
+component ManyInARow(state: State) {
+  Box(width: .Fixed(1280.0)) {
+    let it = interact()
+    Box(width: .Fit, height: .Fit) { Text(LONG_TEXT, shorten: .End) }
+    for _ in 0..200 { Box(width: .Grow, height: .Fixed(1.0)) {} }
+    if state.frame == 3 { print("beside 200 boxes: ${int(gooey_item_w(it.id))} of 1280") }
+  }
+}
+
+// The same for boxes that grow: the last of the room, shared by all of them, is too little to change a float as large as each one's width.
+component LongRow(state: State) {
+  Box(width: .Fixed(393217.0)) {
+    let it = interact()
+    for _ in 0..24 { Box(width: .Grow, height: .Fixed(1.0)) {} }
+    if state.frame == 3 { print("24 boxes in 393217: ${int(gooey_item_w(it.id))} each") }
   }
 }
 
@@ -296,6 +315,8 @@ component Limits(state: State) {
         "--composing" => Composing(state)
         "--fits-nothing" => FitsNothing(state)
         "--narrow-text" => NarrowText(state)
+        "--many-in-a-row" => ManyInARow(state)
+        "--long-row" => LongRow(state)
         "--too-many-items" => TooManyItems(state)
         "--unrenderable" => Text(env.get("UNRENDERABLE") ?? "")
         _ => panic("what's ${state.mode}?")
