@@ -31,6 +31,8 @@ runs:
         sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
         # The compiler's tests read a program's functions from its debug information with it.
         sudo ln -sf /usr/bin/llvm-dwarfdump-18 /usr/local/bin/llvm-dwarfdump
+        # And a sanitizer's report says which line something is on only if it finds this one, by just this name.
+        sudo ln -sf /usr/bin/llvm-symbolizer-18 /usr/local/bin/llvm-symbolizer
         clang --version | head -1
 
     - name: Odin, kept
