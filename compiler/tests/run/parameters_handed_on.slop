@@ -1,0 +1,40 @@
+// Functions that call themselves with one of their own parameters in another's place, whose first call gives both the same. LLVM took them for never
+// changing (see CopyHandedOn in kit/llvm.cpp), so this has to print the same with `--release`: calls_that_hand_on_a_parameter runs it so.
+
+fn last(n: int, a: int, b: int) {
+  if n != 0 {
+    last(n - 1, b, 0)
+  } else {
+    print("last ${a}")
+  }
+}
+
+fn round(n: int, a: int, b: int, c: int) {
+  if n > 0 {
+    round(n - 1, b, c, 9)
+  } else {
+    print("round ${a} ${b} ${c}")
+  }
+}
+
+fn seenTwo(n: int, before: bool, now: bool): bool {
+  if n != 0 {
+    return seenTwo(n - 1, before: now, now: true)
+  }
+  return before
+}
+
+fn compared(n: int, a: int, b: int): string {
+  if n != 0 {
+    return compared(n - 1, b, 0)
+  }
+  return if a == 1 { "one" } else { "not one" }
+}
+
+fn main() {
+  let n = "a b c d e".split(" ").length // which nobody can know when it's built
+  last(n, 1, 1) // expect: last 0
+  round(n, 1, 1, 1) // expect: round 9 9 9
+  print("seen ${seenTwo(n, before: false, now: false)}") // expect: seen true
+  print("compared ${compared(n, 1, 1)}") // expect: compared not one
+}
