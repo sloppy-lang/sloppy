@@ -1625,7 +1625,8 @@ static int run_width_now(int64_t font, const char *text, size_t length) {
         w += one + tracking;
         i += n;
     }
-    return w;
+    /* Characters that take next to no room, drawn tight, can come to less than nothing, and beside that Clay shrinks nothing. */
+    return w > 0 ? w : 0;
 }
 
 /*
