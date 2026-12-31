@@ -23,7 +23,7 @@ fn worker(mailer: mail.Client): queue.Worker {
       messageId: "welcome-${w.userId}@shop.example.com",
     })
     return Ok()
-  }, retry: e => if mail.retryable(e) { queue.defaultRetry() } else { resilience.noRetries() })
+  }, retry: e => if mail.retryable(e) { queue.defaultRetry() } else { resilience.noRetries() }, transaction: false)
 }
 
 fn stateAfterOne(mailer: mail.Client, name: string): Result<string?, DbError> {

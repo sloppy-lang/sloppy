@@ -40,10 +40,11 @@
 //       messageId: "welcome-${w.userId}@shop.example.com",
 //     })
 //     return Ok()
-//   }, retry: e => if mail.retryable(e) { queue.defaultRetry() } else { resilience.noRetries() })
+//   }, retry: e => if mail.retryable(e) { queue.defaultRetry() } else { resilience.noRetries() }, transaction: false)
 //
-// A fixed `messageId` lets the receiving side see that a retried mail is the same one. Without a queue, `resilience.retry(policy, () => mailer.send(message),
-// when: mail.retryable)` retries in place. With `import std/log`, each failure is logged under `mail`, and with `import std/otel`, each send is a span.
+// With `transaction: false`, no database transaction is open while the mail is sent. A fixed `messageId` lets the receiving side see that a retried mail is the same
+// one. Without a queue, `resilience.retry(policy, () => mailer.send(message), when: mail.retryable)` retries in place. With `import std/log`, each failure is logged
+// under `mail`, and with `import std/otel`, each send is a span.
 //
 // It only sends. There's no DKIM signing, no pool of connections and no way to read mail.
 import std/net
