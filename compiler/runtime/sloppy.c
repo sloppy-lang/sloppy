@@ -278,7 +278,7 @@ static inline void sl_give_back(SlObj *o, size_t size_class) {
  * since objects are aligned to 16 bytes.
  */
 static _Thread_local uintptr_t sl_dead_head;
-_Thread_local bool sl_draining; /* in some object's `drop`. One that waits puts this aside meanwhile, for what other tasks let go of: see tasks.c */
+_Thread_local bool sl_draining; /* in some object's `drop`, which can't start unwinding, and which puts this aside while it waits: see tasks.c */
 
 void sl_free(SlObj *o) {
     /* A size class past the lists is a header that something wrote over, most likely the object before it running off its end. The count and the flag are the other side of the release that sent it here. Every object that dies comes through here, and one compare was 0.6% of the word count's instructions, so it's not in a release build. */

@@ -1,5 +1,5 @@
 // What's let go of while its task unwinds, which goes on afterwards, and what waits as it goes. Meanwhile other tasks run as they always do: what they let go of
-// goes there and then, and not once the first is done waiting.
+// goes there and then, and not once the first is done waiting. A cancel doesn't cut that wait short, as in a `defer`, and is noticed at the next one after it.
 import std/tasks { catchPanic }
 
 extern "support/cleanup.h" {
@@ -46,4 +46,21 @@ fn main() {
   // expect: seven, and it's gone, in a panic
   // expect: Err("the first")
   // expect: five waits, and it's gone
+
+  scope s {
+    s.spawn(() => {
+      defer print("cleaned up")
+      hold("eight waits")
+      print("then it stops where it waits next")
+      sleep(Duration.seconds(100))
+      print("never here")
+    })
+    yield()
+    s.cancel()
+    print("cancelled")
+  }
+  // expect: cancelled
+  // expect: eight waits, and it's gone
+  // expect: then it stops where it waits next
+  // expect: cleaned up
 }

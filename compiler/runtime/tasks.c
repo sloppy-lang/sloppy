@@ -98,7 +98,8 @@ const char *__tsan_default_suppressions(void) { return "called_from_lib:libcrypt
 
 _Thread_local uint8_t sl_unwinding;
 
-/* An object's being let go of here, and this is in its `drop`: see `sl_free`. */
+/* An object's being let go of here, and this is in its `drop`: see `sl_free`. What let go of it expects that it's gone afterwards, and nothing else. So a `drop`
+ * leaves `sl_unwinding` as it was: a panic there ends the program, and a cancel is noticed at the next wait after it, as after a `defer`. */
 extern _Thread_local bool sl_draining;
 
 bool sl_unwound(void) { return sl_unwinding != 0; }
@@ -379,6 +380,7 @@ struct SlTask {
     int shield; /* inside this many `defer`s, so cancelling only takes effect afterwards */
     int held; /* inside this many sl_hold_still, each of which is also one of `interrupted` */
     const char *held_where; /* the line that called the innermost of those */
+    const char *held_why; /* what giving way there is a panic with. It's here so that only a program with something that holds a task has the text */
     uint8_t unwinding; /* sl_unwinding while it isn't running */
     SlString *panic;
     SlObj *locals; /* `TaskLocal`'s frames, which only ever get read through current_task, so a switch has nothing to do for them */
@@ -1415,8 +1417,11 @@ static void schedule(bool finishing);
 
 /* Something's `drop` waits, and only that task is in it. What another lets go of meanwhile goes there and then, as what the first waits for can be just that. */
 __attribute__((cold, noinline)) static void schedule_in_drop(void) {
+    SlTask *t = current_task;
     sl_draining = false;
+    t->shield++; /* a cancel mustn't wake it, as `cancel_due` says there's none, and it would take what it waits for to be there */
     schedule(false);
+    t->shield--;
     sl_draining = true;
 }
 
@@ -1458,11 +1463,20 @@ static void schedule(bool finishing) {
     }
 }
 
+/* A `drop` waits with a cancel due, which it can't unwind for, so it goes on waiting. In what's given to `update` it can't do that either. */
+__attribute__((cold, noinline)) static bool cancel_in_drop(void) {
+    if (current_task->held > 0) sl_panic(current_task->held_where, current_task->held_why);
+    return false;
+}
+
 /* If this task has been cancelled, starts it unwinding. Every blocking operation checks this before and after parking. */
 static bool cancel_due(void) {
     SlTask *t = current_task;
     if ((!t->cancelled && !t->interrupted) || t->shield > 0) return false;
-    if (sl_unwinding == SL_UNWIND_NONE) sl_unwinding = SL_UNWIND_CANCEL;
+    if (sl_unwinding == SL_UNWIND_NONE) {
+        if (SL_UNLIKELY(sl_draining)) return cancel_in_drop();
+        sl_unwinding = SL_UNWIND_CANCEL;
+    }
     return true;
 }
 
@@ -1481,19 +1495,32 @@ static void report_panic(const char *where, const char *why, int len) {
     sl_print_trace();
 }
 
+/* Starts this task unwinding with `panic`, which has been said already, and which this takes. If it's unwinding with one, that stays the one. In a `drop` it can't
+ * unwind, so the program ends, as with a panic that nothing catches. */
+static void unwind_with(SlString *panic) {
+    if (SL_UNLIKELY(sl_draining)) {
+        sl_release(panic);
+        fflush(stdout);
+        exit(101);
+    }
+    SlTask *t = current_task;
+    if (t->panic) {
+        sl_release(panic);
+    } else {
+        t->panic = panic;
+    }
+    sl_unwinding = SL_UNWIND_PANIC;
+}
+
 void sl_panic_soft(const char *where, const char *why) {
     report_panic(where, why, (int)strlen(why));
-    SlTask *t = current_task;
-    if (!t->panic) t->panic = sl_string_copy(why, (int64_t)strlen(why));
-    sl_unwinding = SL_UNWIND_PANIC;
+    unwind_with(sl_string_copy(why, (int64_t)strlen(why)));
 }
 
 void sl_panic_quiet(const char *where, const char *why) {
     (void)where;
     sl_print_trace();
-    SlTask *t = current_task;
-    if (!t->panic) t->panic = sl_string_copy(why, (int64_t)strlen(why));
-    sl_unwinding = SL_UNWIND_PANIC;
+    unwind_with(sl_string_copy(why, (int64_t)strlen(why)));
 }
 
 extern void (*sl_panic_soft_hook)(const char *where, const char *why);
@@ -1506,16 +1533,11 @@ __attribute__((constructor)) static void checks_panic_softly(void) {
 
 void sl_panic_string_soft(const char *where, SlString *why) {
     report_panic(where, why->bytes, (int)why->len);
-    SlTask *t = current_task;
-    if (t->panic) {
-        sl_release(why);
-    } else {
-        t->panic = why;
-    }
-    sl_unwinding = SL_UNWIND_PANIC;
+    unwind_with(why);
 }
 
 SlString *sl_take_panic(void) {
+    SL_INVARIANT(!sl_draining); /* a panic in a `drop` has ended the program, so this one is from before it, and what it unwinds isn't done unwinding */
     SlTask *t = current_task;
     SlString *message = t->panic;
     t->panic = NULL;
@@ -1708,9 +1730,7 @@ static void spawn_failed(void) {
         reported_at = now;
         report_panic(sl_where, WHY, sizeof WHY - 1);
     }
-    SlTask *t = current_task;
-    if (!t->panic) t->panic = sl_string_copy(WHY, sizeof WHY - 1);
-    sl_unwinding = SL_UNWIND_PANIC;
+    unwind_with(sl_string_copy(WHY, sizeof WHY - 1));
 }
 
 size_t sl_task_stack_size(void) {
@@ -1860,6 +1880,8 @@ bool sl_task_held(void) { return current_task->held > 0; }
 /* Being interrupted is what every blocking operation already looks at, before and after parking, so it stops at the first of them and unwinds back to here, and what's in
  * a `defer` around this doesn't get to wait either. Nor does one in `f`, whose cancel `sl_defer_end` lets go on to here. */
 void sl_hold_still(SlClosure *f) {
+    /* An array, so that it's left out of a program that never gets here; a literal would stay with the rest. */
+    static const char WHY[] = "what's given to `update` can't give way: it slept, or used a channel or something else that waits, and another task would have changed this `Atom` and had that lost";
     SlTask *t = current_task;
     const int shield = t->shield;
     const char *const called_at = sl_where, *const outer = t->held_where;
@@ -1867,15 +1889,14 @@ void sl_hold_still(SlClosure *f) {
     t->interrupted++;
     t->held++;
     t->held_where = called_at;
+    t->held_why = WHY;
     SL_CLOSURE_RUN(f);
     t->held_where = outer;
     t->held--;
     t->interrupted--;
     t->shield = shield;
     /* Unwinding as a cancel here means `f` gave way, which is a panic. A task that really is being cancelled goes on unwinding as a cancel, and so does one that
-     * something outside this still interrupts, which says what happened when the unwinding reaches it. As an array, the text is left out of a program that never
-     * gets here; a literal would stay with the rest. */
-    static const char WHY[] = "what's given to `update` can't give way: it slept, or used a channel or something else that waits, and another task would have changed this `Atom` and had that lost";
+     * something outside this still interrupts, which says what happened when the unwinding reaches it. */
     if (sl_unwinding == SL_UNWIND_CANCEL && !t->interrupted && !t->cancelled) sl_panic_soft(called_at, WHY);
 }
 
@@ -2083,13 +2104,8 @@ void sl_scope_end(SlScope *s, bool early) {
     if (s->interrupted_owner) t->interrupted--;
     SL_INVARIANT_SLOW(t->interrupted >= 0); /* below nothing reads as interrupted for good, and every wait after this would give up at once */
     if (s->panic) {
-        if (t->panic) {
-            sl_release(s->panic);
-        } else {
-            t->panic = s->panic;
-        }
+        unwind_with(s->panic);
         s->panic = NULL;
-        sl_unwinding = SL_UNWIND_PANIC;
     }
     cancel_due();
 }
@@ -3749,14 +3765,7 @@ void sl_parallel_for(SlClosure *body, int64_t count, int64_t limit) {
     sl_release(locals);
 
     SlString *panic = atomic_load(&run.panic);
-    if (panic) {
-        if (self->panic) {
-            sl_release(panic);
-        } else {
-            self->panic = panic;
-        }
-        sl_unwinding = SL_UNWIND_PANIC;
-    }
+    if (panic) unwind_with(panic);
     cancel_due();
 }
 
