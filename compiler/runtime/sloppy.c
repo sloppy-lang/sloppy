@@ -651,7 +651,7 @@ static _Thread_local size_t sl_root_cursor;
 static _Thread_local SlStack sl_work, sl_black, sl_candidates, sl_garbage;
 static _Thread_local size_t sl_visits;
 /* Not static, as with sl_weak_freed. */
-int64_t (*sl_idle_hook)(void);
+int64_t (*sl_idle_hook)(SlRunElsewhere *elsewhere);
 void (*sl_audit_hook)(void);
 
 static const SlCycleType *sl_type_of(SlObj *o) {
@@ -773,8 +773,8 @@ static void sl_collect_white(SlObj *root) {
     }
 }
 
-/* Each is held only by the others, so each is kept while they all let go of what they hold, and only then given back. */
-static void sl_free_garbage(void) {
+/* Nothing can reach what's in `sl_garbage` from here on. Each is held only by the others, so each is kept while they all let go of what they hold. */
+static void sl_seal_garbage(void) {
     for (size_t i = 0; i < sl_garbage.len; i++) {
         SlObj *o = sl_garbage.items[i];
         /* Nothing released these, so this is the only place that says they may go: nothing outside holds one, and it isn't something trial deletion never visits. */
@@ -782,6 +782,12 @@ static void sl_free_garbage(void) {
         if (o->flags & SL_WEAK) sl_weak_freed(o);
         o->rc = 1u << 30;
     }
+}
+
+/* Something a package's C cleans up can wait here, and other tasks run meanwhile. `sl_garbage` isn't empty until it's all done, and no sweep starts before that: it
+ * would follow references to what's already been freed. */
+static void sl_free_garbage(void *unused) {
+    (void)unused;
     for (size_t i = 0; i < sl_garbage.len; i++) sl_garbage.items[i]->drop(sl_garbage.items[i]);
     for (size_t i = 0; i < sl_garbage.len; i++) sl_give_back(sl_garbage.items[i], sl_garbage.items[i]->size_class);
     sl_garbage.len = 0;
@@ -880,12 +886,14 @@ static uint64_t sl_clock_ns(void) {
 /*
  * When the program has nothing to do, a share of the roots is swept. Once a sweep has been round them all, another starts only if something's been made or freed
  * since it began. Each share is about SL_CYCLE_BUDGET objects, well under a millisecond, and the next waits 50 times as long as that one took, so this is at most
- * 2% of the time. An unfinished sweep says how long until it wants to go on, so a program about to wait for good is woken for it.
+ * 2% of the time, not counting what freeing the garbage takes. An unfinished sweep says how long until it wants to go on, so a program about to wait for good is
+ * woken for it.
  */
 static _Thread_local uint64_t sl_sweep_began, sl_swept_at, sl_next_share;
 static _Thread_local bool sl_sweeping;
 
-static int64_t sl_cycles_idle(void) {
+static int64_t sl_cycles_idle(SlRunElsewhere *elsewhere) {
+    if (sl_garbage.len) return -1; /* a cleanup is waiting for something, which is what the program waits for too */
     uint64_t activity = SL_COUNT_OF(sl_alloc_count) + SL_COUNT_OF(sl_free_count);
     if (!sl_sweeping) {
         if (activity == sl_swept_at || sl_roots.len == 0) return -1;
@@ -898,13 +906,16 @@ static int64_t sl_cycles_idle(void) {
     if (started >= sl_next_share) {
         sl_mark_from_roots(SL_CYCLE_BUDGET);
         for (size_t i = 0; i < sl_candidates.len; i++) sl_collect_white(sl_candidates.items[i]);
-        sl_free_garbage();
+        sl_seal_garbage();
+        const bool handed_on = sl_garbage.len && elsewhere && elsewhere(sl_free_garbage, NULL);
+        if (!handed_on) sl_free_garbage(NULL);
         if (sl_root_cursor >= sl_roots.len) {
             sl_sweeping = false;
             sl_swept_at = sl_sweep_began;
         }
         uint64_t ended = sl_clock_ns();
         sl_next_share = ended + 50 * (ended - started);
+        if (handed_on) return 0;
         started = ended;
         /* What it freed is something that happened, so there's one more sweep to see that nothing else came of it. */
         if (!sl_sweeping && SL_COUNT_OF(sl_alloc_count) + SL_COUNT_OF(sl_free_count) == sl_swept_at) return -1;
@@ -912,8 +923,8 @@ static int64_t sl_cycles_idle(void) {
     return (int64_t)((sl_next_share - started) / 1000000 + 1);
 }
 
-int64_t sl_idle(void) {
-    int64_t again = sl_idle_hook ? sl_idle_hook() : -1;
+int64_t sl_idle(SlRunElsewhere *elsewhere) {
+    int64_t again = sl_idle_hook ? sl_idle_hook(elsewhere) : -1;
 #if SL_TRIM
     if (sl_freed_bytes >= SL_TRIM_AFTER) {
         const uint64_t now = sl_clock_ns(), since = now - sl_trimmed_at;
@@ -980,6 +991,7 @@ static void sl_say_step(SlBuilder *b, SlObj *from, const char *label) {
 
 /* At the end, under SLOPPY_CHECK_LEAKS: everything is a candidate, with no budget, and each cycle that's garbage is reported once, by its types and fields. */
 static void sl_cycles_audit(void) {
+    if (sl_garbage.len) return; /* the program ended while a cleanup waited, and what's half freed can't be gone through */
     sl_root_cursor = 0;
     sl_sweep++;
     sl_mark_from_roots(SIZE_MAX / 4);

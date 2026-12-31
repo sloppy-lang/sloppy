@@ -1,0 +1,71 @@
+// What waits as it goes, held by a cycle, so the collector lets go of it. It runs when no task can, on whichever parked last or has just finished. The cleanup
+// can wait there as anywhere, other tasks run meanwhile, and what they leave behind is collected once it's done.
+import std/tasks { Weak }
+
+extern "support/cleanup.h" {
+  type Thing drops thing_free
+  fn thing_new(does: string): Thing
+}
+
+mutable type Holder = { var self: Holder?, thing: Thing? }
+
+fn holdInCycle(does: string): Weak<Holder> {
+  let holder = Holder { self: None, thing: if does == "" { None } else { Some(thing_new(does)) } }
+  holder.self = Some(holder)
+  return Weak.new(holder)
+}
+
+fn untilGone(weak: Weak<Holder>) {
+  for _ in 0..5000 {
+    if weak.get() == None { return }
+    sleep(Duration.millis(1))
+  }
+  print("it was never collected")
+}
+
+fn main() {
+  // This task is the one that parks.
+  let one = holdInCycle("one waits")
+  untilGone(one)
+  sleep(Duration.millis(200))
+  // expect: one waits, and it's gone
+
+  // It gives way more than once, and it holds two.
+  let _ = [holdInCycle("two waits, gives way"), holdInCycle("two waits, gives way")]
+  sleep(Duration.millis(300))
+  // expect: two waits, gives way, and it's gone
+  // expect: two waits, gives way, and it's gone
+
+  // A task that has finished, with another still going.
+  scope s {
+    s.spawn(() => sleep(Duration.millis(200)))
+    s.spawn(() => {
+      yield()
+      let _ = holdInCycle("three waits")
+    })
+  }
+  // expect: three waits, and it's gone
+
+  // More is left behind while one waits, which goes after it.
+  let _ = holdInCycle("four waits")
+  sleep(Duration.millis(10))
+  let left: MutList<Weak<Holder>> = MutList.empty()
+  for _ in 0..1000 { left.push(holdInCycle("")) }
+  let last = holdInCycle("five")
+  untilGone(last)
+  for weak in left { untilGone(weak) }
+  print("all of them")
+  // expect: four waits, and it's gone
+  // expect: five, and it's gone
+  // expect: all of them
+
+  // On another core.
+  scope s {
+    s.parallel(() => {
+      let six = holdInCycle("six waits")
+      untilGone(six)
+      sleep(Duration.millis(200))
+    }).wait()
+  }
+  // expect: six waits, and it's gone
+}
