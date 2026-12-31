@@ -238,7 +238,11 @@ void *sl_weak_new(SlObj *o); /* a slot that every `Weak` to `o` shares, counted,
 void *sl_weak_get(void *slot); /* what it refers to, retained, or NULL */
 void *sl_cycle_root(void *o);
 void sl_cycle_forget(SlObj *o);
-int64_t sl_idle(void); /* nothing to run, and the scheduler or frame loop is about to wait: returns how long at most, in ms, or -1 for no limit */
+/* Has `f` run soon, where it can wait for something. False if it can't. */
+typedef bool SlRunElsewhere(void (*f)(void *), void *arg);
+/* Nothing to run, and the scheduler or frame loop is about to wait: returns how long at most, in ms, or -1 for no limit. It can free things whose cleanup waits, so
+ * a caller that can't wait itself says where to do that. */
+int64_t sl_idle(SlRunElsewhere *elsewhere);
 void sl_report_leaks(void); /* for SLOPPY_CHECK_LEAKS, when objects are still alive at the end */
 
 /* An `extern` type that `drops`: a counted object around C's pointer. Its last release closes the pointer, unless dropping it by hand already did and left it NULL. */

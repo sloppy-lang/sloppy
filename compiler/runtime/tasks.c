@@ -1304,6 +1304,28 @@ static bool stdout_waiting(void) {
 #endif
 }
 
+static SlTask *task_new(SlScope *s);
+
+/* The scope of what this thread's scheduler starts for itself, which nothing waits for. */
+static SlScope *own_scope(void) {
+    sched.worker_scope.h.rc = 1;
+    sched.worker_scope.h.flags = SL_IMMORTAL;
+    sched.worker_scope.owner = thread_task;
+    return &sched.worker_scope;
+}
+
+/* For `sl_idle`. It's called on the stack of a task that has already said what it's waiting for, or that has finished, so it can't wait for anything else. */
+static bool run_on_own_task(void (*f)(void *), void *arg) {
+    SlTask *t = task_new(own_scope());
+    if (!t) return false;
+    /* Whoever happened to be parking has nothing to do with it. */
+    sl_release(t->locals);
+    t->locals = NULL;
+    t->c_fn = f;
+    t->c_arg = arg;
+    return true;
+}
+
 /* Wakes whoever is due, and if `block`, waits until someone is. */
 static void poll_reactor(bool block) {
     reactor_init();
@@ -1312,7 +1334,7 @@ static void poll_reactor(bool block) {
     if (sched.deadlines && now >= sched.next_sweep) sweep_deadlines(now);
 
     int timeout = 0;
-    int64_t idle_ms = block && !sched.run_head ? sl_idle() : -1;
+    int64_t idle_ms = block && !sched.run_head ? sl_idle(run_on_own_task) : -1;
     if (block && !sched.run_head) {
         const int64_t stacks_ms = stacks_idle(now);
         if (stacks_ms >= 0 && (idle_ms < 0 || stacks_ms < idle_ms)) idle_ms = stacks_ms;
@@ -3346,9 +3368,7 @@ static void *worker_thread(void *arg) {
     current_task = thread_task = &own;
     sl_worker_thread = true;
     this_core = w - workers + 1;
-    sched.worker_scope.h.rc = 1;
-    sched.worker_scope.h.flags = SL_IMMORTAL;
-    sched.worker_scope.owner = &own;
+    own_scope();
     sl_counts_share();
     signals_init();
     wake_listen();
@@ -3705,9 +3725,7 @@ void sl_parallel_wait(void *handle) {
 
 /* The first thread can be given work from here on, in a scope of its own as a worker's is. */
 static void first_core_here(void) {
-    sched.worker_scope.h.rc = 1;
-    sched.worker_scope.h.flags = SL_IMMORTAL;
-    sched.worker_scope.owner = thread_task;
+    own_scope();
     pthread_mutex_lock(&pool.mutex);
     first_core.sched = &sched;
     pthread_mutex_unlock(&pool.mutex);

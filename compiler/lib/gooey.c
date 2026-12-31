@@ -44,7 +44,7 @@
 #endif
 
 /* From the runtime, for when there's nothing to do: it gives memory back and looks for garbage cycles. */
-extern int64_t sl_idle(void);
+extern int64_t sl_idle(bool (*elsewhere)(void (*f)(void *), void *arg));
 
 /* Embedded, so a program has nothing to find at run time. The compiler writes the font files next to this file. */
 static const unsigned char FONT_SANS[] = {
@@ -2700,7 +2700,7 @@ static bool replay_still_settling(const ReplayLine *line) {
         G.settling = NULL;
         return false;
     }
-    (void)sl_idle(); /* a replay's way of waiting */
+    (void)sl_idle(NULL); /* a replay's way of waiting */
     SDL_Delay(1);
     return true;
 }
@@ -2843,7 +2843,7 @@ bool gooey_frame_begin(void) {
         } else {
             /* Nothing to do: sleep until something happens, or the next requested wake. A ready task counts as something, so the runtime is told it's idle only when
              * none is (on this thread, never the watcher's), and it can ask to be back sooner. */
-            const int64_t idle_ms = tasks_due == 0 ? -1 : sl_idle();
+            const int64_t idle_ms = tasks_due == 0 ? -1 : sl_idle(NULL);
             const double until = G.wake_at > 0 ? G.wake_at - now : 1.0;
             Sint32 ms = until <= 0 ? 0 : until > 1.0 ? 1000 : (Sint32)(until * 1000) + 1;
             if (tasks_due >= 0 && tasks_due < ms) ms = (Sint32)tasks_due;
