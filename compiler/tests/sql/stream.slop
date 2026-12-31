@@ -243,6 +243,18 @@ fn cancelledTask() {
   }
 }
 
+// One that's over is still over once another has the connection, and asking it again leaves the other's rows alone.
+fn overWhileAnother(db: Db): Result<void, DbError> {
+  let over = try series(db, 3, 10)
+  while let _ = try over.next() {}
+  let next = try series(db, 3, 10)
+  let one = try next.next()
+  let after = try over.next()
+  print("${debug(one?.n)}, ${after == None}, ${debug((try next.next())?.n)}")
+  next.close()
+  return Ok()
+}
+
 fn main(): Result<void, UniqueViolation | DbError> {
   let db = try Db.connect(env.get("DATABASE_URL") ?? "")
   try reset(db)
@@ -252,6 +264,7 @@ fn main(): Result<void, UniqueViolation | DbError> {
   try stopsEarlyInATransaction(db)
   try failsPartway(db)
   try oneAtATime(db)
+  try overWhileAnother(db)
   try undone(db)
   cancelledTask()
   if let Err(e) = sleepWithin(db, 100) { print(e.toString()) }
@@ -269,6 +282,7 @@ fn main(): Result<void, UniqueViolation | DbError> {
 // expect: -2 -3 -5 -10 22012
 // expect: 50002 notes after
 // expect: SL003
+// expect: Some(1), true, Some(2)
 // expect: undone: SL003
 // expect: 50002 notes kept
 // expect: cancelled stream cleaned up

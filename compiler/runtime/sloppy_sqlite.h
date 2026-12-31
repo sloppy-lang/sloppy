@@ -982,14 +982,15 @@ static int64_t sl_sqlite_stream_next(SlSqliteDb *db, int64_t stream) {
 #ifdef SLOPPY_USES_TASKS
     if (sl_sqlite_elsewhere(db)) return -1;
 #endif
-    if (db->batch) sl_sqlite_clear(db->batch);
-    db->batch = NULL;
     if (!stream) return 0;
     if (db->stream != stream) {
         sl_sqlite_note(db, "SL003", "this stream was ended before it was read to the end, as when the pool it's from took its connection back or its transaction "
                                     "was undone, so its rows are gone: read it inside `use` or the transaction", NULL);
         return -1;
     }
+    /* Only now, as the batch can be another stream's until here. */
+    if (db->batch) sl_sqlite_clear(db->batch);
+    db->batch = NULL;
     if (db->stream_done) {
         sl_sqlite_stream_over(db);
         return 0;

@@ -70,6 +70,15 @@ fn run(db: Db): Result<void, UniqueViolation | DbError> {
   try firstFew(db) // expect: stopped at 3
   print("${try count(db)}") // expect: 2500
 
+  // One that's over is still over once another has the connection, and asking it again leaves the other's rows alone.
+  let over = try notes(db, 5000)
+  while let _ = try over.next() {}
+  let next = try notes(db, 10)
+  let one = try next.next()
+  let after = try over.next()
+  print("${debug(one?.body)}, ${after == None}, ${debug((try next.next())?.body)}") // expect: Some("note 0"), true, Some("note 1")
+  next.close()
+
   // An empty result ends at once.
   try db.sql { delete from notes }
   let none = try notes(db, 10)
