@@ -240,13 +240,17 @@ fn Client.tokens(self, form: List<(string, string)>): Result<Tokens, Failure> {
   })
 }
 
+// What this needs of an ID token's payload, whoever signed it.
+fn payloadOf(idToken: string): Result<IdClaims, Failure> {
+  let payload = Bytes.fromBase64(idToken.split(".").get(1) ?? "", url: true).ok()?.toText() ?? ""
+  return json.decode<IdClaims>(payload).mapErr(_ => Failure.IdToken { why: jwt.Failure.MissingClaim { name: "sub" } })
+}
+
 // What an ID token says, as the program's type and as what this needs of it, once `jwt` has checked its signature, issuer, audience and dates. It's checked once,
 // and then its payload, which is the same bytes, is read a second time.
 fn Client.idClaims<C: Marshal>(self, idToken: string, format: json.Format): Result<(C, IdClaims), Failure> {
   let claims = self.provider.keys.verify<C>(idToken, issuer: self.provider.issuer, audience: self.clientId, format: format) else why { return Err(Failure.IdToken { why }) }
-  let payload = Bytes.fromBase64(idToken.split(".").get(1) ?? "", url: true).ok()?.toText() ?? ""
-  let own = json.decode<IdClaims>(payload) else { return Err(Failure.IdToken { why: jwt.Failure.MissingClaim { name: "sub" } }) }
-  return Ok((claims, own))
+  return Ok((claims, try payloadOf(idToken)))
 }
 
 // The callback: what the provider sent this browser back with, checked against the cookie `login` set. The `state` is compared, the code is exchanged with its
@@ -276,13 +280,22 @@ pub fn Client.finish<C: Marshal>(self, req: Request, format: json.Format = json.
 
 // New tokens for a refresh token. A `TokenRefused` means the provider won't go on with this login: the user logged out there, was disabled, or the token ran
 // out. A provider that rotates refresh tokens returns a new one, and the old one is then spent, so two requests mustn't refresh at once: `logins` sees to that. An ID
-// token that comes back is checked like the first, except for its nonce, and has to be `subject`'s if that's passed.
+// token that comes back is checked like the first, except for its nonce, and has to be `subject`'s if that's passed. If that check fails or the call is cancelled,
+// the new refresh token is lost.
 pub fn Client.refresh(self, refreshToken: Redacted<string>, subject: string? = None): Result<Tokens, Failure> {
+  return self.checked(try self.unchecked(refreshToken, subject))
+}
+
+// The first half of `refresh`: what the provider sends, unless its ID token names someone else, or nobody. No key is needed to see that.
+fn Client.unchecked(self, refreshToken: Redacted<string>, subject: string?): Result<Tokens, Failure> {
   let tokens = try self.tokens([("grant_type", "refresh_token"), ("refresh_token", refreshToken.reveal())])
-  if let idToken = tokens.idToken {
-    let own = (try self.idClaims<IdClaims>(idToken, SNAKE))[1]
-    if let expected = subject, own.sub != expected { return Err(Failure.WrongSubject) }
-  }
+  if let expected = subject, let idToken = tokens.idToken, (try payloadOf(idToken)).sub != expected { return Err(Failure.WrongSubject) }
+  return Ok(tokens)
+}
+
+// The second half: whether that ID token checks out, which can wait for the provider's keys.
+fn Client.checked(self, tokens: Tokens): Result<Tokens, Failure> {
+  if let idToken = tokens.idToken { let _ = try self.idClaims<IdClaims>(idToken, SNAKE) }
   return Ok(tokens)
 }
 
