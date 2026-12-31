@@ -38,14 +38,33 @@ logging out at the provider doesn't say who	compiler/lib/oidc.slop	if let hint =
 the login cookie stays after a login	compiler/lib/oidc_session.slop	  return self.client.cleared(started)	  return started
 a session isn't tied to the provider's	compiler/lib/oidc_session.slop	user: Some(login.subject), external: login.sid) else why {	user: Some(login.subject), external: None) else why {
 a session isn't tied to its user	compiler/lib/oidc_session.slop	user: Some(login.subject), external: login.sid) else why {	user: None, external: login.sid) else why {
-a request that waited refreshes again	compiler/lib/oidc_session.slop	  if !self.due(kept, now) { return Some(kept) }	  if false { return Some(kept) }
+every request that finds a refresh due does it	compiler/lib/oidc_session.slop	    until = if self.due(held, now) {	    until = if true {
+a request doesn't say that it's refreshing	compiler/lib/oidc_session.slop	held with { retryAfter: until, refreshing: until }	held with { retryAfter: until }
+a refresh is taken over at once	compiler/lib/oidc_session.slop	Some(now.add(self.client.provider.http.timeout).add(KEEP_WITHIN))	Some(now)
+a refresh is never taken over	compiler/lib/oidc_session.slop	Some(now.add(self.client.provider.http.timeout).add(KEEP_WITHIN))	Some(now.add(Duration.hours(2)))
+a request refreshes a session that another is refreshing	compiler/lib/oidc_session.slop	  if kept.busy(now) { return false }	  if false { return false }
+a request that waited refreshes again	compiler/lib/oidc_session.slop	  while kept.accessToken == found.data.accessToken {	  while kept.accessToken == kept.accessToken {
+a request doesn't wait for another's refresh	compiler/lib/oidc_session.slop	    if !kept.busy(now) { return Ok(Some(kept)) }	    if !kept.busy(now) || true { return Ok(Some(kept)) }
+a cancelled refresh holds up the others	compiler/lib/oidc_session.slop	  defer if let mine = until {	  defer if let mine = until, mine.compare(mine) != 0 {
+a cancelled refresh loses the new refresh token	compiler/lib/oidc_session.slop	      defer { stored = self.insist(	      { stored = self.insist(
+a refusal ends a session that another request took over	compiler/lib/oidc_session.slop	if held.taken(until) || held.refreshToken != Some(token) {	if held.refreshToken != Some(token) {
+a refusal of a spent refresh token ends the session	compiler/lib/oidc_session.slop	if held.taken(until) || held.refreshToken != Some(token) {	if held.taken(until) {
+a request that was taken over counts all the same	compiler/lib/oidc_session.slop	    if held.taken(until) || held.accessToken	    if held.accessToken
+new tokens are dropped where the program wrote the session out	compiler/lib/oidc_session.slop	return self.refreshing is Some(_) && self.refreshing != mine	return self.refreshing != mine
+tokens that the program stored during a refresh are overwritten	compiler/lib/oidc_session.slop	if held.taken(until) || held.accessToken != found.accessToken || held.refreshToken != Some(next) {	if held.taken(until) {
+a time that the program stored for the next refresh is overwritten	compiler/lib/oidc_session.slop	accessExpires: if held.accessExpires != found.accessExpires {	accessExpires: if false {
+a cancelled refresh holds up the others after an older server's change	compiler/lib/oidc_session.slop	if held.refreshing == Some(mine) || held.retryAfter == Some(mine) {	if held.refreshing == Some(mine) {
+a cancelled refresh gives up on a busy store early	compiler/lib/oidc_session.slop	self.insist(req, Duration.seconds(10),	self.insist(req, Duration.seconds(2),
+a store that's busy isn't asked again	compiler/lib/oidc_session.slop	  let again = resilience.backoff(Duration.millis(100), retries: 60, max: Duration.seconds(2))	  let again = resilience.backoff(Duration.millis(100), retries: 0, max: Duration.seconds(2))
+what the program changed during a refresh is lost	compiler/lib/oidc_session.slop	if held.user == was { made }	if true { made }
 nothing is ever refreshed	compiler/lib/oidc_session.slop	  return now.add(self.refreshBefore).compare(expires) >= 0	  return now.add(self.refreshBefore).compare(expires) >= 2
 refreshed only once it's run out	compiler/lib/oidc_session.slop	  return now.add(self.refreshBefore).compare(expires) >= 0	  return now.compare(expires) >= 0
 a refused refresh keeps the session	compiler/lib/oidc_session.slop	      _ => false	      _ => true
 a provider that's down ends the session	compiler/lib/oidc_session.slop	      .TokenRefused { status, .. } => status >= 500 || status == 429	      .TokenRefused { status, .. } => status >= 600 || status == 429
 a provider that sends something else ends the session	compiler/lib/oidc_session.slop	      .Unreachable { .. } | .BadResponse { .. } => true	      .Unreachable { .. } => true
-a provider that's down is asked again at once	compiler/lib/oidc_session.slop	return Some(kept with { retryAfter: Some(now.add(RETRY_AFTER)) })	return Some(kept)
-the old refresh token is kept	compiler/lib/oidc_session.slop	refreshToken: Some(tokens.refreshToken?.reveal() ?? token),	refreshToken: Some(token),
+a provider that's down is asked again at once	compiler/lib/oidc_session.slop	return Some(held with { retryAfter: Some(Now.instant().add(RETRY_AFTER)), refreshing: None })	return Some(held with { retryAfter: None, refreshing: None })
+a provider that's slow to say it's down is asked again at once	compiler/lib/oidc_session.slop	retryAfter: Some(Now.instant().add(RETRY_AFTER))	retryAfter: Some(now.add(RETRY_AFTER))
+the old refresh token is kept	compiler/lib/oidc_session.slop	held with { refreshToken: Some(next) }	held with { refreshToken: Some(if next.isEmpty() { next } else { token }) }
 logging out keeps the session	compiler/lib/oidc_session.slop	  let ended = self.sessions.end(req) else why {	  let ended = self.sessions.find(req) else why {
 logging out here doesn't log out there	compiler/lib/oidc_session.slop	self.client.logoutUrl(idToken: Some(session.data.idToken), returnTo: Some(self.afterLogout)) ?? self.afterLogout	(if session.data.idToken.isEmpty() { self.client.logoutUrl() } else { None }) ?? self.afterLogout
 back-channel logout ends a user's sessions by the provider's session	compiler/lib/oidc_session.slop	let ended = if let sid = out.sid { self.sessions.endExternal(sid) }	let ended = if let sid = out.sid { self.sessions.endUser(sid) }
