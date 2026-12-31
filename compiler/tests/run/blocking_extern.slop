@@ -125,7 +125,9 @@ fn main() {
     })
     print("${debug(r.err())}") // expect: Some(it ran out of time)
   })
-  print("${told_after() >= 20 && told_after() < 2000} ${byTime < 2000}") // expect: true true
+  // What it says is how many naps of 1 ms it took, and on a busy machine few of those can fit in the limit's 30 ms. That it wasn't told early shows in how long
+  // it all was.
+  print("${told_after() >= 0 && told_after() < 2000} ${byTime >= 29 && byTime < 2000}") // expect: true true
 
   let began2 = nowMs()
   leaveEarly()
