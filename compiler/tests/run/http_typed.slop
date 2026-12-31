@@ -1,12 +1,15 @@
 // Typed routes: what a handler gets, what a client is told, and in what order.
 import std/http { Api, App, HttpError, Request }
-import std/time { Now }
 import std/tasks { Cancel, catchPanic }
 
 link "support/http_client.c"
 
 extern "support/http_client.h" {
   fn client_exchange(port: int, request: string): string
+}
+
+extern "support/queued.h" {
+  fn running_ns(): int
 }
 
 type UserId(int) where self > 0
@@ -100,25 +103,26 @@ fn asNobody(app: App, method: string, target: string, body: string = ""): string
   return show(app.handle(http.request(method, target, body: body)))
 }
 
-// The best of three, in nanoseconds, for a query of `n` pairs that a route reads into its `Query`.
+// The best of three, in nanoseconds on a CPU, for a query of `n` pairs that a route reads into its `Query`.
 fn queryTakes(app: App, n: int): int {
   let pairs = MutList.empty<string>()
   for i in 0..n { pairs.push("k${i}=") }
   let request = http.request("GET", "/words?${pairs.freeze().join("&")}&a=1")
   var best = 0
   for i in 0..3 {
-    let started = Now.instant()
+    let started = running_ns()
     let answer = app.handle(request)
-    let took = Now.instant().since(started).totalNanos()
+    let took = running_ns() - started
     if answer.status.code != 200 { panic("the query wasn't read: ${answer.body}") }
     if i == 0 || took < best { best = took }
   }
   return best
 }
 
-// Whether eight times the pairs take under twenty-four times as long, in any of five tries: on a machine with more to
-// run than cores the longer reading is the one that gets interrupted, which one try took for looking each name up from
-// the start. That takes sixty-four times as long every time, so no try passes it.
+// Whether eight times the pairs take under twenty-four times as long on a CPU, in any of five tries. It's usually nine.
+// Waiting for a CPU isn't counted, but on a machine with more to run than cores the longer reading also finds less of
+// what it needs in the cache, and now and then that alone goes over. Looking each name up from the start takes
+// sixty-four times as long every time, so no try passes it.
 fn readInOnePass(app: App): bool {
   for _ in 0..5 {
     if queryTakes(app, 16000) < queryTakes(app, 2000) * 24 { return true }
