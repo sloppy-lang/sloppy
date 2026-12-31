@@ -1,0 +1,49 @@
+// What's let go of while its task unwinds, which goes on afterwards, and what waits as it goes. Meanwhile other tasks run as they always do: what they let go of
+// goes there and then, and not once the first is done waiting.
+import std/tasks { catchPanic }
+
+extern "support/cleanup.h" {
+  type Thing drops thing_free
+  fn thing_new(does: string): Thing
+}
+
+fn hold(does: string) { let _ = thing_new(does) }
+
+fn panicHolding(does: string) {
+  let held = [thing_new(does)]
+  if held.length == 1 { panic("the first") }
+}
+
+fn sleepHolding(does: string) {
+  let held = [thing_new(does)]
+  sleep(Duration.seconds(100))
+  print("never here, with ${held.length}")
+}
+
+fn main() {
+  print("${debug(catchPanic(() => panicHolding("one")))}")
+  // expect: one, and it's gone, in a panic
+  // expect: Err("the first")
+  print("${debug(catchPanic(() => panicHolding("two gives way")))}")
+  // expect: two gives way, and it's gone, in a panic
+  // expect: Err("the first")
+
+  scope s {
+    s.spawn(() => sleepHolding("three"))
+    s.spawn(() => sleepHolding("four waits"))
+    yield()
+    s.cancel()
+  }
+  // expect: four waits, and it's gone, in a cancel
+  // expect: three, and it's gone, in a cancel
+
+  scope s {
+    s.spawn(() => hold("five waits"))
+    s.spawn(() => hold("six"))
+    s.spawn(() => print("${debug(catchPanic(() => panicHolding("seven")))}"))
+  }
+  // expect: six, and it's gone
+  // expect: seven, and it's gone, in a panic
+  // expect: Err("the first")
+  // expect: five waits, and it's gone
+}
