@@ -77,6 +77,7 @@ typedef struct SlSqliteDb {
     int64_t stream_id;              /* the query the stream is of */
     const char *stream_columns;     /* and the columns the compiler saw, a literal in the program */
     bool stream_done; /* it's stepped to the end, which is said after the last batch */
+    bool stream_ran;  /* it's a write, whose rows are all in `batch` and haven't been asked for yet */
     struct SlSqliteRows *batch;
     int64_t statement_ms;    /* the connection's statement timeout, or 0 */
     int64_t tx_statement_ms; /* the transaction's, which goes first while it lasts, or 0 */
@@ -858,18 +859,8 @@ static SlSqliteRows *sl_sqlite_run_rows(SlSqliteDb *db, int64_t id, const char *
     return sl_sqlite_run_list(db, id, text, expected_columns, param_count, kinds);
 }
 
-/* NULL means it failed, and the error fields say why. */
-static SlSqliteRows *sl_sqlite_run(SlSqliteDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, const char *kinds) {
-    if (sl_sqlite_streaming(db)) {
-        db->next_ms = 0;
-        return NULL;
-    }
-    sl_sqlite_here(db);
-    sqlite3_stmt *stmt = sl_sqlite_bound(db, id, text, expected_columns, param_count, kinds);
-    if (!stmt) {
-        db->next_ms = 0;
-        return NULL;
-    }
+/* Runs query `id`, which is `stmt`, to its end. NULL means it failed, and the error fields say why. */
+static SlSqliteRows *sl_sqlite_run_bound(SlSqliteDb *db, int64_t id, sqlite3_stmt *stmt, const char *expected_columns) {
     const int columns = sqlite3_column_count(stmt);
     SlSqliteRows *rows = calloc(1, sizeof(SlSqliteRows));
     rows->columns = columns;
@@ -909,6 +900,21 @@ static SlSqliteRows *sl_sqlite_run(SlSqliteDb *db, int64_t id, const char *text,
     return rows;
 }
 
+/* NULL means it failed, and the error fields say why. */
+static SlSqliteRows *sl_sqlite_run(SlSqliteDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, const char *kinds) {
+    if (sl_sqlite_streaming(db)) {
+        db->next_ms = 0;
+        return NULL;
+    }
+    sl_sqlite_here(db);
+    sqlite3_stmt *stmt = sl_sqlite_bound(db, id, text, expected_columns, param_count, kinds);
+    if (!stmt) {
+        db->next_ms = 0;
+        return NULL;
+    }
+    return sl_sqlite_run_bound(db, id, stmt, expected_columns);
+}
+
 static void sl_sqlite_clear(SlSqliteRows *rows) {
     for (int64_t i = 0; i < rows->rows * rows->columns; i++) free(rows->cells[i]);
     free(rows->cells);
@@ -928,7 +934,8 @@ static int64_t sl_sqlite_affected(SlSqliteRows *rows) { return rows->affected; }
 static const char *sl_sqlite_value(SlSqliteRows *rows, int64_t row, int64_t column) { return rows->cells[row * rows->columns + column]; }
 
 /* A statement whose rows are stepped through `fetch` at a time, as they're asked for. It keeps the connection until it's read to the end or closed. 0 if it couldn't
-   start, and the error fields say why. */
+   start, and the error fields say why. One that writes runs to its end right here, as its commit can fail, and nobody would hear of that from a stream that's let go
+   of early. SQLite makes all of its changes before it gives the first row anyway, and keeps the rows until then. They're the first batch, whatever `fetch` is. */
 static int64_t sl_sqlite_stream(SlSqliteDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, const char *kinds, int64_t fetch) {
     sl_sqlite_here(db);
     sqlite3_stmt *stmt = sl_sqlite_streaming(db) ? NULL : sl_sqlite_bound(db, id, text, expected_columns, param_count, kinds);
@@ -936,13 +943,21 @@ static int64_t sl_sqlite_stream(SlSqliteDb *db, int64_t id, const char *text, co
         db->next_ms = 0;
         return 0;
     }
-    /* Its timeout is for all of it, until it's read to the end or closed. */
-    sl_sqlite_arm(db);
+    db->stream_ran = !sqlite3_stmt_readonly(stmt);
+    if (db->stream_ran) {
+        SlSqliteRows *rows = sl_sqlite_run_bound(db, id, stmt, expected_columns);
+        if (!rows) return 0;
+        db->batch = rows;
+        stmt = NULL;
+    } else {
+        /* Its timeout is for all of it, until it's read to the end or closed. */
+        sl_sqlite_arm(db);
+    }
     db->streaming = stmt;
     db->stream_id = id;
     db->stream_columns = expected_columns;
     db->fetch = fetch;
-    db->stream_done = false;
+    db->stream_done = db->stream_ran;
     db->stream = ++db->streams;
     return db->stream;
 }
@@ -987,6 +1002,10 @@ static int64_t sl_sqlite_stream_next(SlSqliteDb *db, int64_t stream) {
         sl_sqlite_note(db, "SL003", "this stream was ended before it was read to the end, as when the pool it's from took its connection back or its transaction "
                                     "was undone, so its rows are gone: read it inside `use` or the transaction", NULL);
         return -1;
+    }
+    if (db->stream_ran) {
+        db->stream_ran = false;
+        if (db->batch->rows > 0) return db->batch->rows;
     }
     /* Only now, as the batch can be another stream's until here. */
     if (db->batch) sl_sqlite_clear(db->batch);

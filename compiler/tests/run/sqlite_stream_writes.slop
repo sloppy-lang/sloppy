@@ -1,0 +1,103 @@
+import std/sql { Db, DbError, DbStream }
+import std/env
+import std/fs
+
+// A write that's streamed, as `insert ... returning` can be, is done once `.stream()` returns, however much of it is read. So when it can't be kept, as when its
+// commit can't get the lock, that's what says so.
+// Its file is in the rollback journal, with `wal: false`, as in WAL mode a reader doesn't keep a writer out.
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+type Added = { id: int, body: string }
+
+fn add(db: Db, body: string): Result<DbStream<Added>, DbError> {
+  return db.sql<Added> { insert into notes (body) values (${body} || '1'), (${body} || '2'), (${body} || '3') returning id, body }.stream(fetch: 1)
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) from notes }
+}
+
+fn addAndReadOne(db: Db): Result<string?, DbError> {
+  let rows = try add(db, "one")
+  return Ok((try rows.next())?.body)
+}
+
+fn addAndReadNone(db: Db): Result<void, DbError> {
+  let _ = try add(db, "none")
+  return Ok()
+}
+
+fn said<T>(done: Result<T, DbError>): string {
+  return match done {
+    Ok(_) => "ok"
+    Err(e) => e.state
+  }
+}
+
+fn both(db: Db): Result<void, DbError> {
+  print("read one: ${debug(try addAndReadOne(db))}, ${try count(db)} kept")
+  print("read none: ${said(addAndReadNone(db))}, ${try count(db)} kept")
+  let all = try add(db, "all")
+  while let row = try all.next() { print("${row.id} ${row.body}") }
+  print("then ${debug(try all.next())}, ${try count(db)} kept")
+  // Until it's read to the end or closed it has the connection, as any stream has.
+  let open = try add(db, "open")
+  print("while it's open: ${said(count(db))}")
+  open.close()
+  let nothing = try db.sql { delete from notes where id > 1000 returning id }.stream()
+  print("nothing: ${debug(try nothing.next())}, ${try count(db)} kept")
+  // In a transaction it's kept or undone with that.
+  let undone = db.transaction(() => {
+    try addAndReadNone(db)
+    let _ = try db.sql { select nope from (select abs(-9223372036854775807 - 1) as nope) }
+    return Ok()
+  })
+  print("undone: ${undone.isErr()}, ${try count(db)} kept")
+  return Ok()
+}
+
+fn main(): Result<void, DbError | Error> {
+  print("in memory")
+  let memory = try Db.open(":memory:")
+  try memory.migrate()
+  try both(memory)
+  print("in a file")
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/sqlite_stream_writes"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let file = try Db.open(path, wal: false)
+  try file.migrate()
+  try both(file)
+  // A reader on another connection keeps the commit waiting, for longer than this one does.
+  let impatient = try Db.open(path, wal: false, lockTimeout: Duration.millis(20))
+  let reader = try Db.open(path, wal: false)
+  let rows = try reader.sql { select id from notes }.stream(fetch: 1)
+  let _ = try rows.next()
+  print("blocked: ${said(addAndReadOne(impatient))}, ${said(addAndReadNone(impatient))}, ${try count(file)} kept")
+  rows.close()
+  print("after: ${said(addAndReadOne(impatient))}, ${try count(file)} kept")
+  return Ok()
+}
+// expect: in memory
+// expect: read one: Some("one1"), 3 kept
+// expect: read none: ok, 6 kept
+// expect: 7 all1
+// expect: 8 all2
+// expect: 9 all3
+// expect: then None, 9 kept
+// expect: while it's open: SL003
+// expect: nothing: None, 12 kept
+// expect: undone: true, 12 kept
+// expect: in a file
+// expect: read one: Some("one1"), 3 kept
+// expect: read none: ok, 6 kept
+// expect: 7 all1
+// expect: 8 all2
+// expect: 9 all3
+// expect: then None, 9 kept
+// expect: while it's open: SL003
+// expect: nothing: None, 12 kept
+// expect: undone: true, 12 kept
+// expect: blocked: SQ5, SQ5, 12 kept
+// expect: after: ok, 15 kept
