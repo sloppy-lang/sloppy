@@ -6,11 +6,11 @@ import std/fetch
 import std/http { Header, Request, Response }
 import std/oidc
 import std/session
-import std/time { Now, TestClock }
+import std/time { Instant, Now, TestClock }
 import std/url
 import std/collections { Map }
 import std/sql { Pool, Db }
-import std/tasks { Atom, catchPanic }
+import std/tasks { Atom, Cancel, catchPanic }
 import std/fs
 import std/format { Redacted }
 import std/env
@@ -22,7 +22,7 @@ let LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
 // What the provider does next.
 type Mode = {
   id: string = "ok", // which ID token a code gets: see `Issuer.idToken`
-  refresh: string = "ok", // what a refresh gets: `ok`, `refused`, `down`, `broken`, `other-subject` or `with-id`
+  refresh: string = "ok", // what a refresh gets: `ok`, `same` for no new refresh token, `refused`, `down`, `broken`, `other-subject` or `with-id`
   says: string? = None, // who the discovery document says it is, if not itself
   tokensAt: string? = None, // where it says its token endpoint is
   keysAt: string? = None,
@@ -40,6 +40,7 @@ type Issuer = {
   codes: Atom<Map<string, Code>>,
   refreshToken: Atom<string>, // the one that's good now
   refreshes: Atom<int>,
+  meanwhile: Atom<fn()>, // run once, by the next refresh, before it's answered
   asked: Atom<int>, // of the token endpoint, for anything
   auths: Atom<List<string>>, // how each caller of it said who it was
 }
@@ -103,30 +104,33 @@ fn Issuer.authorize(self, req: Request): Response {
   return http.redirect("${redirect}?state=${url.encodeQuery(req.queryParam("state") ?? "")}&code=${code}${iss}")
 }
 
+fn once(work: Atom<fn()>) { work.modify(f => (() => {}, f))() }
+
 fn refused(error: string): Response { return http.status(.BadRequest, "{\"error\":\"${error}\"}").header("Content-Type", "application/json") }
 
 fn Issuer.token(self, req: Request): Response {
   self.asked.update(n => n + 1)
-  let mode = self.mode.get()
   let how = if let header = req.header("Authorization") { header } else if let secret = req.form("client_secret") { "post ${req.form("client_id") ?? ""} ${secret}" } else { "none ${req.form("client_id") ?? ""}" }
   self.auths.update(all => all.add(how))
   if req.form("grant_type") == Some("refresh_token") {
     self.refreshes.update(n => n + 1)
-    // Long enough that requests at once are really at once.
-    sleep(Duration.millis(50))
+    once(self.meanwhile)
+    let mode = self.mode.get()
     if mode.refresh == "refused" { return refused("invalid_grant") }
     if mode.refresh == "down" { return http.status(.ServiceUnavailable, "try later") }
     if mode.refresh == "broken" { return http.rawJson("<html>") }
     // A spent token is no good, which is what two refreshes at once would run into.
     if req.form("refresh_token") != Some(self.refreshToken.get()) { return refused("invalid_grant") }
-    let next = "refresh-${self.refreshes.get()}"
+    let next = if mode.refresh == "same" { self.refreshToken.get() } else { "refresh-${self.refreshes.get()}" }
     self.refreshToken.set(next)
+    let sent = if mode.refresh == "same" { "" } else { ",\"refresh_token\":\"${next}\"" }
     let id = if mode.refresh == "other-subject" { ",\"id_token\":\"${self.idToken("no-nonce", "", sub: "user-2")}\"" } else if mode.refresh == "with-id" { ",\"id_token\":\"${self.idToken("no-nonce", "")}\"" } else { "" }
-    return http.rawJson("{\"access_token\":\"${self.accessToken("[\"admin\"]")}\",\"refresh_token\":\"${next}\",\"expires_in\":\"60\",\"token_type\":\"Bearer\"${id}}")
+    return http.rawJson("{\"access_token\":\"${self.accessToken("[\"admin\"]")}\"${sent},\"expires_in\":\"60\",\"token_type\":\"Bearer\"${id}}")
   }
   let found = self.codes.modify(all => (all.remove(req.form("code") ?? ""), all.get(req.form("code") ?? "")))
   let code = found else { return refused("invalid_grant") }
   if crypto.sha256(req.form("code_verifier") ?? "").toBase64(url: true, padding: false) != code.challenge || req.form("redirect_uri") != Some(code.redirect) { return refused("invalid_grant") }
+  let mode = self.mode.get()
   if mode.id == "refused" { return refused("invalid_client") }
   if mode.id == "not-json" { return http.rawJson("<html>") }
   if mode.id == "no-access-token" { return http.rawJson("{\"id_token\":\"${self.idToken("ok", code.nonce)}\"}") }
@@ -147,7 +151,7 @@ fn Issuer.app(self): http.App {
 
 // A provider of its own for a test, serving until the body of `s` is left.
 fn Issuer.start(s: Scope): Issuer {
-  let it = Issuer { address: Atom.new(""), mode: Atom.new(Mode {}), codes: Atom.new(Map.empty()), refreshToken: Atom.new(""), refreshes: Atom.new(0), asked: Atom.new(0), auths: Atom.new([]) }
+  let it = Issuer { address: Atom.new(""), mode: Atom.new(Mode {}), codes: Atom.new(Map.empty()), refreshToken: Atom.new(""), refreshes: Atom.new(0), meanwhile: Atom.new(() => {}), asked: Atom.new(0), auths: Atom.new([]) }
   let server = it.app().start(s, "127.0.0.1", 0).expect("a port")
   it.address.set("http://127.0.0.1:${server.port}")
   return it
@@ -519,11 +523,12 @@ test "an access token for an API, as a service sends one" {
   }
 }
 
-// The site the rest is about: logins kept as sessions, a page's route behind them, and a count of what `refreshed` was asked.
-type Site = { logins: oidc.Logins<User>, app: http.App, store: session.Store }
+// The site the rest is about: logins kept as sessions, and a page's route behind them. `meanwhile` is run once, by the next `refreshed`.
+type Site = { logins: oidc.Logins<User>, app: http.App, store: session.Store, meanwhile: Atom<fn()> }
 
-fn site(at: Issuer, store: session.Store = session.memory(), idle: Duration = Duration.minutes(30), absolute: Duration = Duration.hours(8)): Site {
+fn site(at: Issuer, store: session.Store = session.memory(), idle: Duration = Duration.minutes(30), absolute: Duration = Duration.hours(8), refreshBefore: Duration = Duration.seconds(30), each: fn() = () => {}): Site {
   let found = provider(at)
+  let meanwhile = Atom.new<fn()>(() => {})
   let logins = oidc.logins<Claims, User>(
     oidc.client(found, CLIENT, "http://127.0.0.1:1/auth/callback", clientSecret: Some(Redacted.new(SECRET))),
     store,
@@ -531,7 +536,12 @@ fn site(at: Issuer, store: session.Store = session.memory(), idle: Duration = Du
       if login.claims.preferredUsername == "nobody" { return Err(Error("nobody isn't let in")) }
       return Ok(User { name: login.claims.preferredUsername, roles: (try found.accessClaims<AccessClaims>(login.tokens.accessToken.reveal(), audience: "shop-api").context("the access token")).roles })
     },
-    refreshed: (user, tokens) => Ok(user with { roles: (try found.accessClaims<AccessClaims>(tokens.accessToken.reveal(), audience: "shop-api").context("the access token")).roles }),
+    refreshed: (user, tokens) => {
+      once(meanwhile)
+      each()
+      return Ok(user with { roles: (try found.accessClaims<AccessClaims>(tokens.accessToken.reveal(), audience: "shop-api").context("the access token")).roles })
+    },
+    refreshBefore: refreshBefore,
     idle: idle,
     absolute: absolute,
   )
@@ -540,7 +550,7 @@ fn site(at: Issuer, store: session.Store = session.memory(), idle: Duration = Du
     .guard(req => logins.user(req))
     .get("/me", req => Ok(req.ctx))
     .app
-  return Site { logins, app, store }
+  return Site { logins, app, store, meanwhile }
 }
 
 // All the way through, as a browser goes. Gives the session's cookie.
@@ -682,7 +692,254 @@ test "an access token about to run out is refreshed first, and what the session 
   }
 }
 
+let READER = "200 {\"name\":\"ada\",\"roles\":[\"reader\"]}"
+let ADMIN = "200 {\"name\":\"ada\",\"roles\":[\"admin\"]}" // what a refresh makes of it
+let NOBODY = "401 {\"type\":\"about:blank\",\"title\":\"Unauthorized\",\"status\":401,\"code\":\"unauthorized\"}"
+
 test "requests at once refresh once" {
+  cases {
+    where    | refresh   | before | all
+    "memory" | "ok"      | 30     | ADMIN
+    "sqlite" | "ok"      | 30     | ADMIN
+    "memory" | "ok"      | 300    | ADMIN // though the new token runs out within that too
+    "sqlite" | "refused" | 30     | NOBODY
+    "sqlite" | "down"    | 30     | READER
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at, store: if where == "memory" { session.memory() } else { inDatabase(s) }, refreshBefore: Duration.seconds(before))
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    at.mode.set(Mode { refresh })
+    // Long enough that requests at once are really at once.
+    at.meanwhile.set(() => sleep(Duration.millis(50)))
+    let answers = Atom.new(List.empty<string>())
+    scope s {
+      for _ in 0..6 { s.spawn(() => {
+        let said = it.me(id)
+        answers.update(all => all.add(said))
+      }) }
+    }
+    assert answers.get() == [1, 2, 3, 4, 5, 6].map(_ => all)
+    assert at.refreshes.get() == 1
+  }
+}
+
+test "a session can be changed and ended while it's refreshed, and stays that way" {
+  cases {
+    where
+    "memory"
+    "sqlite" // whose pool has one connection, so this would hang if that was kept
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let calls = Atom.new(0)
+    let it = site(at, store: if where == "memory" { session.memory() } else { inDatabase(s) }, each: () => calls.update(n => n + 1))
+    let id = it.logIn()
+    let rename = (name: string) => {
+      let _ = it.logins.sessions.change(get("/", cookies: "session=${id}"), held => Some(held.data with { user: held.data.user with { name } }))
+    }
+    clock.advance(Duration.seconds(40))
+    at.meanwhile.set(() => rename("grace"))
+    assert it.me(id) == ADMIN.replace("ada", "grace")
+    assert calls.get() == 1
+    clock.advance(Duration.seconds(40))
+    it.meanwhile.set(() => rename("edith"))
+    assert it.me(id) == ADMIN.replace("ada", "edith")
+    assert calls.get() == 3
+    clock.advance(Duration.seconds(40))
+    at.meanwhile.set(() => { let _ = it.app.handle(post("/auth/logout", cookies: "session=${id}")) })
+    assert it.me(id) == NOBODY
+    assert it.me(id) == NOBODY
+    assert at.refreshes.get() == 3
+  }
+}
+
+// A store where something can come in between: `found` runs once a row has been read, `changing` before one is changed and `changed` after, each once. The next
+// `failing` changes fail.
+type Watched: session.Store = { inner: session.Store, found: Atom<fn()>, changing: Atom<fn()>, changed: Atom<fn()>, failing: Atom<int> }
+
+fn watched(): Watched { return Watched { inner: session.memory(), found: Atom.new(() => {}), changing: Atom.new(() => {}), changed: Atom.new(() => {}), failing: Atom.new(0) } }
+
+fn Watched.insert(self, row: session.Row): Result<void, Error> { return self.inner.insert(row) }
+fn Watched.find(self, key: string): Result<session.Row?, Error> {
+  let row = self.inner.find(key)
+  once(self.found)
+  return row
+}
+fn Watched.change(self, key: string, work: mutable fn(session.Row): session.Row?): Result<session.Row?, Error> {
+  once(self.changing)
+  let fails = self.failing.modify(n => if n > 0 { (n - 1, true) } else { (n, false) })
+  let kept = if fails { Err(Error("the store is busy")) } else { self.inner.change(key, work) }
+  once(self.changed)
+  return kept
+}
+fn Watched.remove(self, key: string): Result<session.Row?, Error> { return self.inner.remove(key) }
+fn Watched.removeUser(self, user: string): Result<int, Error> { return self.inner.removeUser(user) }
+fn Watched.removeExternal(self, external: string): Result<int, Error> { return self.inner.removeExternal(external) }
+fn Watched.removeExpired(self, now: Instant): Result<int, Error> { return self.inner.removeExpired(now) }
+
+test "a refresh that's done by the time a request gets to it isn't done again" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let store = watched()
+    let it = site(at, store: store)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    store.found.set(() => { let _ = it.me(id) })
+    assert it.me(id) == ADMIN
+    assert at.refreshes.get() == 1
+  }
+}
+
+test "a refresh that's cancelled is done by the next request, with the refresh token that's good by then" {
+  cases {
+    during                | refreshes
+    "saying it's started" | 1
+    "asking the provider" | 2
+    "refreshed"           | 2
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let store = watched()
+    let it = site(at, store: store)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    let stop = Cancel.new()
+    let cancel = () => {
+      stop.cancel()
+      sleep(Duration.millis(1))
+    }
+    if during == "saying it's started" { store.changed.set(cancel) }
+    if during == "asking the provider" {
+      // Which then can't answer, so the refresh token isn't spent.
+      at.meanwhile.set(() => {
+        at.mode.set(Mode { refresh: "down" })
+        stop.cancel()
+      })
+    }
+    if during == "refreshed" { it.meanwhile.set(cancel) }
+    assert stop.run(() => Ok(it.me(id))).isErr()
+    at.mode.set(Mode {})
+    assert it.me(id) == ADMIN
+    assert at.refreshes.get() == refreshes
+  }
+}
+
+test "a store that's busy for a while doesn't lose the new refresh token" {
+  cases {
+    cancelled
+    "no"
+    "while the provider is asked" // when nothing's lost yet, and the next request shouldn't have to wait
+    "while the token is stored"
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let store = watched()
+    let it = site(at, store: store)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    store.failing.set(1)
+    assert it.me(id).startsWith("503 ")
+    assert at.refreshes.get() == 0
+    let stop = Cancel.new()
+    at.meanwhile.set(() => {
+      if cancelled == "while the provider is asked" {
+        at.mode.set(Mode { refresh: "down" })
+        store.failing.set(1000)
+        s.spawn(() => {
+          sleep(Duration.millis(2500))
+          store.failing.set(0)
+        })
+        stop.cancel()
+      } else {
+        store.failing.set(3)
+        if cancelled == "while the token is stored" { store.changed.set(() => stop.cancel()) }
+      }
+    })
+    let said = stop.run(() => Ok(it.me(id)))
+    if cancelled == "no" { assert said == Ok(ADMIN) }
+    at.mode.set(Mode {})
+    if cancelled != "while the provider is asked" { clock.advance(Duration.seconds(40)) }
+    assert it.me(id) == ADMIN
+    assert at.refreshes.get() == 2
+  }
+}
+
+fn waitFor(done: fn(): bool) { while !done() { sleep(Duration.millis(1)) } }
+
+// Another request, which waits for the one that's refreshing. Its answer goes in `said`.
+fn another(s: Scope, said: Atom<string>, ask: fn(): string) {
+  s.spawn(() => said.set(ask()))
+  sleep(Duration.millis(20))
+  assert said.get() == ""
+}
+
+test "the time a request gets to refresh starts when the store lets it" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let store = watched()
+    let it = site(at, store: store)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    let other = Atom.new("")
+    store.changing.set(() => clock.advance(Duration.minutes(10)))
+    at.meanwhile.set(() => another(s, other, () => it.me(id)))
+    assert it.me(id) == ADMIN
+    waitFor(() => other.get() != "")
+    assert other.get() == ADMIN
+    assert at.refreshes.get() == 1
+  }
+}
+
+test "a `refreshed` that takes too long is taken over, and then the other one counts" {
+  cases {
+    refresh | seconds | first
+    "ok"    | 40      | "the other"
+    "ok"    | 40      | "this one"
+    "ok"    | 600     | "this one" // whose `refreshed` is an `Err`, as its access token has run out by then
+    "same"  | 40      | "the other"
+    "same"  | 40      | "this one"
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    at.mode.set(Mode { refresh })
+    clock.advance(Duration.seconds(40))
+    let ask = () => it.logins.current(get("/", cookies: "session=${id}")).expect("a session").accessToken.reveal()
+    let other = Atom.new("")
+    let third = Atom.new("")
+    it.meanwhile.set(() => {
+      another(s, other, ask)
+      // The other one is still asking the provider when this one is done, and a third one comes.
+      if first == "this one" { at.meanwhile.set(() => {
+        sleep(Duration.millis(20))
+        another(s, third, ask)
+      }) }
+      clock.advance(Duration.seconds(seconds))
+      waitFor(() => if first == "this one" { at.refreshes.get() == 2 } else { other.get() != "" })
+    })
+    let mine = ask()
+    waitFor(() => other.get() != "" && (first == "the other" || third.get() != ""))
+    assert mine == other.get()
+    if first == "this one" { assert third.get() == mine }
+    assert at.refreshes.get() == 2
+    // The session has the refresh token that's good now.
+    clock.advance(Duration.seconds(40))
+    assert it.me(id) == ADMIN
+    assert at.refreshes.get() == 3
+  }
+}
+
+test "a session that the program changes all the time is refreshed all the same" {
   cases {
     where
     "memory"
@@ -690,23 +947,183 @@ test "requests at once refresh once" {
   }
   scope s {
     let at = Issuer.start(s)
-    let store = if where == "memory" { session.memory() } else { inDatabase(s) }
-    {
-      let clock = TestClock.freeze()
-      let it = site(at, store: store)
-      let id = it.logIn()
-      let before = at.refreshes.get()
-      clock.advance(Duration.seconds(40))
-      let answers = Atom.new(List.empty<string>())
-      scope s {
-        for _ in 0..6 { s.spawn(() => {
-          let said = it.me(id)
-          answers.update(all => all.add(said))
-        }) }
-      }
-      assert answers.get() == [1, 2, 3, 4, 5, 6].map(_ => "200 {\"name\":\"ada\",\"roles\":[\"admin\"]}")
-      assert at.refreshes.get() - before == 1
+    let clock = TestClock.freeze()
+    let calls = Atom.new(0)
+    let it = site(at, store: if where == "memory" { session.memory() } else { inDatabase(s) }, each: () => {
+      calls.update(n => n + 1)
+      sleep(Duration.millis(20))
+    })
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    let changes = Atom.new(0)
+    let done = Atom.new(false)
+    s.spawn(() => { while !done.get() {
+      let n = changes.modify(n => (n + 1, n + 1))
+      let _ = it.logins.sessions.change(get("/", cookies: "session=${id}"), held => Some(held.data with { user: held.data.user with { name: "ada ${n}" } }))
+      sleep(Duration.millis(1))
+    } })
+    waitFor(() => changes.get() > 1)
+    let said = it.me(id)
+    done.set(true)
+    assert said.startsWith("200 {\"name\":\"ada ")
+    assert said.contains("admin")
+    assert calls.get() <= 2
+  }
+}
+
+test "a session that the program writes out during a refresh gets the new tokens all the same" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    at.meanwhile.set(() => {
+      let _ = it.logins.sessions.change(get("/", cookies: "session=${id}"), held => {
+        let old = held.data
+        return Some(oidc.Kept { user: User { name: "grace", roles: [] }, subject: old.subject, idToken: old.idToken, accessToken: old.accessToken, refreshToken: old.refreshToken, accessExpires: old.accessExpires, retryAfter: None, refreshing: None })
+      })
+    })
+    assert it.me(id) == ADMIN.replace("ada", "grace")
+    assert it.me(id) == ADMIN.replace("ada", "grace")
+    assert at.refreshes.get() == 1
+  }
+}
+
+test "tokens that the program stores during a refresh stay, and so does a time for the next one" {
+  cases {
+    stores   | during
+    "tokens" | "asking the provider"
+    "tokens" | "refreshed"
+    "a time" | "asking the provider"
+    "a time" | "refreshed"
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    let other = Atom.new("")
+    let store = () => {
+      let _ = it.logins.sessions.change(get("/", cookies: "session=${id}"), held => Some(if stores == "tokens" {
+        held.data with { accessToken: "another", refreshToken: Some("another"), accessExpires: Some(Now.instant().add(Duration.minutes(10))) }
+      } else { held.data with { accessExpires: Some(Now.instant()), retryAfter: None } }))
+      another(s, other, () => it.me(id))
     }
+    if during == "refreshed" { it.meanwhile.set(store) } else { at.meanwhile.set(store) }
+    let ask = () => it.logins.current(get("/", cookies: "session=${id}")).expect("a session")
+    let first = ask()
+    waitFor(() => other.get() != "")
+    let second = ask()
+    assert other.get() == if stores == "tokens" { READER } else { ADMIN }
+    if stores == "tokens" {
+      assert [first.accessToken.reveal(), second.accessToken.reveal()] == ["another", "another"]
+      assert second.user.roles == ["reader"] // not what the other token says
+      assert at.refreshes.get() == 1
+    } else {
+      assert first.user.roles == ["admin"]
+      assert at.refreshes.get() == 2
+    }
+  }
+}
+
+test "a refusal doesn't end a session that another request has a new refresh token for" {
+  cases {
+    refused         | refreshes
+    "the first one" | 2
+    "the other"     | 3
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let store = watched()
+    let it = site(at, store: store)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    let other = Atom.new("")
+    let takenOver = () => {
+      another(s, other, () => it.me(id))
+      clock.advance(Duration.minutes(10))
+    }
+    if refused == "the first one" {
+      // The other one has the new token, and is slow to store it.
+      let storing = Atom.new(false)
+      at.meanwhile.set(() => {
+        at.meanwhile.set(() => store.changing.set(() => {
+          storing.set(true)
+          sleep(Duration.millis(50))
+        }))
+        takenOver()
+        waitFor(() => storing.get())
+      })
+    } else {
+      // This one stores it while the other is asking with the old one, and then takes a while in `refreshed`.
+      at.meanwhile.set(() => store.changing.set(() => {
+        at.meanwhile.set(() => sleep(Duration.millis(50)))
+        takenOver()
+        waitFor(() => at.refreshes.get() == 2)
+      }))
+      it.meanwhile.set(() => sleep(Duration.millis(100)))
+    }
+    assert it.me(id) == ADMIN
+    waitFor(() => other.get() != "")
+    assert other.get() == ADMIN
+    assert at.refreshes.get() == refreshes
+  }
+}
+
+test "a refresh that takes too long is taken over, and doesn't undo the one that did" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    let other = Atom.new("")
+    at.meanwhile.set(() => {
+      another(s, other, () => it.me(id))
+      clock.advance(Duration.minutes(10))
+      waitFor(() => other.get() != "")
+    })
+    // This one's refresh token is spent by then, so the provider refuses it.
+    assert it.me(id) == ADMIN
+    assert other.get() == ADMIN
+    assert at.refreshes.get() == 2
+  }
+}
+
+test "a server that doesn't know `refreshing` yet, and drops it, doesn't hold the session up" {
+  cases {
+    refresh     | then
+    "refused"   | NOBODY
+    "cancelled" | ADMIN
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(40))
+    let stop = Cancel.new()
+    at.meanwhile.set(() => {
+      let _ = it.logins.sessions.change(get("/", cookies: "session=${id}"), held => Some(held.data with { refreshing: None }))
+      at.mode.set(Mode { refresh: if refresh == "refused" { "refused" } else { "down" } })
+      if refresh == "cancelled" { stop.cancel() }
+    })
+    let _ = stop.run(() => Ok(it.me(id)))
+    at.mode.set(Mode {})
+    assert it.me(id) == then
+  }
+}
+
+test "a session stored before `refreshing` was in it goes on" {
+  scope s {
+    let at = Issuer.start(s)
+    let it = site(at)
+    let id = it.logIn()
+    let _ = it.store.change(crypto.sha256(id).toBase64(url: true, padding: false), row => Some(row with { data: row.data.replace(",\"refreshing\":null", "") }))
+    assert it.me(id) == READER
   }
 }
 
@@ -747,6 +1164,8 @@ test "a provider that's down doesn't end a session, and is asked again in a whil
       let id = it.logIn()
       let before = at.refreshes.get()
       at.mode.set(Mode { refresh: trouble })
+      // The 30 s are from when it said so.
+      at.meanwhile.set(() => clock.advance(Duration.seconds(31)))
       clock.advance(Duration.seconds(40))
       assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"reader\"]}"
       assert it.me(id).startsWith("200 ")
@@ -833,7 +1252,7 @@ schema sqlite {
 fn inDatabase(s: Scope): session.Store {
   let path = env.get("OIDC_DB") ?? "build/oidc-test.db"
   for suffix in ["", "-wal", "-shm"] { let _ = fs.remove("${path}${suffix}") }
-  let pool = Pool.new(s, () => Db.open(path), max: 8)
+  let pool = Pool.new(s, () => Db.open(path), max: 1)
   pool.use(db => session.install(db)).expect("installing")
   return session.database(pool)
 }

@@ -42,7 +42,7 @@ Every setting is also `SPA_` and its name, as `SPA_DATABASE` and `SPA_CLIENT_SEC
 
 The server is the page's backend for Keycloak. `oidc.logins` does the authorization code flow with PKCE, and keeps the ID, access and refresh tokens in PostgreSQL through `session.database(pool)`. The browser only gets a session cookie: `HttpOnly`, `SameSite=Lax`, and `Secure` over HTTPS. `auth.slop` says what a session holds, a `User` with a name and roles, and where Keycloak keeps roles.
 
-- **Refreshing:** an access token is refreshed 30 s before it runs out (`refreshBefore`), with the row locked. If Keycloak refuses, the session ends here too. If Keycloak can't be reached, the session goes on and asks again in 30 s. A session ends after 30 minutes unused, or 8 hours in all.
+- **Refreshing:** an access token is refreshed 30 s before it runs out (`refreshBefore`). One request does that, and the session's others wait for it. If Keycloak refuses, the session ends here too. If Keycloak can't be reached, the session goes on and asks again in 30 s. A session ends after 30 minutes unused, or 8 hours in all.
 - **The sessions' table** is the library's, `session_row`, made by `session.install(db)` beside the program's own `db.migrate()`.
 - **Roles** come from the access token's `realm_access`, read by `provider.accessClaims` in `auth.slop`, at a login and at each refresh. `DELETE /api/cards/:id` needs `board-admin`.
 - **Logging out** (`POST /auth/logout`) ends the session here, then sends the browser to Keycloak's end-session endpoint, which sends it back to the page.

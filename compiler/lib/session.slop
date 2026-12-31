@@ -156,8 +156,8 @@ pub fn Sessions.require(self, req: Request): Result<T, Refused> {
 }
 
 // Runs `work` on the request's session while nothing else can change or end it, on this server or another with the same store. The session then holds what `work`
-// returns, or is ended for `None`. Returns the session as it is afterwards, or `None` if there's none now. Two requests that both need to do something once, such as
-// refreshing a token, do it one after the other, and the second sees what the first kept.
+// returns, or is ended for `None`. Returns the session as it is afterwards, or `None` if there's none now. When two requests change a session at once, the second one's
+// `work` gets what the first one kept. `session.database` runs `work` in a transaction, so don't wait for anything slow in it, such as another server.
 pub fn Sessions.change(self, req: Request, work: mutable fn(Session<T>): T?): Result<Session<T>?, Error> {
   let key = self.keyIn(req) else { return Ok(None) }
   let now = Now.instant()
@@ -203,7 +203,7 @@ pub opaque type Memory: Store = { rows: SharedMap<string, Row>, busy: Atom<Set<s
 
 pub fn memory(): Store { return Memory { rows: SharedMap.empty(), busy: Atom.new(Set.empty()) } } // a new store in memory, with nothing in it
 
-// One task at a time has a key. The others ask again shortly, since what holds one can be waiting on another server.
+// One task at a time has a key. The others ask again shortly, since the `work` that holds it can be waiting for something.
 fn Memory.held<R>(self, key: string, work: mutable fn(): R): R {
   while !self.busy.modify(busy => if busy.has(key) { (busy, false) } else { (busy.add(key), true) }) { sleep(Duration.millis(2)) }
   defer self.busy.update(busy => busy.remove(key))

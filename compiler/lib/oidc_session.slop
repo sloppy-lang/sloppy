@@ -18,11 +18,15 @@
 // callback's address. Each is also a method here, for a program that places them itself. What's rejected is reported on standard error, or to the logger `oidc` in a
 // program that imports `log`.
 import std/session
+import std/resilience
 import std/format { Redacted }
 import std/io { stderr }
 
 // What a login's session holds: the program's own `U`, and the tokens, which never leave the server. `current` returns what a program needs of it.
-pub type Kept<U> = { user: U, subject: string, idToken: string, accessToken: string, refreshToken: string?, accessExpires: Instant?, retryAfter: Instant? }
+//
+// To change a session, use `logins.sessions.change` and copy what it holds, as `held => Some(held.data with { user })`. The copy keeps `refreshing`, which says until
+// when the session's other requests wait for the one that's getting new tokens. Without it, two requests can use the same refresh token, and the login can end.
+pub type Kept<U> = { user: U, subject: string, idToken: string, accessToken: string, refreshToken: string?, accessExpires: Instant?, retryAfter: Instant?, refreshing: Instant? }
 
 // Who's asking, as `current` returns it: the program's own `user`, the provider's name for them, and an access token that's good for a while yet, to call something
 // else as them.
@@ -42,6 +46,9 @@ pub opaque type Logins<U: Marshal> = {
 // How long a session waits before it asks again, after a refresh that couldn't reach the provider.
 let RETRY_AFTER = Duration.seconds(30)
 
+// How long a new refresh token has to be stored, once the provider has sent it.
+let KEEP_WITHIN = Duration.seconds(30)
+
 // Where what's refused and what's done are said. In a program that imports `log`, they go to the logger `oidc` instead.
 fn warned(text: string) { stderr.print(text) }
 fn noted(text: string) { stderr.print(text) }
@@ -49,10 +56,15 @@ fn noted(text: string) { stderr.print(text) }
 // Logins through `client`, with sessions in `store`. `user` creates what a session holds from a login that checked out, as the program's own type, and an `Err`
 // from it rejects the login. `C` is the claims to decode from the ID token, with `format` spelling its fields.
 //
-// A session whose access token runs out within `refreshBefore` is refreshed first, one request at a time, and `refreshed` returns what the session holds from then
-// on, for a program that reads something from the new tokens. If the provider rejects the refresh, the session ends, so it lasts no longer here than there. If the provider
-// can't be reached or responds with a 5xx, the session goes on as it is and tries again in 30 s. A session with no refresh token lasts as long as `idle` and
-// `absolute` let it.
+// A session whose access token runs out within `refreshBefore` is refreshed first. One request does that and the session's others wait for it, with no transaction
+// open in `store`. `refreshed` returns what the session holds from then on, for a program that reads something from the new tokens. If it takes longer than 30 s,
+// another request can start over. If the program changes what the session holds meanwhile, `refreshed` is called again with that, this time inside `sessions.change`.
+//
+// If the provider rejects the refresh, or `refreshed` returns an `Err`, the session ends, so it lasts no longer here than there. If the provider can't be reached or
+// responds with a 5xx, the session goes on as it is and tries again in 30 s. A session with no refresh token lasts as long as `idle` and `absolute` let it.
+//
+// If `store` is a database, its pool has to close after the server, as in `App.serve`'s example. Otherwise a refresh that's under way when the server stops can't
+// store its new tokens, and the login can end.
 //
 // `afterLogout` is where the provider sends a browser back after logging it out there: a whole address, registered with the provider, and by default `/` at the
 // site of the client's `redirectUri`. `failed` is the callback's response when a login is rejected. `cookie`, `idle`, `absolute` and `persist` are
@@ -113,6 +125,7 @@ pub fn Logins.callback(self, req: Request): Response {
     refreshToken: login.tokens.refreshToken?.reveal(),
     accessExpires: if let lasts = login.tokens.expiresIn { Some(now.add(lasts)) } else { None },
     retryAfter: None,
+    refreshing: None,
   }
   let started = self.sessions.start(req, http.redirect(login.returnTo), kept, user: Some(login.subject), external: login.sid) else why {
     warned("login refused: keeping the session: ${why.message}")
@@ -121,65 +134,127 @@ pub fn Logins.callback(self, req: Request): Response {
   return self.client.cleared(started)
 }
 
+// Whether a request is getting new tokens for it, and whether that's another than the one that has until `mine`.
+fn Kept.busy(self, now: Instant): bool { return if let until = self.refreshing { now.compare(until) < 0 } else { false } }
+fn Kept.taken(self, mine: Instant?): bool { return self.refreshing is Some(_) && self.refreshing != mine }
+
 fn Logins.due(self, kept: Kept<U>, now: Instant): bool {
   if kept.refreshToken == None { return false }
   let expires = kept.accessExpires else { return false }
+  if kept.busy(now) { return false }
   if let wait = kept.retryAfter, now.compare(wait) < 0 { return false }
   return now.add(self.refreshBefore).compare(expires) >= 0
 }
 
-// The session after a refresh, or `None` to end it.
-fn Logins.refresh(self, kept: Kept<U>): Kept<U>? {
+// What the request's session holds, refreshed first if that's due, by this request or another. `None` if there's no session, or no longer.
+fn Logins.fresh(self, req: Request): Result<Kept<U>?, Error> {
+  let found = try self.sessions.find(req) else { return Ok(None) }
+  var kept = found.data
+  var nap = Duration.millis(10)
+  // An access token that another request got meanwhile is as new as this one could get, even if it's one that soon runs out again.
+  while kept.accessToken == found.data.accessToken {
+    let now = Now.instant()
+    if self.due(kept, now) {
+      let after = try self.refresh(req) else { return Ok(None) }
+      kept = after
+    }
+    if !kept.busy(now) { return Ok(Some(kept)) }
+    sleep(nap)
+    if nap.compare(Duration.millis(100)) < 0 { nap = nap.add(nap) }
+    let again = try self.sessions.find(req) else { return Ok(None) }
+    kept = again.data
+  }
+  return Ok(Some(kept))
+}
+
+// Changes the session, and asks again for up to `limit` if the store is busy or gone for a moment. That's for a `defer`, where nothing else would end the wait.
+fn Logins.insist(self, req: Request, limit: Duration, work: fn(Kept<U>): Kept<U>): Result<session.Session<Kept<U>>?, Error> {
+  let again = resilience.backoff(Duration.millis(100), retries: 60, max: Duration.seconds(2))
+  return resilience.withTimeout(limit, () => resilience.retry(again, () => self.sessions.change(req, session => Some(work(session.data))))) ?? Err(Error("the store took too long"))
+}
+
+// Refreshes the session and returns what it holds then. A refresh token can be good only once, so a request first says in the session that it's the one to use it, and
+// if another already has, this does nothing. Nothing is locked while the provider is asked, so by the time there's an answer the session can have been changed,
+// ended, or taken over by another request, whose answer then counts.
+fn Logins.refresh(self, req: Request): Result<Kept<U>?, Error> {
+  var until: Instant? = None // when another request can take over, while the session says that this one is at it
+  let keep = (work: mutable fn(Kept<U>): Kept<U>?) => {
+    let after = try self.sessions.change(req, session => work(session.data))
+    if after?.data.refreshing != until { until = None }
+    return Ok(after?.data)
+  }
+  // Cancelled, a panic in `refreshed`, or a store that failed: the next request does it, and needn't wait for `until` unless the store is still busy after this.
+  defer if let mine = until {
+    let _ = self.insist(req, Duration.seconds(10), held => if held.refreshing == Some(mine) || held.retryAfter == Some(mine) { held with { retryAfter: None, refreshing: None } } else { held })
+  }
+  let found = try keep(held => {
+    let now = Now.instant()
+    // Long enough for the provider to answer, and for the rest. After that this request's process may have been killed, so another one takes over.
+    until = if self.due(held, now) { Some(now.add(self.client.provider.http.timeout).add(KEEP_WITHIN)) } else { None }
+    return Some(if until is Some(_) { held with { retryAfter: until, refreshing: until } } else { held })
+  }) else { return Ok(None) }
+  if until is None { return Ok(Some(found)) }
+
+  let token = found.refreshToken else { return Ok(Some(found)) }
   let now = Now.instant()
-  // Another request got here first, and this one waited for it.
-  if !self.due(kept, now) { return Some(kept) }
-  let token = kept.refreshToken else { return Some(kept) }
-  let tokens = self.client.refresh(Redacted.new(token), subject: Some(kept.subject)) else why {
+  let tokens = self.client.refresh(Redacted.new(token), subject: Some(found.subject)) else why {
     // Only the provider saying no ends a session. One that's down, busy or sending something else hasn't said anything about it.
     let down = match why {
       .Unreachable { .. } | .BadResponse { .. } => true
       .TokenRefused { status, .. } => status >= 500 || status == 429
       _ => false
     }
-    if down {
+    return keep(held => {
+      // Another request took over, or the session has a newer refresh token than the one this was about.
+      if held.taken(until) || held.refreshToken != Some(token) { return Some(held) }
+      if !down {
+        noted("refresh refused, so the session ends: ${why}")
+        return None
+      }
       warned("a refresh got no answer from the provider, so the session goes on as it is: ${why}")
-      return Some(kept with { retryAfter: Some(now.add(RETRY_AFTER)) })
+      return Some(held with { retryAfter: Some(Now.instant().add(RETRY_AFTER)), refreshing: None })
+    })
+  }
+  var was = found.user
+  let next = tokens.refreshToken?.reveal() ?? token
+  if next != token {
+    // The old one can be spent by now, so this is stored before anything else is waited for, and in a `defer`, which a cancel doesn't stop.
+    var stored: Result<session.Session<Kept<U>>?, Error> = Ok(None)
+    {
+      defer { stored = self.insist(req, KEEP_WITHIN, held => if held.refreshToken == Some(token) { held with { refreshToken: Some(next) } } else { held }) }
     }
-    noted("refresh refused, so the session ends: ${why}")
-    return None
+    let after = try stored else { return Ok(None) }
+    was = after.data.user
   }
-  let user = self.refreshed(kept.user, tokens) else why {
-    warned("refresh refused, so the session ends: ${why.message}")
-    return None
-  }
-  noted("refreshed a session's tokens")
-  return Some(Kept {
-    user,
-    subject: kept.subject,
-    idToken: tokens.idToken ?? kept.idToken,
-    accessToken: tokens.accessToken.reveal(),
-    refreshToken: Some(tokens.refreshToken?.reveal() ?? token),
-    accessExpires: if let lasts = tokens.expiresIn { Some(now.add(lasts)) } else { None },
-    retryAfter: None,
+  let made = self.refreshed(was, tokens)
+  return keep(held => {
+    // Another request took over, as that took too long, or there are other tokens since: what such a request got, or the program's own.
+    if held.taken(until) || held.accessToken != found.accessToken || held.refreshToken != Some(next) { return Some(held) }
+    // The program can have changed `user` since. Then `refreshed` starts again from that, and here nothing else can change it meanwhile.
+    let user = (if held.user == was { made } else { self.refreshed(held.user, tokens) }) else why {
+      warned("refresh refused, so the session ends: ${why.message}")
+      return None
+    }
+    noted("refreshed a session's tokens")
+    return Some(held with {
+      user,
+      idToken: tokens.idToken ?? held.idToken,
+      accessToken: tokens.accessToken.reveal(),
+      // The program can have set this too, to have the next request refresh again.
+      accessExpires: if held.accessExpires != found.accessExpires { held.accessExpires } else if let lasts = tokens.expiresIn { Some(now.add(lasts)) } else { None },
+      retryAfter: None,
+      refreshing: None,
+    })
   })
 }
 
 // Who's asking, with an access token that isn't about to run out, or why not. See `logins` for when it refreshes.
 pub fn Logins.current(self, req: Request): Result<Current<U>, session.Refused> {
-  let found = self.sessions.find(req) else why {
+  let found = self.fresh(req) else why {
     warned("session refused: ${why.message}")
     return Err(.Unavailable)
   }
-  let held = found else { return Err(.NoSession) }
-  var kept = held.data
-  if self.due(kept, Now.instant()) {
-    let after = self.sessions.change(req, session => self.refresh(session.data)) else why {
-      warned("session refused: ${why.message}")
-      return Err(.Unavailable)
-    }
-    let still = after else { return Err(.NoSession) }
-    kept = still.data
-  }
+  let kept = found else { return Err(.NoSession) }
   return Ok(Current { user: kept.user, subject: kept.subject, accessToken: Redacted.new(kept.accessToken), idToken: kept.idToken })
 }
 
