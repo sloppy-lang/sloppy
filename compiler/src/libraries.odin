@@ -261,6 +261,7 @@ LIBRARIES := []Library {
 	{name = "decimal", slop = #load("../lib/decimal.slop", string)},
 	{name = "format", slop = #load("../lib/format.slop", string)},
 	{name = "shape", slop = #load("../lib/shape.slop", string)},
+	{name = "layout", slop = #load("../lib/layout.slop", string)},
 	{name = "jsonschema", slop = #load("../lib/jsonschema.slop", string)},
 	{name = "money", slop = #load("../lib/money.slop", string)},
 	{name = "s3", slop = #load("../lib/s3.slop", string)},

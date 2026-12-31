@@ -9,6 +9,51 @@ Lab_List_Slot :: struct {
 	holder, index: int,
 }
 
+// A list made only for a loop can be read in the table's insertion order. A MutMap
+// needs its snapshot. Keep the ordinary list too if an entry itself can escape, or
+// either part needs a conversion or has an observable last release.
+@(private = "file")
+lab_map_walk :: proc(l: ^Lab_Lowering, v: For_Stmt, binding: ^Binding) -> (receiver: ^Expr, method: string) {
+	// A Weak can observe the longer lifetime of the map or the part left out by keys/values.
+	if !ir_only_release || c.uses_weak do return
+	r, ok := v.iterable.res.(Res_Call)
+	if !ok || r.receiver == nil || r.f == nil || r.f.pkg != c.prelude || r.f.owner == nil ||
+	   r.f.owner.name != "Map" || r.f.decl == nil || r.f.decl.body != nil {return}
+	table := lab_body_type(l, r.receiver)
+	if !lab_table(table) || table.info != r.f.owner do return
+	for part in table.args {
+		t := canon(part)
+		if t.kind == .Prim && (t.prim == .Int || t.prim == .Bool || t.prim == .String) do continue
+		// A closure or interface in a record may itself own a handle.
+		if !lab_projection_type(t) || reaches_anything(t) do return
+	}
+	switch r.f.name {
+	case "entries":
+		Uses :: struct {binding: ^Binding, needs_entry: bool}
+		uses := Uses{binding = binding}
+		visit := Tree_Visit{data = &uses, expr = proc(w: ^Tree_Visit, e: ^Expr) {
+			u := (^Uses)(w.data)
+			if field, read := e.v.(Field_Expr); read && w.lambdas == 0 && (field.name == "key" || field.name == "value") {
+				if local, ok := field.base.res.(Res_Local); ok && local.binding == u.binding {
+					w.skip = true
+					return
+				}
+			}
+			if local, ok := e.res.(Res_Local); ok && local.binding == u.binding do u.needs_entry = true
+		}}
+		tree_visit_block(&visit, v.body)
+		if uses.needs_entry do return
+	case "keys", "values":
+	case: return
+	}
+	return r.receiver, r.f.name
+}
+
+lab_table_read :: proc(l: ^Lab_Lowering, slot: Lab_List_Slot, t: ^Type, kind: Lab_Kind, pos: Pos, value: bool) -> int {
+	if value do return lab_collection_load(l, {.MapValue, slot.key, "", t}, "map_value", kind, pos, slot.holder, slot.index)
+	return lab_collection_load(l, {.TableKey, slot.key, "", t}, "table_key", kind, pos, slot.holder, slot.index)
+}
+
 // An item and each named part of a pattern live until the iteration exits,
 // even if the body removes them from the original collection.
 lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: Lab_Kind, id: int) {
@@ -51,6 +96,8 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	bytes := lab_bytes(iterable) || lab_mut_bytes(iterable)
 	changing := lab_mutlist(iterable) || lab_mut_bytes(iterable) || lab_float_list(iterable) && iterable.info != list_info
 	set := lab_table(iterable) && len(iterable.args) == 1
+	receiver, method := lab_map_walk(l, v, binding)
+	table := set || receiver != nil
 	mutable_set := set && iterable.info.name == "MutSet"
 	changes, ordinal: int
 	run_data: ^Binding
@@ -109,11 +156,13 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 				by_slot = true
 			} else if !lab_list_matches(iterable, element, item) do return false
 		}
-		holder, ok = lab_expr(l, v.iterable)
+		source := receiver != nil ? receiver : v.iterable
+		holder, ok = lab_expr(l, source)
 		if !ok do return false
-		if bytes {
-			if !lab_ir_require(l.gen, iterable) do return false
-			key = lab_record_key(iterable)
+		if bytes || receiver != nil {
+			storage := lab_body_type(l, source)
+			if !lab_ir_require(l.gen, storage) do return false
+			key = lab_record_key(storage)
 		} else {
 			key, ok = lab_list_key(iterable)
 			if !ok do return false
@@ -125,10 +174,10 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		first = lab_add(l, {op = .Const, kind = .I64})
 		if bytes {
 			limit = lab_bytes_load(l, v.iterable, key, holder)
-		} else if set {
+		} else if table {
 			if mutable_set {
 				changes = lab_collection_load(l, {.SetChanges, key, "", nil}, "set_changes", .I64, s.pos, holder)
-			} else do limit = lab_collection_load(l, {.SetUsed, key, "", nil}, "set_used", .I64, s.pos, holder)
+			} else do limit = lab_collection_load(l, {.TableUsed, key, "", nil}, "table_used", .I64, s.pos, holder)
 			if for_index_name(v) != "" do ordinal = lab_add(l, {op = .Slot, kind = .Slot, a = first})
 		} else if !changing do limit = lab_list_length(l, key, holder, pos)
 	}
@@ -166,7 +215,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	// A break jumps past this check and releases the holder directly.
 	if mutable_set {
 		at := lab_sum_at(s.pos)
-		limit = lab_collection_load(l, {.SetUsed, key, at, nil}, "set_checked", .I64, s.pos, holder, changes)
+		limit = lab_collection_load(l, {.TableUsed, key, at, nil}, "set_checked", .I64, s.pos, holder, changes)
 	}
 	i := lab_add(l, {op = .Load, kind = .I64, a = slot})
 	if inclusive || dynamic_inclusive >= 0 do lab_add(l, {op = .When, a = lab_join_value(l, finished, .Bool), target = -1})
@@ -220,16 +269,16 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	value := i
 	lent_item := false
 	if item != .Void || by_slot {
-		if set {
+		if table {
 			// Skip a hole before advancing the user-visible index.
-			live := lab_collection_load(l, {.SetLive, key, "", iterable.args[0]}, "set_live", .Bool, s.pos, holder, i)
+			live := lab_collection_load(l, {.TableLive, key, "", nil}, "table_live", .Bool, s.pos, holder, i)
 			lab_add(l, {op = .When, a = live, target = len(l.fn.code) + 2})
 			lab_add(l, {op = .Jump, target = loop.head})
 		}
 		if for_index_name(v) != "" {
 			index := c.bindings[rawptr(uintptr(s) + 2)]
 			if index == nil || index.boxed || index.is_var do return false
-			if set {
+			if table {
 				n := lab_add(l, {op = .Load, kind = .I64, a = ordinal})
 				after := lab_add(l, {op = .Add, kind = .I64, a = n, b = one, line = int(pos.line)})
 				lab_add(l, {op = .Store, a = ordinal, b = after})
@@ -244,12 +293,15 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		if v.name == "_" && iterable.kind == .Named && iterable.info == list_info {
 			// No projection or retain is needed to count immutable slots.
 			by_slot = true
+		} else if method == "entries" {
+			l.map_entries[binding] = {key, holder, i}
+			by_slot = true
 		} else if by_slot {
 			l.list_slots[binding] = {key, holder, i}
 		} else if bytes {
 			value = lab_bytes_load(l, v.iterable, key, holder, i)
-		} else if set {
-			value = lab_collection_load(l, {.SetItem, key, "", element}, "set_item", item, pos, holder, i)
+		} else if table {
+			value = lab_table_read(l, {key, holder, i}, element, item, pos, method == "values")
 		} else if unchecked, lent := lab_list_item_read(l, iterable, element, item, binding); unchecked {
 			value = lab_list_walk_item(l, key, item, element, holder, i, pos, lent)
 			lent_item = lent

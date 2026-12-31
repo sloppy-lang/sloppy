@@ -66,6 +66,7 @@ lab_ir_empty_list_object :: proc(l: ^Lab_Lowering, t: ^Type, key: string) -> (st
 	if !ok || len(datum.refs) != 1 do return "", false
 	// Not its own address: LLVM reads through a constant only if it doesn't name itself.
 	datum.refs[0].name = LAB_NO_ITEMS
+	lab_log_taint(.Constant)
 	g.ir_only.empty_lists[name] = datum
 	g.ir_only.const_objects[name] = true
 	return name, true

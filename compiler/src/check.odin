@@ -255,6 +255,8 @@ Checker :: struct {
 	started_lets: int, // how many top-level `let`s in the whole program are worked out at start; with none, the code generator needn't look for what they need
 	locals:       [dynamic]^Binding, // every name a body introduced, to say which were never read
 	channel_uses: [dynamic]^Expr, // where channels are made, checked once their final types are known
+	uses_weak: bool, // keeping an object alive past its last use can be observed
+	uses_layout: bool, // a generic can print the type of a field, including a variant held inside another type
 	bound_uses:   [dynamic]Bound_Use, // what's been given to a `T: Ord` or any other bound, the same way
 	divisions:    map[^Type]Division, // each `T: Arithmetic` that its function divides
 	bound_decls:  [dynamic]Bound_Decl, // each `T: A + B`, checked once every interface's methods are known
@@ -2265,6 +2267,9 @@ resolve_type_name :: proc(te: ^Type_Expr, v: Type_Name, params: []^Type, quiet: 
 		if b := lookup(name); b != nil && b.comptime != nil && !b.comptime.is_index do return comptime_type(te, v, b)
 	}
 	if len(parts) == 1 {
+		if !quiet && len(v.args) > 0 && (name == "void" || name == "never" || name in c.prims) {
+			error(te.pos, te.end, fmt.tprintf("`%s` takes no type arguments", name))
+		}
 		switch name {
 		case "void": return t_void
 		case "never": return t_never
@@ -5647,7 +5652,7 @@ check_bodies :: proc(ast: ^File_AST) {
 				fixed(problem, at, at, fmt.tprintf(": %s", type_name(f.ret)))
 			}
 		}
-		if d.body == nil && !c.in_prelude && !d.is_extern && !is_decimal_pkg(c.pkg) {
+		if d.body == nil && !c.in_prelude && !d.is_extern && !is_decimal_pkg(c.pkg) && !is_layout_of(f) {
 			error(d.pos, d.end, fmt.tprintf("`%s` has no body", d.shown_as != "" ? d.shown_as : d.name))
 		}
 		// Defaults are normally checked with the body, and worked out where the function is called.
@@ -8153,6 +8158,10 @@ check_ident :: proc(e: ^Expr, v: Ident, expected: ^Type) -> ^Type {
 
 @(private = "file")
 fn_value :: proc(f: ^Fn_Info, at: ^Expr) -> ^Type {
+	if is_layout_of(f) {
+		error(at.pos, at.end, "`layout.of` needs a type argument at the call", "Pass a closure such as `() => layout.of<int>()`.")
+	}
+	if f.pkg == c.prelude && f.owner != nil && f.owner.name == "Weak" && f.name == "new" do c.uses_weak = true
 	// A drop function called by hand closes a handle once and leaves it empty, which needs the handle itself, not what C is given.
 	if f.decl.is_extern && len(f.params) == 1 {
 		if p := prune(f.params[0].type); p.kind == .Named && p.info.drops == f {
@@ -10030,6 +10039,9 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 		}
 	}
 	// Explicit type arguments belong to the function, or else to its type, as in `MutMap.empty<string, int>()`.
+	if is_layout_of(f) && len(v.type_args) == 0 {
+		error(at, end, "`layout.of` needs a type argument at the call", "Write the type to measure, as in `layout.of<int>()`.")
+	}
 	fresh := fresh_vars(len(f.tparams))
 	owner_args := owner_args
 	given := make([]bool, len(fresh), context.temp_allocator)
@@ -10334,6 +10346,7 @@ check_channel_message :: proc(e: ^Expr) {
 		return
 	}
 	if res.f.owner.name == "Weak" {
+		c.uses_weak = true
 		for t in res.to {
 			if !is_object(t) do error(at, end, fmt.tprintf("a `Weak` can only refer to an object, and `%s` isn't one", type_name(t)), "Hold the value itself. A `Weak` refers to a record, a union with fields, a list, a map, a set, a string or a closure.")
 		}

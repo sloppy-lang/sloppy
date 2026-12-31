@@ -1,5 +1,7 @@
 package sloppy
 
+import "core:slice"
+
 // Expressions that lowering makes of others, where what's written says the same as a `match`, which has every type and every way out of an arm.
 
 // A name for what a made pattern binds, which nothing in the source has.
@@ -108,6 +110,62 @@ lab_made_field :: proc(t: ^Type, name: string) -> ^Type {
 	if t.kind != .Named || t.info.kind != .Record || c_struct_of(t) != nil do return nil
 	for f in t.info.fields do if f.name == name do return subst(f.type, t.info.params, t.args)
 	return nil
+}
+
+// `std/layout.of<T>()` is an immutable record literal. The ordinary constant writer shares it across calls and
+// lays out its list and optional records too. Only the description needs to be built, even if T is never constructed.
+lab_ir_layout_of_type :: proc(l: ^Lab_Lowering, e: ^Expr, t, result: ^Type) -> (int, bool) {
+	if !lab_result_closed(t) || !lab_ir_may_write() do return 0, false
+	lab_log_taint(.Constant)
+	layout, base := visible_layout(t, gf.emitting.f.pkg)
+	record :: proc(t: ^Type, fields: []Record_Field) -> ^Expr {
+		assert(len(fields) == len(t.info.fields))
+		return new_clone(Expr{type = t, v = Record_Lit{constant = true, fields = slice.clone(fields)}, res = new_res(Res_Record_Data{t.info, -1, nil})})
+	}
+	text :: proc(name, s: string) -> Record_Field {
+		return {name = name, value = new_clone(Expr{type = t_string, v = String_Lit{segments = slice.clone([]string{s})}})}
+	}
+	number :: proc(name: string, n: int) -> Record_Field {
+		return {name = name, value = new_clone(Expr{type = t_int, v = Int_Lit{text = tprintf("%d", n)}})}
+	}
+	flag :: proc(name: string, b: bool) -> Record_Field {
+		return {name = name, value = new_clone(Expr{type = t_bool, v = Bool_Lit{value = b}})}
+	}
+	list := lab_made_field(result, "fields")
+	fields := make([]^Expr, len(layout.fields))
+	for f, i in layout.fields {
+		fields[i] = record(list.args[0], {
+			text("name", f.name), text("typeName", f.type), number("offset", f.offset), number("size", f.size),
+			flag("pointer", f.pointer), flag("holdsPointer", f.holds), text("variant", f.variant), flag("runtime", f.runtime),
+		})
+	}
+	items_type, entries_type := lab_made_field(result, "items"), lab_made_field(result, "entries")
+	items, entries := lab_made_none(e, items_type), lab_made_none(e, entries_type)
+	if base != nil && layout.item_size > 0 {
+		items = lab_made_some(record(items_type.args[0], {
+			text("typeName", type_name(base.args[0])), number("size", layout.item_size),
+			flag("pointer", holds_address(ctype(base.args[0]))), number("inlineBytes", LIST_INSIDE),
+		}), items_type)
+	}
+	if base != nil && layout.entry.size > 0 {
+		entry := layout.entry
+		offset := lab_made_field(entries_type.args[0], "valueOffset")
+		value := lab_made_none(e, offset)
+		if len(base.args) > 1 do value = lab_made_some(number("valueOffset", entry.value_at).value, offset)
+		entries = lab_made_some(record(entries_type.args[0], {
+			number("size", entry.size), flag("keyPointer", holds_address(entry.key)), {name = "valueOffset", value = value},
+			flag("valuePointer", holds_address(entry.value)), number("hashOffset", entry.hash_at), number("indexSize", 4),
+			number("initialEntries", TABLE_START), number("initialIndexSlots", TABLE_INDEX_START),
+		}), entries_type)
+	}
+	slot, _ := value_size(ctype(t))
+	allocation := layout.object && layout.c_name != "" ? layout_block(layout) : 0
+	value := record(result, {
+		text("name", layout.name), number("size", layout.size), number("alignment", layout.align), number("padding", layout.padding),
+		flag("pointer", layout.object), number("slotSize", slot), number("allocationSize", allocation),
+		{name = "fields", value = lab_made_expr(e, List_Lit{items = fields}, list)}, {name = "items", value = items}, {name = "entries", value = entries},
+	})
+	return lab_ir_static(l, e, value, result)
 }
 
 // `a?.field` as `match a { Some(held) => Some(held.field), _ => None }`, where the field is kept in a box of its own: see `lab_option_field`,

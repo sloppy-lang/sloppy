@@ -1,0 +1,22 @@
+import std/layout
+
+type Reading = { valid: bool, value: int, sensor: u8 }
+type Packed = { value: int, valid: bool, sensor: u8 }
+
+fn report<T>() {
+  let row = layout.of<T>()
+  print("${row.name}: ${row.padding} of ${row.size} bytes are padding")
+  for field in row.fields {
+    if field.runtime { continue }
+    print("  ${field.name}: ${field.size} B at offset ${field.offset}")
+  }
+}
+
+fn main() {
+  report<Reading>()
+  report<Packed>()
+}
+
+test "one Packed fits a 32-byte block" {
+  assert layout.of<Packed>().allocationSize <= 32
+}

@@ -1,0 +1,6 @@
+import std/layout
+
+fn main() {
+  let _ = layout.of() // error: `layout.of` needs a type argument at the call
+  let _ = layout.of // error: `layout.of` needs a type argument at the call
+}

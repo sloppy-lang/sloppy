@@ -988,6 +988,48 @@ template_argument_note :: proc(index: ^Index, cursor: Cursor) -> string {
 }
 
 @(private = "file")
+layout_hover :: proc(use: ^Use, pkg: ^Package) -> string {
+	s := use.symbol
+	t: ^Type
+	#partial switch s.kind {
+	case .Type, .Field:
+		if s.info == nil do return ""
+		if use.written != nil {
+			saved_pkg, saved_file := enter_package(pkg)
+			t = resolve_type(use.written, nil, quiet = true)
+			c.pkg, c.file = saved_pkg, saved_file
+		} else if s.info.type_decl != nil && s.info.type_decl.kind == .Alias {
+			return ""
+		} else if len(s.info.params) == 0 {
+			t = named_type(s.info, nil)
+		} else if use.expr != nil {
+			t = prune(use.expr.type)
+			if field, ok := use.expr.v.(Field_Expr); ok && s.kind == .Field do t = prune(field.base.type)
+			if t == nil || t.info != s.info do return ""
+		}
+	case .Local, .Self, .Parameter, .Constant:
+		if s.binding != nil do t = s.binding.type
+		if use.expr != nil && use.expr.type != nil do t = use.expr.type
+	case: return ""
+	}
+	if !lab_result_closed(t) || too_big(t) do return ""
+	t = prune(t)
+	if t.kind != .Named && t.kind != .Set && t.kind != .Variant do return ""
+	kept := keep_gen()
+	defer restore_gen(kept)
+	walk_gen_fresh(use.file)
+	layout, _ := visible_layout(t, pkg)
+	if s.kind == .Field {
+		for f in layout.fields {
+			if f.runtime || f.name != s.name || s.variant >= 0 && (s.variant >= len(s.info.variants) || s.info.variants[s.variant].name != f.variant) do continue
+			return fmt.tprintf("In `%s`: %d byte%s at offset %d%s.", layout.name, f.size, f.size == 1 ? "" : "s", f.offset, f.pointer ? " (pointer)" : "")
+		}
+		return ""
+	}
+	return fmt.tprintf("In memory: %s.", layout_summary(layout))
+}
+
+@(private = "file")
 query_hover :: proc(place: Place) -> Answer {
 	answer: Answer
 	key := key_of_path(place.path)
@@ -1099,6 +1141,9 @@ query_hover :: proc(place: Place) -> Answer {
 	notes := [3]string{taken, (s.kind == .Function || s.kind == .Method) && s.fn != nil ? template_note(s.fn.decl) : "", template_argument_note(&index, cursor)}
 	for note in notes {
 		if note != "" do doc = doc == "" ? note : fmt.tprintf("%s\n%s", doc, note)
+	}
+	if len(index.errors) == 0 {
+		if note := layout_hover(use, pkg); note != "" do doc = doc == "" ? note : fmt.tprintf("%s\n\n%s", doc, note)
 	}
 	say(&answer, "hover", kind_name(s.kind), s.name, signature, doc)
 	return answer

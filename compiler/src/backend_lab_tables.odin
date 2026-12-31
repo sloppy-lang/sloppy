@@ -16,6 +16,9 @@ Lab_Table_Code :: struct {
 @(private = "file")
 Lab_Table_At :: enum i64 {Length = 0, Used = 8, Cap = 16, Entries = 24, Index_Cap = 32, Index = 40, Fill = 48, Changes = 56}
 
+TABLE_START :: 8
+TABLE_INDEX_START :: 16
+
 @(private = "file")
 TABLE_SMALL :: 128
 @(private = "file")
@@ -233,18 +236,18 @@ lab_con_table_fn :: proc(g: ^Gen, self, key, value: ^C_Type, counted, odd: bool,
 		put(&f, .Used, zero)
 		if counted do put(&f, .Changes, zero)
 		lab_mem_op(&f.b, .Write, .Void, f.m, zero, keyed_at(&f), 1)
-		put(&f, .Cap, num(&f, 8))
-		entries := lab_con_words(&f.c, "sl_buf_alloc", {num(&f, 8*f.t.size)}, .I64)
+		put(&f, .Cap, num(&f, TABLE_START))
+		entries := lab_con_words(&f.c, "sl_buf_alloc", {num(&f, TABLE_START*f.t.size)}, .I64)
 		put(&f, .Entries, entries)
-		put(&f, .Index_Cap, num(&f, 16))
-		index := lab_con_words(&f.c, "sl_buf_alloc", {num(&f, 64)}, .Obj)
+		put(&f, .Index_Cap, num(&f, TABLE_INDEX_START))
+		index := lab_con_words(&f.c, "sl_buf_alloc", {num(&f, 4*TABLE_INDEX_START)}, .Obj)
 		put(&f, .Index, index)
 		some_or_abort(&f, entries)
 		there := unless(&f, lab_con_null(&f.c, index))
 		lab_con_words(&f.c, "abort", {})
 		land(&f, there)
 		empty := num(&f, -1)
-		for i in 0 ..< 8 do lab_mem_op(&f.b, .Write, .Void, index, empty, i64(8*i), 8)
+		for i in 0 ..< TABLE_INDEX_START/2 do lab_mem_op(&f.b, .Write, .Void, index, empty, i64(8*i), 8)
 		put(&f, .Fill, zero)
 		lab_mem_op(&f.b, .Return, a = f.m)
 	case .Put: lab_table_put(&f, me)

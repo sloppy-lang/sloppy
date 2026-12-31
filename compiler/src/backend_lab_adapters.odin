@@ -849,11 +849,11 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 	c: Lab_Con
 	#partial switch list.op {
 	case .PushNone: return lab_con_push_none(g, call, list.key, list.item)
-	case .SetUsed, .SetLive, .SetItem, .SetChanges:
+	case .TableUsed, .TableLive, .TableKey, .MapValue, .SetChanges:
 		room, known := g.lab_table_rooms[list.key]
 		if !known || !lab_con_adapter(&c, g, call) do return nil
 		start := room ? 24 : 16
-		if list.op == .SetChanges || list.op == .SetUsed && list.at != "" {
+		if list.op == .SetChanges || list.op == .TableUsed && list.at != "" {
 			if shape := g.lab_mem_shapes[tprintf("sl_%s", list.key)]; !shape.counts || shape.header != start do return nil
 			changes := lab_mem_op(&c.b, .Read, .I64, 0, value = i64(start + 56), width = 8)
 			if list.op == .SetChanges {
@@ -865,19 +865,18 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 			lab_con_zero(&c)
 			lab_mem_land(&c.b, same)
 		}
-		if list.op == .SetUsed {
+		if list.op == .TableUsed {
 			lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Read, .I64, 0, value = i64(start + 8), width = 8))
 			return lab_con_end(&c)
 		}
-		rep, key := lab_con_kept_rep(g, list.item, true)
-		if rep == .Unknown do return nil
-		unit, _ := lab_mem_layout(g, lab_box_ctype(t_void))
-		k, fits := lab_mem_layout(g, key)
-		if !fits || k.size == 0 || k.align > 8 do return nil
-		hash_at := lab_mem_round(k.size + unit.size, 8)
-		entry := lab_mem_op(&c.b, .Offset, .Obj, lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(start + 24), width = 8), 1, i64(hash_at + 8))
-		if list.op == .SetLive do lab_con_yes(&c, lab_mem_op(&c.b, .Ult, .Bool, lab_mem_op(&c.b, .Read, .I64, entry, value = i64(hash_at), width = 8), lab_mem_const(&c.b, min(i64)))) // SL_ENTRY_DEAD is the top bit
-		else do lab_con_take(&c, entry, 0, list.item, call.result)
+		shape := g.lab_mem_shapes[tprintf("sl_%s", list.key)]
+		if shape.kind != .Table || len(shape.slots) != 2 do return nil
+		table, fits := lab_table_entry_layout(g, shape.slots[0].ct, shape.slots[1].ct)
+		if !fits do return nil
+		table.at = i64(start)
+		entry := lab_con_table_entry(&c, table, 0, 1)
+		if list.op == .TableLive do lab_con_yes(&c, lab_mem_op(&c.b, .Ult, .Bool, lab_mem_op(&c.b, .Read, .I64, entry, value = i64(table.hash_at), width = 8), lab_mem_const(&c.b, min(i64)))) // SL_ENTRY_DEAD is the top bit
+		else do lab_con_take(&c, entry, list.op == .MapValue ? table.value_at : 0, list.item, call.result)
 		return lab_con_end(&c)
 	}
 	layout, ok := g.lab_list_layouts[list.key]

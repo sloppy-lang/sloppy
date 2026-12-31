@@ -1,0 +1,58 @@
+// The type needn't have a value in the program, or a way of going on the wire.
+import std/collections { Map, Set }
+import std/decimal { Decimal }
+import std/json
+import std/layout
+
+type Reading = { valid: bool, value: int, sensor: u8 }
+type Sale<T> = { price: T, qty: int }
+mutable type Node = { var next: Node?, value: int }
+type Event = | Idle | Sample { at: u8, data: Reading } | Code(int)
+type WithHeader = { header: bool }
+
+let reading = layout.of<Reading>()
+
+fn stored<T>(): string {
+  let row = layout.of<T>()
+  return "${row.name}: ${row.size} bytes, ${row.padding} padding, ${row.allocationSize} allocated, ${row.slotSize} per slot"
+}
+
+fn name<T>(): string { return layout.of<T>().name }
+
+fn priceType<T>(): string { return layout.of<Sale<T>>().fields[1].typeName }
+
+fn main() {
+  print(stored<Reading>()) // expect: Reading: 40 bytes, 14 padding, 48 allocated, 8 per slot
+  print(stored<Decimal>()) // expect: Decimal: 16 bytes, 0 padding, 0 allocated, 16 per slot
+  print(stored<string>()) // expect: string: 8 bytes, 0 padding, 0 allocated, 8 per slot
+  assert reading.pointer && reading.alignment == 8
+  assert json.decode<layout.Layout>(json.encode(reading)) == Ok(reading)
+  assert reading.fields.map(f => f.offset) == [0, 16, 24, 32]
+  let headers = layout.of<WithHeader>().fields
+  assert headers[0].runtime && !headers[1].runtime
+  let sale = layout.of<Sale<Decimal>>()
+  assert sale.fields[1].typeName == "Decimal" && sale.fields[1].holdsPointer
+  assert sale.fields[1].size == 16 && sale.fields[2].offset == 32
+  assert layout.of<Sale<fn(): int>>().fields[1].typeName == "fn(): int"
+  assert layout.of<Sale<fn(): bool>>().fields[1].typeName == "fn(): bool"
+  assert name<Event.Idle>() == "Event.Idle" && name<Event.Code>() == "Event.Code"
+  assert name<Sale<Event.Idle>>() == "Sale<Event.Idle>" && name<Sale<Event.Code>>() == "Sale<Event.Code>"
+  assert priceType<Event.Idle>() == "Event.Idle" && priceType<Event.Code>() == "Event.Code"
+  let next = layout.of<Node>().fields[2]
+  assert next.offset == 24 && next.size == 16 && next.holdsPointer
+  let event = layout.of<Event>()
+  assert event.fields[2].variant == "Sample" && event.fields[4].variant == "Code"
+  assert event.fields[2].offset == event.fields[4].offset && event.fields[3].pointer
+  let list = layout.of<List<Reading>>()
+  assert list.size == 40 && list.allocationSize == 48
+  let items = list.items.expect("a list")
+  assert items.size == reading.slotSize && items.pointer && items.inlineBytes == 192
+  let optional = layout.of<MutList<Reading?>>().items.expect("a list")
+  assert optional.size == 16 && !optional.pointer
+  let map = layout.of<Map<int, Sale<Decimal>>>()
+  let entry = map.entries.expect("a map")
+  assert entry.size == 24 && entry.valueOffset == Some(8) && entry.hashOffset == 16
+  assert entry.valuePointer && !entry.keyPointer
+  assert map.size + entry.size * entry.initialEntries + entry.indexSize * entry.initialIndexSlots == 336
+  assert layout.of<Set<int>>().entries.expect("a set").valueOffset == None
+}

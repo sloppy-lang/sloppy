@@ -32,7 +32,7 @@ lab_list_matches :: proc(list, actual: ^Type, item: Lab_Kind) -> bool {
 
 // Publish these with the finished body, never on a failed probe.
 Lab_List :: struct {
-	op: enum {Length, Index, Make, Reserve, Append, Exchange, SetChanges, SetUsed, SetLive, SetItem, PushNone, Item, Items, At, AtKnown, Put, PutKnown, Check},
+	op: enum {Length, Index, Make, Reserve, Append, Exchange, SetChanges, TableUsed, TableLive, TableKey, MapValue, PushNone, Item, Items, At, AtKnown, Put, PutKnown, Check},
 	key, at: string,
 	item: ^Type,
 }
@@ -61,8 +61,8 @@ lab_list_call :: proc(l: ^Lab_Lowering, list: Lab_List, call: Lab_Call, line: in
 @(private = "file")
 lab_list_no_unwind :: proc(list: Lab_List) -> bool {
 	switch list.op {
-	case .Length, .Make, .Reserve, .Append, .SetChanges, .SetLive, .SetItem, .Item, .Items, .AtKnown, .PutKnown: return true
-	case .SetUsed: return list.at == "" // with a place to say, it checks that the set is as it was
+	case .Length, .Make, .Reserve, .Append, .SetChanges, .TableLive, .TableKey, .MapValue, .Item, .Items, .AtKnown, .PutKnown: return true
+	case .TableUsed: return list.at == "" // with a place to say, it checks that the set is as it was
 	case .Index, .Exchange, .At, .Put, .Check:
 	case .PushNone: // the list's own push
 	}
