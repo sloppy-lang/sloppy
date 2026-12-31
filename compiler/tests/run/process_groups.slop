@@ -85,7 +85,8 @@ fn main(): Result<void> {
   for _ in 0..40 {
     let quick = try process.start(["sleep", "30"], group: true)
     let group = quick.pid()
-    if inGroup(group).any(line => line.contains("sloppy-guard")) { guarded += 1 }
+    // The command and its guard. What the guard is called isn't looked at: for a moment after it's one, `ps` can still show what it was before.
+    if inGroup(group).length == 2 { guarded += 1 }
     quick.terminate()
     let _ = quick.wait()
     groups = groups.add(group)
