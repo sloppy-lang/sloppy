@@ -102,9 +102,9 @@ fn $dbMillisOr(timeout: Duration?): int {
   }
 }
 
-// Connections kept open for reuse. A handler takes a pool instead of a `Db`: `let pool = Pool.new(s, () => Db.connect(url), max: 20)` in the scope `s`
-// the server runs in, and `pool.use(db => ...)` in a handler. `max` caps connections for the whole program, however many of a server's `workers` use them.
-// Nothing's opened until it's used.
+// Connections kept open for reuse. A handler takes a pool instead of a `Db`: `let pool = Pool.new(s, () => Db.connect(url), max: 20)` in a scope `s`
+// whose body lasts until the server has stopped, and `pool.use(db => ...)` in a handler. `max` caps connections for the whole program, however many of a
+// server's `workers` use them. Nothing's opened until it's used.
 // `open` makes each connection, so its settings apply to all of them. A pool can go to another core, where `max` still counts: there's one limit for the
 // process, and each thread keeps its own connections, as a connection waits on the reactor of the thread that opened it. A task waits for one of its own
 // thread's, in the order tasks asked. A thread with fewer than its share, which is `max` over the threads using the pool, gets them from threads with more, and

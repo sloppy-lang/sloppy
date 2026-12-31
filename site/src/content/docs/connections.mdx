@@ -188,23 +188,29 @@ SL003: this stream was ended before it was read to the end, as when the pool it'
 
 <Figure id="pool-transaction-stream" />
 
-On PostgreSQL, a pool wraps `Db.connect` the same way. An HTTP handler can't capture a `Db` either, so a server creates its pool in the scope it runs in, before it starts:
+On PostgreSQL, a pool wraps `Db.connect` the same way. An HTTP handler can't capture a `Db` either, so a server's handlers share a pool. Create the pool before the server starts, in a scope whose body lasts until the server has stopped:
 
 ```slop fragment
+import std/http
 import std/sql { Pool, Db }
 
 schema {
   create table hits (id bigserial primary key, page text not null);
 }
 
-fn pool(s: Scope, url: string): Pool<Db> {
-  return Pool.new(s, () => Db.connect(url), max: 20)
-}
-
-fn count(pool: Pool<Db>) {
-  return pool.use(db => db.sql { select count(*) from hits })
+fn serve(url: string): Result<void> {
+  scope s {
+    let pool = Pool.new(s, () => Db.connect(url), max: 20)
+    return http.api()
+      .get("/hits", _ => pool.use(db => db.sql { select count(*) from hits }))
+      .listen("0.0.0.0", 8080)
+  }
 }
 ```
+
+[`listen`](/docs/routes#serving) returns once the server has stopped, so the pool closes after the last request.
+
+With [`start`](/library/http#App.start), create the pool in a second scope, around the server's. `start` returns at once, and its server can still be answering requests when the body of its scope ends. A pool in the server's own scope closes at that moment, and `use` then fails with an `SLP01` error.
 
 A `use` that waits longer than `waitTimeout` (30 seconds by default) for a connection fails with an `SLP02` error. The rest of a pool's options are under [sql](/library/sql#Pool).
 
