@@ -333,8 +333,8 @@ extern void sl_switch_stacks(void **save_sp, void *load_sp);
 #define GUARD_SIZE ((size_t)64 * 1024)
 #endif
 #define STACK_POOL_MAX 1024
-/* The blocking pool starts with this many threads. A job that comes while the oldest waiting has waited POOL_WAITED_NS starts as many more as there are jobs
- * waiting, up to as many as the CPUs the process may use. They're there for good once started, as a worker is. */
+/* The blocking pool starts with this many threads. Once the oldest job waiting has waited POOL_WAITED_NS, it starts as many more as there are jobs waiting, up to
+ * as many as the CPUs the process may use. They're there for good once started, as a worker is. */
 #define POOL_THREADS 4
 #define POOL_WAITED_NS 2000000ull
 #define MAX_EVENTS 256
@@ -558,6 +558,7 @@ static struct {
     pthread_cond_t worker_ready;
     PoolJob *head, *tail;
     int queued, idle, threads, most; /* jobs waiting for a thread, threads waiting for a job, threads, and how many there can be */
+    int starting;                    /* threads that haven't got as far as waiting for a job, and will */
     bool started;
 } pool = {.mutex = PTHREAD_MUTEX_INITIALIZER, .wake = PTHREAD_COND_INITIALIZER, .worker_ready = PTHREAD_COND_INITIALIZER};
 
@@ -1326,6 +1327,8 @@ static bool run_on_own_task(void (*f)(void *), void *arg) {
     return true;
 }
 
+static int64_t pool_look(void);
+
 /* Wakes whoever is due, and if `block`, waits until someone is. */
 static void poll_reactor(bool block) {
     reactor_init();
@@ -1338,6 +1341,10 @@ static void poll_reactor(bool block) {
     if (block && !sched.run_head) {
         const int64_t stacks_ms = stacks_idle(now);
         if (stacks_ms >= 0 && (idle_ms < 0 || stacks_ms < idle_ms)) idle_ms = stacks_ms;
+    }
+    if (sched.pool_pending > 0) {
+        const int64_t pool_ms = pool_look();
+        if (pool_ms >= 0 && (idle_ms < 0 || pool_ms < idle_ms)) idle_ms = pool_ms;
     }
     if (block && !sched.run_head) {
         uint64_t wake_at = sched.timer_count > 0 ? sched.timers[0].deadline : 0;
@@ -2445,6 +2452,8 @@ static int frame_tasks(int64_t wait_ms, int64_t *due_ms, int *reactor_fd) {
     uint64_t at = sched.run_head ? now : sched.timer_count > 0 ? sched.timers[0].deadline : 0;
     if (sched.deadlines && (at == 0 || sched.next_sweep < at)) at = sched.next_sweep;
     *due_ms = at == 0 ? -1 : at > now ? (int64_t)((at - now) / 1000000 + 1) : 0;
+    const int64_t pool_ms = sched.pool_pending > 0 ? pool_look() : -1;
+    if (pool_ms >= 0 && (*due_ms < 0 || pool_ms < *due_ms)) *due_ms = pool_ms;
     return ran;
 }
 
@@ -2709,7 +2718,7 @@ void sl_tasks_after_fork(void) {
     stop_waiters.receivers = stop_waiters.receivers_tail = NULL;
     sched.wake_ready = pool.started = false;
     pool.head = pool.tail = NULL;
-    pool.queued = pool.idle = pool.threads = 0;
+    pool.queued = pool.idle = pool.threads = pool.starting = 0;
     atomic_store(&sched.done, NULL);
     atomic_store(&sched.inbox, NULL);
     atomic_store(&sched.wake_pending, false);
@@ -2731,6 +2740,7 @@ static void pool_catch_up(uint64_t now);
 static void *pool_thread(void *unused) {
     (void)unused;
     pthread_mutex_lock(&pool.mutex);
+    pool.starting--;
     for (;;) {
         pool.idle++;
         if (pool.head) pool_catch_up(coarse_now()); /* a burst of slow jobs, with nothing added after it, is seen here */
@@ -2772,6 +2782,7 @@ static void pool_grow(int to) {
         }
         pthread_detach(thread);
         pool.threads++;
+        pool.starting++;
     }
     pthread_sigmask(SIG_SETMASK, &previous, NULL);
 #endif
@@ -2789,16 +2800,31 @@ static void pool_start(void) {
     pthread_mutex_unlock(&pool.mutex);
 }
 
-/* Under the pool's lock, when a job's added and when a thread's done with one. A thread that's been told of a job is still counted as waiting until it takes one,
- * so more jobs than threads waiting means some have to wait. The pool grows only once the oldest of those has waited a while, which is when its threads are held
- * by something slow, and not while they're getting through many quick jobs: 64 tasks listing one directory took 1.4 s on 4 threads and 2.0 s when the pool grew
- * whenever all 4 were busy, as the kernel has them take turns on it. No more threads than CPUs, as the pool also runs work that keeps a core busy, such as
- * hashing a password in 19 MiB. */
+/* Under the pool's lock, when a job's added, when a thread's done with one, and from `pool_look` in between. A thread that's been told of a job is still counted
+ * as waiting until it takes one, so more jobs than threads waiting means some have to wait. The pool grows only once the oldest of those has waited a while, which
+ * is when its threads are held by something slow, and not while they're getting through many quick jobs: 64 tasks listing one directory took 1.4 s on 4 threads
+ * and 2.0 s when the pool grew whenever all 4 were busy, as the kernel has them take turns on it. No more threads than CPUs, as the pool also runs work that keeps
+ * a core busy, such as hashing a password in 19 MiB. */
 static void pool_catch_up(uint64_t now) {
-    const int short_of = pool.queued - pool.idle;
+    const int short_of = pool.queued - pool.idle - pool.starting;
     if (short_of > 0 && pool.threads < pool.most && now - pool.head->queued_at >= POOL_WAITED_NS) {
         pool_grow(pool.threads + short_of < pool.most ? pool.threads + short_of : pool.most);
     }
+}
+
+/* For a scheduler with something on the pool. When all the threads are held by something slow, one more job has nothing after it that would have the pool grow, so
+ * this does once it's waited long enough. Gives how long until then, in ms, or -1 with nothing to come back for. */
+static int64_t pool_look(void) {
+    int64_t again = -1;
+    pthread_mutex_lock(&pool.mutex);
+    if (pool.head) {
+        const uint64_t now = coarse_now();
+        pool_catch_up(now);
+        const uint64_t waited = now - pool.head->queued_at;
+        if (waited < POOL_WAITED_NS && pool.queued > pool.idle + pool.starting && pool.threads < pool.most) again = (int64_t)((POOL_WAITED_NS - waited) / 1000000 + 1);
+    }
+    pthread_mutex_unlock(&pool.mutex);
+    return again;
 }
 
 static void pool_add(PoolJob *job) {
