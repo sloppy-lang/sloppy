@@ -75,7 +75,7 @@ TZDIR=$work/zones "$work/zone" >"$work/zone.out" 2>"$work/zone.err"
 said "a time zone" "$work/zone.out" "$work/zone.err" $?
 wait "$writer"
 
-# More C that waits than the pool starts with: it grows, up to as many threads as there are CPUs, so there have to be more of those than calls. They're
+# As much C that waits as the pool starts with threads, and more: it grows, up to as many threads as there are CPUs, so there have to be more of those than calls. They're
 # counted as the runtime counts them: the ones this may run on, or fewer under a quota on its cgroup or one above it, as in a container started with --cpus.
 cpus=$(nproc)
 group=$(sed -n 's/^0:://p' /proc/self/cgroup)
@@ -88,8 +88,10 @@ while :; do
 done
 if [ "$cpus" -ge 6 ]; then
     build/sloppy build --sanitize -o "$work/pool" tests/stall/pool.slop || exit 1
-    "$work/pool" 5 >"$work/pool.out" 2>"$work/pool.err"
-    said "the blocking pool" "$work/pool.out" "$work/pool.err" $?
+    for calls in 4 5; do
+        "$work/pool" $calls >"$work/pool.out" 2>"$work/pool.err"
+        said "the blocking pool with $calls calls" "$work/pool.out" "$work/pool.err" $?
+    done
 else
     skip "the blocking pool growing: it needs 6 CPUs, and has $cpus"
 fi

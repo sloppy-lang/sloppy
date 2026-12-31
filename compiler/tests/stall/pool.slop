@@ -1,5 +1,6 @@
-// More C that waits than the blocking pool starts with, and then a listing, which goes to the pool too. Once a job has waited 2 ms, the pool starts
-// threads for those waiting, up to as many as there are CPUs, so the listing doesn't wait for the C to be done. test.sh runs this with 5 such calls where there are 6 CPUs or more.
+// As much C that waits as the blocking pool starts with threads, or more, and then a listing, which goes to the pool too. Once a job has waited 2 ms, the pool
+// starts threads for those waiting, up to as many as there are CPUs, so the listing doesn't wait for the C to be done. test.sh runs this with 4 such calls, where the
+// listing is the only one waiting and nothing comes after it, and with 5, where there are 6 CPUs or more.
 import std/time { Now }
 import std/fs
 
