@@ -30,7 +30,9 @@ Basic in base64url	compiler/lib/oidc.slop	.toBytes().toBase64()	.toBytes().toBas
 Basic without encoding the secret	compiler/lib/oidc.slop	${url.encodeQuery(id)}:${url.encodeQuery(secret)}	${url.encodeQuery(id)}:${secret}
 the secret goes in the form whatever was asked	compiler/lib/oidc.slop	.Basic => { headers = headers.add(("Authorization", Redacted.new(basic(self.clientId, secret.reveal())))) }	.Basic => { fields = fields.add(("client_id", self.clientId)).add(("client_secret", "${secret.reveal()}")) }
 a provider that only takes the header gets the form	compiler/lib/oidc.slop	auth: auth ?? if provider.basicOnly { .Basic } else { .Post }	auth: auth ?? if provider.basicOnly { .Post } else { .Post }
-a refresh's ID token can be anyone's	compiler/lib/oidc.slop	if let expected = subject, own.sub != expected {	if let expected = subject, own.sub != own.sub && expected.isEmpty() {
+a refresh's ID token can be anyone's	compiler/lib/oidc.slop	(try payloadOf(idToken)).sub != expected {	payloadOf(idToken).isOk() && expected.isEmpty() {
+a refresh's ID token can be anyone's while its key can't be had	compiler/lib/oidc.slop	(try payloadOf(idToken)).sub != expected {	(try payloadOf(idToken)).sub != expected && self.checked(tokens).isOk() {
+a refresh's ID token that can't be read is taken for the user's own	compiler/lib/oidc.slop	(try payloadOf(idToken)).sub != expected {	let own = payloadOf(idToken).ok(), own.sub != expected {
 a logout token needs no event	compiler/lib/oidc.slop	if !claims.events.has(LOGOUT_EVENT) {	if false && !claims.events.has(LOGOUT_EVENT) {
 a logout token can have a nonce	compiler/lib/oidc.slop	if claims.nonce != None {	if false && claims.nonce != None {
 a logout token can name nothing	compiler/lib/oidc.slop	if claims.sid == None && claims.sub == None {	if false && claims.sid == None {
@@ -47,8 +49,12 @@ a request that waited refreshes again	compiler/lib/oidc_session.slop	  while kep
 a request doesn't wait for another's refresh	compiler/lib/oidc_session.slop	    if !kept.busy(now) { return Ok(Some(kept)) }	    if !kept.busy(now) || true { return Ok(Some(kept)) }
 a cancelled refresh holds up the others	compiler/lib/oidc_session.slop	  defer if let mine = until {	  defer if let mine = until, mine.compare(mine) != 0 {
 a cancelled refresh loses the new refresh token	compiler/lib/oidc_session.slop	      defer { stored = self.insist(	      { stored = self.insist(
-a refusal ends a session that another request took over	compiler/lib/oidc_session.slop	if held.taken(until) || held.refreshToken != Some(token) {	if held.refreshToken != Some(token) {
-a refusal of a spent refresh token ends the session	compiler/lib/oidc_session.slop	if held.taken(until) || held.refreshToken != Some(token) {	if held.taken(until) {
+a session takes anyone's ID token at a refresh	compiler/lib/oidc_session.slop	self.client.unchecked(Redacted.new(token), Some(found.subject))	self.client.unchecked(Redacted.new(token), None)
+a new refresh token is stored once its ID token is checked	compiler/lib/oidc_session.slop	  if next != token {	  if next != token && self.client.checked(sent ?? panic("nothing sent")).isOk() {
+a key that can't be fetched yet ends the session	compiler/lib/oidc_session.slop	.IdToken { why: .UnknownKey { .. } | .KeysUnavailable { .. } } => true	.IdToken { why: .KeysUnavailable { .. } } => true
+keys that are too old to use end the session	compiler/lib/oidc_session.slop	.IdToken { why: .UnknownKey { .. } | .KeysUnavailable { .. } } => true	.IdToken { why: .UnknownKey { .. } } => true
+a refusal ends a session that another request took over	compiler/lib/oidc_session.slop	if held.taken(until) || held.refreshToken != Some(next) {	if held.refreshToken != Some(next) {
+a refusal of a spent refresh token ends the session	compiler/lib/oidc_session.slop	if held.taken(until) || held.refreshToken != Some(next) {	if held.taken(until) {
 a request that was taken over counts all the same	compiler/lib/oidc_session.slop	    if held.taken(until) || held.accessToken	    if held.accessToken
 new tokens are dropped where the program wrote the session out	compiler/lib/oidc_session.slop	return self.refreshing is Some(_) && self.refreshing != mine	return self.refreshing != mine
 tokens that the program stored during a refresh are overwritten	compiler/lib/oidc_session.slop	if held.taken(until) || held.accessToken != found.accessToken || held.refreshToken != Some(next) {	if held.taken(until) {

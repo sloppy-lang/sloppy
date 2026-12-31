@@ -22,13 +22,15 @@ let LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
 // What the provider does next.
 type Mode = {
   id: string = "ok", // which ID token a code gets: see `Issuer.idToken`
-  refresh: string = "ok", // what a refresh gets: `ok`, `same` for no new refresh token, `refused`, `down`, `broken`, `other-subject` or `with-id`
+  refresh: string = "ok", // what a refresh gets: `ok`, `same` for no new refresh token, `refused`, `down`, `broken`, `other-subject`, `other-odd` or `with-id`
   says: string? = None, // who the discovery document says it is, if not itself
   tokensAt: string? = None, // where it says its token endpoint is
   keysAt: string? = None,
   methods: string? = None, // its `token_endpoint_auth_methods_supported`, as JSON
   endSession: bool = true,
   sendsIss: bool = false, // RFC 9207's `iss` on the way back
+  rotated: bool = false, // whether it signs with a new key
+  keys: string = "ok", // what asking for its keys gets: `ok`, `down`, or `old` for the ones from before the new key
   big: bool = false, // a discovery document over the limit
 }
 
@@ -41,6 +43,7 @@ type Issuer = {
   refreshToken: Atom<string>, // the one that's good now
   refreshes: Atom<int>,
   meanwhile: Atom<fn()>, // run once, by the next refresh, before it's answered
+  fetching: Atom<fn()>, // run once, by the next request for its keys, before it's answered
   asked: Atom<int>, // of the token endpoint, for anything
   auths: Atom<List<string>>, // how each caller of it said who it was
 }
@@ -50,6 +53,10 @@ fn key(pem: string = "tests/jwt/keys/rsa.pem"): crypto.PrivateKey { return crypt
 fn signed(payload: string, header: string = "{\"alg\":\"RS256\",\"kid\":\"rsa-1\"}", pem: string = "tests/jwt/keys/rsa.pem"): string {
   let input = "${header.toBytes().toBase64(url: true, padding: false)}.${payload.toBytes().toBase64(url: true, padding: false)}"
   return "${input}.${crypto.sign(.RS256, key(pem: pem), input).expect("a signature").toBase64(url: true, padding: false)}"
+}
+
+fn Issuer.signed(self, payload: string): string {
+  return if self.mode.get().rotated { signed(payload, header: "{\"alg\":\"RS256\",\"kid\":\"rsa-2\"}", pem: "tests/jwt/keys/rotated.pem") } else { signed(payload) }
 }
 
 fn Issuer.idToken(self, kind: string, nonce: string, sub: string = "user-1"): string {
@@ -68,13 +75,13 @@ fn Issuer.idToken(self, kind: string, nonce: string, sub: string = "user-1"): st
     return "${parts[0]}.${payload.replace("user-1", "user-2").toBytes().toBase64(url: true, padding: false)}.${parts[2]}"
   }
   if kind == "not-jwt" { return "only.two" }
-  return signed(payload)
+  return self.signed(payload)
 }
 
 // An access token for the API, as a provider whose access tokens are JWTs makes them.
 fn Issuer.accessToken(self, roles: string, audience: string = "shop-api"): string {
   let now = Now.instant().epochSeconds()
-  return signed("{\"iss\":${http.jsonString(self.url())},\"aud\":[\"${audience}\",\"account\"],\"azp\":\"another-client\",\"exp\":${now + 60},\"sub\":\"user-1\",\"roles\":${roles}}")
+  return self.signed("{\"iss\":${http.jsonString(self.url())},\"aud\":[\"${audience}\",\"account\"],\"azp\":\"another-client\",\"exp\":${now + 60},\"sub\":\"user-1\",\"roles\":${roles}}")
 }
 
 fn Issuer.logoutToken(self, claims: string, aud: string = CLIENT, age: int = 0): string {
@@ -124,7 +131,7 @@ fn Issuer.token(self, req: Request): Response {
     let next = if mode.refresh == "same" { self.refreshToken.get() } else { "refresh-${self.refreshes.get()}" }
     self.refreshToken.set(next)
     let sent = if mode.refresh == "same" { "" } else { ",\"refresh_token\":\"${next}\"" }
-    let id = if mode.refresh == "other-subject" { ",\"id_token\":\"${self.idToken("no-nonce", "", sub: "user-2")}\"" } else if mode.refresh == "with-id" { ",\"id_token\":\"${self.idToken("no-nonce", "")}\"" } else { "" }
+    let id = if mode.refresh == "other-subject" { ",\"id_token\":\"${self.idToken("no-nonce", "", sub: "user-2")}\"" } else if mode.refresh == "other-odd" { ",\"id_token\":\"${self.signed("{\"sub\":\"user-2\",\"nonce\":5}")}\"" } else if mode.refresh == "with-id" { ",\"id_token\":\"${self.idToken("no-nonce", "")}\"" } else { "" }
     return http.rawJson("{\"access_token\":\"${self.accessToken("[\"admin\"]")}\"${sent},\"expires_in\":\"60\",\"token_type\":\"Bearer\"${id}}")
   }
   let found = self.codes.modify(all => (all.remove(req.form("code") ?? ""), all.get(req.form("code") ?? "")))
@@ -141,17 +148,25 @@ fn Issuer.token(self, req: Request): Response {
   return http.rawJson("{\"id_token\":\"${self.idToken(mode.id, code.nonce)}\",\"access_token\":\"${self.accessToken("[\"reader\"]")}\"${refresh}${lasts},\"token_type\":\"Bearer\",\"something_new\":[1,2]}")
 }
 
+fn Issuer.keys(self): Response {
+  once(self.fetching)
+  let mode = self.mode.get()
+  if mode.keys == "down" { return http.status(.ServiceUnavailable, "try later") }
+  let set = if mode.rotated && mode.keys == "ok" { "rotated" } else { "issuer" }
+  return http.rawJson(fs.readText("tests/jwt/keys/${set}.jwks").expect("the keys"))
+}
+
 fn Issuer.app(self): http.App {
   return http.app()
     .get("/.well-known/openid-configuration", _ => self.discovery())
     .get("/authorize", req => self.authorize(req))
     .post("/token", req => self.token(req))
-    .get("/keys", _ => http.rawJson(fs.readText("tests/jwt/keys/issuer.jwks").expect("the keys")))
+    .get("/keys", _ => self.keys())
 }
 
 // A provider of its own for a test, serving until the body of `s` is left.
 fn Issuer.start(s: Scope): Issuer {
-  let it = Issuer { address: Atom.new(""), mode: Atom.new(Mode {}), codes: Atom.new(Map.empty()), refreshToken: Atom.new(""), refreshes: Atom.new(0), meanwhile: Atom.new(() => {}), asked: Atom.new(0), auths: Atom.new([]) }
+  let it = Issuer { address: Atom.new(""), mode: Atom.new(Mode {}), codes: Atom.new(Map.empty()), refreshToken: Atom.new(""), refreshes: Atom.new(0), meanwhile: Atom.new(() => {}), fetching: Atom.new(() => {}), asked: Atom.new(0), auths: Atom.new([]) }
   let server = it.app().start(s, "127.0.0.1", 0).expect("a port")
   it.address.set("http://127.0.0.1:${server.port}")
   return it
@@ -800,6 +815,7 @@ test "a refresh that's cancelled is done by the next request, with the refresh t
     during                | refreshes
     "saying it's started" | 1
     "asking the provider" | 2
+    "fetching its keys"   | 2
     "refreshed"           | 2
   }
   scope s {
@@ -821,6 +837,10 @@ test "a refresh that's cancelled is done by the next request, with the refresh t
         at.mode.set(Mode { refresh: "down" })
         stop.cancel()
       })
+    }
+    if during == "fetching its keys" {
+      at.mode.set(Mode { refresh: "with-id", rotated: true })
+      at.fetching.set(cancel)
     }
     if during == "refreshed" { it.meanwhile.set(cancel) }
     assert stop.run(() => Ok(it.me(id))).isErr()
@@ -1143,14 +1163,30 @@ test "a refresh the provider refuses ends the session" {
   }
 }
 
-test "a refresh that gives someone else's ID token ends the session" {
+test "a refresh that gives someone else's ID token ends the session, and nothing of it is kept" {
+  cases {
+    keys   | refresh
+    "ok"   | "other-subject"
+    "down" | "other-subject" // when nothing can say who signed it
+    "old"  | "other-subject"
+    "down" | "other-odd" // when not all that it says can be read either
+  }
   scope s {
     let at = Issuer.start(s)
     let clock = TestClock.freeze()
-    let it = site(at)
+    let store = watched()
+    let it = site(at, store: store)
     let id = it.logIn()
-    at.mode.set(Mode { refresh: "other-subject" })
     clock.advance(Duration.seconds(40))
+    at.mode.set(Mode { refresh, rotated: keys != "ok", keys })
+    // What the session holds after the first change since the answer.
+    let kept = Atom.new<string?>(None)
+    at.meanwhile.set(() => store.changed.set(() => kept.set(it.logins.sessions.find(get("/me", cookies: "session=${id}")).expect("the store")?.data.refreshToken)))
+    assert it.me(id).startsWith("401 ")
+    assert kept.get() != Some("refresh-1")
+    // The next answer would have no ID token to say whose it is.
+    at.mode.set(Mode {})
+    clock.advance(Duration.seconds(31))
     assert it.me(id).startsWith("401 ")
   }
 }
@@ -1178,6 +1214,32 @@ test "a provider that's down doesn't end a session, and is asked again in a whil
       assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"admin\"]}"
       assert at.refreshes.get() - before == 2
     }
+  }
+}
+
+test "a new key that can't be fetched yet doesn't end a session" {
+  cases {
+    keys   | after
+    "down" | Duration.seconds(40)
+    "old"  | Duration.seconds(40)
+    "down" | Duration.hours(25) // when the keys from before are too old to use as well
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at, idle: Duration.hours(48), absolute: Duration.hours(48))
+    let id = it.logIn()
+    clock.advance(after)
+    at.mode.set(Mode { refresh: "with-id", rotated: true, keys })
+    assert it.me(id) == READER
+    clock.advance(Duration.seconds(29))
+    assert it.me(id) == READER
+    assert at.refreshes.get() == 1
+    // The answer that couldn't be checked had a new refresh token, and only that one is good now.
+    at.mode.set(Mode { refresh: "with-id", rotated: true })
+    clock.advance(Duration.seconds(1))
+    assert it.me(id) == ADMIN
+    assert at.refreshes.get() == 2
   }
 }
 
