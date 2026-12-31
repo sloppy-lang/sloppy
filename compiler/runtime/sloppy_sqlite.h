@@ -92,6 +92,9 @@ typedef struct SlSqliteDb {
     bool on_disk;           /* it's a file, so a commit waits for the disk */
     uint64_t slice_ns;       /* when the statement that's running last gave way, or 0 if it hasn't been going long enough to ask */
     uint64_t busy_since;     /* when the lock being waited for was first asked for */
+    /* What's called on the task once text run by `import std/dynamicsql` is back from the thread that waits for the disk, or NULL. That library is built without
+       knowing whether the program imports `notify`, so it can't call what hands over the notes itself. */
+    void (*came_back)(struct SlSqliteDb *db);
 #endif
     bool query_only;         /* a read-only transaction set it */
     pid_t pid;               /* the process that opened it, the only one that can close it */
@@ -1460,8 +1463,9 @@ static void sl_sqlite_notify_flush(SlSqliteDb *db) {
 }
 
 /* SQLite calls this as each statement on the connection ends. With notes waiting and no transaction open, that statement was the commit, since a rollback
-   would have taken them, so this is where a transaction begun by hand, as text through `import std/dynamicsql`, hands its notes over. `db.transaction`'s
-   commit to a file ends on the thread that waits for the disk, which can't put into a channel, and `sl_sqlite_notify_flush` follows it on its task. */
+   would have taken them, so this is where a transaction begun by hand, as text through `import std/dynamicsql`, hands its notes over. A commit to a
+   file ends on the thread that waits for the disk, which can't put into a channel, so `sl_sqlite_notify_flush` follows it on its task: `db.transaction`
+   calls it, and `sl_sqlite_notify_came_back` does after a commit by hand. */
 static int sl_sqlite_notify_ended(unsigned kind, void *arg, void *statement, void *elapsed) {
     (void)kind;
     (void)statement;
@@ -1474,6 +1478,12 @@ static int sl_sqlite_notify_ended(unsigned kind, void *arg, void *statement, voi
     sl_sqlite_notify_flush(db);
     return 0;
 }
+
+#ifdef SLOPPY_USES_TASKS
+static void sl_sqlite_notify_came_back(SlSqliteDb *db) {
+    if (sqlite3_get_autocommit(db->conn)) sl_sqlite_notify_flush(db);
+}
+#endif
 
 /* `publish`: outside a transaction the statement is its own commit, so it's handed over now. Inside one it waits for the commit, and one the same as
    another the transaction has waiting is left out, as PostgreSQL folds them. The first in a transaction asks SQLite to say how the transaction ends.
@@ -1498,6 +1508,9 @@ static bool sl_sqlite_notify_publish(SlSqliteDb *db, const char *channel, const 
         pthread_mutex_unlock(&sl_sqlite_notify_lock);
         sqlite3_rollback_hook(db->conn, sl_sqlite_notify_undone, db);
         sqlite3_trace_v2(db->conn, SQLITE_TRACE_PROFILE, sl_sqlite_notify_ended, db);
+#ifdef SLOPPY_USES_TASKS
+        db->came_back = sl_sqlite_notify_came_back;
+#endif
         p = calloc(1, sizeof *p);
         if (!p) abort();
         p->db = db;
