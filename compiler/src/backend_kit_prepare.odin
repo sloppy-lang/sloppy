@@ -172,13 +172,18 @@ kit_clang :: proc() -> (clang: string, why: string) {
 		return clang, ""
 	}
 	// The kit's own, where it carries one, so what's prepared doesn't depend on which clang a machine has.
-	if kit := find_kit(); kit != "" {
-		carried := fmt.tprintf("%s/clang/bin/clang", kit)
-		if path_exists(carried) do return strings.clone(carried), ""
-	}
+	if carried := kit_carried_clang(); carried != "" do return strings.clone(carried), ""
 	clang = kit_find_program("clang")
 	if clang == "" do return "", fmt.aprintf("there's no clang on the PATH. %s", KIT_CLANG_FROM)
 	return clang, ""
+}
+
+// The kit's own clang, or "" where it carries none.
+kit_carried_clang :: proc() -> string {
+	kit := find_kit()
+	if kit == "" do return ""
+	carried := fmt.tprintf("%s/clang/bin/clang", kit)
+	return path_exists(carried) ? carried : ""
 }
 
 // The first `name` on the PATH.

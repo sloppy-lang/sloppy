@@ -365,10 +365,13 @@ lab_ir_sloppy_cc :: proc() -> []string {
 	return words
 }
 
-// The flags SLOPPY_CC gives that clang: see lab_ir_sloppy_cc.
+// The flags for that clang alone: those SLOPPY_CC gives it (see lab_ir_sloppy_cc), or what the kit's own needs.
 lab_ir_cc_flags :: proc() -> []string {
-	cc := lab_ir_sloppy_cc()
-	return cc != nil ? cc[1:] : nil
+	if cc := lab_ir_sloppy_cc(); cc != nil do return cc[1:]
+	// The kit's is LLVM 22, whose ipsccp can take a parameter that changes for a constant: CopyHandedOn in kit/llvm.cpp says when. C has no pass of ours
+	// to keep it from that, so it goes without. A clang on the PATH can be one from before 22, which doesn't know the flag and would refuse it.
+	@(static, rodata) CARRIED := []string{"-mllvm", "-opt-disable=ipsccp"}
+	return kit_carried_clang() != "" ? CARRIED : nil
 }
 
 // The compiler's own copy of a runtime or library header that a package's C includes.

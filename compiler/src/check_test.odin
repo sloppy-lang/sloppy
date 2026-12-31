@@ -2198,6 +2198,50 @@ calls_that_hand_on_a_parameter :: proc(t: ^testing.T) {
 	run_with_expectations(t, TESTS_DIR + "/run/parameters_handed_on.slop", sanitize = false, release = true)
 }
 
+// The same mistake in C that a package links, which clang compiles at -O2 in a debug build too. The kit's own clang is given a flag against it, and most
+// kits carry none, so this one has what's in the kit here and the clang on the PATH in the place of its own.
+@(test)
+the_kits_clang_keeps_a_parameter_that_changes :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux do return
+	clang := kit_find_program("clang")
+	if clang == "" do return
+	if run := run_child({clang, "-mllvm", "-opt-disable=ipsccp", "-fsyntax-only", "-x", "c", "/dev/null"}, capture = true); run.code != 0 do return // before 22
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/build/handed-on-test", cwd)
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/kit/clang/bin", dir))
+	_ = os.make_directory_all(fmt.tprintf("%s/cache", dir))
+	kit := os.get_env("SLOPPY_KIT", context.allocator)
+	if kit == "" do kit = fmt.aprintf("%s/build/kit", cwd)
+	parts, _ := os.read_all_directory_by_path(kit, context.allocator)
+	for part in parts do if part.name != "clang" do _ = os.symlink(part.fullpath, fmt.tprintf("%s/kit/%s", dir, part.name))
+	wrapper := fmt.tprintf("%s/kit/clang/bin/clang", dir)
+	_ = os.write_entire_file(wrapper, fmt.tprintf("#!/bin/sh\nexec '%s' \"$@\"\n", clang))
+	_ = os.chmod(wrapper, os.perm(0o755))
+	_ = os.write_entire_file(fmt.tprintf("%s/last.h", dir), "int last_of(int n);\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/last.c", dir), `#include "last.h"
+int toupper(int c); // the C library's, which clang can't see into, and gives what it's given but for a letter
+__attribute__((noinline)) static int last(int n, int a, int b) {
+    if (n != 0) return last(n - 1, b, 0);
+    return toupper(a);
+}
+int last_of(int n) { return last(n, 1, 1); }
+`)
+	_ = os.write_entire_file(fmt.tprintf("%s/main.slop", dir), `link "last.c"
+extern "last.h" {
+  fn last_of(n: i32): i32
+}
+
+fn main() {
+  print("last ${last_of(5)}")
+}
+`)
+	env := []string{fmt.aprintf("SLOPPY_KIT=%s/kit", dir), fmt.aprintf("XDG_CACHE_HOME=%s/cache", dir), "SLOPPY_CC="}
+	code, output := sloppy_with_env(dir, env, "run", "main.slop")
+	testing.expectf(t, code == 0 && output == "last 0\n", "the C function gives what it was passed last. exit %d:\n%s", code, output)
+}
+
 // ASan keeps what's freed for a while, so this one runs without it too.
 @(test)
 memory_goes_back_after_a_large_result :: proc(t: ^testing.T) {
