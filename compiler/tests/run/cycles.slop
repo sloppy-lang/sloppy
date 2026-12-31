@@ -48,8 +48,8 @@ fn later(n: Node): int {
   return n.value + (n.next?.value ?? 0) + (n.next?.next?.value ?? 0)
 }
 
-// All of this is garbage once it returns, and the `Weak` says when the first cycle has gone.
-fn garbage(): (string, Weak<Node>) {
+// All of this but `kept` is garbage once it returns, and the `Weak` says when the first cycle has gone.
+fn garbage(kept: Link): (string, Weak<Node>) {
   // DESIGN.md's example.
   let a = ring()
   var f: mutable fn(): int = () => 1
@@ -64,6 +64,9 @@ fn garbage(): (string, Weak<Node>) {
   tree.kids.push(tree)
   // A large graph that can't be on a cycle, held by a mutable object that can't be either.
   let keeper = Keeper { leaves: leaves(14) }
+  // A cycle that refers to something that's used after it has gone.
+  let link = Link { prev: Some(kept), next: None, value: 0 }
+  link.next = Some(link)
   return ("${sum(first)} ${keeper.leaves.n} ${tree.kids.length} ${a.value}", Weak.new(a))
 }
 
@@ -80,9 +83,10 @@ fn lent(): string {
 }
 
 fn main() {
-  let (said, first) = garbage()
+  let kept = Link { prev: None, next: None, value: 7 }
+  let (said, first) = garbage(kept)
   print(said) // expect: 499500 14 1 1
   print(lent()) // expect: 4 5 4
   sleep(Duration.millis(500)) // the collector wakes the scheduler for its next share, which waits 50 times as long as the last took
-  print("${first.get().isSome()}") // expect: false
+  print("${first.get().isSome()} ${kept.value}") // expect: false 7
 }

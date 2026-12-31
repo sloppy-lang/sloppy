@@ -754,19 +754,25 @@ static void sl_scan(SlObj *root) {
     }
 }
 
+static void sl_take_white(SlObj *o) {
+    /* Nothing released it, so this is the only place that says it may go: nothing outside holds it, and it isn't something trial deletion never visits. */
+    SL_INVARIANT(o->rc == 0 && !(o->flags & (SL_IMMORTAL | SL_SHARED | SL_GRAY)) && o->size_class < 16);
+    o->flags &= ~SL_WHITE;
+    sl_push(&sl_work, o);
+    sl_push(&sl_garbage, o);
+}
+
+/* Puts back the count for a reference from garbage. `drop` lets go of it like any other, and what it refers to may still be in use. */
 static void sl_visit_white(SlObj *t, const char *label) {
     (void)label;
-    if (!sl_type_of(t) || !(t->flags & SL_WHITE)) return;
-    t->flags &= ~SL_WHITE;
-    sl_push(&sl_work, t);
-    sl_push(&sl_garbage, t);
+    if (!sl_type_of(t)) return;
+    if (t->flags & SL_WHITE) sl_take_white(t);
+    t->rc++;
 }
 
 static void sl_collect_white(SlObj *root) {
     if (!(root->flags & SL_WHITE)) return;
-    root->flags &= ~SL_WHITE;
-    sl_push(&sl_work, root);
-    sl_push(&sl_garbage, root);
+    sl_take_white(root);
     while (sl_work.len) {
         SlObj *s = sl_work.items[--sl_work.len];
         sl_type_of(s)->trace(s, sl_visit_white);
@@ -777,8 +783,6 @@ static void sl_collect_white(SlObj *root) {
 static void sl_seal_garbage(void) {
     for (size_t i = 0; i < sl_garbage.len; i++) {
         SlObj *o = sl_garbage.items[i];
-        /* Nothing released these, so this is the only place that says they may go: nothing outside holds one, and it isn't something trial deletion never visits. */
-        SL_INVARIANT(o->rc == 0 && !(o->flags & (SL_IMMORTAL | SL_SHARED | SL_GRAY | SL_WHITE)) && o->size_class < 16);
         if (o->flags & SL_WEAK) sl_weak_freed(o);
         o->rc = 1u << 30;
     }
