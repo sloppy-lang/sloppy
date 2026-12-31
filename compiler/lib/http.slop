@@ -573,7 +573,7 @@ pub fn App.listen(
 //       let pool = Pool.new(app, () => Db.open("shop.db"), max: 8) // closed last, once the server and the worker have stopped
 //       scope s {
 //         s.spawn(() => { let _ = queue.worker(() => Db.open("shop.db")).handle(SHIP, ship).run() })
-//         try http.app().withLimits(http.defaultLimits() with { stopDelay: Duration.seconds(5) }).get("/", _ => pool.use(db => count(db))).listen("0.0.0.0", 8080)
+//         try http.api().withLimits(http.defaultLimits() with { stopDelay: Duration.seconds(5) }).get("/", _ => pool.use(db => count(db))).listen("0.0.0.0", 8080)
 //       }
 //     }
 //     return Ok()
@@ -587,6 +587,9 @@ pub fn App.serve(self, server: Server) {
 // progress get `drainTimeout` and `s` waits for them. When it's left early, by `try`, a panic or a cancel, they're cancelled, as any task of a scope left early
 // is. It returns once bound, with the `Server`, whose `port` is the one taken for port 0. SIGTERM, SIGINT and `program.stop()` stop it as they stop
 // `listen`, `stopDelay` and all, so a body that ends on `program.waitForStop()` leaves the stop to the server. `Err` if it can't bind.
+//
+// A database pool that its handlers use goes in a scope around `s`, as in `serve`'s example. One on `s` itself closes as soon as the body is left, while requests in
+// progress still need it.
 //
 //   scope s {
 //     let server = try http.app().get("/", _ => "hello").start(s, "127.0.0.1", 0)
