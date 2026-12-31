@@ -253,7 +253,7 @@ fn many(db: Db): Result<void, DbError> {
   return Ok()
 }
 
-// A file, where a write outside a transaction and `db.transaction`'s commit wait for the disk on another thread, and a commit by hand doesn't.
+// A file, where a write outside a transaction and every commit, by hand or not, wait for the disk on another thread.
 fn onDisk(): Result<void, DbError | Error> {
   let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/notify_sqlite"}.db"
   for file in [path, "${path}-wal", "${path}-shm"] {
@@ -281,8 +281,19 @@ fn onDisk(): Result<void, DbError | Error> {
     let _ = try db.sql { insert into messages (text) values ('four') }
     try send(db, POSTED, 3)
     byHand(db, "commit")
+    // Before another statement on the connection.
+    print("by hand: ${next(sub)}, ${quiet(sub)}") // expect: by hand: heard 3, nothing
+    byHand(db, "begin")
+    let _ = try db.sql { insert into messages (text) values ('five') }
+    try send(db, POSTED, 4)
+    byHand(db, "savepoint inner")
+    try send(db, POSTED, 5)
+    byHand(db, "release inner")
+    print("a savepoint released by hand: ${quiet(sub)}") // expect: a savepoint released by hand: nothing
+    byHand(db, "rollback")
+    print("and rolled back: ${quiet(sub)}") // expect: and rolled back: nothing
     let rows: int = try db.sql { select count(*) as n from messages }
-    print("by hand: ${next(sub)}, ${quiet(sub)}, rows: ${rows}") // expect: by hand: heard 3, nothing, rows: 3
+    print("rows: ${rows}") // expect: rows: 3
   }
   db.close()
   for file in [path, "${path}-wal", "${path}-shm"] {

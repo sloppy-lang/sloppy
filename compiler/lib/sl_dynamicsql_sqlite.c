@@ -376,6 +376,7 @@ static int run_away(DynamicHandle *q) {
         if (sl_unwinding) break;
     }
     db->parked = false;
+    if (db->came_back) db->came_back(db);
     return job.result;
 }
 
