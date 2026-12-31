@@ -128,7 +128,7 @@ Gen :: struct {
 	lab_results: map[string]Lab_Result,
 	grew_said: bool, // a function asked for at a type too deep to make has been reported, once
 	types:     strings.Builder,
-	ctypes:    map[string]^C_Type,
+	ctypes:    map[^Type]^C_Type, // by concrete type: the same layout key can describe different function signatures
 	instances: map[string]^Instance,
 	interned:  [dynamic]^Type, // the one copy of each concrete type, by `canon_id`: see `intern`
 	intern_slots: map[u64]u32, // which of those has a shape with this hash, or the next hash along on a collision
@@ -328,6 +328,7 @@ Sight :: enum u8 {
 	Meant, // a variant matched out or written out, from its union
 	Handed, // a variant only handed on, from its union
 	Tells, // the one from the other
+	Layout, // a variant inside a type argument, as `Box<Order.Paid>`
 }
 
 Seen :: bit_set[Sight; u8]

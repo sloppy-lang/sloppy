@@ -60,6 +60,11 @@ expected() { # the file, and the name of its report in $work
     done < <(grep -n '// expect: ' "tests/loops/$file")
 }
 expected known.slop known
+for method in entries keys values; do
+    check "$method reads the map directly" grep -Fq ".$method()\` reads the map directly" "$work/known.tsv"
+done
+check "a whole entry still has its list" grep -Fq '.entries()` makes a new list' "$work/known.tsv"
+check "a Decimal takes two words" grep -q $'^field\tSale\t.*\tqty\tf_qty\t32\t8\t' "$work/known.tsv"
 # And with tasks, where a panic returns.
 expected tasks.slop tasks
 check "a reason from how Sloppy builds a program says so" awk -F'\t' '$1 == "reason" && $4 == "bounds-check-known" && $5 == "generator" { found = 1 } END { exit !found }' "$work/known.tsv"

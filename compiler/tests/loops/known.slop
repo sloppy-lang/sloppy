@@ -2,8 +2,10 @@
 // codes of the reasons and patterns it has to give, which come from the names of LLVM's remarks and not their wording. `@N` after one is what LLVM N
 // and newer give, and an older one doesn't, as LLVM 18 and 20 were seen not to: with those it isn't checked.
 import std/collections { Map }
+import std/decimal { Decimal }
 
 type Item = { id: int, price: int, name: string, tags: List<string> }
+type Sale = { price: Decimal, qty: int }
 
 fn wrappingSum(xs: List<int>): int {
   var total = 0
@@ -63,6 +65,9 @@ fn mapTotal(m: Map<string, int>): int {
   for e in m.entries() {
     total = total +% e.value
   }
+  for k in m.keys() { total = total +% k.length }
+  for v in m.values() { total = total +% v }
+  for e in m.entries() { print(debug(e)) }
   return total
 }
 
@@ -165,6 +170,7 @@ fn neverCalled(xs: List<int>): int {
 }
 
 fn main(args: List<string>) {
+  for sale in [Sale { price: 1.25, qty: args.length }] { print("${sale.qty}") }
   let n = args.length + 1000
   var xs: List<int> = []
   var fs: List<float> = []

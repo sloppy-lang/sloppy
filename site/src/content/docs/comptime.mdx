@@ -99,6 +99,8 @@ What a type is called depends on the program's own packages: beside a package of
 
 Each but `nameOfValue` is worked out when the program is compiled, and that one only goes through what the program made values of. `shape.of<T>(types)` puts them all together, as [describing types](/docs/shapes) shows. They're `std/shape`'s, so a package that calls one imports it, as the standard library's own packages do. `fieldsOf`, `variantsOf`, `typeArgsOf`, `unionOf` and what `f.` and `v.` say are the language's, and need nothing.
 
+For sizes, padding and field offsets in memory, `import std/layout` and ask for [`layout.of<T>()`](/docs/tools#writing-a-layout-report).
+
 A program can give its own things any name, `__rule` and `__marshal` too. The compiler keeps what it makes for a type apart from what the program declares, so a program's own `fn Age.__rule()` is a method like any other, and `ruleOf<Age>()` is still the rule.
 
 ## A variant or its union

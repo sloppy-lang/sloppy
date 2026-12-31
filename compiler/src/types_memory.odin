@@ -13,7 +13,6 @@ type, or a box, that could be on a cycle. Roots are registered while alive, as w
 */
 
 // What a value of this type holds, directly. What a closure, an interface or an erased value holds is only known at run time.
-@(private = "file")
 held_types :: proc(t: ^Type) -> []^Type {
 	out := make([dynamic]^Type, context.temp_allocator)
 	#partial switch t.kind {

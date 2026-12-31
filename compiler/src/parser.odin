@@ -2831,6 +2831,14 @@ c_number_type :: proc(te: ^Type_Expr) -> (^Type_Expr, string) {
 	return te, ""
 }
 
+// A complete type written as an argument of `sloppy layout`.
+parse_layout_type :: proc(file: ^Source_File) -> ^Type_Expr {
+	p := Parser{file = file, tokens = tokenize(file, file.text), ast = new(File_AST)}
+	te := parse_type(&p)
+	if !at(&p, .EOF) do fail(&p, peek(&p), "expected just one type")
+	return te
+}
+
 parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 	enter_nesting(p)
 	defer p.depth -= 1

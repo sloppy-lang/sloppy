@@ -18,6 +18,7 @@ USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
        sloppy debug PATH [ARGS...] | --pid PID | --remote HOST:PORT FILE
        sloppy emit-ll --c-sigs FILE [--tests] PATH
        sloppy loops [--std] [--machine] PATH
+       sloppy layout [--deep] [--machine] PATH TYPE
        sloppy fmt [--check] [PATH | -]
        sloppy lint [--machine] [PATH]
        sloppy fix [--only CODE] [PATH]
@@ -133,6 +134,7 @@ main :: proc() {
 	if command == "reference" do leave(run_reference())
 	if command == "fix" do leave(run_fix(args[1:]))
 	if command == "lint" do leave(run_lint(args[1:]))
+	if command == "layout" do leave(run_layout(args[1:]))
 	if command == "version" || command == "--version" do show_version()
 	if command == "clean" do os.exit(run_clean(args[1:]))
 	if is_query_command(command) do leave(run_query(command, args[1:]))

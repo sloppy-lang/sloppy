@@ -273,6 +273,7 @@ has_a_fn_type :: proc(t: ^Type) -> bool {
 // matched out.
 variant_part :: proc(f: ^Fn_Info, t: ^Type) -> string {
 	t := prune(t)
+	if c.uses_layout && holds_variant(t) && .Layout in sees(f) do return key_telling_variants(t)[len(type_key(t)):]
 	if t.kind == .Named do return held_part(t)
 	if t.kind != .Variant do return ""
 	seen := sees(f)
@@ -286,8 +287,10 @@ variant_part :: proc(f: ^Fn_Info, t: ^Type) -> string {
 // one and one that's handed is its union (`Res_Call.asks`), and anywhere else both are passed on.
 @(private = "file")
 sees :: proc(f: ^Fn_Info) -> Seen {
-	ALL :: Seen{.Meant, .Handed, .Tells}
+	all := Seen{.Meant, .Handed, .Tells}
+	if c.uses_layout do all += {.Layout}
 	f := f.taken != nil ? f.taken : f // a default a type took sees what the default does
+	if is_layout_of(f) do return {.Meant, .Handed, .Layout}
 	if f.decl.body == nil do return asks_what_type(f) ? {.Meant, .Handed} : {}
 	if known, ok := g.sees_of[f]; ok {
 		if known.busy do gf.sees_cycle = true
@@ -300,7 +303,7 @@ sees :: proc(f: ^Fn_Info) -> Seen {
 	seen := f.decl.reads_types ? Seen{.Meant, .Handed} : Seen{}
 	uses := c.generic_uses[f] // copied, as Odin ranges over a missing key's nil
 	for e in uses {
-		if seen == ALL do break
+		if seen == all do break
 		callee: ^Fn_Info
 		to: []^Type
 		asks: u64
@@ -312,6 +315,8 @@ sees :: proc(f: ^Fn_Info) -> Seen {
 		for t, i in to {
 			if p := prune(t); p == nil || p.kind != .Param {
 				seen += sees_through(t)
+				// `report<Box<T>>()` can name T even when Box has no methods.
+				if c.uses_layout && !lab_result_closed(t) && .Layout in sees(callee) do seen += {.Meant, .Handed, .Layout}
 				continue
 			}
 			if i < 64 && asks & (1 << u64(i)) != 0 do seen += {.Meant, .Tells}
@@ -320,13 +325,13 @@ sees :: proc(f: ^Fn_Info) -> Seen {
 	}
 	implicit := c.implicit_uses[f]
 	for e in implicit {
-		if seen == ALL do break
+		if seen == all do break
 		seen += sees_through(e.type)
 	}
 	// A partial answer that leaned on a function still being worked out further up can grow once that one's done, so it's only kept at the top.
-	if seen == ALL || !gf.sees_cycle do g.sees_of[f] = {seen = seen}
+	if seen == all || !gf.sees_cycle do g.sees_of[f] = {seen = seen}
 	else do delete_key(&g.sees_of, f)
-	gf.sees_cycle = outer || (gf.sees_cycle && seen != ALL)
+	gf.sees_cycle = outer || (gf.sees_cycle && seen != all)
 	return seen
 }
 

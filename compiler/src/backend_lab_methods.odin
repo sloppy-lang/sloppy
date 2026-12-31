@@ -400,7 +400,12 @@ lab_con_table :: proc(c: ^Lab_Con, inst: ^Instance) -> (t: Lab_Con_Table, ok: bo
 
 lab_con_table_of :: proc(g: ^Gen, self, key, value: ^C_Type) -> (t: Lab_Con_Table, ok: bool) {
 	room := g.lab_table_rooms[lab_layout_id(self.id)] or_return
+	t = lab_table_entry_layout(g, key, value) or_return
 	t.at = room ? 24 : 16
+	return t, true
+}
+
+lab_table_entry_layout :: proc(g: ^Gen, key, value: ^C_Type) -> (t: Lab_Con_Table, ok: bool) {
 	t.key, t.value = key, value
 	k := lab_mem_layout(g, t.key) or_return
 	v := lab_mem_layout(g, t.value) or_return
@@ -500,9 +505,10 @@ lab_con_stride :: proc(c: ^Lab_Con, item: ^C_Type) -> i64 {
 	return c.ok ? i64(lab_mem_round(layout.size, layout.align)) : 1
 }
 
+LIST_INSIDE :: 192 // maximum bytes of items allocated together with a new list
+
 // list_new_N, with room for some, or for as many as an empty one starts with if that's less than 0.
 lab_con_new_list :: proc(c: ^Lab_Con, list: ^C_Type, room: int) -> int {
-	INSIDE :: 192 // SL_LIST_INSIDE
 	START :: 4
 	layout, known := c.g.lab_list_layouts[lab_layout_id(list.id)]
 	if !known || list.drop_fn == "" {
@@ -513,7 +519,7 @@ lab_con_new_list :: proc(c: ^Lab_Con, list: ^C_Type, room: int) -> int {
 	stride := lab_con_stride(c, layout.item)
 	if !c.ok do return 0
 	cap, bytes: int
-	inside := room < 0 && START*stride <= INSIDE
+	inside := room < 0 && START*stride <= LIST_INSIDE
 	if room < 0 {
 		cap, bytes = lab_mem_const(&c.b, START), lab_mem_const(&c.b, START*stride)
 	} else {
@@ -521,13 +527,13 @@ lab_con_new_list :: proc(c: ^Lab_Con, list: ^C_Type, room: int) -> int {
 		bytes = lab_mem_op(&c.b, .Offset, .I64, lab_mem_const(&c.b, 0), cap, stride)
 	}
 	more := bytes
-	if !inside do more = lab_con_pick(c, lab_mem_op(&c.b, .Lt, .Bool, lab_mem_const(&c.b, INSIDE), bytes), lab_mem_const(&c.b, 0), bytes)
+	if !inside do more = lab_con_pick(c, lab_mem_op(&c.b, .Lt, .Bool, lab_mem_const(&c.b, LIST_INSIDE), bytes), lab_mem_const(&c.b, 0), bytes)
 	made := lab_con_words(c, "sl_alloc_more", {lab_mem_const(&c.b, at + 24), more, lab_entry_symbol(&c.b, list.drop_fn)}, .Obj)
 	if list.root do lab_con_words(c, "sl_cycle_root", {made}, .Obj)
 	lab_mem_op(&c.b, .Write, .Void, made, cap, at + 8, 8)
 	lab_mem_op(&c.b, .Write, .Void, made, lab_mem_op(&c.b, .Offset, .Obj, made, lab_mem_const(&c.b, 1), at + 24), at + 16, 8)
 	if inside do return made
-	fits := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, lab_mem_const(&c.b, INSIDE), bytes))
+	fits := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, lab_mem_const(&c.b, LIST_INSIDE), bytes))
 	apart := lab_con_words(c, "sl_buf_alloc", {bytes}, .I64)
 	lab_mem_op(&c.b, .Write, .Void, made, apart, at + 16, 8)
 	fine := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(c, apart, 0))

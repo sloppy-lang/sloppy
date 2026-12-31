@@ -175,8 +175,15 @@ lab_debug_value :: proc(d: ^Lab_Debug_Types, raw: ^Type, word: bool) -> int {
 		case .Bool: return base(d, "bool", 1, .Bool)
 		case .String: return string_type(d)
 		case .Decimal:
+			if word do return 0
+			at, fresh := open(d, "SlDecimal", "Decimal", 16)
+			if fresh {
+				u := base(d, "uint64_t", 8, .Unsigned)
+				member(d, at, "lo", u, 0)
+				member(d, at, "hi", u, 8)
+			}
+			return at
 		}
-		return 0
 	}
 	if t.kind == .Var {
 		if t.literal == .Int do return base(d, "int", 8, .Int)
@@ -273,7 +280,7 @@ lab_debug_value :: proc(d: ^Lab_Debug_Types, raw: ^Type, word: bool) -> int {
 			offsets := make([]int, len(shape.slots), context.temp_allocator)
 			size, _, laid := lab_mem_fields(g, shape.slots, shape.header, offsets)
 			if !laid do return object(d)
-			d.types[at - 1].size = size
+			d.types[at - 1].size = lab_mem_round(size, 8) // the header aligns the object, even with only narrow fields
 			for s, i in shape.slots do member(d, at, s.name, lab_debug_value(d, s.type, false), offsets[i])
 			say(d, at, "record", name)
 		} else {
@@ -282,7 +289,7 @@ lab_debug_value :: proc(d: ^Lab_Debug_Types, raw: ^Type, word: bool) -> int {
 			member(d, at, "tag", base(d, "int32_t", 4, .Int), shape.header)
 			body, size := arms(d, t, shape.arms, fmt.tprintf("%s %s", name, ct.lab_id))
 			if body != 0 do member(d, at, "as", body, arms_at)
-			d.types[at - 1].size = arms_at + size
+			d.types[at - 1].size = lab_mem_round(arms_at + size, 8)
 			variants := make([]string, len(t.info.variants), context.temp_allocator)
 			for v, i in t.info.variants do variants[i] = v.name
 			say(d, at, "union", name, variants)

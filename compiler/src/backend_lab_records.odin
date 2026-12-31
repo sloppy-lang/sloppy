@@ -1273,6 +1273,11 @@ lab_field :: proc(l: ^Lab_Lowering, e: ^Expr, v: Field_Expr, kind: Lab_Kind) -> 
 	if lab_kind(base, l.private_owner) != .Obj do return 0, false
 	field, ok := find_field(base, v.name)
 	if !ok || !types_equal(field.type, lab_body_type(l, e)) do return 0, false
+	if local, named := v.base.res.(Res_Local); named {
+		if slot, direct := l.map_entries[local.binding]; direct {
+			return lab_table_read(l, slot, field.type, kind, e.pos, v.name == "value"), true
+		}
+	}
 	if !lab_field_layout(l, base) do return 0, false
 	a := lab_expr(l, v.base) or_return
 	get := Lab_Field{owner = lab_record_key(base), member = lab_member(v.name), result = kind, mutable = field.is_var}

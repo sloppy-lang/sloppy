@@ -561,6 +561,7 @@ Lab_Lowering :: struct {
 	box_locals: map[^Binding]Lab_Box_Local,
 	results: map[string]Lab_Result,
 	list_slots: map[^Binding]Lab_List_Slot,
+	map_entries: map[^Binding]Lab_List_Slot, // a map and slot in place of a MapEntry read only by field
 	decoded: map[^Binding]int, // checked Option<F> boxes, never the unboxed F
 	options: map[^Binding]Lab_Option,
 	option_abis: map[string]^Instance,
@@ -1456,6 +1457,9 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	defer if !success && l.gap != nil do lab_gap_expr(l.gap, e)
 	t := lab_body_type(l, e)
 	if res, call := e.res.(Res_Call); call {
+		if len(res.to) == 1 && is_layout_of(res.f) {
+			return lab_ir_layout_of_type(l, e, lab_plan_type(res.to[0]), t)
+		}
 		if res.f.pkg == c.prelude && res.f.owner == nil && len(res.slots) == 0 && (len(res.to) > 0 || res.f.name == "ownPackages") {
 			switch res.f.name {
 			case "ruleOf", "literalsOf", "interfacesOf", "ownPackages":

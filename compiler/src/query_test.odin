@@ -59,7 +59,6 @@ every_name_in_the_samples_is_known :: proc(t: ^testing.T) {
 }
 
 // `file:line:column` of the `nth` place this is written, or of `into` bytes further on.
-@(private = "file")
 place_in :: proc(dir, file, needle: string, nth := 0, into := 0) -> string {
 	data, err := os.read_entire_file(fmt.tprintf("%s/%s", dir, file), context.allocator)
 	assert(err == nil, file)

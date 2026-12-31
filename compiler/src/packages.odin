@@ -1098,6 +1098,7 @@ library_package :: proc(lib: ^Library) -> ^Package {
 	source.internal = true
 	pkg := new_package(source, lib.name)
 	pkg.lib = lib
+	if lib.name == "layout" do c.uses_layout = true
 	check_package(pkg)
 	return pkg
 }
@@ -1436,6 +1437,8 @@ library_with :: proc(pkg: ^Package, called, name: string) -> string {
 
 imports_at :: proc(offset: int) -> ^File_Imports {
 	if len(c.pkg.imports) == 0 do return nil
+	// The offsets of `layout`'s argument are in the argument. Use the first file's imports.
+	if c.file != nil && c.file.path == "<type>" do return &c.pkg.imports[0]
 	return &c.pkg.imports[part_index(c.pkg.file, offset)]
 }
 

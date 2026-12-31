@@ -59,6 +59,48 @@ sloppy build --release -o shelf books.slop
 
 `sloppy loops books.slop` builds as `--release` does, and reports which loops the optimizer vectorized, and why it didn't vectorize the others, as LLVM says. It takes as long as a cold `--release` build. `--std` adds the standard library's own loops, `--machine` gives one tab-separated line per finding, and `SLOPPY_LOOPS_KEEP=1` keeps the remarks, the program and what each line does as the report read it, and says where they are.
 
+### Memory layout
+
+`sloppy layout` checks a program and shows where a type's fields go. You can ask about a type you've just declared, before writing a `main` or a loop. For example, put this in `app.slop`:
+
+```slop fragment
+import std/collections { Map }
+
+type Reading = { valid: bool, value: int, sensor: u8 }
+```
+
+```sh
+sloppy layout app.slop Reading
+sloppy layout --deep app.slop 'List<Reading>'
+sloppy layout app.slop 'Map<int, Reading>'
+```
+
+`Reading` has a 16-byte header. `valid` starts at byte 16, `value` at 24 and `sensor` at 32. Seven bytes before `value` and seven at the end are padding. The 40-byte object takes a 48-byte block in the usual allocator. Putting `value` first would fit it in 32 bytes. Reordering a declaration also changes the order seen by `fieldsOf` and encoders.
+
+Each list slot holds an 8-byte pointer to a `Reading`. Two slots can point to the same object. A new list can keep up to 192 bytes of slots in the same allocation as its fixed part. `--deep` follows the fields, variants and collection items, showing each type once.
+
+A map keeps a separate index and a buffer of entries. Here each entry takes 24 bytes: the key, a pointer to a `Reading`, and the hash. An empty map starts with room for eight entries and sixteen index slots: 192 and 64 bytes respectively, on top of the map's own 80 bytes.
+
+The numbers describe storage in fields and collections on the current 64-bit targets. Sizes exclude variable contents such as string data and any spare capacity. An optimizer can leave allocations out. For example, a release build can walk an immutable map directly in `for e in m.entries()` when the loop only needs `e.key` or `e.value`. The same applies to `for k in m.keys()` and `for v in m.values()`. `sloppy loops` says when this happens. A `MutMap` still gives the loop a snapshot. Programs that create `Weak` references keep the list, since holding the map longer can change what those references see.
+
+Give a concrete type as you'd write it in the file. For a directory, the first `.slop` file in name order supplies the imports. Hover over a type or a value in the editor for a short summary, or over a field for its offset.
+
+`--machine` gives the `layout` and `field` lines of `sloppy loops --machine`. An `items` line gives the list type, bytes per slot, `inline` or `pointer`, and item type. An `entries` line gives the map or set type, bytes per entry, offsets of the value (`-1` for a set) and hash, bytes per index slot and how the key and value are held. The key starts at 0.
+
+### Writing a layout report
+
+`import std/layout` lets a program ask about its own types. `layout.of<T>()` gives a record you can walk, compare in a test or send as JSON. Here the same report runs for two arrangements of the fields:
+
+<Sample file="layout.slop" />
+
+`Reading` has 14 bytes of padding and `Packed` has 6. Their `allocationSize` values are 48 and 32. Their `slotSize` is the same: both take 8 bytes in a list. For an inline value such as `int`, or a pointer whose storage depends on the value, `allocationSize` is 0.
+
+`fields` includes the runtime's own fields, marked `runtime`. A union field's `variant` says which arm uses those bytes. Offsets start at the beginning of the whole object or inline value. Outside the package that declares an opaque type, its size is visible and its fields are hidden.
+
+For `layout.of<List<Reading>>()`, `items` gives the size of a slot and how many bytes of slots can follow the list. `allocationSize` is for the fixed part alone. When slots follow it, the allocator rounds the combined size once. For `layout.of<Map<int, Reading>>()`, `entries` gives the offsets within an entry, the sizes of an entry and an index slot, and the initial capacities. Ask about `Reading` separately to see what each pointer leads to.
+
+The compiler stores each requested description as a constant. Reading it allocates nothing. An unused import adds no descriptions to the program, and a query used only in a test stays in the test build. For a tool that reads another project, use `sloppy layout --machine` on that project's files.
+
 ### The kit
 
 A build writes the program's machine code itself, from the checked program. The runtime and the standard library's C are compiled already, in the *kit*, which also holds the two writers:
@@ -218,7 +260,7 @@ rename	rows	shelf	2	1
 
 `definition`, `references` and `complete` work the same way. Their output is meant more for an editor than a person. `--stdin-as FILE` reads that file's text from stdin instead of the disk, for an editor's unsaved changes.
 
-`--machine` on `check`, `test`, `doc`, `hover`, `definition`, `references`, `rename`, `complete` and `symbols` prints one result per line, with tabs between fields. A tab, line break, carriage return or backslash in a field is written `\t`, `\n`, `\r` or `\\`.
+`--machine` on `check`, `test`, `layout`, `loops`, `doc`, `hover`, `definition`, `references`, `rename`, `complete` and `symbols` prints one result per line, with tabs between fields. A tab, line break, carriage return or backslash in a field is written `\t`, `\n`, `\r` or `\\`.
 
 ## Unknown commands
 

@@ -24,7 +24,7 @@ LAB_SHARED_FIELDS :: []string{
 	"instances", "plain_instances", "instance_of", "made_of", "work", "let_work", "lets", "let_of", "lets_reached", "needs", "node_names",
 	"specializations_said",
 	// types, their numbers and names
-	"interned", "intern_slots", "interned_keys", "lab_ir_ids",
+	"interned", "intern_slots", "interned_keys", "lab_ir_ids", "ctypes",
 	"ids_taken", "instance_ids",
 	// what's been worked out once, by function or type
 	"changes_nothing_of", "sees_of", "droppable_of", "drop_facts", "on_cycle", "reachable",

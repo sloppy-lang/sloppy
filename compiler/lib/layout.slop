@@ -1,0 +1,64 @@
+// Where a type's fields go in memory, in bytes. `layout.of<T>()` gives the same storage facts as `sloppy layout`, for a report or a test of
+// your own. The compiler puts a constant in the program for each type it asks about. Reading it needs no value of `T` and allocates nothing.
+//
+// ```slop
+// import std/layout
+//
+// type Reading = { valid: bool, value: int, sensor: u8 }
+//
+// fn main() {
+//   let row = layout.of<Reading>()
+//   assert row.size == 40 && row.padding == 14
+//   assert row.allocationSize == 48
+//   assert row.slotSize == 8
+//   assert row.fields[2].name == "value" && row.fields[2].offset == 24
+// }
+// ```
+//
+// These are the current compiler's storage choices. A program can share an object, keep spare room in a collection, or avoid an allocation
+// altogether. The sizes don't count what a pointer leads to.
+
+// The fixed part of a value or of the object it points to. For a pointer to storage that depends on the value, as a string's does, only the
+// pointer is described. `fields`, `items` and `entries` are hidden for an opaque type outside its package.
+pub type Layout: Marshal = {
+  name: string,
+  size: int, // the fixed part, including any header and padding
+  alignment: int, // where that part can start, as a multiple in bytes
+  padding: int, // gaps between fields and at the end, counting the largest variant
+  pointer: bool, // a slot holds a pointer to a separate object
+  slotSize: int, // what one field or list slot of this type takes
+  allocationSize: int, // the fixed object after allocator rounding, before collection storage; 0 for an inline value or a pointer alone
+  fields: List<Field>, // in storage order, including the header and any other runtime fields
+  items: Items?, // a list's slots
+  entries: Entries?, // a map's or set's buffers
+}
+
+// One field. A variant's offset is from the start of the whole value or object, so fields of different variants can overlap.
+pub type Field: Marshal = {
+  name: string,
+  typeName: string, // for a runtime field, a description of what it holds
+  offset: int,
+  size: int,
+  pointer: bool, // the field itself is a pointer
+  holdsPointer: bool, // held in place, but can contain a pointer, as a `string?` can
+  variant: string, // "" for a field that's always there
+  runtime: bool, // kept by the runtime, as a header, a tag or a list's capacity
+}
+
+// Slots of a `List` or `MutList`. A new list can keep up to `inlineBytes` bytes of slots just after its fixed part in the same allocation.
+pub type Items: Marshal = { typeName: string, size: int, pointer: bool, inlineBytes: int }
+
+// The entry and index buffers of a `Map`, `MutMap`, `Set` or `MutSet`. Each entry starts with its key. A set has no value.
+pub type Entries: Marshal = {
+  size: int, // per entry, including its hash
+  keyPointer: bool,
+  valueOffset: int?,
+  valuePointer: bool,
+  hashOffset: int,
+  indexSize: int, // per index slot
+  initialEntries: int, // room in the first entry buffer
+  initialIndexSlots: int, // room in the first index
+}
+
+// Describes one concrete type, including a generic function's `T`. Ask separately about what a field or collection holds.
+pub fn of<T>(): Layout

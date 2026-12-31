@@ -76,6 +76,7 @@ Use :: struct {
 	shorthand: Shorthand,
 	insert_at: int, // for a shorthand: where `name: ` would go, as an offset
 	expr:      ^Expr, // what it's the name of, for its type
+	written:   ^Type_Expr, // a type with its arguments, for hover
 }
 
 Span :: struct {
@@ -552,7 +553,7 @@ Moved_Key :: struct {
 }
 
 @(private = "file")
-add_use :: proc(w: ^Walker, offset: int, name: string, symbol: Symbol, is_def := false, shorthand := Shorthand.None, insert_at := 0, expr: ^Expr = nil) {
+add_use :: proc(w: ^Walker, offset: int, name: string, symbol: Symbol, is_def := false, shorthand := Shorthand.None, insert_at := 0, expr: ^Expr = nil, written: ^Type_Expr = nil) {
 	if !word_at(w.file.text, offset, name) do return
 	use := Use {
 		symbol    = symbol,
@@ -565,6 +566,7 @@ add_use :: proc(w: ^Walker, offset: int, name: string, symbol: Symbol, is_def :=
 		shorthand = shorthand,
 		insert_at = insert_at,
 		expr      = expr,
+		written   = written,
 	}
 	if offset == w.value_at && shorthand == .None {
 		use.shorthand = w.value_role
@@ -769,7 +771,7 @@ walk_type_name :: proc(w: ^Walker, te: ^Type_Expr, v: Type_Name) {
 			else do return
 		}
 	}
-	add_use(w, at, name, symbol_of_type(info))
+	add_use(w, at, name, symbol_of_type(info), written = len(w.tparams) == 0 ? te : nil)
 	if len(parts) >= 2 {
 		variant_at, found := find_word(text, at + len(name), te.end, parts[1])
 		if !found do return

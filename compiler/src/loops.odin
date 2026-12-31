@@ -57,6 +57,7 @@ Loop :: struct {
 	deep:      string, // a field of a field it reads, through a second object: `x.a.b`
 	indexed:   [dynamic]Indexed,
 	walks_map: string, // `entries`, `keys` or `values`, when it walks a map
+	direct_map: bool, // reads the table itself, so there's no list or MapEntry to describe
 	lookups:   int, // maps it looks things up in
 	inner:     bool, // has a loop of its own inside it
 	leaves:    int, // the line of a `return` or `break` that leaves it, or 0
@@ -147,7 +148,14 @@ report_loops :: proc(ir_text: string) -> int {
 	for pkg in c.packages do collect_package(pkg, pkg.lib == nil && pkg != c.prelude && pkg != c.sql_pkg && pkg.file != nil && !strings.has_prefix(pkg.file.path, "<"))
 	if lines_in_libraries && c.prelude != nil do collect_package(c.prelude, false)
 	read_chunks(ir_text)
-	for &l in st.loops do l.in_program = key_of(l.path, l.line) in st.chunks
+	for &l in st.loops {
+		text, found := st.chunks[key_of(l.path, l.line)]
+		l.in_program = found
+		if l.walks_map != "" && strings.contains(text, "table_live(") {
+			l.direct_map = true
+			l.item, l.deep = nil, ""
+		}
+	}
 	remarks := read_remarks()
 	if len(remarks) == 0 {
 		fmt.eprintln("sloppy: LLVM said nothing about any loop, so there's nothing to report.")
@@ -1166,16 +1174,18 @@ Reads :: struct {
 @(private = "file")
 reads_of :: proc(l: ^Loop) -> (Reads, bool) {
 	if l.item == nil do return {}, false
-	out := Reads{layout = type_layout(l.item), fields = l.reads[:]}
-	out.allocated = (out.layout.size + 15) / 16 * 16
+	layout, _ := visible_layout(l.item, c.root)
+	out := Reads{layout = layout, fields = l.reads[:]}
+	out.allocated = layout_block(out.layout)
 	for name in l.reads {
-		for f in out.layout.fields do if f.name == name && f.variant == "" do out.read += f.size
+		for f in out.layout.fields do if !f.runtime && f.name == name && f.variant == "" do out.read += f.size
 	}
 	return out, true
 }
 
 @(private = "file")
 reads_text :: proc(l: ^Loop) -> string {
+	if l.direct_map do return fmt.tprintf("it reads `.%s()` directly from the map in insertion order, skipping removed entries without making a list", l.walks_map)
 	r, ok := reads_of(l)
 	if !ok do return ""
 	list := l.over != nil ? type_name(l.over) : fmt.tprintf("List<%s>", r.layout.name)
@@ -1202,14 +1212,17 @@ loop_patterns :: proc(l: ^Loop) -> [][2]string {
 			append(&out, [2]string{"nested-lists", fmt.tprintf("each item is a list of its own: a pointer to its header, then a pointer to its items. One `%s` of everything, with each row found by where it starts, keeps it all in one block", type_name(l.item))})
 		case named != nil && named.kind == .Union && r.layout.object:
 			append(&out, [2]string{"union-items", fmt.tprintf("each item is a pointer to a `%s`, whose tag is read before anything else. A list for each variant the loop cares about would let it go straight through", r.layout.name)})
-		case r.layout.object && r.layout.c_name != "" && len(r.fields) > 0 && r.read * 2 <= r.allocated:
+		case r.layout.object && r.layout.c_name != "" && r.read > 0 && r.read * 2 <= r.allocated:
 			fields := names_list(r.fields)
 			fields, _ = strings.replace_all(fields, " or ", " and ")
 			append(&out, [2]string{"pointer-chasing", fmt.tprintf("it follows a pointer to each `%s` and uses %d of its %d bytes, so most of each cache line it loads goes unused. If this loop matters, a list of just %s, kept beside the records, or a record of lists in place of a list of records, would be read straight through. Records made one after another often sit next to each other, which makes this cheaper than it looks", r.layout.name, r.read, r.allocated, fields)})
 		}
 	}
 	if l.deep != "" do append(&out, [2]string{"two-pointers", fmt.tprintf("`%s` goes through two objects for each item", l.deep)})
-	if l.walks_map != "" do append(&out, [2]string{"walks-map", fmt.tprintf("`.%s()` makes a new list each time this loop starts, and walking a map visits its entries, each with a hash beside it. If the same map is walked often, a list kept beside it would be read straight through", l.walks_map)})
+	if l.walks_map != "" {
+		how := l.direct_map ? "reads the map directly" : "makes a new list each time this loop starts"
+		append(&out, [2]string{"walks-map", fmt.tprintf("`.%s()` %s. Walking a map visits its entries, each with a hash beside it. If the same map is walked often, a list kept beside it would be read straight through", l.walks_map, how)})
+	}
 	if l.lookups > 0 do append(&out, [2]string{"map-lookups", "it looks up a map each time round: a hash, then a load from wherever the entry is. Keys that are small whole numbers could be positions in a list instead"})
 	return out[:]
 }
@@ -1303,13 +1316,13 @@ print_report :: proc() {
 
 @(private = "file")
 print_layout :: proc(t: ^Type) {
-	layout := type_layout(t)
+	layout, _ := visible_layout(t, c.root)
 	switch {
 	case layout.object && layout.c_name == "":
 		fmt.printfln("  %s: an object of its own, reached through a pointer", layout.name)
 		return
 	case layout.object:
-		allocated := (layout.size + 15) / 16 * 16
+		allocated := layout_block(layout)
 		taken := allocated != layout.size ? fmt.tprintf(", which takes %d as memory is handed out 16 bytes at a time", allocated) : ""
 		fmt.printfln("  %s: an object of %d bytes%s, aligned to %d, with %s and %s", layout.name, layout.size, taken, layout.align, counted(layout.pointers, "pointer"), padding_text(layout.padding))
 	case len(layout.fields) == 0:
@@ -1343,9 +1356,7 @@ print_machine :: proc() {
 			key := type_name(l.item)
 			if !(key in seen) {
 				seen[key] = true
-				layout := r.layout
-				fmt.printfln("layout\t%s\t%s\t%s\t%d\t%d\t%d\t%d", machine_text(layout.name), layout.c_name, layout.object ? "object" : "value", layout.size, layout.align, layout.pointers, layout.padding)
-				for f in layout.fields do fmt.printfln("field\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s", machine_text(layout.name), layout.c_name, machine_text(f.name), f.c_name, f.offset, f.size, f.pointer ? "pointer" : f.holds ? "holds" : "-", f.variant)
+				print_machine_layout(r.layout)
 			}
 		}
 		for p in loop_patterns(&l) do fmt.printfln("pattern\t%s\t%d\t%s\t%s", machine_text(l.shown), l.line, p[0], machine_text(p[1]))
@@ -1364,7 +1375,6 @@ padding_text :: proc(n: int) -> string {
 	return fmt.tprintf("%d byte%s of padding", n, n == 1 ? "" : "s")
 }
 
-@(private = "file")
 pad_left :: proc(text: string, width: int) -> string {
 	return strings.concatenate({strings.repeat(" ", max(width - len(text), 0), context.temp_allocator), text}, context.temp_allocator)
 }
@@ -1483,6 +1493,7 @@ loops_op_text :: proc(b: ^strings.Builder, f: ^Lab_Function, pc: int, by_name: m
 	case strings.has_prefix(name, "fn_list_append_"): strings.write_string(b, "list_push_(x); ")
 	case strings.has_prefix(name, "fn_text_format"), strings.has_prefix(name, "fn_format_"), strings.has_prefix(name, "fn_text_float"):
 		strings.write_string(b, "sl_b_(x); ")
+	case strings.has_prefix(name, "fn_table_live_"): strings.write_string(b, "table_live(x); ")
 	case strings.has_prefix(name, "table_"): strings.write_string(b, "table_(x); ")
 	case strings.has_prefix(name, "fn_indirect_"): strings.write_string(b, "((x)->fn))(x); ")
 	case strings.has_prefix(name, "fn_vtable_"): strings.write_string(b, "x->vt[0](x); ")

@@ -92,6 +92,15 @@ COMMANDS := []Command_Help {
 		},
 	},
 	{
+		{"layout"},
+		"layout [--deep] [--machine] PATH TYPE",
+		"Shows how a type is stored, including field offsets, padding and what a list or map keeps separately. Name a type as in the program, as `sloppy layout app.slop Reading` or `sloppy layout app.slop 'List<Reading>'`. No loop or main function is needed.",
+		{
+			{"--deep", "also show the types of fields, variant payloads and collection items, once each"},
+			{"--machine", "one tab-separated line per layout, field and collection buffer"},
+		},
+	},
+	{
 		{"loops"},
 		"loops [--std] [--machine] PATH",
 		"Builds a program as `build --release` does, and says which of its loops the optimizer made work on several items at once, why it didn't for the others, and how what each loop reads is laid out in memory. It needs the kit's LLVM writer.",
