@@ -273,6 +273,7 @@ one configs "" $frames --configs
 one ids "clicked" $ids --ids
 one long_name "clicked" $click --long-name
 one fits_nothing "in just the room for the ellipsis: true" $frames --fits-nothing
+one narrow_text "after text of no width: 300 of 300" $frames --narrow-text
 one measure_first "before anything's open: true" $frames --measure-first
 
 # Nothing else changes, so only the icon itself can make it draw again.
