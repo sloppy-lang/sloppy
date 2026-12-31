@@ -1,0 +1,100 @@
+// What `drops` a type can't panic: nothing that lets go of a value could unwind from there. So a panic in it ends the program, and `catchPanic` doesn't stop it.
+// Each way runs in a program of its own, which is this one started again.
+import std/fs
+import std/process
+import std/tasks { catchPanic, Atom }
+
+extern "support/cleanup.h" {
+  type Thing drops thing_free
+  fn thing_new(does: string): Thing
+}
+
+mutable type Holder = { var other: Holder?, thing: Thing }
+
+fn hold(does: string) { let _ = thing_new(does) }
+
+fn holdInCycle(does: string) {
+  let a = Holder { other: None, thing: thing_new("quiet") }
+  let b = Holder { other: Some(a), thing: thing_new(does) }
+  a.other = Some(b)
+}
+
+fn panicHolding(does: string) {
+  let held = [thing_new(does)]
+  if held.length == 1 { panic("the first") }
+}
+
+fn caught(f: fn()) {
+  let result = catchPanic(f)
+  print("caught ${result.isErr()}, and it goes on")
+}
+
+fn run(way: string, does: string) {
+  match way {
+    "caught" => caught(() => hold(does))
+    "in a cycle" => {
+      holdInCycle(does)
+      caught(() => sleep(Duration.millis(500)))
+    }
+    "in a panic" => caught(() => panicHolding(does))
+    "in a task" => {
+      scope s {
+        s.spawn(() => caught(() => hold(does)))
+        s.spawn(() => {
+          let _ = catchPanic(() => panic("another task's"))
+        })
+      }
+    }
+    "in an update" => {
+      let atom = Atom.new(1)
+      caught(() => atom.update(n => {
+        hold(does)
+        n + 1
+      }))
+    }
+    _ => panic("no way called ${way}")
+  }
+  print("the end")
+}
+
+fn tried(way: string, does: string) {
+  let me = fs.realPath("/proc/self/exe").expect("is somewhere")
+  // It ends partway, with what `main` holds still there, which a sanitized build would report.
+  let ended = process.run(["env", "-i", "ASAN_OPTIONS=detect_leaks=0", me, way, does]).expect("runs")
+  print("${way}, ${does}: ${ended.code}")
+  // A panic says where by the path that this was built from.
+  for line in "${ended.stdout}${ended.stderr}".lines() { print("  ${line.split("/").last() ?? ""}") }
+}
+
+fn main(args: List<string>) {
+  if args.length == 2 { return run(args[0], args[1]) }
+  tried("caught", "it panics")
+  tried("caught", "it says why")
+  tried("caught", "it is quiet")
+  tried("caught", "it is wrong")
+  tried("caught", "it waits, then panics")
+  tried("in a cycle", "it panics")
+  tried("in a panic", "it panics")
+  tried("in a task", "it gives way, then panics")
+  tried("in an update", "it waits")
+}
+// expect: caught, it panics: 101
+// expect:   cleanup.h: panic: it can't close
+// expect: caught, it says why: 101
+// expect:   cleanup.h: panic: it can't close
+// expect: caught, it is quiet: 101
+// expect: caught, it is wrong: 101
+// expect:   cleanup.h: panic: 300 doesn't fit in a byte
+// expect: caught, it waits, then panics: 101
+// expect:   cleanup.h: panic: it can't close
+// expect: in a cycle, it panics: 101
+// expect:   quiet, and it's gone
+// expect:   cleanup.h: panic: it can't close
+// expect: in a panic, it panics: 101
+// expect:   drops_panic.slop:24: panic: the first
+// expect:   cleanup.h: panic: it can't close
+// expect: in a task, it gives way, then panics: 101
+// expect:   drops_panic.slop:44: panic: another task's
+// expect:   cleanup.h: panic: it can't close
+// expect: in an update, it waits: 101
+// expect:   drops_panic.slop:50: panic: what's given to `update` can't give way: it slept, or used a channel or something else that waits, and another task would have changed this `Atom` and had that lost
