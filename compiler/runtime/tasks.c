@@ -98,6 +98,9 @@ const char *__tsan_default_suppressions(void) { return "called_from_lib:libcrypt
 
 _Thread_local uint8_t sl_unwinding;
 
+/* An object's being let go of here, and this is in its `drop`: see `sl_free`. */
+extern _Thread_local bool sl_draining;
+
 bool sl_unwound(void) { return sl_unwinding != 0; }
 
 /* Saves the callee-saved registers on this stack, stores the stack pointer, and resumes the other stack. */
@@ -1408,8 +1411,21 @@ static uint64_t coarse_now(void) {
 
 static bool poll_due(void) { return coarse_now() >= sched.next_poll; }
 
+static void schedule(bool finishing);
+
+/* Something's `drop` waits, and only that task is in it. What another lets go of meanwhile goes there and then, as what the first waits for can be just that. */
+__attribute__((cold, noinline)) static void schedule_in_drop(void) {
+    sl_draining = false;
+    schedule(false);
+    sl_draining = true;
+}
+
 /* Runs the next task. Comes back when this one is resumed, and never if `finishing`. */
 static void schedule(bool finishing) {
+    if (SL_UNLIKELY(sl_draining)) {
+        schedule_in_drop();
+        return;
+    }
     SlTask *self = current_task;
     atomic_store_explicit(&sched.turns, atomic_load_explicit(&sched.turns, memory_order_relaxed) + 1, memory_order_relaxed);
 #ifdef SL_SIM
