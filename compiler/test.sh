@@ -690,10 +690,10 @@ while IFS=$'\t' read -r line code; do
 	fi
 done <build/steps/report >build/steps/all.events
 build/sloppy test --report junit:build/test-results/junit.xml --events build/steps/all.events
-# What failed, in full, apart from the compiler's tests, whose output was shown as they ran.
+# The end of what each failed step said, and what failed above that, apart from the compiler's tests, whose output was shown as they ran.
 for f in "${failed[@]}"; do
 	log="build/steps/${f//[ \/]/_}.log"
-	[ -f "$log" ] && [ "$f" != compiler ] && { echo; echo "== $f"; tail -60 "$log"; }
+	[ -f "$log" ] && [ "$f" != compiler ] && { echo; echo "== $f"; head -n -60 "$log" | grep '^FAILED'; tail -60 "$log"; }
 done
 
 echo
