@@ -1,5 +1,6 @@
 // `fs` on the blocking pool, where a slow answer holds one of its few threads and a path may have come from a client.
 import std/time.*
+import std/env
 import std/fs
 import std/tasks { Cancel, catchPanic }
 link "support/stress.c"
@@ -18,6 +19,9 @@ fn beforeWhy(message: string): int {
 
 fn main(): Result<void> {
   stress_die_after(30) // what these guard against is a hang
+  // Copies of this built in different ways run at the same time, so each has files of its own. What names one is printed with `own` for that part.
+  let own = env.get("SLOPPY_TEST_BINARY") ?? "build/tasks_fs"
+  let path = "${own}_test"
   scope s {
     s.spawn(() => {
       print("a task") // expect: a task
@@ -37,12 +41,12 @@ fn main(): Result<void> {
 
   // C would stop at the NUL.
   print("${debug(fs.readText("/proc/stat\0.png"))}") // expect: Err("can't read /proc/stat: Invalid argument")
-  print("${debug(fs.writeText("build/tasks_fs_test\0.png", "x"))}") // expect: Err("can't write build/tasks_fs_test: Invalid argument")
-  print("${fs.exists("build/tasks_fs_test")}") // expect: false
+  print(debug(fs.writeText("${path}\0.png", "x")).replace(own, "own")) // expect: Err("can't write own_test: Invalid argument")
+  print("${fs.exists(path)}") // expect: false
 
   // Nobody will ever write to this. Reading it waits for a writer, as it would without tasks, but in the task that asked and not on a thread of the pool,
   // so more of them than there are threads each stop when they're told to. Writing to it, with nobody to read it, fails at once.
-  let fifo = "build/tasks_fs_fifo"
+  let fifo = "${own}_fifo"
   stress_make_fifo(fifo)
   defer stress_remove(fifo)
   for _ in 0..8 { // more than there are threads
@@ -57,18 +61,17 @@ fn main(): Result<void> {
   // expect: true true
   // expect: true true
   // expect: true true
-  print("${debug(fs.writeText(fifo, "x"))}") // expect: Err("can't write build/tasks_fs_fifo: No such device or address")
+  print(debug(fs.writeText(fifo, "x")).replace(own, "own")) // expect: Err("can't write own_fifo: No such device or address")
   // A device that never stops would never let go of its thread, or of the memory.
   print("${debug(fs.readText("/dev/zero"))}") // expect: Err("can't read /dev/zero: Invalid argument")
   // Directories say what they are, as before.
   print("${debug(fs.readText("tests"))}") // expect: Err("can't read tests: Is a directory")
 
   // The pool still has its threads, and a real file is the same.
-  let path = "build/tasks_fs_test"
   try fs.writeText(path, "written\0with a NUL")
   defer stress_remove(path)
   print("${(try fs.readText(path)).length}") // expect: 18
-  print("${debug(fs.create(path, "again"))}") // expect: Err("can't create build/tasks_fs_test: File exists")
+  print(debug(fs.create(path, "again")).replace(own, "own")) // expect: Err("can't create own_test: File exists")
 
   // The rest of `fs` is on the pool too, with the same answers, and another task runs while one waits for a listing.
   let order: Channel<string> = Channel.bounded(2)
@@ -81,9 +84,10 @@ fn main(): Result<void> {
   print("${fs.isDir("tests")} ${fs.isFile(fifo)} ${fs.exists(fifo)} ${fs.isDir("tests\0x")} ${(try fs.mtime("tests")) > 0}") // expect: true false true false true
   print("${debug(fs.list("tests\0x"))}") // expect: Err("can't list tests: Invalid argument")
   print("${beforeWhy(fs.list(long).err()?.message ?? "")} ${beforeWhy(fs.mtime(long).err()?.message ?? "")}") // expect: 1035 1038
-  print("${debug(fs.mkdir("build/tasks_fs_dir/deeper"))} ${debug(fs.rename("build/tasks_fs_dir/deeper", "build/tasks_fs_dir/moved"))}") // expect: Ok() Ok()
-  print("${debug(fs.realPath("build/tasks_fs_dir/moved").isOk())} ${debug(fs.remove("build/tasks_fs_dir/moved"))} ${debug(fs.remove("build/tasks_fs_dir"))}") // expect: true Ok() Ok()
-  print("${debug(fs.realPath("build/tasks_fs_dir"))}") // expect: Err("can't find build/tasks_fs_dir: No such file or directory")
+  let dir = "${own}_dir"
+  print("${debug(fs.mkdir("${dir}/deeper"))} ${debug(fs.rename("${dir}/deeper", "${dir}/moved"))}") // expect: Ok() Ok()
+  print("${debug(fs.realPath("${dir}/moved").isOk())} ${debug(fs.remove("${dir}/moved"))} ${debug(fs.remove(dir))}") // expect: true Ok() Ok()
+  print(debug(fs.realPath(dir)).replace(own, "own")) // expect: Err("can't find own_dir: No such file or directory")
 
   // A program's own C refuses it too, which here is a panic like any other. C isn't called.
   print("${debug(catchPanic(() => stress_length("/proc/stat\0.png")))}") // expect: Err("a string with a NUL byte in it was lent to `stress_length`, and C would only see the part before it")
