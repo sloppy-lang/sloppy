@@ -1114,6 +1114,40 @@ struct DropIdleCounts : PassInfoMixin<DropIdleCounts> {
     }
 };
 
+// Keeps LLVM's ipsccp from a mistake that LLVM 21 to 23 have, with functions that call themselves and pass one of their own parameters in another's
+// place, as `fn last(n: int, a: int, b: int)` does with `last(n - 1, b, 0)`. After a first call of `last(n, 1, 1)`, it took `a` for 1 everywhere.
+//
+// ipsccp works out what a parameter can be from every call of its function, and looks at an instruction again when something it uses has changed. While
+// it goes over a block for the first time, it leaves out what's in the same block and doesn't come before the instruction it's at, as it gets there
+// anyway (SCCPInstVisitor::pushToWorkList). But that leaves out the instruction it's at as well. Here that's the call: it's what says that `b` can be 0
+// too, and it's not looked at again for what that makes of `a`.
+//
+// An instruction can only change what it uses itself if it's a call of its own function that passes one of its parameters, and in the parameter's own
+// place that changes nothing. So where it's in another's, such a call gets a copy of it, made right in front of the call. The copy is what uses the
+// parameter then. It comes before the call, so it's looked at again, and after it the call, as what that passes has changed. The passes after ipsccp take
+// the copies away. It's what runs right in front of ipsccp, as the ones before it would do so too. Only a release's functions are their part's own
+// (InternalLinkage), and ipsccp takes the parameters of others for unknown, so no other build has this.
+struct CopyHandedOn : PassInfoMixin<CopyHandedOn> {
+    PreservedAnalyses run(Module &module, ModuleAnalysisManager &) {
+        bool changed = false;
+        for (Function &f : module) {
+            if (f.isDeclaration() || !f.hasLocalLinkage())
+                continue;
+            SmallVector<CallBase *, 8> calls; // of the function by itself
+            for (User *user : f.users())
+                if (auto *call = dyn_cast<CallBase>(user); call && call->getCalledFunction() == &f && call->getFunction() == &f)
+                    calls.push_back(call);
+            for (CallBase *call : calls)
+                for (Use &passed : call->args())
+                    if (auto *own = dyn_cast<Argument>(passed); own && own->getArgNo() != call->getArgOperandNo(&passed)) {
+                        passed.set(CastInst::Create(Instruction::BitCast, own, own->getType(), "", call->getIterator()));
+                        changed = true;
+                    }
+        }
+        return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
 // The default pipeline at `mode`, then machine code into `output`. `object` names it, for the lab's files above.
 static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pwrite_stream &output,
                   std::string &error, double *optimizing, function_ref<void(Module &)> optimized = nullptr,
@@ -1155,6 +1189,7 @@ static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pw
         } else {
             if (mode == "O2")
                 builder.registerPeepholeEPCallback([](FunctionPassManager &passes, OptimizationLevel) { passes.addPass(DropIdleCounts()); });
+            builder.registerPipelineEarlySimplificationEPCallback([](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) { passes.addPass(CopyHandedOn()); });
             // A function with narrow operations (ABI 12) is one of the compiler's for arithmetic on a number narrower than a word,
             // whose words it takes and gives. Seen alone, InstCombine widens its operations back to 64 bits, on what it truncates;
             // inlined first, where it's used, the numbers stay as narrow as C's are, phis too, and loops on them use 32-bit

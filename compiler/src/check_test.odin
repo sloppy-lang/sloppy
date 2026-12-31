@@ -2192,6 +2192,12 @@ into_doesnt_copy_another_packages_opaque_record :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(output, "help: `into` copies fields that only `vault` can read. Use its methods or the fields it marks `pub`, and write `Named { ... }` out by hand."), "it says what to do. exit %d:\n%s", code, output)
 }
 
+// LLVM took what these functions pass to themselves for never changing, which only a release showed: see CopyHandedOn in kit/llvm.cpp.
+@(test)
+calls_that_hand_on_a_parameter :: proc(t: ^testing.T) {
+	run_with_expectations(t, TESTS_DIR + "/run/parameters_handed_on.slop", sanitize = false, release = true)
+}
+
 // ASan keeps what's freed for a while, so this one runs without it too.
 @(test)
 memory_goes_back_after_a_large_result :: proc(t: ^testing.T) {
