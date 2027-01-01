@@ -153,6 +153,12 @@ c_that_may_wait_gives_a_program_tasks :: proc(t: ^testing.T) {
 	facts = {}
 	lab_ir_find_tasks(&facts, {calls, waits, apart}, {{pkg, {{text = "-lfar", link = "far"}}}})
 	testing.expect(t, facts.tasks)
+	// It can't call what's made here for the program, such as what reads a table that the file has.
+	facts = {}
+	table := linked_file(pkg, "table.c", linked_object("", {"sl_shelf_table"}), linked_object(LAB_IR_CONSTANTS_OBJECT, {"sloppy_const_0"}, {"sl_shelf_table"}))
+	table.tasks = true
+	lab_ir_find_tasks(&facts, {table}, {{pkg, {{text = "-lfar", link = "far"}}}})
+	testing.expect(t, facts.on_tasks["sloppy_const_0"] && !facts.tasks)
 	facts = {}
 	waits.objects[0].stays = "it runs something"
 	lab_ir_find_tasks(&facts, {waits}, nil)

@@ -205,7 +205,7 @@ lab_ir_find_tasks :: proc(facts: ^Lab_IR_Facts, prepared: []Lab_IR_Prepared, pre
 			facts.tasks ||= o.from.linked && o.stays != ""
 			for names in ([2][]string{o.defines, o.weak}) do for name in names do if name not_in facts.on_tasks {
 				facts.on_tasks[name], more = true, true
-				facts.tasks ||= len(prebuilt) > 0 && !strings.has_prefix(name, "sl_")
+				facts.tasks ||= len(prebuilt) > 0 && o.name == LAB_IR_FILE_OBJECT && !strings.has_prefix(name, "sl_")
 			}
 		}
 	}
