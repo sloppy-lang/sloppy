@@ -704,7 +704,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "watch", "net", "pgparse", "zstd", "brotli", "gooey", "dbus":
+	case "net", "pgparse", "zstd", "brotli", "gooey", "dbus":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -782,7 +782,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 				case "sl_http_mp_free": return "HttpMultipart *"
 				}
 			case "prelude": return "SlFsJob *"
-			case "watch": if t.info.name == "Notify" && t.info.drops.name == "sl_watch_free" do return "SlWatch *"
 			}
 		}
 		if t == t_string || lab_bytes(t) do return result || lib == "http" || lib == "fetch" || lib == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") ? "SlString *" : "const SlString *"
