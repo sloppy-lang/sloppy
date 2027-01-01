@@ -51,11 +51,8 @@ __attribute__((unused)) static int attributed(void);
 extern const Pair weakly __attribute__((weak));
 static pthread_once_t once = PTHREAD_ONCE_INIT, twice;
 static int computed = COMPUTE(1);
-#ifdef SAMPLE_INTERNAL
-int hidden_inside(void);
-#ifdef NESTED
-int hidden_deeper(void);
-#endif
+#ifdef SAMPLE_MORE
+int shown_with(void);
 #else
 int shown_instead(void);
 #endif
@@ -76,14 +73,12 @@ int after_quoted;
 `
 	got := make(map[string]bool, context.temp_allocator)
 	declared_in_c(sample, &got)
-	want := []string{"ONE", "TWO", "Pair", "KIND_A", "KIND_B", "KIND_C", "Kind", "SHADE_DARK", "SHADE_LIGHT", "Shade", "hook", "Reader", "names", "other", "uses_system", "kind_of", "attributed", "weakly", "once", "twice", "computed", "shown_instead", "Holder", "INSIDE_A", "INSIDE_B", "table", "after_table", "quoted", "IN_A_BODY", "after_quoted"}
+	want := []string{"ONE", "TWO", "Pair", "KIND_A", "KIND_B", "KIND_C", "Kind", "SHADE_DARK", "SHADE_LIGHT", "Shade", "hook", "Reader", "names", "other", "uses_system", "kind_of", "attributed", "weakly", "once", "twice", "computed", "shown_with", "shown_instead", "Holder", "INSIDE_A", "INSIDE_B", "table", "after_table", "quoted", "IN_A_BODY", "after_quoted"}
 	for name in want do testing.expectf(t, name in got, "`%s` is declared", name)
 	testing.expectf(t, len(got) == len(want), "only those are declared, and found %v", got)
-	// As clang has them: nothing an initializer uses, and nothing in http.h's part for http.c.
+	// As clang has them: nothing an initializer uses.
 	headers := make(map[string]bool, context.temp_allocator)
-	declared_in_c(#load("../lib/fetch.h", string), &headers)
-	declared_in_c(#load("../lib/http.h", string), &headers)
 	declared_in_c(RUNTIME_PG_H, &headers)
-	for name in ([]string{"sl_fetch_h2_use", "sl_http_header_ok", "sl_pg_tokens_lock", "sl_pg_hook_once"}) do testing.expectf(t, name in headers, "`%s` is declared", name)
-	for name in ([]string{"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_ONCE_INIT", "sl_http_large_taker", "sl_http_stopping"}) do testing.expectf(t, !(name in headers), "`%s` isn't declared where a program sees it", name)
+	for name in ([]string{"sl_pg_tokens_lock", "sl_pg_hook_once"}) do testing.expectf(t, name in headers, "`%s` is declared", name)
+	for name in ([]string{"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_ONCE_INIT"}) do testing.expectf(t, !(name in headers), "`%s` isn't declared where a program sees it", name)
 }

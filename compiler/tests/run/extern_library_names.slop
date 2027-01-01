@@ -1,0 +1,29 @@
+// A program's C can have names that a standard library's header has too, though the library's own C is in the program.
+import std/fetch
+import std/http
+
+link "support/extern_library_names.c"
+
+extern "support/extern_library_names.h" checked {
+  const HTTP_TLS_OK: cint
+  const HTTP_TLS_EOF: cint
+  type HttpConn = struct { hops: int, cost: int }
+  type HttpMultipart drops multipart_free
+  fn multipart_of(count: int): HttpMultipart
+  fn multipart_count(parts: HttpMultipart): int
+  fn multipart_free(parts: HttpMultipart)
+  fn total_cost(conn: HttpConn): int
+}
+
+fn main(): Result<void> {
+  print("${HTTP_TLS_OK} ${HTTP_TLS_EOF}") // expect: 41 42
+  print("${total_cost(HttpConn { hops: 3, cost: 14 })}") // expect: 42
+  print("${multipart_count(multipart_of(5))}") // expect: 5
+  let app = http.app().get("/", _ => "served")
+  scope s {
+    let server = try app.start(s, "127.0.0.1", 0)
+    let answer = try fetch.client().get("http://127.0.0.1:${server.port}/").context("asking")
+    print(answer.text()) // expect: served
+  }
+  return Ok()
+}

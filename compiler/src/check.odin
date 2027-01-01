@@ -378,7 +378,6 @@ check_program :: proc(file: ^Source_File) {
 	imports_checked = false
 	if !file.gave_up do check_own(c.root)
 	offer_refusal_fixes()
-	refuse_library_c_names()
 	check_linked_defines()
 	say_interface_values(file)
 }

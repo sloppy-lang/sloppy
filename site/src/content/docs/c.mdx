@@ -92,7 +92,7 @@ A C function that Sloppy calls can't have just any name:
 
 - **Names starting `sl_`, `fn_` or `lab_`** are the runtime's and the compiler's own. An `extern` that declares one is an error, a library's own `sl_` function too.
 - **Names that start with `_` or end in `_t`** are C's, and an error too.
-- **What `sloppy.h` and the runtime's other headers declare**, as `sl_buf_free` and `SlString`, and what a standard library's header declares, in a program that imports it, can't be declared either.
+- **What `sloppy.h` and the runtime's other headers declare**, as `sl_buf_free` and `SlString`, can't be declared either.
 
 To reach a function of such a name, call it from a `static inline` function of your own with another name, in a header the block names:
 

@@ -95,10 +95,9 @@ runtime_header_of :: proc(name: string) -> string {
 // What C declares at the top of `text`, added to `names`. It reads C as tokens and doesn't expand macros, which is enough for a header: a
 // name followed by `(` outside any brackets is a function or a macro called there, one followed by `;`, `=`, `,` or `[` is a variable or a
 // typedef, `(*name)` is a pointer to a function, one after `struct`, `union` or `enum` and before `{` is a tag, and in an enum's braces each
-// value is one. `#define`'s is a macro. Every `#if`'s branches are read but `#ifdef X_INTERNAL`'s, as http.h's, which is for its library's own
-// C, which defines `X_INTERNAL` before it includes the header; a program's never does. What's in an initializer, as `PTHREAD_ONCE_INIT` after
-// `=`, is only used there, and an `__attribute__((...))` or an `__asm__(...)` after a name is passed over to what follows it. Keywords and
-// names starting `__`, as `__attribute__`, aren't counted.
+// value is one. `#define`'s is a macro. Every `#if`'s branches are read. What's in an initializer, as `PTHREAD_ONCE_INIT` after `=`, is only
+// used there, and an `__attribute__((...))` or an `__asm__(...)` after a name is passed over to what follows it. Keywords and names starting
+// `__`, as `__attribute__`, aren't counted.
 declared_in_c :: proc(text: string, names: ^map[string]bool) {
 	is_start :: proc(ch: u8) -> bool {return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')}
 	is_part :: proc(ch: u8) -> bool {return is_start(ch) || (ch >= '0' && ch <= '9')}
@@ -135,31 +134,6 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 			// A directive: only `#define NAME` declares anything. It runs to the end of the line, and past it after a `\`.
 			j := i + 1
 			for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
-			// A header's part for its library's own C, which a program never sees: past it, to its `#else` or `#endif`.
-			if strings.has_prefix(text[j:], "ifdef") {
-				k := j + len("ifdef")
-				for k < len(text) && (text[k] == ' ' || text[k] == '\t') do k += 1
-				from := k
-				for k < len(text) && is_part(text[k]) do k += 1
-				if strings.has_suffix(text[from:k], "_INTERNAL") {
-					depth := 0
-					for k < len(text) {
-						eol := strings.index_byte(text[k:], '\n')
-						line := strings.trim_left(text[k:eol < 0 ? len(text) : k + eol], " \t")
-						k = eol < 0 ? len(text) : k + eol + 1
-						if !strings.has_prefix(line, "#") do continue
-						directive := strings.trim_left(line[1:], " \t")
-						if strings.has_prefix(directive, "if") do depth += 1
-						else if strings.has_prefix(directive, "endif") {
-							if depth == 0 do break
-							depth -= 1
-						} else if depth == 0 && (strings.has_prefix(directive, "else") || strings.has_prefix(directive, "elif")) do break
-					}
-					i = k
-					line_start = true
-					continue
-				}
-			}
 			if strings.has_prefix(text[j:], "define") {
 				j += len("define")
 				for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
@@ -383,29 +357,4 @@ extern_c_names :: proc(ast: ^File_AST) -> []Extern_C_Name {
 		if d.drops.text != "" && !(d.drops.text in declared) do append(&out, Extern_C_Name{d.drops.text, d.c_header, d.drops.pos, d.drops.end})
 	}
 	return out[:]
-}
-
-// What the headers of the standard libraries a program imports declare: one of those names in
-// a block of another header is refused in every package, as the runtime's are, once every package is checked and it's known which are
-// imported. A block of the library's own header, as `extern "http.h" checked { ... }`, binds to what it declares. A file of the program's C
-// includes a library's header only where it uses something of the library's, so this refuses more than clang would see today: whether the
-// library is reached changes with any edit anywhere, and a name that built would fail when a call is added, far from the `extern`.
-refuse_library_c_names :: proc() {
-	declares := make(map[string]string, context.temp_allocator) // name: the header that has it
-	for loaded in c.libraries {
-		if loaded.lib.h == "" do continue
-		header := strings.concatenate({loaded.lib.c_name, ".h"}, context.temp_allocator)
-		names := make(map[string]bool, context.temp_allocator)
-		declared_in_c(loaded.lib.h, &names)
-		for name in names do if name not_in declares && name not_in runtime_c_names() do declares[name] = header
-	}
-	if len(declares) == 0 do return
-	for pkg in c.packages {
-		if pkg.ast == nil || pkg.file == nil do continue
-		for n in extern_c_names(pkg.ast) {
-			header, taken := declares[n.name]
-			if !taken || header == n.header do continue
-			report(pkg.file, n.pos, n.end, fmt.tprintf("`%s` is declared by `%s`, which a library this program imports has its C include, so another can't be declared here", n.name, header), fmt.tprintf("To call the library's own, declare it in a block of its header: `extern \"%s\" checked {{ ... }}`. Give it another name in a header of your own, as a C function that calls it or a `typedef`, and declare that one here.", header))
-		}
-	}
 }
