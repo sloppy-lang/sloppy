@@ -25,6 +25,17 @@ for flavour in --sanitize --release; do
     fi
 done
 
+# A record eight times as long comes in eight times the pieces, and takes as long as eight of the shorter ones. Read again from its start for each piece, it would take eight
+# times that. It's the CPU's time that's compared, as how long something takes depends on what else the machine is doing.
+cpu() { # how many milliseconds of it a command takes
+    local TIMEFORMAT='%3U %3S' user system
+    read -r user system < <({ time "$@" >/dev/null; } 2>&1)
+    echo $((10#${user/./} + 10#${system/./}))
+}
+build/sloppy build --release -o "$work/pieces" tests/csv/pieces.slop || exit 1
+long=$(cpu "$work/pieces" 4 4194304) short=$(cpu "$work/pieces" 32 524288)
+check "a record in many pieces is read once: $long ms, and $short ms for shorter ones" [ "$long" -lt $((short * 3)) ]
+
 # A type that can't be a row stops the build at the program's call, in the library's own words.
 build/sloppy check tests/csv/bad_types.slop >"$work/bad" 2>&1
 is "a program with types that can't be rows doesn't build" 1 $?

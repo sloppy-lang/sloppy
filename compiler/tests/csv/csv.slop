@@ -1,6 +1,6 @@
 // `import std/csv`: each rule of the format, what's refused and where it says that was, the same rows however the text is cut up, rows as a type, and what's written being read back.
 import std/csv
-import std/time { Now, PlainDate }
+import std/time { PlainDate }
 import std/tasks { catchPanic }
 
 fn rows(text: string): List<List<string>> { return csv.parse(text).expect("rows") }
@@ -176,28 +176,6 @@ test "a piece at a time, cut at random" {
       assert inPieces(text, cuts.freeze()).expect("rows") == all
     }
   }
-}
-
-// The best of three, in nanoseconds, for one quoted field of `size` bytes with a doubled quote in each piece, fed in pieces of 4 KiB.
-fn oneLongField(size: int): int {
-  let piece = Bytes("${"x".repeat(4094)}\"\"")
-  var best = 0
-  for i in 0..3 {
-    let reader = csv.reader()
-    let started = Now.instant()
-    assert reader.add(Bytes("\"")).expect("nothing yet") == []
-    for _ in 0..(size / 4096) { assert reader.add(piece).expect("nothing yet") == [] }
-    let rows = reader.add(Bytes("\",y\n")).expect("the record")
-    let took = Now.instant().since(started).totalNanos()
-    assert rows.length == 1 && rows[0][0].length == size / 4096 * 4095 && rows[0][1] == "y"
-    if i == 0 || took < best { best = took }
-  }
-  return best
-}
-
-test "a record in many pieces is read once" {
-  // Eight times the pieces take about eight times as long, where reading the record again from its start each time took sixty-four.
-  assert oneLongField(4194304) < oneLongField(524288) * 24
 }
 
 // What a reader that takes records of up to 10 bytes makes of `text` in pieces of `size`.

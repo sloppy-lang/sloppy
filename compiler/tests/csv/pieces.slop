@@ -1,0 +1,15 @@
+// Reads as many records as the first argument says, each with one quoted field of as many bytes as the second, in pieces of 4 KiB with a doubled quote in each.
+import std/csv
+
+fn main(args: List<string>) {
+  let count = (args.first() ?? "").toInt() ?? 0
+  let size = (args.get(1) ?? "").toInt() ?? 0
+  let piece = Bytes("${"x".repeat(4094)}\"\"")
+  let reader = csv.reader()
+  for _ in 0..count {
+    assert reader.add(Bytes("\"")).expect("nothing yet") == []
+    for _ in 0..(size / 4096) { assert reader.add(piece).expect("nothing yet") == [] }
+    let rows = reader.add(Bytes("\",y\n")).expect("the record")
+    assert rows.length == 1 && rows[0][0].length == size / 4096 * 4095 && rows[0][1] == "y"
+  }
+}
