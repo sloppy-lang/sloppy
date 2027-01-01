@@ -246,8 +246,9 @@ lab_ir_import_archive :: proc(path: string) -> bool {
 // What a package's own C is compiled with. The link's own directories and
 // defines follow.
 LAB_IR_PREPARED_FLAGS :: []string{"-std=gnu11", "-O2", "-fwrapv", "-fstack-protector-strong", "-fstack-clash-protection", "-ffunction-sections", "-fdata-sections", "-D_GNU_SOURCE"}
-LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 5" // 2: absent beside the file that includes it; 3: constant and macro entries without `link`'s defines (62caa3b);
-// 4: the members of a struct or union with no name, and a function whose type can't be read, as one with no prototype; 5: objects and no archive
+LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 6" // 2: absent beside the file that includes it; 3: constant and macro entries without `link`'s defines (62caa3b);
+// 4: the members of a struct or union with no name, and a function whose type can't be read, as one with no prototype; 5: objects and no archive;
+// 6: without the flags, which its directory is named for
 LAB_IR_FACTS_FORMAT :: "sloppy-facts 3" // 2: with `enum` rows; 3: without the objects' symbols, which have a file of their own
 LAB_IR_OBJECTS_FORMAT :: "sloppy-objects 1"
 // What a file's compiled to: itself, what reads its headers' constants and what calls their `static` functions.
@@ -307,8 +308,8 @@ lab_ir_prepared_root :: proc(runtime: string) -> string {
 	return aprintf("%s/packages", runtime)
 }
 
-// What a preparation is kept by. What SLOPPY_CC prepares with is apart from what clang on the PATH does, and so is what's prepared with
-// the flags pkg-config gives a library's headers.
+// What a preparation is kept by, and its directory is named for: the C it's of, and how that's compiled. So what SLOPPY_CC prepares with is apart from
+// what clang on the PATH does, and so is what's prepared with the flags pkg-config gives a library's headers, or for a debugger.
 lab_ir_prepared_key :: proc(source, package_dir, root: string, defines: []string, cflags: []string = nil) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "%s\x00%s\x00%s\x00", source, package_dir, root)
@@ -317,19 +318,26 @@ lab_ir_prepared_key :: proc(source, package_dir, root: string, defines: []string
 		strings.write_string(&b, "\x01cflags\x00")
 		for f in cflags do sbprintf(&b, "%s\x00", f)
 	}
-	if cc := lab_ir_sloppy_cc(); cc != nil {
-		strings.write_string(&b, "\x01cc\x00")
-		for word in cc do sbprintf(&b, "%s\x00", word)
-	}
-	// Beside what's prepared for any other build, and not in place of it. A system header has only facts.
-	if package_dir != "" && lab_ir_prepared_symbols() != nil do strings.write_string(&b, "\x01symbols\x00")
+	if cc := lab_ir_sloppy_cc(); cc != nil do sbprintf(&b, "\x01cc\x00%s\x00", cc[0])
+	// A target's that can't be read are said to be by what would prepare it.
+	flags, _ := lab_ir_prepared_flags(package_dir)
+	for f in flags do sbprintf(&b, "%s\x00", f)
 	return sha256_hex(transmute([]u8)strings.to_string(b))[:24]
 }
 
-// What a package's own C is prepared with after those and a target's in a build for a debugger, which steps into it.
-lab_ir_prepared_symbols :: proc() -> []string {
-	@(static, rodata) SYMBOLS := []string{"-O0", "-g"}
-	return ir_only_symbols && kit_beside ? SYMBOLS : nil
+// What a package's C is compiled with, besides its own directories and defines and what pkg-config says: LAB_IR_PREPARED_FLAGS, a sanitizer's, those of
+// the clang that compiles it, and a target's. A build for a debugger, which steps into it, leaves out the optimizing. A system header, which has no
+// `package_dir`, is only read, so that's the same for both.
+lab_ir_prepared_flags :: proc(package_dir: string) -> (flags: []string, problem: string) {
+	out := make([dynamic]string)
+	append(&out, ..LAB_IR_PREPARED_FLAGS)
+	append(&out, ..lab_ir_prepared_sanitized())
+	append(&out, ..lab_ir_cc_flags())
+	target, why := lab_ir_target_flags()
+	if why != "" do return nil, why
+	append(&out, ..target)
+	if package_dir != "" && ir_only_symbols && kit_beside do append(&out, "-O0", "-g")
+	return out[:], ""
 }
 
 // What pkg-config says the headers of the libraries the program links by `pkg:` need, `-I` and `-D`:
@@ -424,7 +432,6 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	p.manifest = strings.clone(sha256_hex(text))
 	lines := strings.split_lines(strings.trim_right(string(text), "\n"), context.temp_allocator)
 	if len(lines) == 0 || lines[0] != LAB_IR_PREPARED_FORMAT do return p, "prepared by another version"
-	flags := make([dynamic]string, context.temp_allocator)
 	headers_seen := make([dynamic]string)
 	defines := make([dynamic]string, context.temp_allocator)
 	objects := make([dynamic]string, context.temp_allocator)
@@ -437,7 +444,6 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 		case "package": package_line = fields[1]
 		case "root": root_line = fields[1]
 		case "define": append(&defines, fields[1])
-		case "flag": append(&flags, fields[1])
 		case "system": if !system || fields[1] != l.path do return p, "invalid preparation manifest"
 		case "absent":
 			// A file an `#include` would have found first, had it been there.
@@ -484,20 +490,6 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 		return p, "prepared for another package or set of defines"
 	}
 	for d, i in defines do if d != l.defines[i] do return p, "prepared with other defines"
-	expected := make([dynamic]string, context.temp_allocator)
-	append(&expected, ..LAB_IR_PREPARED_FLAGS)
-	append(&expected, ..lab_ir_prepared_sanitized())
-	append(&expected, ..lab_ir_cc_flags())
-	target_flags, target_why := lab_ir_target_flags()
-	if target_why != "" do return p, target_why
-	append(&expected, ..target_flags)
-	if !system do append(&expected, ..lab_ir_prepared_symbols())
-	if !system do append(&expected, tprintf("-iquote%s", dir), tprintf("-I%s", root))
-	for d in l.defines do append(&expected, tprintf("-D%s", d))
-	append(&expected, ..cflags)
-	same := len(flags) == len(expected)
-	for f, i in expected do same = same && flags[i] == f
-	if !same do return p, "prepared with other compiler flags"
 	if len(objects) == 0 != system || (objects_digest == "") != system || facts_digest == "" do return p, "incomplete preparation"
 	if !system {
 		text, objects_err := os.read_entire_file(aprintf("%s/objects.txt", p.dir), context.temp_allocator)

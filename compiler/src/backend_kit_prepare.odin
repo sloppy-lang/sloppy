@@ -17,7 +17,7 @@ import "core:sys/posix"
 // program that links no C of its own needs no C compiler at all.
 //
 // What's made is a directory for each link, which lab_ir_prepared reads and checks on every build: named for the source, its package, the
-// program's root and the defines (lab_ir_prepared_key), and holding
+// program's root, the defines and the flags (lab_ir_prepared_key), and holding
 //
 //   object.o          the C compiled as LAB_IR_PREPARED_FLAGS
 //   entries.o         an entry for each `static` function the headers declare
@@ -50,7 +50,7 @@ KIT_CLANG_FROM :: "It comes with `clang` on Debian, Ubuntu, Fedora, Arch and Alp
 Kit_Prep :: struct {
 	clang:   string,
 	work:    string,
-	flags:   [dynamic]string, // LAB_IR_PREPARED_FLAGS, with the sanitizer's
+	flags:   [dynamic]string, // lab_ir_prepared_flags
 	sugar:   map[string]string, // clang's names for size_t and ptrdiff_t's types, with no typedef in any header
 	headers: string, // the compiler's own runtime and library headers, written out
 	held:    [dynamic]posix.FD, // the locks on `work` and `headers`, which nothing reads once it's done
@@ -71,10 +71,9 @@ kit_prepare_source :: proc(prepared, source: string, headers: []string, package_
 	saved := ""
 	for _ in 0 ..< KIT_PREPARE_TRIES {
 		for path in read do read[path] = strings.clone(kit_sha(path))
-		k, why := kit_prep_begin(prepared)
+		k, why := kit_prep_begin(prepared, package_dir)
 		if why != "" do return why
 		k.read = &read
-		append(&k.flags, ..lab_ir_prepared_symbols())
 		problem := kit_prep_source(&k, prepared, source, headers, package_dir, root, defines, cflags)
 		kit_prep_end(&k)
 		if k.saved == "" do return problem
@@ -93,7 +92,7 @@ kit_changed_at :: proc(path: string) -> (at: posix.timespec, ok: bool) {
 
 // Prepares a system header's facts.
 kit_prepare_system :: proc(prepared, header: string) -> string {
-	k, why := kit_prep_begin(prepared)
+	k, why := kit_prep_begin(prepared, "")
 	if why != "" do return why
 	defer kit_prep_end(&k)
 	return kit_prep_system(&k, prepared, header)
@@ -101,7 +100,7 @@ kit_prepare_system :: proc(prepared, header: string) -> string {
 
 
 @(private = "file")
-kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
+kit_prep_begin :: proc(prepared, package_dir: string) -> (k: Kit_Prep, why: string) {
 	if prepared == "" do return k, "there's nowhere to keep what's made of it, as neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME to a directory for it."
 	no_clang: string
 	k.clang, no_clang = kit_clang()
@@ -118,12 +117,9 @@ kit_prep_begin :: proc(prepared: string) -> (k: Kit_Prep, why: string) {
 	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil do return k, fmt.aprintf("can't make a directory in %s", prepared)
 	k.work = kit_realpath(string(template))
 	if held, err := hold_cache_dir_for_now(k.work); err == nil do append(&k.held, held)
-	append(&k.flags, ..LAB_IR_PREPARED_FLAGS)
-	append(&k.flags, ..lab_ir_prepared_sanitized())
-	append(&k.flags, ..lab_ir_cc_flags())
-	target_flags, target_why := lab_ir_target_flags()
-	if target_why != "" do return k, target_why
-	append(&k.flags, ..target_flags)
+	flags, flags_why := lab_ir_prepared_flags(package_dir)
+	if flags_why != "" do return k, flags_why
+	append(&k.flags, ..flags)
 	k.headers, why = kit_runtime_headers(&k, prepared)
 	return k, why
 }
@@ -1445,7 +1441,6 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		return "a file changed while it was prepared"
 	}
 	for a in kit_absent(kit_sorted_keys(read_set), order[:], beside[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
-	for f in flags do append(&manifest, fmt.tprintf("flag\t%s", f))
 	for name in objects do append(&manifest, fmt.tprintf("object\t%s\t%s", name, kit_sha(fmt.tprintf("%s/%s", work, name))))
 	for kind in ([]string{"objects", "facts"}) do append(&manifest, fmt.tprintf("%s\t%s.txt\t%s", kind, kind, kit_sha(fmt.tprintf("%s/%s.txt", work, kind))))
 	if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
@@ -1594,8 +1589,6 @@ kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string
 	if !said_ok do return fail(k)
 	kit_includers(said, &beside)
 	for a in kit_absent(deps, dirs[:], beside[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
-	// The compiler's headers aren't one of the flags: a `dep` says which of them were read.
-	for f in k.flags do append(&manifest, fmt.tprintf("flag\t%s", f))
 	append(&manifest, fmt.tprintf("facts\tfacts.txt\t%s", kit_sha(fmt.tprintf("%s/facts.txt", work))))
 	if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
 	out := fmt.tprintf("%s/out", work)
@@ -1784,16 +1777,13 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 	base := cache_dir(context.temp_allocator)
 	if base == "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, "is a macro, which is called through an entry kept in the cache, and there's no cache directory: set HOME or XDG_CACHE_HOME")
 	dir := fmt.tprintf("%s/macros", base)
-	flags := make([dynamic]string, context.temp_allocator)
-	append(&flags, ..LAB_IR_PREPARED_FLAGS)
-	append(&flags, ..lab_ir_prepared_sanitized())
-	append(&flags, ..lab_ir_cc_flags())
-	if ir_only_symbols do append(&flags, "-g")
+	flags, _ := lab_ir_prepared_flags("")
 	// Named for what's compiled and how, and not for which clang: what's there is used on a machine with no C compiler, as a package's
 	// prepared C is. Which clang made it is written beside it, and where there is a clang, another one makes it again.
 	digest := strings.builder_make(context.temp_allocator)
 	strings.write_string(&digest, "sloppy-macros 3\x00" + LAB_IR_OBJECTS_FORMAT + "\x00")
 	for f in flags do fmt.sbprintf(&digest, "%s\x00", f)
+	if ir_only_symbols do strings.write_string(&digest, "-g\x00")
 	for u in units {
 		fmt.sbprintf(&digest, "\x01%s\x00", u.p.manifest)
 		for f in u.flags do fmt.sbprintf(&digest, "%s\x00", f)
@@ -1831,7 +1821,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 	}
 	held := kit_hold_preparation(fmt.tprintf("%s/made", dir), key)
 	defer let_go(held)
-	k, begun := kit_prep_begin(fmt.tprintf("%s/made", dir))
+	k, begun := kit_prep_begin(fmt.tprintf("%s/made", dir), "")
 	defer kit_prep_end(&k)
 	if begun != "" do return made, lab_ir_import_error(macros[0].pkg, macros[0].decl.pos, macros[0].decl.name, fmt.tprintf("can't compile the program's macro entries: %s", begun))
 	if ir_only_symbols do append(&k.flags, "-g")
