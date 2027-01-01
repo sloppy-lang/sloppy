@@ -627,6 +627,16 @@ struct Writer {
         return ir.CreateGEP(ir.getInt8Ty(), as(base, LAB_OBJ), ir.getInt64(offset));
     }
 
+    // What an OFFSET and an AT make: a word or an address, and that many bytes further.
+    Value *further(Value *base, Value *by, uint8_t kind) {
+        if (kind == LAB_I64) return ir.CreateAdd(as(base, LAB_I64), by);
+        // A zero base converts an address word back to a pointer.
+        // GEP from null carries no allocation provenance: LLVM can
+        // eliminate the entire non-null path on a subsequent load.
+        if (isa<ConstantPointerNull>(base)) return ir.CreateIntToPtr(by, ir.getPtrTy());
+        return ir.CreateGEP(ir.getInt8Ty(), base, by);
+    }
+
     Value *call(const LabInst &ins, const std::vector<Value *> &values) {
         const LabSig &sig = *ins.callee;
         const Params to = params(sig);
@@ -855,12 +865,7 @@ struct Writer {
                 }
                 if (ins.value == -1) by = ir.CreateNeg(by);
                 else if (ins.value != 1) by = ir.CreateMul(by, ir.getInt64(ins.value));
-                // A zero base converts an address word back to a pointer.
-                // GEP from null carries no allocation provenance: LLVM can
-                // eliminate the entire non-null path on a subsequent load.
-                if (ins.kind == LAB_I64) v = ir.CreateAdd(as(values[ins.a], LAB_I64), by);
-                else if (isa<ConstantPointerNull>(values[ins.a])) v = ir.CreateIntToPtr(by, ir.getPtrTy());
-                else v = ir.CreateGEP(ir.getInt8Ty(), values[ins.a], by);
+                v = further(values[ins.a], by, ins.kind);
                 break;
             }
             case OP_SYMBOL: {
@@ -915,7 +920,7 @@ struct Writer {
                 v = as(ir.CreateICmp(ins.op == OP_ULT ? CmpInst::ICMP_ULT : CmpInst::ICMP_ULE,
                     as(values[ins.a], LAB_I64), as(values[ins.b], LAB_I64)), ins.kind);
                 break;
-            case OP_AT: v = ir.CreateAdd(as(values[ins.a], LAB_I64), ir.getInt64(ins.value)); break;
+            case OP_AT: v = further(values[ins.a], ir.getInt64(ins.value), ins.kind); break;
             case OP_EXTEND: {
                 Value *low = ir.CreateTrunc(as(values[ins.a], LAB_I64), ir.getIntNTy(ins.few[0] * 8));
                 v = ins.value ? ir.CreateSExt(low, ir.getInt64Ty()) : ir.CreateZExt(low, ir.getInt64Ty());

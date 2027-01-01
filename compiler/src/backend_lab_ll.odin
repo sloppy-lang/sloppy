@@ -7,8 +7,8 @@ import "core:strings"
 // A third writer, round 46's prototype: a verified module as LLVM IR in text (`.ll`), which any clang compiles. It's what the
 // playground's compiler, built for WASI, could hand the clang in the page in place of C, as it can't load the LLVM library. It prints
 // what kit/llvm.cpp's `Writer::body` builds for a debug build (`lab_emit`, no passes), without the debug information: the same
-// instructions, as text. Nothing calls it but the lab's `SLOPPY_LAB_LL` (backend_lab_plugin.odin), for a debug build on this machine,
-// and it uses nothing WASI hasn't got.
+// instructions, as text, but for an AT, which is a number here and made an address where one is needed. Nothing calls it but the lab's
+// `SLOPPY_LAB_LL` (backend_lab_plugin.odin), for a debug build on this machine, and it uses nothing WASI hasn't got.
 //
 // For wasm32 the instructions are the same: an address is a word in the IR, and `inttoptr`/`ptrtoint` narrow it and widen it again.
 // What differs is the C a call crosses into, where a word may be C's 32-bit `int`, `long` or `size_t` (see Lab_LL.c_params), and
