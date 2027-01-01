@@ -354,7 +354,7 @@ Shopping
 
 An `SlString` has its text in `bytes`, and `len` is how many bytes that is. So C sees all of a string, with any NUL in it.
 
-- **What's passed** is lent for the call, and C mustn't change it. C that keeps it calls `sl_retain`, and then `sl_release` when it's done with it.
+- **What's passed** is lent for the call, and C mustn't change it. C that keeps it calls `sl_retain`, and then `sl_release` when it's done with it. To release it at the end of the program, give `sl_at_end` a function that does.
 - **What's returned** is the program's to release. `sl_string_copy` makes a new string. C that returns one it also keeps calls `sl_retain` first, as `notebook_kept` does.
 - **`Bytes`** are an `SlString` in C too.
 - **`None`** is NULL, for a `string?` or a `Bytes?`, passed or returned.

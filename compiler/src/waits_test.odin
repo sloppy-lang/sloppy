@@ -86,7 +86,7 @@ note_mentions :: proc(m: ^C_Mentions, file, name, text: string, static: bool) {
 	words := c_words(text)
 	for word, i in words {
 		// What's handed to these is called when the program ends, and not by whoever hands it over.
-		if i > 0 && (words[i - 1] == "atexit" || words[i - 1] == "sl_before_quick_exit") do continue
+		if i > 0 && (words[i - 1] == "atexit" || words[i - 1] == "sl_before_quick_exit" || words[i - 1] == "sl_at_end") do continue
 		into[word] = true
 	}
 	close, _ := strings.remove_all(text, " ")
@@ -237,8 +237,8 @@ what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
 	queue := make([dynamic]string)
 	append(&queue, "rt/tasks:cancel_due", CALLS_A_FIELD, "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
 	testing.expect(t, queue[0] in m.own, "rt/tasks has no `cancel_due`")
-	// It asks whether it's held first, and then doesn't wait.
-	return what_comes_to(m, &queue, {"sl_chan_try_send"})
+	// The first asks whether it's held, and then doesn't wait. The second keeps a function, which is called as the program ends.
+	return what_comes_to(m, &queue, {"sl_chan_try_send", "sl_at_end"})
 }
 
 // The C that can come to `sl_unwinding`, to a function the C keeps, or to a `drop` that isn't run by `sl_free`, and what each comes to it by. And the C that

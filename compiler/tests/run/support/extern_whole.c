@@ -33,9 +33,17 @@ SlString *whole_back(SlString *text) {
 
 static SlString *kept;
 
-void whole_keep(SlString *text) {
-    sl_retain(text);
+static void keep_none(void) {
     if (kept) sl_release(kept);
+    kept = NULL;
+}
+
+void whole_keep(SlString *text) {
+    static bool ends;
+    if (!ends) sl_at_end(keep_none);
+    ends = true;
+    sl_retain(text);
+    keep_none();
     kept = text;
 }
 

@@ -90,6 +90,7 @@ sl_out_failed :: proc "c" (why: ^abi.String) {
 // The program's exit code. With SLOPPY_CHECK_LEAKS set, what's still alive is a failure of its own.
 @(export)
 sl_out_end :: proc "c" (panicked: bool) -> i32 {
+	call_endings()
 	libc.fflush(libc.stdout)
 	if libc.getenv("SLOPPY_CHECK_LEAKS") != nil && sl_live_objects() != 0 {
 		sl_report_leaks()

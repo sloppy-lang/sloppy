@@ -650,6 +650,14 @@ static inline uint32_t sl_char_at(const SlString *s, int64_t at, int64_t *next) 
 /* Reports objects still alive at the end of a test run. */
 int64_t sl_live_objects(void);
 
+/* For C that keeps one of the program's values after the call that lent it: the function given here is called at the end of the program, to release it. Any value
+ * that's still alive after that is a leak, which a run with SLOPPY_CHECK_LEAKS set reports. The last function given is called first. One that's given while
+ * they run is called too. Any thread can call this.
+ *
+ * A program can also end without calling them: by `exit`, by a panic, or by an error that `main` returns. So give `atexit` what has to happen then too, such as
+ * writing out a buffer. */
+void sl_at_end(void (*release)(void));
+
 /* What `time.Now` returns while a test holds the clock still with `time.TestClock`, in nanoseconds since 1970, or INT64_MIN while it's the
  * system clock. It's here, not in `sl_time.c`, so a test run can release it after each test whether or not the program has `import std/time`. */
 void sl_clock_hold(int64_t nanos);

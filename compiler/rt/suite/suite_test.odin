@@ -150,6 +150,13 @@ leaves_an_object :: proc "c" () -> u64 {
 	text("nobody releases this")
 	return 0
 }
+keeps_an_object_until_the_end :: proc "c" () -> u64 {
+	@(static)
+	kept: ^abi.String
+	kept = text("C releases this at the end")
+	core.sl_at_end(proc "c" () {core.release(kept)})
+	return 0
+}
 
 skips_for_no_reason :: proc "c" () -> u64 {
 	sl_test_skip(&abi.String{})
@@ -198,6 +205,12 @@ what_is_still_alive_fails_the_run :: proc(t: ^testing.T) {
 	testing.expect_value(t, ran.code, 99)
 	testing.expect_value(t, ran.out, "ok      leaves an object\n1 passed, 0 failed\n")
 	testing.expect(t, strings.contains(ran.err, "1 object"), ran.err)
+	// C's functions for the end are called before that. A test that's repeated runs in a process of its own each time, which has its own end.
+	keeps := []abi.Test{a_test("keeps an object", keeps_an_object_until_the_end)}
+	for arguments in ([][]cstring{{}, {"--repeat", "2"}}) {
+		kept := run_program({tests = keeps, arguments = arguments, environment = {{"SLOPPY_CHECK_LEAKS", "1"}}})
+		testing.expect(t, kept.code == 0, kept.err)
+	}
 }
 
 @(test)

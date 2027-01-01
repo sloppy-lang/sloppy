@@ -8,7 +8,7 @@ SlString *whole_reversed(SlString *data);
 SlString *whole_joined(const SlString *a, const SlString *b); /* NULL if both are */
 SlString *whole_back(SlString *text); /* the one it's lent, which the program then has twice */
 
-void whole_keep(SlString *text); /* lets go of the one it kept before */
+void whole_keep(SlString *text); /* lets go of the one it kept before, and at the end of the program of the last */
 SlString *whole_kept(void); /* hands over the one it kept, or NULL */
 
 SlString *whole_before(const SlString *text, const SlString *mark, int64_t *at);

@@ -136,6 +136,7 @@ next_part :: proc "contextless" (rest: ^string, separator: u8) -> (part: string,
 // With SLOPPY_CHECK_LEAKS set, objects that are still alive at the end are a failure of their own.
 @(private)
 left_alive :: proc "contextless" () -> bool {
+	core.call_endings()
 	if libc.getenv("SLOPPY_CHECK_LEAKS") == nil || core.sl_live_objects() == 0 do return false
 	core.sl_report_leaks()
 	return true
