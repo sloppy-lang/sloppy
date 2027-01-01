@@ -68,6 +68,9 @@ if build/sloppy build --tsan -o "$work/map_tsan" tests/run/parallel_map.slop 2>"
     build/sloppy build --tsan -o "$work/sinks_tsan" tests/parallel/sinks.slop || exit 1
     check "a sink that holds what can change stays on its thread" no_races "$work/sinks_tsan"
     check "and what other cores logged went to the console" grep -q "^done 2000 2000 kept 0 0$" "$work/tsan.out"
+    build/sloppy build --tsan -o "$work/stress" tests/parallel/stress.slop || exit 1
+    check "work that's cancelled, panics and ends while it's sent between cores: no races" no_races "$work/stress" 3000
+    check "and all of it has ended by the time its scope is over" grep -qx ok "$work/tsan.out"
     if command -v openssl >/dev/null; then
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost,IP:127.0.0.1 2>/dev/null
         build/sloppy build --tsan -o "$work/tls_tsan" tests/parallel/tls_both_ends.slop || exit 1
@@ -127,6 +130,11 @@ fi
 
 build/sloppy build -o "$work/quota" tests/parallel/cores.slop || exit 1
 check "limit: more than the items is fine" env "$work/quota"
+
+# Other cores are only started in a program's first moments, so it's started many times.
+build/sloppy build -o "$work/starting" tests/parallel/starting.slop || exit 1
+for _ in $(seq 1 30); do timeout -k 2 10 "$work/starting"; done >"$work/out" 2>"$work/err"
+is "work on other cores can start more there while those are still being started" "30 24" "$(sort "$work/out" | uniq -c | xargs)"
 
 # A test with a timeout is forked from the process that ran the tests before it, which can have used other cores: it starts its own.
 timeout -k 5 60 build/sloppy test tests/parallel/after_timed_test.slop >"$work/out" 2>&1

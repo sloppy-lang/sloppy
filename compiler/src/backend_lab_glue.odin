@@ -62,7 +62,7 @@ lab_con_assert :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int) ->
 		lab_con_words(&c, "sl_test_skip", {0})
 		return done(&c, lab_mem_const(&c.b, 0))
 	case name == "fn_assert_any_label":
-		lab_con_words(&c, "sl_test_any_called_as", {0, 1})
+		lab_con_words(&c, "sl_any_called", {0, 1})
 		return done(&c, lab_mem_const(&c.b, 0))
 	case name == "fn_assert_said":
 		// One directly in a test's `for`: said, and the test goes on to the next item, and fails at its end.

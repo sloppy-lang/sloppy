@@ -2,12 +2,12 @@
 
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
-kit/build.sh runs it, once for each change to the runtime's or the libraries' C. It compiles them with this machine's clang,
-and records what a build checks before it uses them: a stamp of the sources each part was
+kit/build.sh runs it, once for each change to the runtime or the libraries' C. kit/prepare makes the runtime's objects out of its Odin, and this
+compiles the rest with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
 compiled from, the header facts of what each exports, the link command, and a manifest with every file's SHA-256. With --llvm, the
 release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
 machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
-The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM) and runtime/any.c;
+The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM);
 and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
 A program's own C (`link "x.c"`) isn't prepared here: the compiler prepares it on the first build that links it.
 
@@ -264,7 +264,7 @@ def portable_recipe(args):
 
 
 # What a sanitized runtime is compiled and linked with, for `--sanitize` and `--tsan`,
-# with line tables, so a report says where in the runtime's C it was.
+# with line tables, so a report says where in a library's C it was.
 SANITIZERS = {
     "asan": {"compile": ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined", "-g1"],
              "link": ["-fsanitize=address,undefined"]},
@@ -295,17 +295,17 @@ def sanitizer_runtime(clang, work, args):
     return out
 
 
-def prepare_sanitized(compiler, out, kinds, llvm=None):
+def prepare_sanitized(compiler, out, kinds, made, llvm=None):
     """The runtime again for each of `kinds`, as OUT/KIND. With a sanitizer (asan, tsan), every object is compiled with it,
-    tests.o too, with the link recipe of `clang -fsanitize=...` and compiler-rt copied in; a build with `--sanitize` or
+    with the link recipe of `clang -fsanitize=...` and compiler-rt copied in; a build with `--sanitize` or
     `--tsan` reads OUT/asan or OUT/tsan. `sim`, `asan-sim` and `tsan-sim` are the same with the simulation, -DSL_SIM, for a test
-    program with a `sim test`, and with runtime/any.c as any.o. Each is a runtime of its
-    own, with its own manifest and stamps. The plain `sim` has the release runtime as bitcode too, for `--release`."""
+    program with a `sim test`. Each is a runtime of its own, with its own manifest and stamps. The plain `sim` has the release runtime as bitcode
+    too, for `--release`."""
     for kind in kinds:
         if variant_parts(kind) is None:
             raise SystemExit(f"unknown variant {kind}; expected asan, tsan, sim, asan-sim or tsan-sim")
     with ThreadPoolExecutor(max_workers=len(kinds)) as pool:
-        for done in [pool.submit(prepare, compiler, out / kind, llvm if kind == "sim" else None, kind) for kind in kinds]:
+        for done in [pool.submit(prepare, compiler, out / kind, made, llvm if kind == "sim" else None, kind) for kind in kinds]:
             done.result()
     return [f"{kind}/artifacts.sha256" for kind in kinds]
 
@@ -350,7 +350,7 @@ def header_abi(clang, flags, header, prefix, exported):
     return "".join(f"{name} {sig}\n" for name, sig in sorted(entries.items()))
 
 
-def prepare_sqlite(compiler, work, clang, flags):
+def prepare_sqlite(compiler, work, clang, flags, headers_id):
     # The engine and its shared helpers are header-only. Give file-scope
     # functions external linkage once. Keep
     # local statics intact. No program, schema or query enters this unit.
@@ -410,12 +410,12 @@ def prepare_sqlite(compiler, work, clang, flags):
     prelude = [compiler / "src" / f"prelude_{name}.slop" for name in ("sql", "engine")]
     sqlite_parts = digests([*headers, *prelude, compiler / "src/prelude_sqlite.slop", extension])
     pg_parts = digests([runtime / "sloppy_pg.h", compiler / "src/prelude_pg.slop", compiler / "src/prelude_pg_constraints.slop"])
-    (work / "pg.id").write_text(":".join([(work / "tasks.id").read_text(), *digests([runtime / "sloppy_db.h", *prelude]), *pg_parts]))
-    (work / "pg-sqlite.id").write_text(":".join([(work / "tasks.id").read_text(), *sqlite_parts, *pg_parts]))
+    (work / "pg.id").write_text(":".join([*headers_id, *digests([runtime / "sloppy_db.h", *prelude]), *pg_parts]))
+    (work / "pg-sqlite.id").write_text(":".join([*headers_id, *sqlite_parts, *pg_parts]))
     (work / "pg-notify.id").write_text(":".join([(work / "pg.id").read_text(), *digests(
         [compiler / "lib/notify.slop", compiler / "lib/notify_postgres.slop"])]))
     outputs.extend(("pg.id", "pg-sqlite.id", "pg-notify.id"))
-    stamp = [(work / "tasks.id").read_text(), *sqlite_parts]
+    stamp = [*headers_id, *sqlite_parts]
     (work / "sqlite.id").write_text(":".join(stamp))
     stamp.extend(hashlib.sha256(path.read_bytes()).hexdigest() for path in
                  (compiler / "src/prelude_sqlite_notify.slop", compiler / "lib/notify.slop",
@@ -477,7 +477,7 @@ BROTLI_FLAGS = ["-fvisibility=hidden", "-fstack-clash-protection",
 ON_TASKS = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]
 
 
-def prepare_codecs(compiler, work, clang, flags, digests, tasks):
+def prepare_codecs(compiler, work, clang, flags, digests):
     lib, sources = compiler / "lib", compiler / "runtime"
     gen, parts = work / "gen", work / "parts"
     gen.mkdir()
@@ -529,7 +529,7 @@ def prepare_codecs(compiler, work, clang, flags, digests, tasks):
     for path in [lib / "sl_zstd_enc.c"] + [lib / "zstd" / h for h in ZSTD_HEADERS] + \
                 [lib / "zstd" / f"{c}.c" for c in ZSTD_DECODER_C + ZSTD_ENCODER_C]:
         zstd_digest.update(path.read_bytes())
-    zstd_stamp = [*digests[:3], *tasks,
+    zstd_stamp = [*digests,
                   *(hashlib.sha256(part.read_bytes()).hexdigest()
                     for part in (lib / "zstd.slop", lib / "sl_zstd.c", lib / "sl_zstd.h")),
                   zstd_digest.hexdigest()]
@@ -577,7 +577,7 @@ sl_brotli_dictionary_gz_size:
                 [lib / "brotli" / f"{c}.c" for c in BROTLI_DECODER_C] + \
                 [lib / "brotli" / "dictionary.gz"]:
         brotli_digest.update(path.read_bytes())
-    brotli_stamp = [*digests[:3], *tasks,
+    brotli_stamp = [*digests,
                     *(hashlib.sha256(part.read_bytes()).hexdigest()
                       for part in (lib / "brotli.slop", lib / "sl_brotli.c", lib / "sl_brotli.h")),
                     brotli_digest.hexdigest()]
@@ -606,7 +606,7 @@ def gooey_available():
     return True
 
 
-def prepare_gooey(compiler, work, clang, flags, digests, tasks):
+def prepare_gooey(compiler, work, clang, flags, digests):
     """Gooey and the parts the compiler builds beside it, as one object."""
     lib = compiler / "lib"
     gen, parts = work / "gooey-gen", work / "gooey-parts"
@@ -654,7 +654,7 @@ def prepare_gooey(compiler, work, clang, flags, digests, tasks):
     if not any(flag == "-lSDL3" for flag in libs):
         raise SystemExit(f"unexpected pkg-config answer for gooey: {answer}")
     # As the compiler builds a library's C: gnu11, -O2, sections, its cache first on the include path.
-    options = [*flags, "-w", "-I", gen, *cflags]
+    options = [*flags, "-w", "-I", gen, "-I", compiler / "runtime", *cflags]
     objs = []
     for source in (lib / "gooey.c", gen / "clay_impl.c", gen / "nanosvg_impl.c",
                    gen / "layer-shell.c", gen / "xdg-shell.c", gen / "viewporter.c"):
@@ -665,7 +665,7 @@ def prepare_gooey(compiler, work, clang, flags, digests, tasks):
     digest = hashlib.sha256()
     for name in extras:
         digest.update((lib / name).read_bytes())
-    stamp = [*digests[:3], *tasks,
+    stamp = [*digests,
              *(hashlib.sha256((lib / name).read_bytes()).hexdigest() for name in ("gooey.slop", "gooey.c", "gooey.h")),
              digest.hexdigest()]
     (work / "gooey.id").write_text(":".join(stamp))
@@ -677,27 +677,35 @@ def prepare_gooey(compiler, work, clang, flags, digests, tasks):
     return ["gooey.o", "gooey.abi", "gooey.id", "gooey.link", *(GOOEY_LIBS if TARGET else ())]
 
 
-def promote_runtime(llvm, clang, flags, source, work):
-    """The release runtime as bitcode a writer can inline from, and its object made from that."""
-    import ctypes
-    # For this machine, the triple the writer writes for, which a clang configured for another vendor (LLVM's own release says `unknown`,
-    # and Alpine's `alpine`) doesn't default to: otherwise linking the two warns on every release build. A target's flags name its own.
-    triple = [] if TARGET else [f"--target={HOST_TRIPLE}"]
-    subprocess.run([clang, *flags, *triple, "-emit-llvm", "-c", source, "-o", "runtime-release.clang.bc"], cwd=work, check=True)
-    writer = ctypes.CDLL(str(llvm))
-    if TARGET:
-        said = ctypes.create_string_buffer(256)
-        if writer.lab_target(TARGET["triple"].encode(), said, len(said) - 1):
-            raise SystemExit(f"the writer can't write for {TARGET['triple']}: {said.value.decode()}")
-    writer.lab_prepare_runtime.argtypes = [ctypes.c_char_p] * 3 + [ctypes.c_char_p, ctypes.c_size_t]
-    error = ctypes.create_string_buffer(1024)
-    if writer.lab_prepare_runtime(str(work / "runtime-release.clang.bc").encode(), str(work / "runtime-release.bc").encode(),
-                                  str(work / "runtime-release.o").encode(), error, len(error) - 1):
-        raise SystemExit(f"preparing the runtime's bitcode: {error.value.decode()}")
-    (work / "runtime-release.clang.bc").unlink()
+def runtime_id(compiler):
+    """The runtime's stamp, which the compiler works out of what it was built with: lab_runtime_id."""
+    source = compiler / "rt"
+    files = [path for path in (*source.glob("*"), *source.glob("*/*"))
+             if path.suffix in (".odin", ".s") and not path.name.endswith("_test.odin") and path.parent.name != "check"]
+    lines = sorted(f"{path.relative_to(compiler).as_posix()} {hashlib.sha256(path.read_bytes()).hexdigest()}\n" for path in files)
+    return ":".join([f"{TARGET['triple']}-v4" if TARGET else HOST_STAMP, *headers_digests(compiler), hashlib.sha256("".join(lines).encode()).hexdigest()])
 
 
-def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, on_tasks, name, prepared):
+def headers_digests(compiler):
+    """What C that's compiled against the runtime's headers depends on of them, which each library's stamp starts with: lab_headers_id."""
+    return [hashlib.sha256((compiler / "runtime" / name).read_bytes()).hexdigest() for name in ("sloppy.h", "tasks.h")]
+
+
+def runtime_ways(variant):
+    """Which of kit/prepare's objects are a variant's runtime.o and runtime-release.o. A sanitized build is the same with `--release`."""
+    return {None: ("plain", "release"), "sim": ("sim", "sim-release")}.get(variant, (variant, None))
+
+
+def make_runtime(compiler, out, clang, llvm, ways):
+    """The runtime's object for each of `ways`, out of its Odin: see kit/prepare. With `llvm`, a release's is made by that writer, which a program
+    inlines from as it writes it, and OUT/WAY.bc is what it reads for that."""
+    program = out / "prepare"
+    subprocess.run(["odin", "build", compiler / "kit" / "prepare", "-o:minimal", f"-out:{program}"], check=True)
+    triple = TARGET["triple"] if TARGET else HOST_TRIPLE
+    subprocess.run([program, compiler / "rt", out, triple, "--clang", clang, *(["--writer", llvm] if llvm else []), *ways], check=True)
+
+
+def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared):
     """One of the libraries' C, its stamp and header facts, added to `prepared`."""
     stem = name if name in ("http", "fetch") else f"sl_{name}"
     source, header = lib / f"{stem}.c", lib / f"{stem}.h"
@@ -726,7 +734,7 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
         inputs.append(hashlib.sha256((lib / "sl_crc32.h").read_bytes()).hexdigest())
     if name == "dynamicsql":
         # The PostgreSQL part has the same shared inputs and its own stamp.
-        (work / "dynamicsql-postgres.id").write_text(":".join([*digests[:3], *tasks, *inputs, *(
+        (work / "dynamicsql-postgres.id").write_text(":".join([*digests, *inputs, *(
             hashlib.sha256(path.read_bytes()).hexdigest() for path in
             (lib / "dynamicsql_postgres.slop", lib / "sl_dynamicsql_postgres.c", sources / "sloppy_pg.h"))]))
         prepared.append("dynamicsql-postgres.id")
@@ -744,7 +752,7 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
         unit.write_text(source.read_text().replace('#include "sl_random.h"',
                         header.read_text().replace("\nstatic inline ", "\n")))
         source = unit
-    (work / f"{name}.id").write_text(":".join([*digests[:3], *tasks, *inputs]))
+    (work / f"{name}.id").write_text(":".join([*digests, *inputs]))
     extra = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"] if name in on_tasks else []
     options = [*flags, *extra, "-I", sources]
     if name == "http":
@@ -792,10 +800,10 @@ def prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, 
     prepared.extend((f"{name}.o", f"{name}.abi", f"{name}.id"))
 
 
-def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
-    """With `llvm`, a writer with lab_prepare_runtime, the release runtime is also bitcode to inline from. With `variant`
-    (asan, tsan, sim, asan-sim or tsan-sim), every object is compiled for it: see prepare_sanitized, which also makes `sanitized`,
-    those variants in OUT/KIND, covered by this runtime's manifest."""
+def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
+    """`made` gives the directory that has the runtime's objects, once they're made. With `llvm`, a writer with lab_prepare_runtime, the release
+    runtime is also bitcode to inline from. With `variant` (asan, tsan, sim, asan-sim or tsan-sim), every object is compiled for it: see
+    prepare_sanitized, which also makes `sanitized`, those variants in OUT/KIND, covered by this runtime's manifest."""
     sanitize, sim = variant_parts(variant)
     clang = shutil.which("clang")
     if not clang or platform.system() != "Linux" or not HOST_TRIPLE:
@@ -809,17 +817,13 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
     out.mkdir(parents=True, exist_ok=True)
     # The sanitized variants are prepared on threads beside this one: each is a runtime of its own, in its own directory, and almost all
     # of the time is clang's.
-    variants = ThreadPoolExecutor(max_workers=len(sanitized)).submit(prepare_sanitized, compiler, out, sanitized, llvm) if sanitized else None
+    variants = ThreadPoolExecutor(max_workers=len(sanitized)).submit(prepare_sanitized, compiler, out, sanitized, made, llvm) if sanitized else None
     # Never leave sources in the distribution or overwrite a user's .c file.
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work = Path(temp)
         sources = compiler / "runtime"
-        names = ("sloppy.c", "sloppy.h", "sloppy_vector.h", "sl_unicode.c", "sl_unicode.h")
-        digests = [hashlib.sha256((sources / name).read_bytes()).hexdigest() for name in names]
-        (work / "runtime.id").write_text((f"{TARGET['triple']}-v4:" if TARGET else f"{HOST_STAMP}:") + ":".join(digests))
-        tasks = [hashlib.sha256((sources / name).read_bytes()).hexdigest()
-                 for name in ("tasks.c", "tasks.h")]
-        (work / "tasks.id").write_text(":".join([*digests[:3], *tasks]))
+        digests = headers_digests(compiler)
+        (work / "runtime.id").write_text(runtime_id(compiler))
         flags = ["-std=gnu11", "-O2", "-D_GNU_SOURCE", "-fwrapv",
                  "-ffunction-sections", "-fdata-sections"]
         if sanitize:
@@ -830,7 +834,7 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
             flags += TARGET["flags"]
         lib = compiler / "lib"
         # SQLite and PostgreSQL are this machine's libraries, which a target's kit has only where it was given some.
-        prepared = ["prelude.abi", *([] if lacks_libs() else prepare_sqlite(compiler, work, clang, flags))]
+        prepared = ["prelude.abi", *([] if lacks_libs() else prepare_sqlite(compiler, work, clang, flags, digests))]
         # The system linker recipe already includes libm. Only the checked
         # header declarations are needed here, not a generated wrapper.
         math = work / "math.c"
@@ -839,48 +843,11 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
         (work / "math.abi").write_text("".join(header_abi(clang, flags, math, s, {s}) for s in symbols))
         empty = hashlib.sha256(b"").hexdigest()
         (work / "math.id").write_text(":".join([
-            *digests[:3], *tasks, hashlib.sha256((lib / "math.slop").read_bytes()).hexdigest(), empty, empty]))
+            *digests, hashlib.sha256((lib / "math.slop").read_bytes()).hexdigest(), empty, empty]))
         prepared.extend(("math.id", "math.abi"))
-        prepared.extend(prepare_codecs(compiler, work, clang, flags, digests, tasks))
+        prepared.extend(prepare_codecs(compiler, work, clang, flags, digests))
         if TARGET["gooey"] if TARGET else gooey_available():
-            prepared.extend(prepare_gooey(compiler, work, clang, flags, digests, tasks))
-        cut = [hashlib.sha256((sources / name).read_bytes()).hexdigest()
-               for name in ("sloppy.h", "cut.c", "cut_out.c")]
-        (work / "cut.id").write_text(":".join(cut))
-        subprocess.run([clang, *flags, "-include", "string.h", "-include", sources / "sloppy.h",
-                        "-include", sources / "cut.c", "-c", sources / "cut_out.c", "-o", "cut.o"],
-                       cwd=work, check=True)
-        prepared.extend(("cut.id", "cut.o"))
-        # A test program's main, which reads the table of tests the compiler writes. See runtime/sl_tests.c.
-        (work / "tests.id").write_text(":".join(hashlib.sha256((sources / name).read_bytes()).hexdigest()
-                                                for name in ("sloppy.h", "tasks.h", "sl_tests.c", "snapshot.c")))
-        subprocess.run([clang, *flags, "-DSLOPPY_USES_TASKS", "-I", sources, "-c", sources / "sl_tests.c", "-o", "tests.o"],
-                       cwd=work, check=True)
-        # The same for a program that measures, `--bench` or `--counters`, which has tasks only where what it measures needs them.
-        subprocess.run([clang, *flags, "-DSL_TESTS_ALONE", "-I", sources, "-c", sources / "sl_tests.c", "-o", "tests-alone.o"],
-                       cwd=work, check=True)
-        prepared.extend(("tests.id", "tests.o", "tests-alone.o"))
-        if sim:
-            # What `any<T>()` draws from and how a failing seed's choices are shrunk, linked into a test program that calls it.
-            (work / "any.id").write_text(":".join(hashlib.sha256((sources / name).read_bytes()).hexdigest()
-                                                  for name in ("sloppy.h", "tasks.h", "any.c")))
-            subprocess.run([clang, *flags, "-DSLOPPY_USES_TASKS", "-include", sources / "sloppy.h", "-include", sources / "tasks.h",
-                            "-c", sources / "any.c", "-o", "any.o"], cwd=work, check=True)
-            prepared.extend(("any.id", "any.o"))
-        # What `sloppy test --bench` measures with, which only its program links. See runtime/counters.c.
-        (work / "counters.id").write_text(":".join(hashlib.sha256((sources / name).read_bytes()).hexdigest()
-                                                   for name in ("counters.c", "counters.h")))
-        subprocess.run([clang, *flags, "-I", sources, "-c", sources / "counters.c", "-o", "counters.o"], cwd=work, check=True)
-        prepared.extend(("counters.id", "counters.o"))
-        for name, header in (("decimal", "sl_decimal.h"), ("rules", "sl_rules_limits.h")):
-            source = f"sl_{name}_ir.c"
-            stamp = [hashlib.sha256((sources / path).read_bytes()).hexdigest()
-                     for path in ("sloppy.h", header, source)]
-            if name == "rules":
-                stamp.append(hashlib.sha256((sources / "sl_limited_reads.h").read_bytes()).hexdigest())
-            (work / f"{name}.id").write_text(":".join(stamp))
-            subprocess.run([clang, *flags, "-c", sources / source, "-o", f"{name}.o"], cwd=work, check=True)
-            prepared.extend((f"{name}.o", f"{name}.id"))
+            prepared.extend(prepare_gooey(compiler, work, clang, flags, digests))
         # HTTP/2's frame and header codecs are shared by both endpoints.
         for unit in ("h2", "hpack"):
             obj = f"{unit}.o"
@@ -895,38 +862,27 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
                     continue
                 had = len(prepared)
                 try:
-                    prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, on_tasks, name, prepared)
+                    prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared)
                 except subprocess.CalledProcessError:
                     print(f"kit: {name} doesn't compile for {TARGET['triple']} with only its C library, so its kit leaves it out", flush=True)
                     del prepared[had:]
                 continue
-            prepare_library(compiler, work, clang, flags, digests, tasks, sources, lib, on_tasks, name, prepared)
-        for source, obj, extra in (("sloppy.c", "runtime.o", ["-DSL_TRACE"]),  # without lines, so a debugger steps over it
-                                    ("sloppy.c", "runtime-release.o", ["-DSL_LAB_RELEASE", "-Dsl_alloc=sl_alloc_plain", "-Dsl_retain_slow=sl_retain_plain_slow",
-                                                                           "-Dsl_b_bytes=sl_b_bytes_plain", "-Dsl_b_string=sl_b_string_plain", "-Dsl_alloc_more=sl_alloc_more_plain"]),  # sl_alloc, sl_alloc_more, sl_retain_slow and the builder's appends to inline: see the end of sloppy.c
-                                    ("tasks.c", "tasks.o", ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]),
-                                    # For C a program links that asks `sl_cancelled`.
-                                    ("tasks.c", "tasks-blocking.o", ["-DSLOPPY_USES_TASKS", "-DSL_BLOCKING_C", "-fstack-clash-protection"]),
-                                   ("sl_unicode.c", "unicode.o", [])):
-            if obj == "runtime-release.o" and llvm:
-                promote_runtime(llvm, clang, [*flags, *extra], sources / source, work)
-                continue
-            subprocess.run([clang, *flags, *extra, "-c", sources / source, "-o", obj], cwd=work, check=True)
-        # A release build with `-g` says the program's functions after a panic: SL_TRACE's part of sloppy.c alone,
-        # whose sl_print_trace takes the place of the release runtime's weak, empty one.
-        text = (sources / "sloppy.c").read_text()
-        start = text.index("/* With SLOPPY_BACKTRACE set")
-        end = text.index("#else", text.index("void sl_print_trace(void) {", start))
-        (work / "trace.c").write_text("#include <stdbool.h>\n#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n"
-                                      "#include <string.h>\n#include <unistd.h>\n#define SL_TRACE\n" + text[start:end] + "#endif\n")
-        subprocess.run([clang, *flags, "-c", "trace.c", "-o", "trace.o"], cwd=work, check=True)
-        (work / "trace.c").unlink()
-        prepared.append("trace.o")
-        # And without tasks, where it's always false.
-        (work / "cancelled.c").write_text("#include <stdbool.h>\n__attribute__((weak)) bool sl_cancelled(void) { return false; }\n")
-        subprocess.run([clang, *flags, "-c", "cancelled.c", "-o", "cancelled.o"], cwd=work, check=True)
-        core = functions(work / "runtime.o") & functions(work / "runtime-release.o")
-        core |= functions(work / "tasks.o")
+            prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared)
+        # The runtime itself, whole in one object: a program's link leaves out what it doesn't use.
+        plain, release = runtime_ways(variant)
+        runtime = made()
+        shutil.copyfile(runtime / f"{plain}.o", work / "runtime.o")
+        core = functions(work / "runtime.o")
+        if sanitize == "tsan" and "__tsan_default_suppressions" not in core:
+            # Without it TSan looks into OpenSSL, whose locks it can't see, and reports races there now and then.
+            raise SystemExit("the runtime for --tsan has lost __tsan_default_suppressions: see kit/prepare/mend.odin")
+        if release:
+            shutil.copyfile(runtime / f"{release}.o", work / "runtime-release.o")
+            prepared.append("runtime-release.o")
+            core &= functions(work / "runtime-release.o")
+            if llvm:
+                shutil.copyfile(runtime / f"{release}.bc", work / "runtime-release.bc")
+                prepared.append("runtime-release.bc")
         # The byte encoders are header inlines. The writer calls the
         # out-of-line entry points, whose signatures are checked here.
         (work / "prelude.abi").write_text("".join(
@@ -946,12 +902,9 @@ def prepare(compiler, out, llvm=None, variant=None, sanitized=()):
                 prepared.append(archive)
         if sanitize:
             prepared.extend(["sanitizer-runtime.txt", *(work / "sanitizer-runtime.txt").read_text().split()])
-        if llvm:
-            prepared.append("runtime-release.bc")
         # Every file of the runtime, the stamps and header facts too, so the manifest's digest is the whole runtime's: a build that keeps
         # anything made with it knows it by that, wherever it is.
-        shipped = ["runtime.o", "runtime-release.o", "unicode.o", "tasks.o", "tasks-blocking.o", "cancelled.o", "tasks.id",
-                   *prepared, "link.txt", "runtime.id"]
+        shipped = ["runtime.o", *prepared, "link.txt", "runtime.id"]
         manifest = artifact_manifest(work, set(shipped))
         if sanitized:
             # Each variant's manifest, so this one's digest is the whole kit's, the variants' included.
@@ -997,9 +950,12 @@ if __name__ == "__main__":
             shutil.copytree(TARGET["gooey"] / "licenses", args.output.parent / "licenses", dirs_exist_ok=True)
         # A `sim test` runs here, so only a target this machine runs has the simulation: see kit_own_target in the compiler.
         args.no_sim = TARGET["arch"] != ARCH or "interpreter" in TARGET
-    prepare(args.compiler.resolve(), args.output, args.llvm and args.llvm.resolve(),
-            sanitized=[*(k for k in args.sanitizers.split(",") if k), *([] if args.no_sim else
-                       ["sim", *(f"{k}-sim" for k in args.sanitizers.split(",") if k)])])
+    kinds = [*(k for k in args.sanitizers.split(",") if k), *([] if args.no_sim else ["sim", *(f"{k}-sim" for k in args.sanitizers.split(",") if k)])]
+    compiler, llvm = args.compiler.resolve(), args.llvm and args.llvm.resolve()
+    args.output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.output) as temp, ThreadPoolExecutor(max_workers=1) as pool:
+        made = pool.submit(make_runtime, compiler, Path(temp), shutil.which("clang"), llvm, [way for kind in (None, *kinds) for way in runtime_ways(kind) if way])
+        prepare(compiler, args.output, lambda: made.result() or Path(temp), llvm, sanitized=kinds)
     # What a variant has the same as the plain runtime, as the libraries are, is a link to it: a kit is carried, so it holds each once.
     for variant in (path for path in args.output.iterdir() if (path / "artifacts.sha256").is_file()):
         for path in variant.iterdir():

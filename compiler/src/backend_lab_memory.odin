@@ -151,7 +151,7 @@ lab_mem_call :: proc(b: ^Lab_Mem_Builder, symbol: string, arg: int) {
 	lab_mem_op(b, .Call, .Void, len(b.fn.calls) - 1)
 }
 
-// SL_DEC_SCALE_BITS, all set in the high word of a Decimal that's a pointer to its heap form.
+// The scale's bits, which are all set in the high word of a `Decimal` that's a pointer to its heap form.
 LAB_DEC_HEAP :: i64(0x3fff) << 49
 
 // Does the action to the object whose pointer is at `at`.

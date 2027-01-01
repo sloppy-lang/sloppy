@@ -1,0 +1,12 @@
+// A task on another core that waits for something that can't happen is an error there too, and not a hang.
+fn main() {
+  print("waiting") // expect: waiting
+  scope s {
+    s.parallel(() => {
+      let never: Channel<int> = Channel.bounded(1)
+      let _ = never.recv()
+    })
+  }
+}
+// expect-exit: 101
+// expect-stderr: deadlock

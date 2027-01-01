@@ -6,23 +6,11 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
-// `sloppy test` in a build. Each test's body is lowered as an ordinary function of no arguments, a test fails by panicking, and the kit's
-// tests.o (runtime/sl_tests.c) is the program's `main`: it reads `sl_test_rows`, a table this writes as data, and runs what the command line
-// chooses. `sl_tests_begin` and `sl_tests_end` are what a program's `main` does around its body.
-//
-// What the table can't say yet is refused here, before anything is lowered: see `lab_test_refusal`.
+// `sloppy test` in a build. Each test's body is lowered as an ordinary function of no arguments, a test fails by panicking, and the program's `main` gives
+// the runtime's runner (rt/suite) a table of them, which runs what the command line chooses: see backend_lab_tests_table.odin.
 
-// What a test program can't do yet, said once and plainly.
-@(private = "file")
-lab_test_refusal :: proc(options: Options) -> string {
-	return ""
-}
-
+// Builds the test program and gives its path, or says why it can't and exits.
 lab_ir_test_build :: proc(file: ^Source_File, path, runtime: string, options: Options) -> string {
-	if why := lab_test_refusal(options); why != "" {
-		fmt.eprintln(backend_problem("IR-only test", why))
-		os.exit(1)
-	}
 	if since_identities_out != "" {
 		// The child `--since` starts, which lowers every function someone wrote and says what each is: see `lab_cover_finish`. What a build
 		// remembers of its passes is for the tests alone.
@@ -43,8 +31,10 @@ lab_ir_test_build :: proc(file: ^Source_File, path, runtime: string, options: Op
 		report(file, Pos{0, 1, 1}, 1, message, help)
 		stop_on_errors(file)
 	}
-	// A program with a `sim test` has the simulation in its runtime and libraries: see `lab_sim`.
-	for d in c.user_ast.tests do lab_sim = lab_sim || d.is_sim
+	// A program with a `sim test` has the simulation in its runtime and libraries: see `lab_sim`. So has one that calls `any`, which draws from a simulated test's
+	// seed, and says so where there's none.
+	lab_sim = c.calls_any
+	for d in c.user_ast.tests do lab_sim ||= d.is_sim
 	defer lab_sim = false
 	roots := make([]Lab_Test_Root, len(c.user_ast.tests))
 	for d, i in c.user_ast.tests do roots[i] = {decl = d, f = lab_test_fn(d, i)}
@@ -61,44 +51,3 @@ lab_ir_test_build :: proc(file: ^Source_File, path, runtime: string, options: Op
 	}
 	return output
 }
-
-// The kit's runner, which a test program links in place of a `main` of its own (without tasks, its build of SL_TESTS_ALONE),
-// runtime/counters.c with it where it measures, and
-// runtime/any.c where something reached calls `any`.
-lab_ir_test_objects :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, objects: ^[dynamic]string) -> string {
-	if !lab_testing do return ""
-	if stamp, known := lab_kit_stamp(kit, "tests.id"); !known {
-		expected := fmt.tprintf("%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)TASKS_LIB.h), sha256_hex(transmute([]u8)SL_TESTS_C),
-		                        sha256_hex(transmute([]u8)SNAPSHOT_C))
-		if !lab_kit_stamp_right(kit, "tests.id", stamp, expected) do return "missing or stale tests runtime; run prepare29.py"
-	}
-	// One that measures may have no tasks (see lab_ir_test_seed), and its runner then has nothing of them.
-	append(objects, fmt.aprintf("%s/%s", kit.runtime, p.gen.tasks ? "tests.o" : "tests-alone.o"))
-	// `--bench` and `--counters` measure with runtime/counters.c, which no other program has.
-	if test_bench || test_counters {
-		if stamp, known := lab_kit_stamp(kit, "counters.id"); !known {
-			expected := fmt.tprintf("%s:%s", sha256_hex(transmute([]u8)COUNTERS_C), sha256_hex(transmute([]u8)COUNTERS_H))
-			if !lab_kit_stamp_right(kit, "counters.id", stamp, expected) do return "missing or stale counters runtime; run prepare29.py"
-		}
-		append(objects, fmt.aprintf("%s/counters.o", kit.runtime))
-	}
-	if !lab_ir_any_used(p) do return ""
-	// any.c needs the simulation, which only a program with a `sim test` has.
-	if !lab_sim do return "unsupported: `any` is called, and the program has no `sim test` for it to make values in"
-	if stamp, known := lab_kit_stamp(kit, "any.id"); !known {
-		expected := fmt.tprintf("%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)TASKS_LIB.h), sha256_hex(transmute([]u8)ANY_C))
-		if !lab_kit_stamp_right(kit, "any.id", stamp, expected) do return "missing or stale any.o; `compiler/kit/build.sh` builds it"
-	}
-	append(objects, fmt.aprintf("%s/any.o", kit.runtime))
-	return ""
-}
-
-// Whether something reached calls `any`: one of the built-ins it draws with was lowered.
-lab_ir_any_used :: proc(p: ^Lab_IR_Program) -> bool {
-	for _, inst in p.gen.ir_only.builtins {
-		if inst.f.pkg == c.prelude && inst.f.owner == nil && strings.has_prefix(inst.f.name, "$any") && inst.f.name != "$anyNearest" do return true
-	}
-	return false
-}
-
-SL_TESTS_C :: #load("../runtime/sl_tests.c", string)

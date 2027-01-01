@@ -138,7 +138,7 @@ kit_prep_end :: proc(k: ^Kit_Prep) {
 @(private = "file")
 kit_runtime_headers :: proc(k: ^Kit_Prep, prepared: string) -> (string, string) {
 	names := make([dynamic]string, context.temp_allocator)
-	for name in ([]string{"sloppy.h", "sloppy_db.h", "sloppy_vector.h", "sl_decimal.h", "tasks.h", "sl_unicode.h", "websocket.h", "sl_sha1.h", "sl_crc32.h",
+	for name in ([]string{"sloppy.h", "sloppy_db.h", "tasks.h", "websocket.h", "sl_sha1.h", "sl_crc32.h",
 	                      "h2.h", "hpack.h", "tls_client.h", "ktls.h"}) {
 		append(&names, name)
 	}

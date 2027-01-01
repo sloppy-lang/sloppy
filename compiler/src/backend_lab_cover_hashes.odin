@@ -3,11 +3,12 @@ package sloppy
 
 import "core:fmt"
 import "core:hash"
+import "core:slice"
 import "core:strings"
 
 // What a test program's functions are, for choosing tests and for `--since`: see backend_lab_cover.odin.
 
-// What the call goes to: sl_cover_enter in runtime/sl_tests.c.
+// What the call goes to: sl_cover_enter in rt/suite/cover.odin.
 lab_con_cover_enter :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	c: Lab_Con
 	if !lab_con_adapter(&c, g, call) do return nil
@@ -30,15 +31,9 @@ Cover_Graph :: struct {
 
 // Once the program is lowered and resolved, and before its data is written: what each byte's function is (`test_cover_hashes`), and in a build for
 // `--since`, which function has each byte and what each one is (`since_slot_names`, `since_hashes`, `cover_places`, `since_headers`),
-// and in a program with a fixture for the whole run, the table its host says what it ran by (`sl_since_names`). The runner's switches are written
-// whether or not, as every test program links the same runner.
-lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
+// and in a program with a fixture for the whole run, what its host says it ran by.
+lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) -> (told: Lab_Cover_Told) {
 	g := p.gen
-	on := Lab_Datum{name = "sl_test_cover_on", bytes = make([]u8, 8), fixed = true}
-	names := Lab_Datum{name = "sl_since_names", bytes = make([]u8, 24), fixed = true}
-	hosts := Lab_Datum{name = "sl_test_host_names", bytes = make([]u8, 8 * max(len(g.lab_hosts), 1)), fixed = true}
-	host_hashes := Lab_Datum{name = "sl_test_host_hashes", bytes = make([]u8, 8 * max(len(g.lab_hosts), 1)), fixed = true}
-	defer append(&p.const_data, on, names, hosts, host_hashes)
 	// A watcher's broker keeps a fixture for the whole run from one run to the next while what its host is made of is the same: see
 	// `fixture_hashes`. Each host's is a number for all of it.
 	watched := watch_inputs_fd >= 0 && len(g.lab_hosts) > 0
@@ -65,15 +60,13 @@ lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 	}
 	for from, to in asks do from.more = lab_cover_whole(&cg, to, asks)
 	if watched {
+		told.made_of = make([]string, len(g.lab_hosts))
 		for inst, i in g.lab_hosts {
 			node := cg.nodes[fmt.tprintf("lab_%s", inst.name)]
-			text := fmt.aprintf("sl_test_host_hash_%d", i)
-			append(&p.const_data, lab_cover_cstring(text, fmt.aprintf("%x", node != nil ? lab_cover_whole(&cg, node, asks) : 0)))
-			append(&host_hashes.refs, Lab_Datum_Ref{8 * i, text, 0})
+			told.made_of[i] = fmt.aprintf("%x", node != nil ? lab_cover_whole(&cg, node, asks) : 0)
 		}
 	}
 	if !lab_cover_on() do return
-	on.bytes[0] = 1
 	asking := 0
 	// For choosing tests, every function with a byte is apart from what calls it, and those that share a byte are added up.
 	for name, entry in cg.keyed do cg.nodes[name].stop = true
@@ -102,30 +95,14 @@ lab_cover_finish :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) {
 		}
 	}
 	if len(c.run_fixtures) == 0 do return
-	// As SINCE_HOSTED's table: a row for each byte's function, its byte, its name and its number, and one with no name at the end.
-	rows := make([dynamic]Lab_Cover_Fn, context.temp_allocator)
-	for _, entry in cg.keyed do append(&rows, entry^)
-	names.bytes = make([]u8, 24 * (len(rows) + 1))
-	for row, i in rows {
-		word(names.bytes[24 * i:], u64(row.slot))
-		text := fmt.aprintf("sl_since_name_%d", i)
-		append(&p.const_data, lab_cover_cstring(text, row.key))
-		append(&names.refs, Lab_Datum_Ref{24 * i + 8, text, 0})
-		word(names.bytes[24 * i + 16:], since_hashes[row.key])
-	}
-	for inst, i in g.lab_hosts {
-		text := fmt.aprintf("sl_test_host_name_%d", i)
-		append(&p.const_data, lab_cover_cstring(text, lab_cover_of(g, inst).key))
-		append(&hosts.refs, Lab_Datum_Ref{8 * i, text, 0})
-	}
-	word :: proc(at: []u8, v: u64) {for b in 0 ..< 8 do at[b] = u8(v >> uint(8 * b))}
-}
-
-@(private = "file")
-lab_cover_cstring :: proc(name, text: string) -> Lab_Datum {
-	bytes := make([]u8, len(text) + 1)
-	copy(bytes, text)
-	return {name = name, bytes = bytes, fixed = true}
+	recorded :: proc(key: string) -> string {return fmt.aprintf("%s:%x", key, since_hashes[key])}
+	functions := make([dynamic]Lab_Cover_Function)
+	for _, entry in cg.keyed do append(&functions, Lab_Cover_Function{entry.slot, recorded(entry.key)})
+	slice.sort_by(functions[:], proc(a, b: Lab_Cover_Function) -> bool {return a.slot < b.slot})
+	told.functions = functions[:]
+	told.recorded = make([]string, len(g.lab_hosts))
+	for inst, i in g.lab_hosts do told.recorded[i] = recorded(lab_cover_of(g, inst).key)
+	return
 }
 
 // What a name in a body stands for: a function with a byte by what it's recorded as, and anything else the build made by what it is, which the

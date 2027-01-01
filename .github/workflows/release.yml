@@ -22,6 +22,7 @@ permissions:
 
 env:
   ZIG_VERSION: 0.15.2
+  ODIN_VERSION: dev-2026-10
 
 jobs:
   changed:
@@ -85,6 +86,14 @@ jobs:
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: ${{ env.ZIG_VERSION }}
+
+      # Which compiles the runtime.
+      - name: Odin
+        run: |
+          case "${{ matrix.arch }}" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
+          mkdir -p ~/odin
+          curl -fsSL "https://github.com/odin-lang/Odin/releases/download/$ODIN_VERSION/odin-linux-$arch-$ODIN_VERSION.tar.gz" | tar -xz -C ~/odin --strip-components=1
+          echo "$HOME/odin" >>"$GITHUB_PATH"
 
       # kit/libs.sh and kit/gooey.sh compare what's there with what they pin.
       - name: The targets' libraries, kept

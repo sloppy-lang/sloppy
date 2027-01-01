@@ -54,7 +54,7 @@ fn main(args: List<string>) {
   } else if how == "paused" {
     withTicker(() => {
       let _ = fs.writeText(args.get(1) ?? "", "spinning")
-      spin(1200) // test.sh stops the whole process for 1.5 s of this, as a debugger would
+      spin(2400) // test.sh stops the whole process for 1.5 s in the middle of this, as a debugger would
     })
   }
   print("done")

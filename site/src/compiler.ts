@@ -33,7 +33,7 @@ const toolchain = inPage && "Suspending" in WebAssembly && "promising" in WebAss
 export const checks = inPage || import.meta.env.DEV;
 export const isTest = (file: string) => file.endsWith("_test.slop");
 export const runsInPage = toolchain !== null;
-// What `emit-ll` reads of the runtime's C and the system headers, which the compiler is given with each program it writes: see build.ts.
+// What the runtime's functions take and the system headers have, for `emit-ll`, which the compiler is given with each program it writes: see build.ts.
 const sigs = toolchain?.sigs;
 export const runs = import.meta.env.DEV || runsInPage;
 

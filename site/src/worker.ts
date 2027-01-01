@@ -24,7 +24,7 @@ kept from one command to the next.
 */
 const rules = new Map<string, Inode>();
 
-// What the runtime's C takes on wasm32, for `emit-ll`, fetched the first time it's asked for: see build.ts.
+// What the runtime's functions take on wasm32, for `emit-ll`, fetched the first time it's asked for: see build.ts.
 let sigsText: Promise<string> | undefined;
 const sigsOf = (name: string) =>
   (sigsText ??= fetch(`/toolchain/${name}`).then(async fetched => {

@@ -6,6 +6,7 @@ for arg; do
     case $arg in
     -fsanitize=address,undefined) set -- "$@" -fsanitize=undefined -fsanitize-trap=undefined ;;
     -fno-sanitize-recover=undefined) ;;
+    build/kit/runtime/asan/runtime.o) set -- "$@" build/kit/runtime/runtime.o ;; # as the kit has no sanitized one either
     *) set -- "$@" "$arg" ;;
     esac
 done

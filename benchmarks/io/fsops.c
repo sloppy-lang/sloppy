@@ -92,7 +92,7 @@ static void try_read(void *unused) {
     close(fd);
 }
 
-/* The pool, as tasks.c has it: a queue under a mutex, a condition to wake a thread, and an eventfd on the caller's epoll to say it's done. */
+/* The pool, as the runtime has it, in compiler/rt/tasks/pool.odin: a queue under a mutex, a condition to wake a thread, and an eventfd on the caller's epoll to say it's done. */
 typedef struct Job {
     void (*fn)(void *);
     struct Job *next;

@@ -68,7 +68,7 @@ jobs:
           bun run toolchain
 
       # The page's compiler is run nowhere else before it's deployed: the suite has no wasi-sdk to build it with. It takes the toolchain's table
-      # of what the runtime's C takes.
+      # of what the runtime's functions take.
       - name: The compiler as WebAssembly writes the IR of every sample
         if: env.PLAYGROUND == 'true'
         run: |

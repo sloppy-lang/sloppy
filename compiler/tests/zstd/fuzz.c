@@ -13,8 +13,8 @@
 #define ZSTD_STATIC_LINKING_ONLY
 #include "zstd/zstd.h"
 
-/* Made right here: there's no pool, and nothing else waiting. */
-void sl_blocking(void (*fn)(void *), void *arg) { fn(arg); }
+/* What test.sh compiles `sl_blocking` as. It's made right here: there's no pool, and nothing else waiting. */
+void call_here(void (*fn)(void *), void *arg) { fn(arg); }
 
 static uint64_t state = 0x853c49e6748fea9bull;
 static uint64_t next(void) {

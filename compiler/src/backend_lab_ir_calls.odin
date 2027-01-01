@@ -280,7 +280,7 @@ lab_ir_prelude :: proc(f: ^Fn_Info) -> bool {
 		case "$temp", "$tempDir", "$walk", "$fsDone", "$fsKind", "$fsInfo", "$fsCopy",
 		     "$globFrom", "$globJoin", "$globWild", "$globBraces", "$globMatch", "$pathParts", "$globParts",
 		     "$globPart", "$globClassEnd", "$globClassHas": return true
-		// `any<T>()` in a `sim test`, which runtime/any.c draws for: see generated_inputs.odin.
+		// `any<T>()` in a `sim test`, which rt/any draws for: see generated_inputs.odin.
 		case "any", "$anyOf", "$anyBytes", "$anyUuid", "$anyMaybe", "$anyResult", "$anyList", "$anyMap", "$anySet", "$anyUnion",
 		     "$anyFields", "$anyWithin", "$boundsOf", "$floatAfter": return true
 		}
@@ -474,12 +474,12 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 			if f.name == "spawn" && len(res.slots) > 1 && res.slots[1] != nil do l.gen.needs_shares = true
 			l.gen.needs_tasks = true
 			if !l.gen.tasks do return
-		// Once, or runtime/counters.c's loop: a test program that measures has no tasks for it (lab_con_bench).
+		// Once, or the loop of rt/counters' `Bench`: a test program that measures has no tasks for it (lab_con_bench).
 		case ".bench":
 		case ".$isShared", ".$markShared":
 			if !l.gen.tasks && !lab_atom(l.private_owner) && !lab_shared_map(l.private_owner) do return
 		case ".debug", ".hashOf", ".nameOfValue", "env.get", "env.$name", "string.checkOffset", "string.peek":
-		// What `any` draws with, from runtime/any.c, which the kit has as any.o for a program with a `sim test`: see lab_ir_any_used.
+		// What `any` draws with, from rt/any.
 		case ".$anyRefused", ".$anySize", ".$anyDraw", ".$anyDrawAs", ".$anyLabel", ".$anyTelling", ".$anyTell", ".$anyGaveUp", ".$ruleBound":
 		case "stdin.readAll", "stdin.readBytes", "stdin.readLine", "stdin.readFromC", "stdout.flush", "stdout.write", "stderr.print", "stderr.write", ".exit",
 		     "fs.readText", "fs.readBytes", "fs.readAt", "fs.writeText", "fs.create", "fs.append", "fs.sync",

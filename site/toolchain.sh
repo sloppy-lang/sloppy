@@ -2,23 +2,21 @@
 # What a page needs to compile and run a program by itself, put in public/toolchain/ for the built site to serve:
 #
 #   llvm-HASH-N.wasm    clang and wasm-ld as one WebAssembly module, from the npm package @yowasp/clang, as package.json pins it
-#   sysroot-HASH-N.tar  what that clang reads: C's headers and libc, the runtime's headers, and the runtime, the scheduler, SQLite and the
-#                       libraries that have C of their own, compiled here ahead of time
-#   c-sigs-HASH.ll      what the runtime's C functions take on wasm32, as clang declares them, and what the system headers a program can
-#                       declare from have, for `sloppy emit-ll` and the page's `check`: see c-sigs.sh
+#   sysroot-HASH-N.tar  what that clang reads: C's headers and libc, the runtime's headers, and the runtime, SQLite and the libraries that
+#                       have C of their own, compiled here ahead of time
+#   c-sigs-HASH.ll      what the runtime's and the libraries' functions take on wasm32, as LLVM declares them, and what the system headers a
+#                       program can declare from have, for `sloppy emit-ll` and the page's `check`: see c-sigs.sh
 #   toolchain.json      their names and sizes, which the build reads into the page
 #
 # Each is cut into pieces of 20 MiB, numbered from 0, as some hosts take no file over 25 MiB (Cloudflare Pages is one). The page
 # joins them as they arrive.
 #
-# The objects are built with wasi-sdk, which `compiler/sql/deps.sh wasm` fetches into compiler/build/, with the flags
-# `sloppy build --target wasm32-wasi` gives a debug build's (compiler/src/main.odin and libraries.odin), but for two things: no debugging
-# information, which nothing in a page reads, and the scheduler is built with SL_WASM_JSPI, so tasks switch through the browser and
-# not through `wasm-opt`. libc is wasi-sdk's too, as the objects were compiled against it. Clang's own headers are the package's, as
-# they belong to the clang that reads them.
+# The objects are built with wasi-sdk, which `compiler/sql/deps.sh wasm` fetches into compiler/build/, and the runtime's with the Odin on the PATH
+# too (runtime.sh). They have no debugging information, which nothing in a page reads. libc is wasi-sdk's too, as the objects were compiled
+# against it. Clang's own headers are the package's, as they belong to the clang that reads them.
 #
 # The system headers' facts in the table are prepared by the native compiler, compiler/build/sloppy (or SLOPPY), so build that first.
-# Run it again after a change to compiler/runtime or compiler/lib. `bun run build` then finds what's here.
+# Run it again after a change to compiler/rt, compiler/runtime or compiler/lib. `bun run build` then finds what's here.
 set -euo pipefail
 cd "$(dirname "$0")"
 compiler=$PWD/../compiler

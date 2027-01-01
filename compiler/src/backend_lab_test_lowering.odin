@@ -200,7 +200,7 @@ lab_test_skip :: proc(l: ^Lab_Lowering, why: ^Expr) -> bool {
 	return lab_return(l, nil)
 }
 
-// Before a call of `any`, what it's bound to, or how it's written: see sl_test_any_called_as in runtime/sl_tests.c.
+// Before a call of `any`, what it's bound to, or how it's written, and where: see sl_any_called.
 lab_any_label :: proc(l: ^Lab_Lowering, e: ^Expr) {
 	label := l.any_named.value == e && l.any_named.name != "_" ? l.any_named.name : ""
 	if label == "" && e.pos.offset < e.end && e.end <= len(gf.file.text) do label = gf.file.text[e.pos.offset:e.end]
@@ -216,7 +216,7 @@ lab_any_helper :: proc(f: ^Fn_Info) -> bool {
 	return f.owner == nil && strings.has_prefix(f.name, "$any") || f.owner != nil && f.owner.name == "Choices"
 }
 
-// Each statement of a scenario's test is a line of its `.feature` file, which a failure names: see sl_step_said.
+// Each statement of a scenario's test is a line of its `.feature` file, which a failure names: see sl_test_step.
 lab_test_step :: proc(l: ^Lab_Lowering, block: ^Block, s: ^Stmt) -> bool {
 	if !gf.fc.in_test || gf.emitting == nil do return true
 	d := lab_test_of(gf.emitting.f)
@@ -256,7 +256,7 @@ lab_fixture_provide :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	return true
 }
 
-// `provide x` as the last of a `scope` that ends a fixture for a test, as sl_fixture_hold has it: the runner holds `Ok(x)` and this parks until
+// `provide x` as the last of a `scope` that ends a fixture for a test, as sl_lab_fixture_hold has it: the runner holds `Ok(x)` and this parks until
 // the test is over, and then the scope's body goes on, so its end waits for its tasks rather than cancelling them. The function then returns
 // nothing, which the runner drops: see lab_fixture_held_return.
 lab_fixture_hold :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
@@ -275,7 +275,7 @@ lab_fixture_hold :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 LAB_FIXTURE_HELD :: "fn_fixture_held_"
 
 // The end of a fixture that held what it provides in a `scope`: the runner has it, so what the function returns is nothing, which the runner
-// gives it to return (sl_lab_fixture_held). For one for the whole run, that's its `Ok()`, as sl_test_host reads it.
+// gives it to return (sl_lab_fixture_held). For one for the whole run, that's its `Ok()`.
 lab_fixture_held_return :: proc(l: ^Lab_Lowering) -> bool {
 	if !gf.fc.in_fixture || l.fn.result != .Obj || !lab_fixture_in_scope(l) do return false
 	at := gf.emitting.f.decl.body.close
@@ -309,7 +309,7 @@ lab_fixture_skip :: proc(l: ^Lab_Lowering, why: ^Expr) -> bool {
 	return true
 }
 
-// Whether this is inside a `scope`'s body, where `provide` holds the scope open until the test is over (sl_fixture_hold).
+// Whether this is inside a `scope`'s body, where `provide` holds the scope open until the test is over (sl_lab_fixture_hold).
 lab_fixture_in_scope :: proc(l: ^Lab_Lowering) -> bool {
 	body := gf.emitting.f.decl.body
 	if body == nil || len(body.stmts) == 0 do return false

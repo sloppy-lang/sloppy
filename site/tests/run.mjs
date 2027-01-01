@@ -57,7 +57,7 @@ rmSync(profile, { recursive: true, force: true });
 // The toolchain at 40 MB a second, so that there's something to watch arrive. `--gzip` has the host compress what it sends.
 const server = await serve({ gzip: process.argv.includes("--gzip"), pace: 40e6 });
 const browser = await chromium.launchPersistentContext(profile, { executablePath: process.env.CHROME, headless: true, viewport: { width: 1440, height: 900 } });
-// How many files the toolchain is in, as toolchain.sh cut it, and the table of what the runtime's C takes.
+// How many files the toolchain is in, as toolchain.sh cut it, and the table of what the runtime's functions take.
 const pieces =
   Object.values(JSON.parse(readFileSync(resolve(site, "dist/toolchain/toolchain.json"), "utf8")))
     .filter(part => typeof part === "object")
@@ -401,7 +401,7 @@ const seen = await page.evaluate(() => window.seen);
 const fetching = seen.filter(each => each.text.startsWith("Getting the compiler toolchain"));
 const amounts = fetching.map(each => /^Getting the compiler toolchain ([\d.]+) \/ ([\d.]+) MB$/.exec(each.text));
 holds("the first Run says how much of the toolchain has arrived", amounts.length >= 3 && amounts.every(found => found !== null), JSON.stringify(seen.slice(0, 6)));
-// The bar counts the compiler and the sysroot. With `--ll` the table of what the runtime's C takes comes too, which the compiler fetches
+// The bar counts the compiler and the sysroot. With `--ll` the table of what the runtime's functions take comes too, which the compiler fetches
 // for itself and the bar doesn't count.
 const sentMB = toolchain().filter(each => !each.path.startsWith("/toolchain/c-sigs-")).reduce((sum, each) => sum + each.bytes, 0) / 1e6;
 holds("and counts up to what the host sent", Math.abs(Number(amounts.at(-1)?.[2]) - sentMB) < 0.06 && Number(amounts[0]?.[1]) < Number(amounts.at(-1)?.[1]), `${amounts.at(-1)?.[0]}, and ${sentMB.toFixed(1)} MB were sent`);

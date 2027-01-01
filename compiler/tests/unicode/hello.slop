@@ -1,4 +1,4 @@
-// A program that asks for `ascii:` only. A release build carries none of sl_unicode.c: the parameter is a constant at the call, and what
+// A program that asks for `ascii:` only. A release build carries none of rt/unicode: the parameter is a constant at the call, and what
 // its branch would have reached goes at the link.
 fn main() {
   print("${"  Straße  ".upper(ascii: true).trim(ascii: true)}")

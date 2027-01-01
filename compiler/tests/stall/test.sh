@@ -122,6 +122,7 @@ for _ in $(seq 100); do
     [ -e "$work/spinning" ] && break
     sleep 0.05
 done
+sleep 0.4 # so that the watchdog has seen it run, as it doesn't count what came before that
 kill -STOP "$paused"
 sleep 1.5
 kill -CONT "$paused"

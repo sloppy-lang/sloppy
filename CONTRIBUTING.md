@@ -11,7 +11,7 @@ Read these first:
 1. `docs/internals.md`: how the compiler works inside, from a file to a program.
 2. `src/check.odin`: the checker. It decides what's allowed and what each type is inferred to be, and it reports most of the errors `sloppy check` prints.
 3. `src/lowering_driver.odin` and `src/backend_lab.odin`: a build's passes, and the lowering of the checked tree to the compiler's own IR, which the kit's writers make machine code of. What it asks about the program is in files of its own: liveness and ownership in `src/ownership.odin`, instances in `src/instances.odin`, type layout in `src/types_layout.odin`, and the state it all works through in `src/gen_state.odin`.
-4. `runtime/sloppy.h`: what every program links against: objects, strings and the checks the language promises. `sloppy.c` is the rest of it, and `tasks.h` the scheduler.
+4. `rt/abi/abi.odin` and `rt/core/memory.odin`: the runtime, which every program is linked with. The first says how an object, a string and a list lie in memory, and the second where they come from and go back to. `rt/tasks` is the scheduler. [The runtime](compiler/docs/internals.md#the-runtime) says what to look out for when you change it.
 5. `src/libraries.odin`: the table of what `import std/NAME` brings in, with each library's C and the packages it asks `pkg-config` for. The library itself is `lib/NAME.slop`, beside its C, and one nested under another's, as `queue/admin`, is `lib/queue_admin.slop`.
 
 ## Building the compiler
@@ -32,7 +32,7 @@ There are two ways to build it:
 - `-debug` is for changing the compiler, as it's built in a few seconds. It warns when the runtime, a library or the prelude on disk differs from what's built into it.
 - `-o:speed -use-separate-modules` is a faster compiler, for day-to-day use or for timing builds. `test.sh` builds both the compiler and its tests this way, with `-debug` for its warning, except for `--only`, which needs them once. Add `-define:SLOPPY_COMMIT=g$(git rev-parse --short HEAD)` to set what `sloppy version` says.
 
-**The kit** is what a program is built with, on Linux, with glibc or musl: `kit/native.so` and `kit/llvm.so`, the two writers of machine code, built from `kit/native.cpp` and `kit/llvm.cpp`, and `runtime/`, the runtime and the libraries' C compiled for this machine by `kit/prepare.py`. A compiler in `build/` finds it in `build/kit`, and without one it checks programs and can't build them. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs `python3`, a C++ compiler, clang, `llvm-config` from the same LLVM version as clang, and `pkg-config` with the development files of SQLite, libpq and OpenSSL. On ARM64 there's only `llvm.so`, which writes debug builds too. With `KIT_LLVM`, `llvm.so` also has lld and a clang for a package's own C in it (`kit/lld.cpp`, `kit/clang.cpp`), `KIT_LIBS=1` with `--target` adds the static libraries `kit/libs.sh` builds, which also needs `bison`, `flex` and `perl`, and `KIT_GOOEY=1` with `--target ARCH-linux-gnu` adds SDL and what draws text, for a desktop app, from `kit/gooey.sh`, which says what it needs. A release and the Docker image have all of these. OpenSSL's version is pinned in `kit/libs.sh`, and SDL's, FreeType's and the rest in `kit/gooey.sh`: a security fix takes a new pin and a new release, as programs built with the kit have it inside them. A compiler built after a change to the runtime's or a library's C refuses a kit built before it, and says to run `kit/build.sh`.
+**The kit** is what a program is built with, on Linux, with glibc or musl: `kit/native.so` and `kit/llvm.so`, the two writers of machine code, built from `kit/native.cpp` and `kit/llvm.cpp`, and `runtime/`, which has the runtime and the libraries' C, compiled for this machine. `kit/prepare` compiles the first, and `kit/prepare.py` the second. A compiler in `build/` finds it in `build/kit`, and without one it checks programs and can't build them. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs `python3`, a C++ compiler, clang, `llvm-config` from the same LLVM version as clang, and `pkg-config` with the development files of SQLite, libpq and OpenSSL. On ARM64 there's only `llvm.so`, which writes debug builds too. With `KIT_LLVM`, `llvm.so` also has lld and a clang for a package's own C in it (`kit/lld.cpp`, `kit/clang.cpp`), `KIT_LIBS=1` with `--target` adds the static libraries `kit/libs.sh` builds, which also needs `bison`, `flex` and `perl`, and `KIT_GOOEY=1` with `--target ARCH-linux-gnu` adds SDL and what draws text, for a desktop app, from `kit/gooey.sh`, which says what it needs. A release and the Docker image have all of these. OpenSSL's version is pinned in `kit/libs.sh`, and SDL's, FreeType's and the rest in `kit/gooey.sh`: a security fix takes a new pin and a new release, as programs built with the kit have it inside them. A compiler built after a change to the runtime or a library's C refuses a kit built before it, and says to run `kit/build.sh`.
 
 **A new checkout or worktree:** `sql/lib`'s archives and `build/` aren't in git. Run `sql/deps.sh`, or copy `libpg_query.a`, `libpg_query_runtime.a`, `libsqlite3.a`, `.tag` and `.sqlite-tag` from another checkout's `compiler/sql/lib`. Then `mkdir -p build`.
 
@@ -71,7 +71,7 @@ build/sloppy check ../examples/window/window.slop
 | `src/main.odin`, `program.odin` | The command line, and loading a program |
 | `src/backend_kit.odin`, `backend_kit_choose.odin`, `backend_kit_prepare.odin` | Finding the kit, `--backend`, and preparing a package's own C with clang |
 | `src/backend_lab_*.odin` | Lowering a checked program to the compiler's own IR, and writing it with the kit's writers |
-| `kit/` | The writers, `native.cpp` and `llvm.cpp`, with the IR they read in `lab.h`, and what builds the kit: `build.sh` and `prepare.py` |
+| `kit/` | The writers, `native.cpp` and `llvm.cpp`, with the IR they read in `lab.h`, and what builds the kit: `build.sh`, `prepare/` for the runtime and `prepare.py` for the libraries' C |
 | `opt/` | Our own optimizer for that IR. It isn't finished, and no build uses it yet. `ir.odin` explains the form it works on, and `src/backend_lab_optimize.odin` how to turn it on |
 | `opt/lab/` | Programs that test the optimizer and the kit's writers, mostly with random modules. The start of each one's `main.odin` says how to use it |
 | `src/packages.odin` | Finding packages, what each shows, and what a name in a file can mean |
@@ -92,8 +92,12 @@ build/sloppy check ../examples/window/window.slop
 | `src/test_*.odin` | `sloppy test`: the fixture broker, layers, reports, `--watch` selection and `--since` |
 | `src/wasi_*.odin` | The compiler as WebAssembly |
 | `src/*_test.odin` | The compiler's own tests |
-| `runtime/sloppy.c`, `.h` | Objects, strings and checks |
-| `runtime/tasks.c`, `.h` | The scheduler, channels, reactor and blocking pool |
+| `rt/core/` | The runtime that every program has: objects, strings, lists, JSON, files and panics |
+| `rt/tasks/` | The scheduler, channels, reactor and blocking pool |
+| `rt/suite/`, `any/`, `counters/` | What a test program has: the runner, `any` and `--counters` |
+| `rt/decimal/`, `unicode/`, `cut/`, `rules/` | What only some programs use |
+| `rt/abi/`, `rt/libc/` | What the runtime shares with programs and with C, and what it uses of the C library |
+| `runtime/sloppy.h`, `tasks.h` | The runtime as a library's C sees it |
 | `runtime/sloppy_pg.h`, `sloppy_sqlite.h`, `sloppy_db.h` | The database drivers, and what they share |
 | `lib/` | What `import std/NAME` brings in: `NAME.slop`, with its C beside it as `NAME.c` or `sl_NAME.c`. A file such as `http_otel.slop` is what one library adds in a program that imports another |
 | `sql/` | The SQL analyzer, with its unit tests, `deps.sh`, and [`real_server`](compiler/sql/real_server/README.md), which checks it against real databases |
@@ -116,7 +120,7 @@ Runs share a cache of their own, `sloppy-tests` beside the `sloppy` that your bu
 
 ### What to run for a change
 
-Run `./test.sh --quick`, then the step that covers your change, which can run on its own: for example `tests/fetch/test.sh` or `examples/gallery/test.sh`. `./test.sh --changed` runs every step the change touches. Before landing, `./test.sh --all` has to pass, plus `./test_alpine.sh --suite` if C that musl compiles changed.
+Run `./test.sh --quick`, then the step that covers your change, which can run on its own: for example `tests/fetch/test.sh` or `examples/gallery/test.sh`. `./test.sh --changed` runs every step the change touches. Before landing, `./test.sh --all` has to pass, plus `./test_alpine.sh --suite` if you changed the runtime or a library's C, as both are also linked with musl.
 
 These scripts aren't part of `test.sh`, as they need Docker or a server. Each says `SKIPPED` without it:
 

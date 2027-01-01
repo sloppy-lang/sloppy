@@ -40,23 +40,6 @@ duplicate_symbols :: proc(said: string) -> []string {
 	return found[:]
 }
 
-// What a linker says nothing defines, each once. lld says "undefined symbol: f", once for each, and GNU ld "undefined reference to `f'", for each place.
-undefined_symbols :: proc(said: string) -> []string {
-	found := make([dynamic]string, context.temp_allocator)
-	for line in strings.split_lines(said, context.temp_allocator) {
-		name := ""
-		if at := strings.index(line, "undefined symbol: "); at >= 0 {
-			name = strings.trim_space(line[at + len("undefined symbol: "):])
-		} else if at := strings.index(line, "undefined reference to "); at >= 0 {
-			name = strings.trim_space(line[at + len("undefined reference to "):])
-			for quote in ([]string{"‘", "`", "'"}) do name = strings.trim_prefix(name, quote)
-			for quote in ([]string{"’", "'"}) do name = strings.trim_suffix(name, quote)
-		} else do continue
-		if name != "" && !slice.contains(found[:], name) do append(&found, name)
-	}
-	return found[:]
-}
-
 is_c_identifier_byte :: proc(b: u8) -> bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }

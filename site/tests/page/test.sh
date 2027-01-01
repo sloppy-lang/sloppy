@@ -5,10 +5,10 @@
 # native compiler's `sloppy run` or `sloppy test` prints, both streams and the exit code, but for the few in not_as_natively, which use what a
 # page hasn't got and have to say so in those words. One with a mistake in it, which some samples are to show, has to be told of it alike.
 # What uses a library or a `sim test` that a page can't have, Run says it can't build, in the compiler's words, so it's counted and not failed.
-# Anything else `emit-ll` can't write is a sample Run fell over, and fails.
+# Anything else `emit-ll` can't write is a sample Run fell over, and fails. The programs beside this file are for what no sample shows, and are held to the same.
 #
-#   site/tests/page/test.sh              every sample
-#   site/tests/page/test.sh NAME...      only these, as src/samples/NAME.slop
+#   site/tests/page/test.sh              every sample, and the programs here
+#   site/tests/page/test.sh NAME...      only these, as src/samples/NAME.slop or tests/page/NAME.slop
 #
 # It needs compiler/build/sloppy, a wasi-sdk at compiler/build/wasi-sdk (compiler/sql/deps.sh wasm fetches it), SQLite's source in
 # compiler/build/sqlite-amalgamation-* (compiler/sql/deps.sh amalgamation, which toolchain.sh runs), a Node that has
@@ -42,7 +42,7 @@ fi
 pass "objects.sh built the page's objects and its table"
 
 names=("$@")
-[ ${#names[@]} -gt 0 ] || for f in "$site"/src/samples/*.slop; do names+=("$(basename "$f" .slop)"); done
+[ ${#names[@]} -gt 0 ] || for f in "$site"/src/samples/*.slop "$site"/tests/page/*.slop; do names+=("$(basename "$f" .slop)"); done
 # The samples that end otherwise in a page than natively, for what a page hasn't got: what each says there, and it exits with.
 not_as_natively() { # the sample
     case $1 in
@@ -56,6 +56,8 @@ not_as_natively() { # the sample
 alike=0 lacking=0 refused=0 mistaken=0
 for name in "${names[@]}"; do
     sample=$site/src/samples/$name.slop
+    [ -f "$sample" ] || sample=$site/tests/page/$name.slop
+    called=${sample#"$site"/}
     dir=$work/samples/$name
     mkdir -p "$dir/src" "$dir/home"
     cp "$sample" "$dir/src/"
@@ -81,13 +83,13 @@ for name in "${names[@]}"; do
         if [ "$(cat "$dir/native.exit")" != 0 ] && cmp -s "$dir/native.out" "$dir/ll.err"; then
             mistaken=$((mistaken + 1))
         else
-            fail "src/samples/$name.slop: emit-ll says $(head -2 "$dir/ll.err" | tr '\n' ' ' | cut -c1-300), and natively it ended with $(cat "$dir/native.exit") and said $(head -2 "$dir/native.out" | tr '\n' ' ' | cut -c1-300)"
+            fail "$called: emit-ll says $(head -2 "$dir/ll.err" | tr '\n' ' ' | cut -c1-300), and natively it ended with $(cat "$dir/native.exit") and said $(head -2 "$dir/native.out" | tr '\n' ' ' | cut -c1-300)"
         fi
         continue
     fi
     # Built as the page builds it, then run as the page runs it.
     if ! "$site/tests/page/build.sh" "$sdk" "$work/objects" "$dir/ll.ll" "$dir/ll.wasm" >"$dir/ll.build" 2>&1; then
-        fail "src/samples/$name.slop: its IR didn't link: $(grep -m 2 error "$dir/ll.build" | cut -c1-300)"
+        fail "$called: its IR didn't link: $(grep -m 2 error "$dir/ll.build" | cut -c1-300)"
         continue
     fi
     (cd "$dir/home" && node --no-warnings "$site/tests/page/run.mjs" "$dir/ll.wasm" "${beside[@]}" >"$dir/ll.out" 2>&1 </dev/null; echo $? >"$dir/ll.exit")
@@ -95,12 +97,12 @@ for name in "${names[@]}"; do
     lacks=$(not_as_natively "$name")
     if cmp -s "$dir/native.out" "$dir/ll.out" && cmp -s "$dir/native.exit" "$dir/ll.exit"; then
         alike=$((alike + 1))
-        [ -z "$lacks" ] || fail "src/samples/$name.slop: it's in not_as_natively, and it does what it does natively, so it can go from there"
+        [ -z "$lacks" ] || fail "$called: it's in not_as_natively, and it does what it does natively, so it can go from there"
     elif [ -n "$lacks" ] && [ "$(cat "$dir/ll.exit") $(cat "$dir/ll.out")" = "$lacks" ]; then
         lacking=$((lacking + 1))
     else
-        fail "src/samples/$name.slop: in the page it ended with $(cat "$dir/ll.exit") and natively with $(cat "$dir/native.exit"), and printed $(diff "$dir/native.out" "$dir/ll.out" | head -4 | tr '\n' ' ' | cut -c1-300)"
+        fail "$called: in the page it ended with $(cat "$dir/ll.exit") and natively with $(cat "$dir/native.exit"), and printed $(diff "$dir/native.out" "$dir/ll.out" | head -4 | tr '\n' ' ' | cut -c1-300)"
     fi
 done
-[ "$failures" -gt 0 ] || pass "of ${#names[@]} samples, $alike do in the page what they do natively, $lacking say what a page hasn't got, $refused use what a page can't have, which Run says it can't build, and $mistaken have a mistake that both say alike"
+[ "$failures" -gt 0 ] || pass "of ${#names[@]} samples and programs, $alike do in the page what they do natively, $lacking say what a page hasn't got, $refused use what a page can't have, which Run says it can't build, and $mistaken have a mistake that both say alike"
 finish_tests

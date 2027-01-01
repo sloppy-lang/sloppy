@@ -6,8 +6,7 @@ import "core:os"
 // `sloppy emit-ll --c-sigs FILE [--tests] PATH`: the program as LLVM IR in text for wasm32, from the lowering a build has, for the
 // playground to compile in the page (see backend_lab_ll_build.odin). FILE is clang's `define` and `declare` lines for the runtime compiled
 // for wasm32, which site/toolchain.sh writes. With `--tests`, the file's tests as the program that runs them, as `sloppy test` builds it
-// (backend_lab_tests_table.odin), linked with the runner, runtime/sl_tests.c, in place of a `main`. The same in the compiler for
-// WebAssembly as here.
+// (backend_lab_tests_table.odin). The same in the compiler for WebAssembly as here.
 // Whether this run is `emit-ll`'s: see mapped.odin, where the page's compiler takes a package whatever runs it made.
 lab_ll_emitting: bool
 // Whether a program of rules is written as IR for wasm32, as `emit-ll` writes one, where this run isn't `emit-ll`'s: `check --c-sigs FILE`, the

@@ -143,7 +143,7 @@ Gen :: struct {
 	sees_of:   map[^Fn_Info]Seen_Of, // what `sees` found
 	droppable_of: map[^Fn_Info]u64, // what `droppable_params` found
 	drop_facts: map[^Fn_Info]Drop_Facts, // and what it found it from
-	cut_used:  bool, // `debug` was given a limit, so the program has runtime/cut.c
+	cut_used:  bool, // `debug` was given a limit, so the program calls rt/cut
 	marks:     map[string]bool, // each `$mark<Tag, T>()` this pass reached, by its types: see `marks_known`
 	both_said:  map[[2]^Named_Info]bool, // whether any type says both interfaces: see `could_be_both`
 	errors:    [dynamic]Gen_Error,
@@ -164,7 +164,6 @@ Gen :: struct {
 	lab_cover_lambdas: map[string]int, // how many lambdas each of those has had lowered
 	asked_in_a_build: bool, // this is the program a build asks rules of, which `$askedInABuild` says
 	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
-	uses_decimal: bool, // a `Decimal` was reached, so decimal.o is linked
 	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
 	shown_declared:  bool, // what `$shownDepth` uses when there are no tasks
 	absent_declared: bool, // the tree's `Null` that stands for a field that wasn't there

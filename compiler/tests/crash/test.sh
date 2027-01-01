@@ -22,6 +22,15 @@ dies() { # what to call it, which build, which way, the exit code it has to have
     check "$what, in what it says" bash -c 'grep -q -- "$1" <<<"$2"' _ "$wanted" "$got"
 }
 
+# The runtime's own state, put wrong by `broken.c`: it stops where that's first seen, and says which check in rt/ that was: the file, the line and what should have
+# been true. That line has to have the check, in the only file there of that name.
+stops_at() { # what to call it, which build, which way, the file, then what should have been true
+    local what=$1 binary=$2 way=$3 file=$4 condition=$5 line
+    dies "$what" "$binary" "$way" 101 "^sloppy: the runtime's own state is wrong, which is a bug in it or in C it was linked with, at $file:[0-9]*: $condition\$"
+    line=$("$work/$binary" "$way" 2>&1 >/dev/null | sed -n "s/.* at $file:\([0-9]*\): .*/\1/p")
+    check "$what, and the check is on the line it names" bash -c '[ $# = 3 ] && sed -n "${1:?}p" "$3" | grep -qF -- "invariant($2)"' _ "$line" "$condition" "$compiler"/rt/*/"$file"
+}
+
 for build in debug stripped; do
     dies "$build, stack overflow" "$build" stack 139 "stack overflow: too much recursion"
     # The recursion is the program's own, and nothing sets where it is, as that would cost every call. So it doesn't blame a built-in, and leaves no core dump.
@@ -38,13 +47,11 @@ sys.exit(1 if os.WCOREDUMP(status) or not os.WIFSIGNALED(status) else 0)' "$work
     dies "$build, a task's stack" "$build" task-stack 101 "stack overflow in a task"
     dies "$build, a panic still says where" "$build" index 101 "crash.slop:19: panic: index 5"
     dies "$build, a rule broken by subtracting" "$build" rule 101 "crash.slop:[0-9]*: panic: this isn't a valid \`Stock\`, which has to satisfy \`self > 0\`"
-    # The runtime's own state, put wrong by `broken.c`: it stops where that's first seen, with the file, the line and what should have been true.
-    wrong="sloppy: the runtime's own state is wrong, which is a bug in it or in C it was linked with, at"
-    dies "$build, a channel that counts more than it holds" "$build" channel 101 "$wrong tasks.c:[0-9]*: (uint64_t)c->count < (uint64_t)c->capacity\$"
-    dies "$build, a scope whose count and list disagree" "$build" scope 101 "$wrong tasks.c:[0-9]*: s->active == 0 && !s->first && !s->remotes\$"
-    dies "$build, a wait on a descriptor that's a failed call's answer" "$build" descriptor 101 "$wrong tasks.c:[0-9]*: fd >= 0\$"
-    dies "$build, a retain of what's already freed" "$build" freed 101 "$wrong sloppy.c:[0-9]*: !block->next || "
-    dies "$build, a string with a negative length" "$build" length 101 "$wrong sloppy.c:[0-9]*: len >= 0\$"
+    stops_at "$build, a channel that counts more than it holds" "$build" channel channels.odin "u64(c.count) < u64(c.capacity)"
+    stops_at "$build, a scope whose count and list disagree" "$build" scope scopes.odin "s.active == 0 && s.first == nil && s.remotes == nil"
+    stops_at "$build, a wait on a descriptor that's a failed call's answer" "$build" descriptor descriptors.odin "fd >= 0"
+    stops_at "$build, a retain of what's already freed" "$build" freed memory.odin "block.next == nil || (uintptr(block.next) | uintptr(block.next.next)) & 15 == 0"
+    stops_at "$build, a string with a negative length" "$build" length strings.odin "len >= 0"
 done
 
 # A top-level `let` is worked out before `main`, and a panic there says which, with and without tasks.

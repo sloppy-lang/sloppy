@@ -5,7 +5,7 @@
 # itself. A sample the native one writes IR for and the other stops at is one whose Run is broken in the page, as when the compiler asked for
 # the heap, which WASI hasn't got, for any program with C behind it. The Site workflow runs it where it has just built both.
 #
-# It takes a table of what the runtime's C takes on wasm32: the one toolchain.sh put in public/toolchain, or SLOPPY_C_SIGS. The native one goes
+# It takes a table of what the runtime's functions take on wasm32: the one toolchain.sh put in public/toolchain, or SLOPPY_C_SIGS. The native one goes
 # first and answers a program of rules where it has a kit to, and leaves the answers for the page's; where it hasn't, the page's is left the
 # program of rules to run, as a page is.
 #
@@ -44,7 +44,7 @@ import { resolve } from "node:path";
 process.exitCode = runCompiler(loadCompiler(), process.argv.slice(2), { env: { SLOPPY_RULES_DIR: resolve(".rules") } });
 EOF
 sigs=${SLOPPY_C_SIGS:-$(ls "$site"/public/toolchain/c-sigs-*.ll 2>/dev/null | head -n 1)}
-[ -n "$sigs" ] || missing "there's no table of what the runtime's C takes on wasm32: site/toolchain.sh makes one, and SLOPPY_C_SIGS names another"
+[ -n "$sigs" ] || missing "there's no table of what the runtime's functions take on wasm32: site/toolchain.sh makes one, and SLOPPY_C_SIGS names another"
 texts=0
 [ -e "${SLOPPY_KIT:-$(dirname "$sloppy")/kit}/native.so" ] && kit=true || kit=false
 refused=0

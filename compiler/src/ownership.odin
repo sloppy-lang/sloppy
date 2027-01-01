@@ -466,7 +466,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case ".$holdStill": // the runtime calls what it's given and keeps none of it, so a closure written in the call goes on the stack
 		return 1, false
-	case ".debug": // with limits, which runtime/cut.c is lent; without, it's the one `as_it_was` makes, and its C is as it was
+	case ".debug": // with limits, which rt/cut is lent; without, it's the one `as_it_was` makes, and its C is as it was
 		if len(f.params) > 1 do return 1, false
 	}
 	return 0, false

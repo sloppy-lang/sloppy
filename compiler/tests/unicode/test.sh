@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Unicode text in the prelude: the tests in tests/unicode/unicode.slop, then conform.slop on the UCD's NormalizationTest.txt and GraphemeBreakTest.txt, which are
-# here as the UCD has them (Unicode 17.0.0, under LICENSE-Unicode.txt; runtime/sl_unicode_gen.py copies them). All of it under ASan and UBSan with leak
+# here as the UCD has them (Unicode 17.0.0, under LICENSE-Unicode.txt; rt/unicode/tables.py copies them). All of it under ASan and UBSan with leak
 # checking, and then with --release, whose free lists ASan bypasses. Then what a program pays: nothing without these functions, nothing for one that asks
 # for `ascii:`, a constant parameter whose branch the build takes, and only what it calls with them: `lower`'s case tables, and no other's.
 set -u
@@ -47,13 +47,13 @@ check "plain has none of it" [ -s "$work/plain.carries" ] && check "plain has no
 # call, and a release build optimizes the runtime and the program together, which leaves the other branch out.
 build/sloppy build --release -g -o "$work/hello" tests/unicode/hello.slop >"$work/err" 2>&1 || { cat "$work/err"; exit 1; }
 nm "$work/hello" >"$work/symbols"
-check "ascii asks for none of it" sh -c "! grep -q 'sl_unicode\|sl_grapheme\|sl_uc_' '$work/symbols'"
+check "ascii asks for none of it" sh -c "! grep -q 'sl_unicode\|sl_grapheme\|unicode_text::' '$work/symbols'"
 check "ascii upper and trim work" sh -c "[ \"\$('$work/hello')\" = 'STRAßE' ]"
 # While `lower` and `upper` themselves carry the case tables, and not normalization's or the graphemes'.
 build/sloppy build --release -g -o "$work/lower" tests/unicode/lower.slop >"$work/err" 2>&1 || { cat "$work/err"; exit 1; }
 nm "$work/lower" >"$work/symbols"
-check "lower has the case tables" grep -q 'sl_uc_case_records' "$work/symbols"
-check "lower has no other tables" sh -c "! grep -q 'sl_uc_decomp\|sl_uc_ccc\|sl_uc_compose\|sl_uc_grapheme\|sl_uc_props' '$work/symbols'"
+tables=$(sed -n 's/.*\[tables.odin\]::\([a-z_]*\).*/\1/p' "$work/symbols" | LC_ALL=C sort | tr '\n' ' ')
+check "lower has the tables of case and no others: $tables" [ "$tables" = "case_ignorable case_of case_parts cased cases " ]
 check "lower says ß is SS" sh -c "[ \"\$('$work/lower' Straße)\" = 'straße STRASSE' ]"
 
 rm -rf "$work"

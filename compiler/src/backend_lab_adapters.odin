@@ -184,11 +184,11 @@ lab_con_yes :: proc(c: ^Lab_Con, truth: int) {
 	lab_mem_op(&c.b, .Return, a = lab_con_pick(c, truth, lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)))
 }
 
-// A panic of one of `any`'s helpers, said where the call of `any` that asked is: see sl_test_any_place in runtime/sl_tests.c.
+// A panic of one of `any`'s helpers, said where the call of `any` that asked is.
 lab_con_panic_any :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	c: Lab_Con
 	if len(call.params) != 1 || !lab_con_adapter(&c, g, call) do return nil
-	place := lab_con_words(&c, "sl_test_any_place", {}, .I64)
+	place := lab_con_words(&c, "sl_any_place", {}, .I64)
 	lab_con_words(&c, g.tasks ? "sl_panic_string_soft" : "sl_panic_string", {place, 0})
 	lab_con_zero(&c)
 	return lab_con_end(&c)

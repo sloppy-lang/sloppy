@@ -13,6 +13,7 @@ lab_ir_main :: proc(p: ^Lab_IR_Program, bodies: map[string]^Lab_Function, entrie
 	main.g = p.gen
 	main.fn.params[1], main.fn.code[1].kind = .Obj, .Obj
 	main.fn.frame = "main"
+	lab_ir_main_uses(&main, p)
 	if len(p.rule_entries) > 0 || program_limited {
 		start := len(p.rule_entries) > 0 ? "sl_ir_rules_start" : "sl_ir_limited_start"
 		ready := lab_con_words(&main, start, {}, .I64)
@@ -84,6 +85,12 @@ lab_ir_main :: proc(p: ^Lab_IR_Program, bodies: map[string]^Lab_Function, entrie
 	status := lab_con_words(&main, "sl_out_end", {panicked}, .I64)
 	append(entries, lab_entry_end(&main.b, status))
 	return true
+}
+
+// What isn't in every program: without these calls the linker leaves the scheduler out, and in a release what says the functions after a panic.
+lab_ir_main_uses :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
+	if p.gen.tasks do lab_con_words(main, "sl_tasks_use", {})
+	if p.release && lab_line_tables && lab_sanitizer == "" do lab_con_words(main, "sl_trace_use", {})
 }
 
 // What `main` does before the program's own: the collector's and sharing's tables, then each top-level `let` worked out at start.
@@ -179,7 +186,7 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 		if ct.type.kind == .Named && ct.type.info == c.prelude.types["$LocalFrame"] && p.gen.tasks {
 			frames := lab_con_frames(p.gen, ct.type, "frames_for_core")
 			if frames == nil do return "unsupported task-local frame"
-			frames.c_gives_address = true // C's is `SlObj *(*)(SlObj *, bool (*)(SlObj *))`: see tasks.c
+			frames.c_gives_address = true // as rt/tasks' `Frames_For_Core` does
 			append(entries, frames^)
 		}
 		if is_decimal(ct.type) || lab_interface(ct.type) {

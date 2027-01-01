@@ -582,7 +582,7 @@ struct Writer {
     // differs, and only release builds send it.
     bool narrowed = false;
     const StringSet<> *before = nullptr; // see `narrow_before`
-    // Whether it's a release that our own optimizer went over. LLVM is then told what its own passes find in any other one, or the runtime's C says:
+    // Whether it's a release that our own optimizer went over. LLVM is then told what its own passes find in any other one, or the runtime says:
     // which calls can be a jump (`mark_tails`), and which way a branch on an object's flags usually goes (`say_usual`).
     bool ours = false;
     unsigned width(const LabInst &ins) const {
@@ -793,7 +793,7 @@ struct Writer {
     // Where a branch asks whether an object has flags, this says that it usually has none. They're the 2 bytes at 4 in one (SlObj in sloppy.h), and an
     // object that has some is a literal, is shared by tasks, has a `Weak` to it, or is waited on.
     //
-    // The runtime's C says it at each retain and release (SL_UNLIKELY), and our optimizer puts those where they're called without that. Told nothing,
+    // The runtime says it at each retain and release (`intrinsics.expect`), and our optimizer puts those where they're called without that. Told nothing,
     // LLVM takes a number for one that isn't 0. It then goes on with what an object with flags needs, and the usual way through each retain and
     // release is a jump over it. This only says where to put what: either way does what it did.
     //
@@ -2444,7 +2444,7 @@ std::string import_runtime(Module &module, const Runtime &runtime, const StringS
         bool plain = true;
         for (const Argument &arg : f->args())
             plain &= !arg.hasByValAttr() && !arg.hasStructRetAttr() && !arg.hasInAllocaAttr() && !arg.hasPreallocatedAttr();
-        // What the runtime marks always_inline is imported whatever its size: the kit's sl_alloc, for one (see the end of sloppy.c).
+        // What the runtime marks always_inline is imported whatever its size: `sl_alloc`, for one (see RELEASE in rt/core/memory.odin).
         if (!plain || (f->getInstructionCount() > room && !f->hasFnAttribute(Attribute::AlwaysInline)))
             continue;
         chosen.insert(f);
@@ -2718,7 +2718,7 @@ void align_functions(Module &module) {
 // program's. Every function defined here gets the sanitizer's attribute, which is what the pass instruments, keeps its frame
 // pointer, as -fno-omit-frame-pointer does (ASan's and TSan's own unwinder follows frame pointers for the stack of a malloc, a
 // free or an access), and has unwind tables, which a report's slow unwinder reads. UBSan is no pass of LLVM's: clang writes
-// its checks as it writes C, so the program's code gets none, and the runtime's C, compiled with it, keeps them.
+// its checks as it writes C, so the program's code gets none, and a package's C, compiled with it, keeps them.
 void sanitize_functions(Module &module, StringRef sanitizer) {
     for (Function &f : module) {
         if (f.isDeclaration())

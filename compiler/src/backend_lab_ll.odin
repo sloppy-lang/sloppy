@@ -139,7 +139,7 @@ ll_kind :: proc(kind: Lab_ABI_Kind) -> (LL_Ty, string) {
 
 // For wasm32, a function of the program's takes and gives an address, a `bool` and nothing as a word, i64, as calls to it say one or
 // the other and wasm checks that a call and what it calls agree, and a call through an address in one is the same. One that the
-// runtime's C calls through its address (`natural`: Lab_Function.c_form, a drop, a share or a trace) takes and gives what its kinds say,
+// runtime calls through its address (`natural`: Lab_Function.c_form, a drop, a share or a trace) takes and gives what its kinds say,
 // `ptr`, `zeroext i1` and `void`, as C does, and so does a call through an address in it, to C's function that visits. C is given what
 // it takes: see Lab_LL.c_params.
 @(private = "file")
@@ -881,7 +881,6 @@ lab_ll_module :: proc(module: ^Lab_ABI_Module, target: Lab_LL_Target) -> string 
 // A program's data, which a native build writes as objects of its own (backend_lab_small_elf.odin, backend_lab_constants.odin): the
 // literals, the units, the table of shared types and the global slots.
 Lab_LL_Data :: struct {
-	main:     string, // what C calls the program's `main`: `__main_argc_argv`, or `sl_program_main` beside the scheduler
 	literals: []Lab_Data,
 	units:    []Lab_Unit,
 	shares:   []Lab_Share_Row,
@@ -957,7 +956,7 @@ ll_print :: proc(w: ^Lab_LL, data: ^Lab_LL_Data) -> string {
 	strings.write_string(&out, strings.to_string(functions))
 	// wasi-libc's start calls C's `main` by this name, with C's types.
 	if target == .Wasm32 && "main" in w.defined {
-		fmt.sbprintf(&out, "\ndefine i32 @%s(i32 %%c, ptr %%v) {{\n  %%w = zext i32 %%c to i64\n  %%p = ptrtoint ptr %%v to i64\n  %%r = call i64 @lab_main_words(i64 %%w, i64 %%p)\n  %%t = trunc i64 %%r to i32\n  ret i32 %%t\n}}\n", data != nil && data.main != "" ? data.main : "__main_argc_argv")
+		fmt.sbprintf(&out, "\ndefine i32 @__main_argc_argv(i32 %%c, ptr %%v) {{\n  %%w = zext i32 %%c to i64\n  %%p = ptrtoint ptr %%v to i64\n  %%r = call i64 @lab_main_words(i64 %%w, i64 %%p)\n  %%t = trunc i64 %%r to i32\n  ret i32 %%t\n}}\n")
 	}
 	if target == .X86_64 do strings.write_string(&out, "\nattributes #0 = { \"probe-stack\"=\"inline-asm\" }\n")
 	return strings.to_string(out)
@@ -1032,7 +1031,9 @@ ll_data :: proc(w: ^Lab_LL, b: ^strings.Builder, data: ^Lab_LL_Data) {
 			fmt.sbprintf(values, "%s %s", type, value)
 		}
 		at := 0
-		for r in d.refs {
+		refs := slice.clone(d.refs[:], context.temp_allocator) // in whichever order the datum was filled in
+		slice.sort_by(refs, proc(a, b: Lab_Datum_Ref) -> bool {return a.at < b.at})
+		for r in refs {
 			if r.at > at do piece(&types, &values, fmt.aprintf("[%d x i8]", r.at - at), ll_byte_array(d.bytes[at:r.at]))
 			target := r.name == "" ? "@.empty" : ll_name(r.name)
 			piece(&types, &values, "ptr", fmt.aprintf("getelementptr (i8, ptr %s, i64 %d)", target, r.add))

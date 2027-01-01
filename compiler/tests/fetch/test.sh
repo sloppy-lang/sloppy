@@ -57,7 +57,7 @@ elif [ "$only" = upload ]; then
     [ -n "$one_run" ] || build "$work/duplex-release" build/sloppy build --release -o "$work/duplex-release" tests/fetch/duplex.slop
 else
     # shellcheck disable=SC2086
-    build "$work/fuzz" $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -pthread -Ilib -Iruntime tests/fetch/fuzz.c lib/fetch.c runtime/tasks.c runtime/sloppy.c -lm -o "$work/fuzz"
+    build "$work/fuzz" $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -pthread -Ilib -Iruntime tests/fetch/fuzz.c lib/fetch.c build/kit/runtime/asan/runtime.o -lm -o "$work/fuzz"
     # shellcheck disable=SC2086
     build "$work/h2" $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -Ilib tests/fetch/h2.c lib/hpack.c lib/h2.c -o "$work/h2"
     for program in client2 server client upload duplex forked; do

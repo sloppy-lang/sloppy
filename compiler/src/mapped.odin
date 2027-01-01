@@ -308,7 +308,7 @@ UNSTABLE :: "?"
 // The program said what `stat` said of each path as it was about to read it, and that's compared with what `stat` says once it's hashed
 // here. Where they differ, or a path read twice said two things, the file changed while the program ran, so what it made came from some
 // of what was there before, and the hash is of what's there now: the line is UNSTABLE instead, and what was made is used this once and made
-// again next time. The program said `?` itself for a file that kept changing as it was about to read it: see `LIMITED_READS`.
+// again next time. The program said `?` itself for a file that kept changing as it was about to read it: see `program_limited`.
 //
 // What it read that couldn't be followed is said in `untracked`, and adds an UNSTABLE line: a path too long for the list or with a line
 // break in it, or a program it started that it didn't also read. A program it did read is in the list, so a new one makes it again, and what
@@ -409,8 +409,8 @@ ir_checker_key :: proc() -> string {
 		runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
 		// Chosen by `--backend`: the kit's.
 		if backend != .Default do plugin, runtime = kit_writer, kit_runtime
-		ir_checker_identity = fmt.aprintf("ir-2:%t:%s:%s:%s", ir_only_release, read_state(plugin), read_state(fmt.tprintf("%s/artifacts.sha256", runtime)),
-		                                 read_state(fmt.tprintf("%s/rules.id", runtime)), allocator = base_runtime.heap_allocator())
+		ir_checker_identity = fmt.aprintf("ir-3:%t:%s:%s", ir_only_release, read_state(plugin), read_state(fmt.tprintf("%s/artifacts.sha256", runtime)),
+		                                  allocator = base_runtime.heap_allocator())
 	}
 	return ir_checker_identity
 }

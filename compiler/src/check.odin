@@ -298,6 +298,7 @@ Checker :: struct {
 	libraries:    [dynamic]Loaded_Library, // what `import` brought in, each once
 	user_ast:     ^File_AST,
 	fixtures_used: bool, // something says `use`, so a test program has to end fixtures after each test
+	calls_any: bool, // something calls `any`, so a test program has the simulation
 	run_fixtures: [dynamic]^Fn_Info, // the ones for a whole run that something says `use` of
 	parsed:       map[string]Parsed_Package, // each directory the program imports, read and parsed by scan_for_sql, for when it's checked
 	// And each parsed package's imports of others, so a package with a `pub schema` can find the constraints others name on it.

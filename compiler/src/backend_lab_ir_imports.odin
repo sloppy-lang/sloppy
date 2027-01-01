@@ -379,10 +379,7 @@ lab_ir_embedded_header :: proc(name: string) -> (string, bool) {
 	switch name {
 	case "sloppy.h": return RUNTIME_H, true
 	case "sloppy_db.h": return RUNTIME_DB_H, true
-	case "sloppy_vector.h": return RUNTIME_VECTOR_H, true
-	case "sl_decimal.h": return RUNTIME_DECIMAL_H, true
-	case "tasks.h": return TASKS_LIB.h, true
-	case "sl_unicode.h": return UNICODE_LIB.h, true
+	case "tasks.h": return TASKS_H, true
 	case "websocket.h": return WEBSOCKET_H, true
 	case "sl_sha1.h": return SHA1_H, true
 	case "sl_crc32.h": return CRC32_H, true
@@ -1920,11 +1917,6 @@ lab_ir_library_path :: proc(linked: []string) -> []string {
 		if dir != "" do add_once(&out, aprintf("-L%s", dir))
 	}
 	return out[:]
-}
-
-lab_ir_prepared_asks_cancelled :: proc(prepared: []Lab_IR_Prepared) -> bool {
-	for p in prepared do for symbol in p.undefined do if symbol == "sl_cancelled" do return true
-	return false
 }
 
 // The prepared archives for this program. C compiled against the runtime's

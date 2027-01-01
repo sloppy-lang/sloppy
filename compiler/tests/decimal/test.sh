@@ -57,7 +57,7 @@ carried build/sloppy "$work/wire.slop" "$work/wire.carries"
 check "JSON is read into a Decimal directly" grep -qx 'fn $readJsonDecimal' "$work/wire.carries"
 
 carried build/sloppy tests/image/plain.slop "$work/plain.carries"
-check "a program with no Decimal has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -q 'sl_decimal\|Decimal' '$work/plain.carries'"
+check "a program with no Decimal has none of it" [ -s "$work/plain.carries" ] && check "not even a name" sh -c "! grep -q 'sl_ir_dec\|decimal::\|Decimal' '$work/plain.carries'"
 # Settings and a tool's own arguments write a `Decimal` out in full before it's read, as an operator's is trusted, and only where one is read.
 carried build/sloppy tests/run/config.slop "$work/config.carries"
 carried build/sloppy tests/run/cli.slop "$work/cli.carries"

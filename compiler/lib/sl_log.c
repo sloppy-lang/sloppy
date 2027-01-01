@@ -495,7 +495,7 @@ static void on_signal(int sig) {
     raise(sig); /* it's blocked until this handler returns, and then it's what ends the program, as it would have */
 }
 
-/* Only once there's a thread is there anything to lose, and only what nobody else has spoken for. Anything that takes these signals later is welcome to them: see tasks.c. */
+/* Only once there's a thread is there anything to lose, and only what nobody else has spoken for. Anything that takes these signals later is welcome to them: see rt/tasks/stop_signals.odin. */
 static void watch_for_signals(void) {
     static bool done;
     if (done) return;
@@ -655,7 +655,7 @@ static void hear_about_the_end(void) {
 
 static bool can_write(int fd) {
 #ifdef __APPLE__
-    /* As in tasks.c: poll on macOS isn't reliable about terminals. */
+    /* As in rt/tasks/schedule.odin: poll on macOS isn't reliable about terminals. */
     fd_set writable;
     FD_ZERO(&writable);
     FD_SET(fd, &writable);

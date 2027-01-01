@@ -7,7 +7,7 @@ import "core:strings"
 
 /*
 `any<T>()`, behind `import std/test`, is a value of `T` that a `sim test`'s seed picks. Making one is the prelude's `__anyOf`, written in Sloppy with
-`match type`, `fieldsOf` and `variantsOf`, and runtime/any.c keeps the choices a run drew and shrinks a failing run's. What's here is what only the
+`match type`, `fieldsOf` and `variantsOf`, and rt/any keeps the choices a run drew and shrinks a failing run's. What's here is what only the
 compiler knows: whether a call is somewhere a seed picks values, whether its type can be made at all, which of a union's variants end soonest, and
 the bounds a type's rule writes out on its fields, so most of what's made keeps it the first time.
 */
@@ -16,6 +16,7 @@ checking_test: ^Test_Decl // the test whose own body is being checked, which say
 
 // A call of `any<T>()`, or of `c.any<T>()` in a type's own `any`: in a test that has seeds, and of a type it can make.
 check_any_call :: proc(e: ^Expr, f: ^Fn_Info, fresh: []^Type) {
+	c.calls_any = true
 	if f.owner == nil && checking_test != nil && c.in_fn == nil && !checking_test.is_sim {
 		report(c.file, e.pos, e.end, "`any` only makes values in a `sim test`, whose seed picks them", fmt.tprintf("Write `sim test \"%s\" {{ ... }}`, which runs once for each of 100 seeds and shrinks a failure to the smallest that still fails.", checking_test.name))
 		return

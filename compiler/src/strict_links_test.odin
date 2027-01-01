@@ -32,30 +32,6 @@ logging_alone_links_no_scheduler :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// C in an archive that calls `sl_cancelled`, which nothing this build reads has the name of, is told so, not shown the linker's words.
-@(test)
-c_in_an_archive_that_asks_is_told :: proc(t: ^testing.T) {
-	env, cache := fresh_cache("asks_archive_strict")
-	cwd, _ := os.get_working_directory(context.allocator)
-	dir := fmt.aprintf("%s/%s/program", cwd, cache)
-	impl :: "#include <stdint.h>\n#include <stdbool.h>\n#include <time.h>\n#define CAT(a, b) a##b\nbool CAT(sl_, cancelled)(void);\nint64_t work(int64_t ms) { for (int64_t i = 0; i < ms; i++) { if (CAT(sl_, cancelled)()) return -1; struct timespec t = {0, 1000000}; nanosleep(&t, NULL); } return ms; }\n"
-	main :: "import std/time { Duration }\nimport std/tasks { Cancel }\nlink \"built/libask.a\"\n\nextern \"api.h\" {\n  blocking fn work(ms: int): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => {\n      let r = Cancel.after(Duration.millis(20)).run(() => Ok(work(3000)))\n      print(\"${r.isErr()}\")\n    })\n  }\n}\n"
-	write_program(t, dir, {{"main.slop", main}, {"api.h", "#include <stdint.h>\nint64_t work(int64_t ms);\n"}, {"built/impl.c", impl}})
-	for command in ([][]string{{"clang", "-c", "built/impl.c", "-o", "built/impl.o"}, {"ar", "rcs", "built/libask.a", "built/impl.o"}}) {
-		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command, working_dir = dir})
-		testing.expectf(t, state.exit_code == 0, "%v: %s", command, string(stderr))
-	}
-	for mode in ([]string{"", "--release"}) {
-		args := make([dynamic]string)
-		append(&args, "build")
-		if mode != "" do append(&args, mode)
-		append(&args, "-o", "out", "main.slop")
-		code, output := sloppy_in_env(dir, env, ..args[:])
-		testing.expectf(t, code == 1 && output == "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names.\n", "an archive, %s: exit %d:\n%s", mode, code, output)
-	}
-	_ = os.remove_all(cache)
-}
-
 // A test program for `--bench` or `--counters` has no tasks unless what it measures needs them (measuring_tests_leave_tasks_out), and a test in it
 // fails as any does: an `assert` or a `try` in its body says why and ends it, its defers run, and the next test runs; one in a
 // function it calls ends the run, as a panic does.

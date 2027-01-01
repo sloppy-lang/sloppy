@@ -28,6 +28,7 @@
 #include "gooey.h"
 #include "nanosvg.h"
 #include "nanosvgrast.h"
+#include "sloppy.h"
 
 /* Layer-shell surfaces are Wayland's, so they're only built on Linux. Normal windows use SDL and need none of this. */
 #ifdef __linux__
@@ -778,9 +779,6 @@ static void frame_loop_wake(void) {
         SDL_PushEvent(&e);
     }
 }
-
-/* In sloppy.c, and set by a program with tasks: the scheduler shares this thread, so this is how a frame lets it run. */
-extern int (*sl_frame_tasks_hook)(int64_t wait_ms, int64_t *due_ms, int *reactor_fd);
 
 /* A task waiting on a socket, a timer or the blocking pool only wakes when the frame loop asks the scheduler, which it does before waiting.
  * So while the loop waits for SDL, this thread waits on the reactor's descriptor and wakes the loop the way a stream does. It touches none of

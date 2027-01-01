@@ -2,7 +2,7 @@
 // presses Stop, which is the only way to stop one that never gives way. It has WASI over a file system that's only in memory and
 // starts empty, and no sockets, processes or threads.
 //
-// Tasks are compiler/runtime/tasks.c's SL_WASM_JSPI, on JavaScript Promise Integration. Whatever enters the module is wrapped in
+// Tasks are compiler/rt/tasks/switch_wasm32.odin's, on JavaScript Promise Integration. Whatever enters the module is wrapped in
 // `WebAssembly.promising`, so it runs on a stack of its own that an import wrapped in `WebAssembly.Suspending` can suspend:
 //
 //   _start           the program, on the first stack, which is `main`'s task

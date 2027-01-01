@@ -94,7 +94,7 @@ enum {
     SL_SHARED = 1,   /* other threads may hold it, so counts are atomic */
     SL_IMMORTAL = 2, /* a literal or a singleton: never counted, never freed */
     SL_WEAK = 16,    /* a `Weak` refers to it. 4 and 8 are the cycle collector's, while it runs */
-    SL_WAITED_ON = 32, /* a channel no other thread has, with tasks waiting on it, which tasks.c counts if it goes to another core */
+    SL_WAITED_ON = 32, /* a channel no other thread has, with tasks waiting on it, which are counted if it goes to another core */
     SL_LEAF = 64,      /* an `Atom.leaf`'s cell: see `sl_atom_make_leaf` */
 };
 
@@ -208,10 +208,6 @@ void sl_share_walked(void);
 void sl_immortal_begin(void);
 void sl_immortal_end(void);
 extern const char *sl_starting;
-extern const char *sl_test_source; /* the file the running test is written in, which its snapshots are kept beside */
-extern bool sl_snapshot_differs; /* the last `snapshot` wasn't what's kept, for the test that called it to end on */
-bool sl_snapshot_checked(bool passed); /* what a test gave, unless a snapshot in it differed where nothing looked */
-bool sl_snapshot(SlString *name, SlString *text); /* whether `text` is what the snapshot of that name holds; it says what differs if not */
 void sl_threads_began(void); /* the first time a second thread is going to hold objects, so freed blocks start going where other threads can have them */
 bool sl_threads_many(void); /* whether that's happened, for what can do without a lock until it has */
 extern _Thread_local bool sl_worker_thread; /* one of the threads that work sent to another core runs on */
@@ -348,7 +344,7 @@ static inline uint64_t sl_map_hash_string(const SlString *s) { return sl_map_has
 /* These take ownership of the text, so that it can be reused if nothing else holds it. These two are ASCII's. */
 SlString *sl_string_lower(SlString *s);
 SlString *sl_string_upper(SlString *s);
-/* Unicode's, in sl_unicode.c, which only a program that calls one of them links. The first three take the text, and the rest lend it. */
+/* Unicode's, whose tables only a program that calls one of them has. The first three take the text, and the rest lend it. */
 SlString *sl_unicode_lower(SlString *s);
 SlString *sl_unicode_upper(SlString *s);
 SlString *sl_unicode_fold(SlString *s);
@@ -494,12 +490,11 @@ extern int64_t (*sl_fd_io_hook)(int fd, void *bytes, size_t len, bool write);
  * looked at or read, before it is, and when a process is started, the program it runs with its length negated, or NULL where that's looked for on PATH: a test
  * that depends on those can't be skipped just because its code is unchanged. */
 extern void (*sl_test_reads)(const char *path, int64_t len);
-extern unsigned char *sl_cover; /* that program's byte for each function, set when it's entered */
 #define SL_TEST_READS(path) do { if (sl_test_reads) sl_test_reads((path)->bytes, (path)->len); } while (0)
 /* How a write treats what's at the path: writes over it, writes only if nothing is there (failing otherwise), or appends. */
 typedef enum SlWriteHow { SL_WRITE_OVER, SL_WRITE_CREATE, SL_WRITE_APPEND } SlWriteHow;
 SlString *sl_write_file(SlString *path, SlString *text, SlWriteHow how, SlBlocking on); /* NULL on success, otherwise why not */
-SlString *sl_write_atomic(SlString *path, SlString *text, SlBlocking on); /* the same, replacing the file in one step: see sloppy.c */
+SlString *sl_write_atomic(SlString *path, SlString *text, SlBlocking on); /* the same, replacing the file in one step */
 SlString *sl_fs_temp(SlString *dir, SlString *prefix, bool directory, SlString **error, SlBlocking on); /* the new file's or directory's path, or NULL and why not */
 
 SlString *sl_file_error(const char *what, const SlString *path, int code);
@@ -516,7 +511,7 @@ SlString *sl_list_dir(SlString *path, bool marked, SlStringList *out, SlBlocking
 bool sl_path_exists(SlString *path, SlBlocking on);
 bool sl_path_is_file(SlString *path, SlBlocking on);
 SlString *sl_env_get(SlString *name); /* NULL if it isn't set */
-int64_t sl_cpus(void); /* the CPUs this process may use: see sloppy.c */
+int64_t sl_cpus(void); /* the CPUs this process may use, by its affinity and its cgroup */
 int sl_read_small(const char *path, char *into, size_t room); /* a small file's start, ended with a NUL, and its length, or -1 */
 SlString *sl_fs_rename(SlString *from, SlString *to, SlBlocking on); /* these three are NULL on success, otherwise why not */
 SlString *sl_fs_remove(SlString *path, SlBlocking on);
@@ -532,8 +527,8 @@ SlString *sl_fs_sync(SlString *path, SlBlocking on); /* fsync: what's been writt
 bool sl_path_is_dir(SlString *path, SlBlocking on);
 SlString *sl_fs_real_path(SlString *path, SlString **error, SlBlocking on);
 
-/* `fs`'s longer work: a job the prelude makes, runs a step at a time and then reads; see `sl_fs_job_run` in sloppy.c. Arguments are lent, and what these return is
- * the caller's. `kind` is one of the SL_FS_JOB_ numbers there. */
+/* `fs`'s longer work: a job the prelude makes, runs a step at a time and then reads; see rt/core/file_jobs.odin. Arguments are lent, and what these return is
+ * the caller's. `kind` is a `Job_Kind` there. */
 typedef struct SlFsJob SlFsJob;
 SlFsJob *sl_fs_job_new(int64_t kind, SlString *path, SlString *to, int64_t number, bool replace);
 void sl_fs_job_free(SlFsJob *j); /* undoing a copy or a move that didn't finish, here and now */
@@ -595,7 +590,7 @@ SlFileResult sl_stdin_all(bool text, SlStdinRead on);
 /* One byte of stdin, for C of a library's own, as `term`'s, from what's been read already and then from stdin, so it and `stdin.readLine` share what each reads. Waits at most `wait_ns`, or
  * with no limit if it's negative. Gives the byte, -1 at the end of the input or if the task was stopped, or -2 if the time ran out. */
 int64_t sl_stdin_byte(int64_t wait_ns);
-/* What it waits and reads with: NULL, or in a program with tasks, tasks.c's, which park only the task, once `stdin.readFromC()` is called. `wait` waits up to `ns`
+/* What it waits and reads with: NULL, or in a program with tasks, the scheduler's, which park only the task, once `stdin.readFromC()` is called. `wait` waits up to `ns`
  * for something to read, and says 0 if there may be, 1 if the time ran out, or -2 if the task was stopped. Set only there, so other programs don't link them. */
 extern int (*sl_stdin_wait_hook)(int64_t ns);
 extern SlStdinRead sl_stdin_read_hook;
@@ -686,10 +681,18 @@ SlString *sl_bytes_adopt(SlBytes made, const char *where, const char *fn); /* th
  */
 bool sl_cancelled(void);
 
+/* The first byte from `p` that can't be in an HTTP field's value, or `end`: a control character other than a tab, or DEL. */
+const unsigned char *sl_field_unsafe_at(const unsigned char *p, const unsigned char *end);
+
+/* Set by a program with tasks, for a library that has a loop of its own on the program's thread, as std/gooey does for its frames: runs the tasks that can
+ * run and returns whether any did, or -1 if the one that called is unwinding. It waits for `wait_ms` at most. `due_ms` gets when one of their timers is due,
+ * or -1, and `reactor_fd` a descriptor that can be read when a task waiting on a file or a socket can run. */
+extern int (*sl_frame_tasks_hook)(int64_t wait_ms, int64_t *due_ms, int *reactor_fd);
+
 /* Bytes as text, as RFC 4648 has it: hex, base32 and base64 in both its alphabets, for `Bytes.toHex` and the rest, for `Bytes` on the wire, and for the
- * libraries that send them. They're here, each `static inline`, so a program or a library that calls none of them has none of them: in sloppy.c, the
- * constants their loops are made into would stay in every program, used or not. The encoders take the length as a number and their bytes through `restrict` pointers. Otherwise a store through `out` could be to
- * the length or to `in`, as far as the C compiler knows, so it would read the length again for each byte and couldn't use vectors. */
+ * libraries that send them. They're here, each `static inline`, so a library that calls none of them has none of them. The encoders take the length as a
+ * number and their bytes through `restrict` pointers. Otherwise a store through `out` could be to the length or to `in`, as far as the C compiler knows, so
+ * it would read the length again for each byte and couldn't use vectors. */
 static const char SL_BASE64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static const char SL_BASE64URL[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -947,18 +950,5 @@ int64_t sl_out_unbase_fault(const SlString *text, int64_t kind);
 int64_t sl_out_div(int64_t a, int64_t b);
 int64_t sl_out_rem(int64_t a, int64_t b);
 void sl_out_drop_cell(SlObj *cell);
-
-/* `any<T>()` in a `sim test`, which runtime/any.c has, and only a test program that calls it. At the end, so what's above keeps its lines in a debug build. */
-extern const char *sl_any_called_as; /* what the value `any` is about to make is bound to, set at the call */
-SlString *sl_any_refused(void);
-int64_t sl_any_size(void);
-int64_t sl_any_draw(int64_t bound);
-int64_t sl_any_draw_as(int64_t bound, int64_t value);
-SlString *sl_any_label(void);
-bool sl_any_telling(void);
-void sl_any_gave_up(void);
-extern long long sl_any_deadline_ms; /* when a test with a timeout has to be over, on CLOCK_MONOTONIC in milliseconds, set where its timeout runs it */
-void sl_any_tell(const SlString *label, const SlString *text);
-bool sl_any_test(bool (*test)(void)); /* what runs a `sim test`'s seeds in such a program, shrinking what fails */
 
 #endif

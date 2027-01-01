@@ -179,7 +179,7 @@ export function ask(tool: Tool, code: string, run: boolean, file = "main.slop", 
 // itself. Without `ll`, the answer is all there is to show.
 // It says nothing of the program's types, which is several more runs of the compiler and is what `ask` is for: this is between Run and
 // the output.
-// `sigs` is what `emit-ll` reads of the runtime's C. What the compiler can't write as IR, as what isn't available in a build for WebAssembly, is what Run says.
+// `sigs` is what the runtime's functions take, for `emit-ll`. What the compiler can't write as IR, as what isn't available in a build for WebAssembly, is what Run says.
 export function emit(tool: Tool, code: string, file: string, beside: Files = {}, sigs: string): { answer: Answer; ll?: string } {
   const { found, good } = checked(tool, code, file, beside, sigs);
   if (!good) return { answer: { problems: found } };

@@ -10,13 +10,6 @@ import "core:sync"
 import "core:sys/posix"
 import "core:thread"
 
-lab_runtime_id :: proc() -> string {
-	// The optional debug cut library has its own stamp.
-	return aprintf("%s:%s:%s:%s:%s:%s", lab_runtime_prefix(), sha256_hex(transmute([]u8)RUNTIME_PARTS[0]),
-	               sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)RUNTIME_VECTOR_H),
-	               sha256_hex(transmute([]u8)UNICODE_LIB.c), sha256_hex(transmute([]u8)UNICODE_LIB.h))
-}
-
 // Starts writing the program's bodies, once every call in them is named. The writer has the literals as they are now: a helper can add
 // more, which are checked on their own once all are made. It packs the bodies once it's told nothing else reads their code: see
 // lab_ir_helpers.
@@ -382,13 +375,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	facts := len(prepared) > 0 ? prepared[0].read : nil
 	p := Lab_IR_Program{imports = imports, facts = facts}
-	if len(roots) > 0 || program_limited {
-		if stamp, known := lab_kit_stamp(kit, "rules.id"); !known {
-			expected := aprintf("%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)RULES_LIMITS),
-			                    sha256_hex(#load("../runtime/sl_rules_ir.c")), sha256_hex(transmute([]u8)LIMITED_READS))
-			if !lab_kit_stamp_right(kit, "rules.id", stamp, expected) do return "missing or stale rules runtime; run prepare29.py"
-		}
-	}
 	// Instantiating a template can make another, now concrete rule
 	// question. Answer it and rediscover from the checked instances:
 	// a proved construction no longer needs a runtime predicate. Do
@@ -464,9 +450,10 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if release && parts && !sanitized && !ir_only_symbols && !lab_line_tables && !lab_testing && os.get_env("SLOPPY_LAB_SAME", context.temp_allocator) != "0" do lab_ir_same(&p, &entries)
 	lab_stage("resolve", aprintf("%d helpers, %d off the main thread, %d of those again", p.helpers[0], p.helpers[1], p.helpers[2]))
 	if lab_testing {
-		lab_cover_finish(&p, entries[:])
+		covered := lab_cover_finish(&p, entries[:])
 		// The child `--since` starts for what each function is needs nothing written.
 		if since_identities_out != "" do since_write_found(file, since_identities_out)
+		lab_ir_test_table(&p, covered)
 	}
 	sqlite_driver := aprintf("sqlite%s%s", p.gen.tasks ? "-tasks" : "", c.libraries_imported["notify"] ? "-notify" : "")
 	// Entry construction can discover additional imports such as drops.
@@ -638,19 +625,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 @(private = "file")
 lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) -> string {
 	runtime, artifacts := kit.runtime, kit.manifest
-	// What every part's stamp starts with: the runtime's and the scheduler's sources. Like each stamp, worked out only for one this compiler
-	// hasn't found right before.
-	tasks_stamp :: proc() -> string {
-		return aprintf("%s:%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_PARTS[0]),
-		               sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)RUNTIME_VECTOR_H),
-		               sha256_hex(transmute([]u8)TASKS_LIB.c), sha256_hex(transmute([]u8)TASKS_LIB.h))
-	}
-	if p.gen.tasks || len(p.bundles) != 0 {
-		if p.gen.tasks {
-			if stamp, known := lab_kit_stamp(kit, "tasks.id"); !known && !lab_kit_stamp_right(kit, "tasks.id", stamp, tasks_stamp()) {
-				return "missing or stale tasks runtime; run prepare29.py"
-			}
-		}
+	if len(p.bundles) != 0 {
 		for key, signatures in p.bundles {
 			abi := key
 			if key == "gooey" && !path_exists(aprintf("%s/gooey.abi", runtime)) do return aprintf("%s%s", LAB_IR_WRONG, kit_lacks_gooey())
@@ -662,7 +637,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				if notify do stamp, abi = "sqlite-notify", sqlite_driver
 				name := aprintf("%s.id", stamp)
 				if found, known := lab_kit_stamp(kit, name); !known {
-					wanted := aprintf("%s:%s:%s:%s:%s:%s:%s", tasks_stamp(), sha256_hex(transmute([]u8)RUNTIME_SQLITE_H),
+					wanted := aprintf("%s:%s:%s:%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)RUNTIME_SQLITE_H),
 					                  sha256_hex(transmute([]u8)RUNTIME_DB_H), sha256_hex(transmute([]u8)PRELUDE_SQL),
 					                  sha256_hex(transmute([]u8)PRELUDE_ENGINE), sha256_hex(transmute([]u8)PRELUDE_SQLITE),
 					                  sha256_hex(transmute([]u8)SQLITE_DECIMAL_C))
@@ -680,7 +655,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				if notify do stamp, abi = "pg-notify", "pg-tasks-notify"
 				name := aprintf("%s.id", stamp)
 				if found, known := lab_kit_stamp(kit, name); !known {
-					wanted := lab_ir_sql_stamp(key, tasks_stamp())
+					wanted := lab_ir_sql_stamp(key, lab_headers_id())
 					if notify {
 						lib := find_library("notify")
 						wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.postgres))
@@ -700,7 +675,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 					if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a; run prepare29.py"
 				}
 				if !known {
-					wanted := aprintf("%s:%s:%s:%s", tasks_stamp(), sha256_hex(transmute([]u8)lib.slop),
+					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
 					if key == "crypto" || key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)SHA1_H))
 					if key == "crypto" do wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)CRYPTO_OPENSSL_LIB.c), sha256_hex(transmute([]u8)CRYPTO_ARGON2_LIB.c))
@@ -748,20 +723,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				if lab_target.triple != "" && name not_in prototypes && strings.contains(name, "_tls_") do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
 				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", abi, name, sig, prototypes[name])
 			}
-		}
-	}
-	if p.gen.cut_used {
-		if stamp, known := lab_kit_stamp(kit, "cut.id"); !known {
-			expected := aprintf("%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)CUT_C),
-			                    sha256_hex(transmute([]u8)RUNTIME_PARTS[2]))
-			if !lab_kit_stamp_right(kit, "cut.id", stamp, expected) do return "missing or stale cut runtime; run prepare29.py"
-		}
-	}
-	if p.gen.uses_decimal {
-		if stamp, known := lab_kit_stamp(kit, "decimal.id"); !known {
-			expected := aprintf("%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)RUNTIME_DECIMAL_H),
-			                    sha256_hex(#load("../runtime/sl_decimal_ir.c")))
-			if !lab_kit_stamp_right(kit, "decimal.id", stamp, expected) do return "missing or stale decimal runtime; run prepare29.py"
 		}
 	}
 	return ""
@@ -871,16 +832,8 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
                                release, evaluator: bool, objects: ^[dynamic]string) -> string {
 	artifacts := kit.manifest
 	first_runtime := len(objects^)
-	append(objects, aprintf("%s/%s", runtime, release ? "runtime-release.o" : "runtime.o"))
-	// With `-g` or a sanitizer, a panic names the functions it went through, which the runtime has SL_TRACE for.
-	if release && lab_line_tables {
-		if "trace.o" not_in artifacts do return "missing trace.o; run prepare29.py"
-		append(objects, aprintf("%s/trace.o", runtime))
-	}
-	if evaluator || program_limited do append(objects, aprintf("%s/rules.o", runtime))
-	if p.unicode do append(objects, aprintf("%s/unicode.o", runtime))
-	if p.gen.cut_used do append(objects, aprintf("%s/cut.o", runtime))
-	if p.gen.uses_decimal do append(objects, aprintf("%s/decimal.o", runtime))
+	// The whole runtime is one object, of which the linker leaves out what the program doesn't use. A sanitized one is the same for `--release`.
+	append(objects, aprintf("%s/%s", runtime, release && lab_sanitizer == "" ? "runtime-release.o" : "runtime.o"))
 	if "sqlite" in p.bundles {
 		append(objects, aprintf("%s/%s%s.o", runtime, sqlite_driver, c.sqlite_decimal ? "-decimal" : ""))
 		if c.sqlite_decimal do append(objects, aprintf("%s/sqlite-extension.o", runtime))
@@ -940,12 +893,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	if lab_target.triple != "" && (tls || openssl) && "libssl.a" not_in artifacts do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(tls ? "TLS, with OpenSSL," : "What `import std/crypto` does with OpenSSL"))
 	if tls do append(objects, "-lssl")
 	if tls || openssl do append(objects, "-lcrypto")
-	// C the program links that asks `sl_cancelled` is answered by tasks.c built with SL_BLOCKING_C, or a false one without tasks.
-	asks := lab_ir_prepared_asks_cancelled(prepared)
-	if p.gen.tasks do append(objects, aprintf("%s/%s", runtime, asks ? "tasks-blocking.o" : "tasks.o"))
-	else if asks do append(objects, aprintf("%s/cancelled.o", runtime))
 	if p.gen.tasks || "log" in p.bundles do append(objects, "-lpthread")
-	if why := lab_ir_test_objects(p, kit, objects); why != "" do return why
 	for path in objects^[first_runtime:] {
 		if strings.has_prefix(path, "-") do continue
 		name := path[len(runtime)+1:]
@@ -985,10 +933,8 @@ lab_libc_packs :: proc(lines: []string) -> bool {
 	return false
 }
 
-// Links, as `exec` runs a command, and says why a link failed where that's the program's, in the compiler's words: C of the program's that
-// calls `sl_cancelled` from a library linked as it was built, an archive, which no C this build reads names, so nothing answers it. A
-// build links what answers it where the C it compiles has its name. And what a header defines, that
-// a linked file defines again: see explain_strict_link. What the linker says is shown as it said it, after that.
+// Links, as `exec` runs a command, and says why a link failed where that's the program's, in the compiler's words: what a header defines, that a linked
+// file defines again. See explain_strict_link. What the linker says is shown as it said it, after that.
 @(private = "file")
 lab_ir_link :: proc(command: []string) -> (said: string, linked: bool) {
 	run := run_child(command, capture = true)
@@ -999,10 +945,6 @@ lab_ir_link :: proc(command: []string) -> (said: string, linked: bool) {
 	}
 	if run.code == 0 do return "", true
 	told := string(run.stderr)
-	if undefined := undefined_symbols(told); len(undefined) == 1 && undefined[0] == "sl_cancelled" {
-		return strings.concatenate({LAB_IR_WRONG, "C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n",
-		                            "  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names."}), false
-	}
 	if why := explain_strict_link(told); why != "" do fmt.eprint(why)
 	fmt.eprintfln("sloppy: %s failed:\n%s", command[0], told)
 	return "link failed", false

@@ -37,7 +37,6 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	case is_decimal(t):
 		ct.name, ct.rc = "SlDecimal", true
 		ct.held, ct.held_drop = ct.lab_id, aprintf("lab_drop_%s", ct.lab_id)
-		g.uses_decimal = true
 	case t.kind == .Void, t.kind == .Never, t.kind == .Prim:
 	case lab_nominal_int(t), lab_float_word(t), lab_f32_type(t):
 		if ct.name == "" do return false

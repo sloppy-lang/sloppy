@@ -1420,7 +1420,7 @@ fn Bytes.toBase32(self, padding: bool = true): string { return sl_bytes_base32(s
 // character with bits it couldn't have is an `Err`.
 fn Bytes.fromBase32(text: string): Result<Bytes, Error> { return $unbased(text, 5, "base32") }
 
-// By its number in runtime/sloppy.c: 4 for hex, 5 for base32, 6 for base64 and 7 for base64url.
+// By its number in rt/core/encodings.odin: 4 for hex, 5 for base32, 6 for base64 and 7 for base64url.
 fn $unbased(text: string, kind: int, name: string): Result<Bytes, Error> {
   if let bytes = sl_bytes_unbase(text, kind) { return Ok(bytes) }
   let fault = sl_bytes_unbase_fault(text, kind)
@@ -3843,7 +3843,7 @@ fn fs.move(from: string, to: string, replace: bool = false, progress: mutable fn
   return $fsCopy(sl_fs_job_new(6, from, to, 0, replace), progress)
 }
 
-// `fs`'s longer work, which C does a step at a time on the blocking pool: see `sl_fs_job_run` in runtime/sloppy.c.
+// `fs`'s longer work, which the runtime does a step at a time on the blocking pool: see `sl_fs_job_run` in rt/core/file_jobs.odin.
 extern "sloppy.h" checked {
   type $FsJob = "SlFsJob *" drops sl_fs_job_free
   fn sl_fs_job_free(job: $FsJob)

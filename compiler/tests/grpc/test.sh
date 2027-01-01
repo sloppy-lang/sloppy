@@ -599,7 +599,7 @@ part_costs() {
     carried build/sloppy tests/grpc/small-server.slop "$work/small-server.carries"
     check "a server has none of the client half, or of fetch" sh -c "[ -s '$work/small-server.carries' ] && ! grep -q 'sl_fetch\|^fn unary$\|^fn connect$' '$work/small-server.carries'"
     # The descriptors grpc.service writes into its package are only there in a program that serves them, and so are health and reflection.
-    check "a server without reflection carries no descriptors, and neither health nor reflection" sh -c "[ -s '$work/small-server.carries' ] && ! grep -q 'descriptors\|grpc.health\|ServerReflection\|CgtoZWxsby5wcm90' '$work/small-server.carries'"
+    check "a server without reflection carries no descriptors, and neither health nor reflection" sh -c "[ -s '$work/small-server.carries' ] && ! grep -q '^fn .*[dD]escriptors$\|grpc.health\|ServerReflection\|CgtoZWxsby5wcm90' '$work/small-server.carries'"
     carried build/sloppy tests/grpc/small-reflection.slop "$work/small-reflection.carries"
     check "one with reflection carries its own and the package's descriptors, and nothing of health's" sh -c "grep -q 'ServerReflection' '$work/small-reflection.carries' && grep -q 'CgtoZWxsby5wcm90' '$work/small-reflection.carries' && ! grep -q 'grpc.health' '$work/small-reflection.carries'"
     check "a server mounted with grpc has none of gRPC-Web" sh -c "[ -s '$work/small-server.carries' ] && ! grep -q 'grpc-web\|grpcWeb\|webTrailers' '$work/small-server.carries'"

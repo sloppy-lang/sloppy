@@ -21,10 +21,11 @@ FROM alpine AS compiler
 RUN apk add --no-cache bash clang20 curl findutils g++ libpq-dev llvm20-dev make musl-dev openssl openssl-dev pkgconf python3 sqlite-dev unzip
 ADD --checksum=sha256:f72a045c956c6fe09937d8283b9a3a69ca11197993a6cee8bdaf1ed5205e9f13 https://codeload.github.com/odin-lang/Odin/tar.gz/refs/tags/dev-2026-10 /odin.tar.gz
 RUN mkdir /odin && tar -xzf /odin.tar.gz -C /odin --strip-components=1 && cd /odin && CXX=clang++-20 ./build_odin.sh release
+ENV PATH=/odin:$PATH
 COPY compiler /sloppy/compiler
 ARG COMMIT=
 RUN cd /sloppy/compiler && mkdir -p build && sql/deps.sh && \
-    /odin/odin build src -out:build/sloppy -o:speed -source-code-locations:filename ${COMMIT:+"-define:SLOPPY_COMMIT=$COMMIT"}
+    odin build src -out:build/sloppy -o:speed -source-code-locations:filename ${COMMIT:+"-define:SLOPPY_COMMIT=$COMMIT"}
 # Without the sanitizers' runtimes, which musl has none of. It names nothing of this image's but by where a build finds it, so the archive's
 # works on another Alpine.
 RUN cd /sloppy/compiler && KIT_PORTABLE=1 kit/build.sh --no-sanitizers
@@ -34,7 +35,6 @@ FROM compiler AS test
 RUN apk add --no-cache coreutils findutils gawk grep libpq-dev openssl-dev openssl-libs-static pkgconf postgresql17-client procps-ng python3 sed sqlite-dev sqlite-static tzdata util-linux && adduser -D sloppy
 COPY . /sloppy
 RUN chown -R sloppy /sloppy && sed -i 's/-lpgcommon -lpgport/-lpgcommon_shlib -lpgport_shlib/' /usr/lib/pkgconfig/libpq.pc
-ENV PATH=/odin:$PATH
 
 FROM compiler AS pack
 RUN apk add --no-cache xz && mkdir /out && tar -cf - --exclude='*.inputs' -C /sloppy/compiler/build sloppy kit | xz -T0 -9 >"/out/sloppy-linux-$(uname -m)-musl.tar.xz"

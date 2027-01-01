@@ -567,11 +567,7 @@ static void sl_pg_closing(PGconn *conn) {
 
 #else
 
-static uint64_t sl_now_ns(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
-}
+uint64_t sl_now_ns(void); /* tasks.h has it too, which this is made without */
 
 /* Without tasks, PQgetResult waits by itself, and a cancel is sent and waited for there and then. Sending a statement waits until it's all gone, so a cancel always
    comes after that, but the server may still be reading it, and drops a cancel then. So it's sent again, as with tasks, until the statement answers. */

@@ -10,6 +10,8 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 
+import "../rt/abi"
+
 // Holds a whole run's fixtures: its own process, started by the outermost `sloppy test`, which test programs ask over a socket named in SLOPPY_TEST_BROKER.
 // A fixture runs in a host: the test program that first asked, run again as `--fixture KEY` in its own session. It writes what it provides on descriptor 3, and
 // ends when its stdin does. So whatever dies takes the right things with it: if the run is killed, the broker's stdin ends, and if the broker is, the hosts' do.
@@ -238,7 +240,7 @@ end_host :: proc(host: ^Host) -> (failed: bool) {
 		got := posix.waitpid(host.pid, &status, {.NOHANG})
 		if got == host.pid || (got < 0 && posix.errno() != .EINTR) {
 			posix.kill(-host.pid, .SIGKILL)
-			return host.failed || got == host.pid && posix.WIFEXITED(status) && posix.WEXITSTATUS(status) == HOST_FAILED
+			return host.failed || got == host.pid && posix.WIFEXITED(status) && posix.WEXITSTATUS(status) == abi.TEST_HOST_FAILED
 		}
 		pause := posix.timespec{tv_nsec = 100_000_000}
 		posix.nanosleep(&pause, nil)
@@ -248,9 +250,6 @@ end_host :: proc(host: ^Host) -> (failed: bool) {
 	for posix.waitpid(host.pid, nil, {}) < 0 && posix.errno() == .EINTR {}
 	return false
 }
-
-// What a host's process exits with when what it provided failed while in use, from `sl_host_finished` in the runtime.
-HOST_FAILED :: 3
 
 // Whether a host kept from an earlier run will do for this one. One whose setup failed gets another try, as the cause may have been outside the code.
 @(private = "file")

@@ -69,7 +69,7 @@ built_test_program() { # SLOPPY FILE DIR [FLAG...]
 }
 
 # What a program carries, for a test that something is left out of it, or is in it. Written to OUT, a line each: `sym NAME` for each symbol
-# `nm` lists, as the runtime's C and the libraries name them (`sym sl_fetch_begin`, `sym ZSTD_compress2`); `fn NAME` for each function of the
+# `nm` lists, as the runtime and the libraries name them (`sym sl_fetch_begin`, `sym ZSTD_compress2`); `fn NAME` for each function of the
 # program's own that its debug information has, as Sloppy writes it (`fn App.listen`, `fn glob`); and `text TEXT` for each piece of text in
 # its read-only data, as a message or a header it can write, other than where its own lines are (`FILE:LINE`, as a panic says it). Built
 # with `--release -g`, and the FLAGs if any: a release build leaves out what nothing reaches, and -g keeps the names. A function of the

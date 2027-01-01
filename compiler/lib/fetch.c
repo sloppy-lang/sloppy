@@ -18,7 +18,7 @@
 
 #include "fetch.h"
 #include "sl_dial.h"
-#include "sloppy_vector.h"
+#include "sloppy.h"
 #include "websocket.h"
 
 #ifndef MSG_NOSIGNAL

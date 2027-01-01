@@ -1,6 +1,6 @@
 ---
 // cores.mdx, "A list at once": what runs on the program's thread and what on the workers while `parallelMap` runs, and what may cross
-// between them. From runtime/tasks.c: `sl_parallel_for` parks the caller and tells min(CPUs, limit, items) workers, which
+// between them. From rt/tasks/cores.odin: `sl_parallel_for` parks the caller and tells min(CPUs, limit, items) workers, which
 // `workers_ensure` starts on first use; `run_items` takes from one counter, more at a time while items are quick; the last worker out
 // wakes the caller. A cancel isn't passed on (the `List.parallelMap` doc). What crosses is from the docs and from building it.
 import Arrow from "./Arrow.astro";

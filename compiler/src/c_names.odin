@@ -2,7 +2,6 @@ package sloppy
 
 import "base:runtime"
 import "core:fmt"
-import "core:slice"
 import "core:strings"
 
 // The C names an `extern` can't give, because the compiler keeps them for itself: the forms of name a program's own symbols and locals have, and
@@ -26,20 +25,16 @@ GENERATED_GLOBALS :: []string{
 
 // And the names kept that have no number in them.
 GENERATED_NAMES :: []string{
-	"main", "out", "env", "self", "sl_where", "sl_freed", "sl_start_lets", "sl_test_chosen", "sl_test_tagged", "sl_test_source", "sl_snapshot_checked",
-	"sl_gdb_script", "SL_LIBRARY_ENDS", "frames_for_core", "frames_for_core_offered", "sl_absent", "sl_answer_text", "sl_asked", "SlAsked", "sl_at",
-	"sl_bpf", "sl_bpf_program", "sl_broker_answer", "sl_counters_test_ended", "sl_cycles_start", "sl_cycle_types", "sl_extern_returned",
-	"sl_extern_said", "SlFixture", "sl_locals", "SL_LIMITED_ARCH", "SL_LIMITED_CTIME", "SL_LIMITED_MTIME", "SL_LIMITED_RACY_NS", "sl_main_named", "sl_new_block", "SLOPPY_USES_NOTIFY", "SLOPPY_USES_TASKS", "sl_repeated",
-	"sl_repeats", "sl_root", "sl_rules_limited", "sl_run_fixture_runtime", "sl_said_page", "sl_shares_start", "sl_share_count", "sl_share_types", "sl_shown",
-	"sl_shown_depth", "SL_SQLITE_DECIMAL", "sl_tag_skipped", "sl_test_failed", "sl_write_all",
+	"main", "out", "env", "self", "sl_where", "sl_freed", "sl_start_lets", "sl_gdb_script", "SL_LIBRARY_ENDS", "frames_for_core",
+	"frames_for_core_offered", "sl_absent", "sl_at", "sl_cycles_start", "sl_cycle_types", "sl_extern_returned", "sl_extern_said", "sl_locals",
+	"sl_main_named", "sl_new_block", "SLOPPY_USES_NOTIFY", "SLOPPY_USES_TASKS", "sl_root", "sl_shares_start", "sl_share_count", "sl_share_types",
+	"sl_shown", "sl_shown_depth", "SL_SQLITE_DECIMAL",
 }
 
-// And the families of names a test build has, each a prefix and anything after it, so one more of a family is already its own. A name the
-// runtime's headers declare isn't one of these, as `sl_any_called_as`: a block of its header can still declare it.
-GENERATED_FAMILIES :: []string{
-	"sl_cover_", "sl_embed_", "sl_fixture_", "sl_fixtures_", "sl_host_", "sl_js_", "sl_limited_", "sl_machine_", "sl_repeat_", "sl_skip_",
-	"sl_step_", "sl_timed_",
-}
+// And the families of names that the runtime has beside those its headers declare, for a test program mostly, and that a program is given: each a
+// prefix and anything after it, so one more of a family is already its own. A name the headers declare isn't one of these, as `sl_test_reads`: a block
+// of its header can still declare it.
+GENERATED_FAMILIES :: []string{"sl_any_", "sl_cover_", "sl_embed_", "sl_fx_", "sl_ir_", "sl_js_", "sl_lab_", "sl_out_", "sl_test_"}
 
 // Where a table that's worked out once and read for as long as the compiler runs is kept. The server and the watcher free what each request
 // made, so there it's the heap, which they don't. As WebAssembly there's no heap to ask, and a run frees nothing, so it's the run's own
@@ -52,24 +47,10 @@ lasting_allocator :: proc() -> runtime.Allocator {
 	}
 }
 
-// What the runtime's C files that aren't in every program declare, as a test build's snapshots and `test.any`: they're no
-// header a block could name, so each of their names is kept as `out` is.
-pasted_c_names :: proc() -> map[string]bool {
-	@(static) names: map[string]bool
-	@(static) made: bool
-	if made do return names
-	names = make(map[string]bool, allocator = lasting_allocator())
-	for text in ([]string{COUNTERS_C, SNAPSHOT_C, ANY_C, CUT_C}) do declared_in_c(text, &names)
-	for name in runtime_c_names() do delete_key(&names, name)
-	made = true
-	return names
-}
-
 // Whether the compiler could call something of its own `name`.
 is_generated_c_name :: proc(name: string) -> bool {
 	for each in GENERATED_NAMES do if name == each do return true
 	for each in GENERATED_FAMILIES do if strings.has_prefix(name, each) && !(name in runtime_c_names()) do return true
-	if name in pasted_c_names() do return true
 	digits :: proc(text: string) -> int {
 		n := 0
 		for n < len(text) && text[n] >= '0' && text[n] <= '9' do n += 1
@@ -96,21 +77,17 @@ runtime_c_names :: proc() -> map[string]bool {
 	@(static) made: bool
 	if made do return names
 	names = make(map[string]bool, allocator = lasting_allocator())
-	for header in ([]string{RUNTIME_H, TASKS_LIB.h, UNICODE_LIB.h, RUNTIME_DECIMAL_H, RUNTIME_DB_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_VECTOR_H, COUNTERS_H}) {
-		declared_in_c(header, &names)
-	}
+	for header in RUNTIME_HEADERS do declared_in_c(header[1], &names)
 	made = true
 	return names
 }
 
 // Which of the runtime's headers declares `name`, for the help that says where to declare it.
 runtime_header_of :: proc(name: string) -> string {
-	texts := []string{RUNTIME_H, TASKS_LIB.h, UNICODE_LIB.h, RUNTIME_DECIMAL_H, RUNTIME_DB_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_VECTOR_H, COUNTERS_H}
-	headers := RUNTIME_HEADERS
-	for text, i in texts {
+	for header in RUNTIME_HEADERS {
 		names := make(map[string]bool, context.temp_allocator)
-		declared_in_c(text, &names)
-		if name in names do return headers[i]
+		declared_in_c(header[1], &names)
+		if name in names do return header[0]
 	}
 	return "sloppy.h"
 }
@@ -332,7 +309,12 @@ C_KEYWORDS :: []string{
 
 // The headers of Sloppy's runtime, as a program's C includes them. An `extern` block that names one of these binds to what it declares, and
 // a `checked` one has what it says compared with it, which is how the prelude and a standard library reach the runtime, and how any package can.
-RUNTIME_HEADERS :: []string{"sloppy.h", "tasks.h", "sl_unicode.h", "sl_decimal.h", "sloppy_db.h", "sloppy_pg.h", "sloppy_sqlite.h", "sloppy_vector.h", "counters.h"}
+RUNTIME_HEADERS := [][2]string{{"sloppy.h", RUNTIME_H}, {"tasks.h", TASKS_H}, {"sloppy_db.h", RUNTIME_DB_H}, {"sloppy_pg.h", RUNTIME_PG_H}, {"sloppy_sqlite.h", RUNTIME_SQLITE_H}}
+
+is_runtime_header :: proc(name: string) -> bool {
+	for header in RUNTIME_HEADERS do if header[0] == name do return true
+	return false
+}
 
 // Why an `extern` block with `header` can't give C `name`, as a message and its help, or "" if it can.
 extern_c_name_refused :: proc(name: string, header: string) -> (message, help: string) {
@@ -340,7 +322,7 @@ extern_c_name_refused :: proc(name: string, header: string) -> (message, help: s
 	if is_generated_c_name(name) {
 		return strings.concatenate({"`", name, "` is a name the C Sloppy writes gives one of its own, so C's `", name, "` can't be reached from here"}, context.temp_allocator), WRAP
 	}
-	if name in runtime_c_names() && !slice.contains(RUNTIME_HEADERS, header) {
+	if name in runtime_c_names() && !is_runtime_header(header) {
 		return strings.concatenate({"`", name, "` is declared by Sloppy's runtime, in the C every program is compiled with, so another can't be declared here"}, context.temp_allocator), fmt.tprintf("To call the runtime's own, declare it in a block of its header: `extern \"%s\" checked {{ ... }}`. %s", runtime_header_of(name), WRAP)
 	}
 	return "", ""

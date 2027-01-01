@@ -1,0 +1,204 @@
+// Sends work between cores while it's cancelled, panics, runs out of time and ends. What each piece of work does is picked from a seed, and how it all falls
+// together is up to the machine. Everything that starts is counted, and counted again as it ends, so work that outlives its scope is noticed, as is what one
+// core sends and another gets wrong, twice or not at all. test.sh runs it with ThreadSanitizer.
+//
+//	stress [MILLISECONDS] [SEED]
+import std/time
+import std/tasks { Atom, Cancel, TaskLocal, catchPanic }
+
+let WHO: TaskLocal<string> = TaskLocal { name: "who" }
+
+// What's gone on in all: one cell each for all cores, so they're fought over.
+type Tally = { started: Atom<int>, ended: Atom<int>, panicked: Atom<int>, wrong: Atom<int> }
+
+// Counted and not a panic, as each round catches those.
+fn Tally.expect(self, so: bool, otherwise: string) {
+  if so { return }
+  self.wrong.update(n => n + 1)
+  print("wrong: ${otherwise}")
+}
+
+fn micros(n: int): Duration { return Duration.nanos(n * 1000) }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn mix(seed: int): int {
+  var z = seed +% -7046029254386353131
+  z = (z ^ ((z >> 30) & 17179869183)) *% -4658895280553007687
+  z = (z ^ ((z >> 27) & 137438953471)) *% -7723592293110705685
+  return z ^ ((z >> 31) & 8589934591)
+}
+
+fn below(seed: int, n: int): int { return (mix(seed) & 4611686018427387903) % n }
+
+type Parcel = { from: int, text: string, parts: List<string>, by: fn(int): int }
+
+fn parcel(n: int): Parcel {
+  let text = "parcel ${n}"
+  return Parcel { from: n, text, parts: numbers(n % 5).map(i => "${text}.${i}"), by: x => x + n }
+}
+
+// One piece of work, wherever it runs. What it does is the seed's to say.
+fn work(tally: Tally, seed: int, depth: int, lent: Parcel, shared: Channel<Parcel>, stop: Cancel): int {
+  tally.started.update(n => n + 1)
+  defer { tally.ended.update(n => n + 1) }
+  tally.expect(lent.by(1) == lent.from + 1 && lent.parts.length == lent.from % 5, "a parcel came apart")
+  match below(seed, 12) {
+    0 => {
+      tally.panicked.update(n => n + 1)
+      panic("meant to")
+    }
+    1 => sleep(micros(below(seed + 1, 300)))
+    2 => yield()
+    3 => {
+      let _ = shared.trySend(parcel(below(seed + 2, 100)))
+    }
+    4 => {
+      if let .Item(p) = shared.recvWithin(micros(below(seed + 3, 500))) {
+        tally.expect(p.text == "parcel ${p.from}", "another's text in a parcel")
+      }
+    }
+    5 => {
+      if depth < 3 {
+        scope s {
+          let inner = s.parallel(() => work(tally, mix(seed + 4), depth + 1, lent, shared, stop))
+          s.spawn(() => {
+            sleep(micros(below(seed + 5, 200)))
+            if below(seed + 6, 3) == 0 { s.cancel() }
+          })
+          let _ = inner.wait()
+        }
+      }
+    }
+    6 => {
+      if depth < 2 {
+        let sums = numbers(below(seed + 7, 30)).parallelMap(i => i + lent.parts.length)
+        tally.expect(sums.isEmpty() || sums[0] == lent.from % 5, "parallelMap gave back something else")
+      }
+    }
+    7 => {
+      // Back to the first thread, or to where this is, by number.
+      scope s {
+        s.spawn(on: if below(seed + 8, 2) == 0 { 0 } else { Task.core() }) { let _ = work(tally, mix(seed + 9), 3, lent, shared, stop) }
+      }
+    }
+    8 => {
+      let _ = stop.run(() => {
+        sleep(micros(below(seed + 10, 2000)))
+        Ok()
+      })
+    }
+    9 => {
+      var x = 0
+      for i in 0..below(seed + 11, 20000) { x = x +% mix(i) }
+      if x == 12345 { print("unlikely") }
+    }
+    10 => {
+      let held = WHO.get() ?? ""
+      tally.expect(held == "" || held == "round", "another task's local: ${held}")
+      let _ = WHO.holding("inner ${seed}", () => {
+        yield()
+        tally.expect(WHO.get() == Some("inner ${seed}"), "a local that isn't what it was set to")
+        return 0
+      })
+    }
+    _ => {
+      // Receivers here are cancelled as another core sends and closes. One that's been taken off the channel's list by then is still told, and what nobody received
+      // is still in there.
+      let c: Channel<Parcel> = Channel.bounded(1 + below(seed + 12, 3))
+      let got = Atom.new(0)
+      scope s {
+        let sent = s.parallel(() => {
+          var n = 0
+          for i in 0..4 {
+            if c.sendIfOpen(parcel(i)) { n += 1 }
+          }
+          c.close()
+          return n
+        })
+        scope waiting {
+          for _ in 0..3 {
+            waiting.spawn(() => {
+              while let p = c.recv() {
+                tally.expect(p.text == "parcel ${p.from}", "another's text in a parcel")
+                got.update(n => n + 1)
+              }
+            })
+          }
+          sleep(micros(below(seed + 13, 100)))
+          waiting.cancel()
+        }
+        var left = 0
+        while let _ = c.recv() { left += 1 }
+        tally.expect(got.get() + left == sent.wait(), "${got.get()} parcels received and ${left} left aren't what was sent")
+      }
+    }
+  }
+  return lent.from
+}
+
+fn round(tally: Tally, seed: int) {
+  let shared: Channel<Parcel> = Channel.bounded(1 + below(seed, 4))
+  let stop = if below(seed + 1, 2) == 0 { Cancel.new() } else { Cancel.after(micros(below(seed + 2, 3000))) }
+  let lent = parcel(below(seed + 3, 50))
+  let _ = catchPanic(() => WHO.holding("round", () => {
+    scope s {
+      if below(seed + 4, 3) == 0 {
+        for _ in 0..2 {
+          s.spawn(() => {
+            while let p = shared.recv() {
+              tally.expect(p.text == "parcel ${p.from}", "another's text in a parcel")
+            }
+          })
+        }
+      }
+      for i in 0..below(seed + 5, 12) {
+        let _ = s.parallel(() => work(tally, mix(seed + 100 + i), 0, lent, shared, stop))
+      }
+      // Something here while that goes on, which can end it all early.
+      match below(seed + 6, 6) {
+        0 => s.cancel()
+        1 => {
+          sleep(micros(below(seed + 7, 400)))
+          s.cancel()
+        }
+        2 => {
+          yield()
+          panic("left early")
+        }
+        3 => {
+          sleep(micros(below(seed + 8, 400)))
+          stop.cancel()
+        }
+        4 => shared.close()
+        _ => {}
+      }
+      // Waiting for one more, which can panic too.
+      let got = s.parallel(() => work(tally, mix(seed + 99), 1, lent, shared, stop)).wait()
+      tally.expect(got == lent.from, "an answer that's another's")
+      shared.close()
+    }
+    return 0
+  }))
+}
+
+fn main(args: List<string>) {
+  let millis = if args.length > 0 { args[0].toInt() ?? 1000 } else { 1000 }
+  var seed = if args.length > 1 { args[1].toInt() ?? 1 } else { 1 }
+  let tally = Tally { started: Atom.new(0), ended: Atom.new(0), panicked: Atom.new(0), wrong: Atom.new(0) }
+  let began = time.Now.instant()
+  var rounds = 0
+  while began.until(time.Now.instant()).wholeMillis() < millis {
+    round(tally, mix(seed))
+    let (started, ended) = (tally.started.get(), tally.ended.get())
+    tally.expect(started == ended, "${started} had started by the time their scope was over, and ${ended} had ended, with seed ${seed}")
+    seed += 1
+    rounds += 1
+  }
+  print("${rounds} rounds, ${tally.started.get()} pieces of work, ${tally.panicked.get()} that panicked")
+  print(if tally.wrong.get() == 0 { "ok" } else { "${tally.wrong.get()} wrong" })
+}

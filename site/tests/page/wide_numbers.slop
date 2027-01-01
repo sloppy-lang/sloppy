@@ -1,0 +1,35 @@
+// Counts past 32 bits, which is all an address and the runtime's own `int` have as WebAssembly. A program's `int` has 64 there too, so what the runtime is handed
+// has to be looked at whole: each of these is 1, 2 or 0 in 32 bits. test.sh runs it as it does a sample.
+
+import std/decimal { Decimal }
+import std/json
+import std/tasks { catchPanic }
+
+let PAST = 4294967296
+
+fn said(f: fn(): string): string {
+  return match catchPanic(f) {
+    Ok(text) => text
+    Err(why) => "refused: ${why}"
+  }
+}
+
+fn main() {
+  print("${debug("1e4294967297".toFloat())}, ${debug("1e-4294967297".toFloat())}")
+
+  let price: Decimal = 12.5051
+  print(said(() => "${price.round(PAST + 2, .HalfEven)}"))
+  print(said(() => "${price.round(-PAST, .HalfEven)}"))
+  print(said(() => "${price.movePoint(PAST + 2)}"))
+  print(said(() => "${price.movePoint(-PAST)}"))
+  print(said(() => "${price.divide(price, scale: PAST, rounding: .HalfEven)}"))
+  print("${Decimal(0).movePoint(PAST)}")
+
+  print(debug(json.decode<List<List<int>>>("[[1, 2]]", maxDepth: PAST + 1)))
+
+  let items = ["a", "b"]
+  print(said(() => items[PAST]))
+  print("${items.take(PAST).length} ${items.drop(PAST).length}")
+  print(said(() => "abc".slice(PAST)))
+  print(said(() => "${"abc".toBytes().at(PAST)}"))
+}

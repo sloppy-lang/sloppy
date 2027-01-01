@@ -26,7 +26,7 @@
 
 #define SLOPPY_HTTP_INTERNAL
 #include "http.h"
-#include "sloppy_vector.h"
+#include "sloppy.h"
 #include "tasks.h"
 #include "websocket.h"
 

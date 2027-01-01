@@ -240,7 +240,7 @@ fetch.unzstd /rows?n=3: 200 true" "$(grep '^fetch.unzstd /' "$work/http.out")"
     trap - EXIT
 }
 
-# How much of the encoder each program gets. A debug build links every object it's given, so what's in it is what was built for it.
+# How much of the encoder each program gets. What nothing in it uses isn't linked, in a debug build too.
 part_sizes() {
     program() { # name, then its body after `import std/zstd`
         printf 'import std/zstd\n\n%s\n' "$2" >"$work/$1.slop"
@@ -282,7 +282,7 @@ fn main() {
 
     carried build/sloppy "$work/decodes.slop" "$work/decodes.carries"
     check "a program that only decodes has no encoder" sh -c "grep -q sl_zstd_decompress '$work/decodes.carries' && ! grep -q sl_zstd_enc_ '$work/decodes.carries'"
-    check "nor links one" sh -c "nm '$work/decodes' | grep -q ' ZSTD_decompressStream\$' && ! nm '$work/decodes' | grep -q ' ZSTD_compress2\$'"
+    check "nor links one" sh -c "nm '$work/decodes' | grep -q ' ZSTD_decompressDCtx\$' && ! nm '$work/decodes' | grep -q ' ZSTD_compress2\$'"
     for name in level3 defaults wrapped constant valued asked level9 served served19; do
         case $name in level3 | defaults | constant | served) all=no ;; *) all=yes ;; esac
         built=no
@@ -310,8 +310,8 @@ part_fuzz() {
     if ! $cc -fsanitize=address,undefined "$work/probe.c" -o "$work/probe" 2>/dev/null; then
         skip "the decoder, fuzzed: $cc here has no AddressSanitizer, as on Alpine"
     elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime \
-        -DZSTD_DISABLE_ASM -DDYNAMIC_BMI2=0 -DHUF_FORCE_DECOMPRESS_X1 -DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT -DZSTD_STRIP_ERROR_STRINGS -DZSTD_LEGACY_SUPPORT=0 -DZSTD_NO_TRACE \
-        tests/zstd/fuzz.c lib/sl_zstd.c runtime/sloppy.c $z/common/*.c $z/decompress/*.c $z/compress/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
+        -DZSTD_DISABLE_ASM -DDYNAMIC_BMI2=0 -DHUF_FORCE_DECOMPRESS_X1 -DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT -DZSTD_STRIP_ERROR_STRINGS -DZSTD_LEGACY_SUPPORT=0 -DZSTD_NO_TRACE -Dsl_blocking=call_here \
+        tests/zstd/fuzz.c lib/sl_zstd.c build/kit/runtime/asan/runtime.o $z/common/*.c $z/decompress/*.c $z/compress/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
         if "$work/fuzz" "${SLOPPY_ZSTD_FUZZ:-10000}" >"$work/fuzz.out" 2>&1; then pass "fuzzed: $(cat "$work/fuzz.out")"; else
             fail "the decoder, fuzzed"
             tail -30 "$work/fuzz.out"

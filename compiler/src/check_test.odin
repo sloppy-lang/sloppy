@@ -1489,8 +1489,8 @@ fn debugBothWays<T>(value: T, depth: int? = None, items: int? = None, chars: int
 	return strings.to_string(b)
 }
 
-// `debug` without limits is the printer it always was, as a value too, so a program that gives none has nothing of runtime/cut.c linked; one
-// that gives one has it.
+// `debug` without limits is the printer it always was, as a value too, so a program that gives none has nothing of rt/cut linked; one that
+// gives one has it.
 @(test)
 debug_without_limits_has_nothing_of_cuts :: proc(t: ^testing.T) {
 	dir := "build/debug_without_limits"
@@ -1499,7 +1499,7 @@ debug_without_limits_has_nothing_of_cuts :: proc(t: ^testing.T) {
 		write_program(t, dir, {{"a.slop", fmt.tprintf("type R = {{ a: int, s: string }}\nfn main() {{\n  let r = R {{ a: 1, s: \"x\" }}\n  print(%s)\n  print([r].map(debug).join(\"\"))\n}}\n", call)}})
 		built := built_program(t, dir)
 		if !built.ok do continue
-		testing.expectf(t, ("sl_cut_debug" in built.symbols) == limited && ("sl_cut_text" in built.symbols) == limited, "%s: runtime/cut.c is in the program only with a limit", call)
+		testing.expectf(t, ("sl_out_cut_debug" in built.symbols) == limited && ("sl_out_cut_text" in built.symbols) == limited, "%s: rt/cut is in the program only with a limit", call)
 	}
 	_ = os.remove_all(dir)
 }
@@ -1677,11 +1677,12 @@ fn main(args: List<string>): Result<void, Error> {
 }
 
 // A package whose C reads stdin a byte at a time, as `term`'s does, calls `stdin.readFromC()` first, and in a program with tasks its wait then parks only its
-// task: the other one here runs while it waits for what comes late. What waits so is only in a program that calls it and has tasks.
+// task: the other one here runs while it waits for what comes late. In a `blocking` call it's a thread of the pool that waits. What waits so is only in a
+// program that calls it and has tasks.
 @(test)
 c_that_reads_stdin_waits_as_a_task :: proc(t: ^testing.T) {
 	dir := "build/stdin_from_c"
-	write_program(t, dir, {{"a.slop", `import std/io { stdin }
+	program :: `import std/io { stdin }
 
 extern "bytes.h" {
   fn count_bytes(): int
@@ -1698,12 +1699,31 @@ fn main() {
   stdin.readFromC()
   print(debug(stdin.readLine()))
 }
-`}, {"bytes.h", "#include \"sloppy.h\"\nstatic inline int64_t count_bytes(void) {\n  int64_t n = 0;\n  while (sl_stdin_byte(-1) >= 0) n++;\n  return n;\n}\n"}})
-	code, built := sloppy_in(".", "build", "--sanitize", "-o", fmt.tprintf("%s/bin", dir), dir)
-	testing.expectf(t, code == 0, "didn't build:\n%s", built)
-	run := fmt.tprintf("cd %s && (sleep 0.3; printf 'abc') | ./bin", dir)
-	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"bash", "-c", run}})
-	testing.expectf(t, state.exit_code == 0 && string(stdout) == "the other ran\nread 3\nNone\n", "exit %d: %q %s", state.exit_code, string(stdout), string(stderr))
+`
+	// The first byte is asked for a millisecond at a time, and the rest for as long as it takes.
+	header :: `#include "sloppy.h"
+static inline int64_t count_bytes(void) {
+  int64_t n = 0, byte = -2;
+  while (byte == -2) byte = sl_stdin_byte(1000000);
+  for (; byte >= 0; byte = sl_stdin_byte(-1)) n++;
+  return n;
+}
+`
+	blocking, _ := strings.replace(program, "  fn count_bytes", "  blocking fn count_bytes", 1, context.temp_allocator)
+	// A pipe that what's read comes to late, and for the pool a file, which a task has read before the other gets its turn.
+	runs := [?]string{"(sleep 0.3; printf 'ab'; sleep 0.2; printf 'c') | ./bin", "printf 'abc' >three && ./bin <three"}
+	for text in ([]string{blocking, program}) {
+		write_program(t, dir, {{"a.slop", text}, {"bytes.h", header}})
+		code, built := sloppy_in(".", "build", "--sanitize", "-o", fmt.tprintf("%s/bin", dir), dir)
+		testing.expectf(t, code == 0, "didn't build:\n%s", built)
+		for run in runs[:text == blocking ? 2 : 1] {
+			state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"bash", "-c", fmt.tprintf("cd %s && %s", dir, run)}})
+			testing.expectf(
+				t, state.exit_code == 0 && string(stdout) == "the other ran\nread 3\nNone\n", "%s, %s: exit %d: %q %s",
+				text == blocking ? "on the pool" : "in a task", run, state.exit_code, string(stdout), string(stderr),
+			)
+		}
+	}
 
 	testing.expect(t, built_refers_to(built_program(t, dir), "sl_stdin_wait"), "with tasks it's set")
 	write_program(t, dir, {{"a.slop", "import std/io { stdin }\nfn main() {\n  stdin.readFromC()\n  print(debug(stdin.readLine()))\n}\n"}})
@@ -3778,23 +3798,21 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// The program's files named as the runtime's or a library's, C files and headers alike, are the program's own, and the runtime's are still the runtime's,
-// in every kind of build. A `sloppy.c` of the program's made every release build define its functions twice.
+// The program's files named as a library's or as the runtime's headers are the program's own, and the library still has its own, in every kind of build. A program's
+// C of such a name once made every release build define its functions twice.
 @(test)
 files_named_as_the_runtimes_are_the_programs_own :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("shadowed_runtime")
 	dir := fmt.aprintf("%s/program", cache)
 	refused :: "#error \"the program's own, which the compiler's C shouldn't find\"\n"
 	write_program(t, dir, {
-		{"main.slop", "link \"sloppy.c\"\nlink \"tasks.c\"\nimport std/crypto\n\nextern \"mine.h\" {\n  fn mine(): int\n  fn other(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${mine()} ${other()} ${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n"},
+		{"main.slop", "link \"sl_crypto.c\"\nlink \"sl_crypto_openssl.c\"\nimport std/crypto\n\nextern \"mine.h\" {\n  fn mine(): int\n  fn other(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${mine()} ${other()} ${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n"},
 		{"mine.h", "#include <stdint.h>\nint64_t mine(void);\nint64_t other(void);\n"},
-		{"sloppy.c", "#include \"mine.h\"\nint64_t mine(void) { return 9; }\n"},
-		{"tasks.c", "#include \"mine.h\"\nint64_t other(void) { return 4; }\n"},
+		{"sl_crypto.c", "#include \"mine.h\"\nint64_t mine(void) { return 9; }\n"},
+		{"sl_crypto_openssl.c", "#include \"mine.h\"\nint64_t other(void) { return 4; }\n"},
 		{"sloppy.h", refused},
 		{"tasks.h", refused},
 		{"sl_crypto.h", refused},
-		{"sl_decimal.h", refused},
-		{"counters.h", refused},
 	})
 	for mode in ([]string{"", "--release", "--sanitize"}) {
 		args := make([dynamic]string)
@@ -3920,8 +3938,8 @@ c_told_its_task_is_cancelled_can_return_nothing :: proc(t: ^testing.T) {
 }
 
 // What answers `sl_cancelled` is only in a program whose C asks, through any header it reads, and std's C is read as any other: a `blocking fn` whose C
-// never asks, and `crypto.hashFile`, have nothing of it. C that asks only through `#include <...>` gets it too, though that's only known once it's
-// compiled. A program without tasks whose C asks is told false.
+// never asks, and `crypto.hashFile`, have nothing of it. C that asks only through `#include <...>` gets it too. A program without tasks whose C asks is
+// told false.
 @(test)
 sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("asks_cancelled")
@@ -3966,8 +3984,7 @@ sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
 }
 
 // C that asks `sl_cancelled` by a way the compiler can't read before it compiles, through `#include <...>` or a macro from an `extern` header, or by a
-// name it pastes together, is told in every kind of build, the first and the second time. Only C that's linked as it was built, an archive, gets the
-// error that says nothing answers it.
+// name it pastes together, or from an archive that's linked as it was built, is told in every kind of build, the first and the second time.
 @(test)
 c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("asks_unseen")
@@ -4003,7 +4020,7 @@ c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	// An archive isn't read, and nothing else has the name.
+	// And C in an archive, which the compiler never reads.
 	write_program(t, dir, {{"main.slop", program("link \"built/libask.a\"")}, {"api.h", decl}, {"built/impl.c", linked}})
 	for command in ([][]string{{"clang", "-c", "built/impl.c", "-o", "built/impl.o"}, {"ar", "rcs", "built/libask.a", "built/impl.o"}}) {
 		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command, working_dir = dir})
@@ -4015,7 +4032,10 @@ c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
 		if mode != "" do append(&args, mode)
 		append(&args, "-o", "out", "main.slop")
 		code, output := sloppy_in_env(dir, env, ..args[:])
-		testing.expectf(t, code == 1 && strings.has_prefix(output, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name"), "an archive, %q: exit %d:\n%s", mode, code, output)
+		testing.expectf(t, code == 0, "an archive, %q: exit %d:\n%s", mode, code, output)
+		if code != 0 do continue
+		state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, working_dir = dir})
+		testing.expectf(t, state.exit_code == 0 && string(stdout) == "true\n", "an archive, %q: told: exit %d: %q", mode, state.exit_code, string(stdout))
 	}
 	_ = os.remove_all(cache)
 }
@@ -4308,9 +4328,8 @@ links_with_lld :: proc() -> bool {
 @(test)
 hello_world_stays_small :: proc(t: ^testing.T) {
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
-		// The runtime's texts are one section, of which lld keeps the ones something names and GNU ld all: 2.4 KB here and 3.4 KB in a server. And GNU ld
-		// starts each segment's page in the file anew. So hello world is 9,944 bytes with lld, and 18,952 with GNU ld (18,336 on Alpine).
-		LIMIT := links_with_lld() ? 16384 : 20480
+		// It's 9,344 bytes with lld. GNU ld starts each segment's page in the file anew, so with that it's 14,760, and 14,136 on Alpine.
+		LIMIT :: 16384
 		dir := "build/small_test"
 		write_program(t, dir, {
 			{"hello.slop", "fn main() {\n  print(\"hello\")\n}\n"},
@@ -4349,8 +4368,9 @@ hello_world_stays_small :: proc(t: ^testing.T) {
 		// reason for, a `Host` that's missing or twice, `Content-Length` with `Transfer-Encoding`, `Transfer-Encoding` in HTTP/1.0, a bare LF and a folded
 		// header (about 300 bytes of code and 450 of text). The code had 311 bytes before its page ended, and the text none, so each crossed one: 122,608
 		// after, and the limit is a page above that.
-		// With GNU ld it's 130,112 bytes, and 137,160 on Alpine: see LIMIT.
-		SERVER_LIMIT := links_with_lld() ? 126976 : 139264
+		// Then the runtime went from C to Odin, which has 4.2 KB more code here, 5%, a little in most procedures. That crossed two pages: 114,440 bytes
+		// before, as it had got smaller meanwhile, and 122,584 after. With GNU ld it's 134,104, and 141,184 on Alpine: see LIMIT.
+		SERVER_LIMIT := links_with_lld() ? 126976 : 143360
 		server := fmt.aprintf("%s/server", dir)
 		code, output := sloppy_in(".", "build", "--release", "-o", server, TESTS_DIR + "/image/plain.slop")
 		testing.expectf(t, code == 0, "the server didn't build:\n%s", output)
@@ -4474,14 +4494,6 @@ the_system_zone_follows_tz :: proc(t: ^testing.T) {
 what_c_defines_is_read :: proc(t: ^testing.T) {
 	names := duplicate_symbols("ld.lld: error: duplicate symbol: lib_twice\n>>> defined at lib.h:5")
 	testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%v", names)
-	// GNU ld names what's undefined at each place, in quotes of its own.
-	for said in ([]string{"ld.lld: error: undefined symbol: sl_cancelled\n>>> referenced by impl.c", "impl.c:(.text+0x2c): undefined reference to `sl_cancelled'\nimpl.c:(.text+0x40): undefined reference to `sl_cancelled'\n",
-	                      "impl.c:(.text+0x2c): undefined reference to ‘sl_cancelled’"}) {
-		names = undefined_symbols(said)
-		testing.expectf(t, len(names) == 1 && names[0] == "sl_cancelled", "%v of %s", names, said)
-	}
-	names = undefined_symbols("a.c:(.text+0x1): undefined reference to `one'\na.c:(.text+0x9): undefined reference to `sl_cancelled'\n")
-	testing.expectf(t, len(names) == 2, "%v", names)
 	lib := "#include <stdint.h>\nint64_t lib_twice(int64_t x);\n#ifdef LIB_IMPLEMENTATION\nconst char lib_error_bad[] = \"#bad\";\nint64_t lib_twice(int64_t x) { return 2 * x; }\n#endif\n"
 	testing.expect(t, c_defines(lib, "lib_twice") && c_defines(lib, "lib_error_bad"), "what lib.h defines")
 	testing.expect(t, !c_defines("#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nstatic const int table[] = {1};\n", "twice") && !c_defines("static\nconst int table[] = {1};\n", "table"), "a static one is the file's own")

@@ -20,15 +20,17 @@ changed_since_built :: proc(allocator := context.temp_allocator) -> []string {
 	changed := make([dynamic]string, allocator)
 	when ODIN_DEBUG {
 		root := filepath.dir(strings.trim_suffix(#directory, "/")) // #directory ends with one
-		for files, i in BUILT_IN {
+		note :: proc(changed: ^[dynamic]string, root, from: string, files: []runtime.Load_Directory_File) {
 			for file in files {
-				path, _ := filepath.join({root, BUILT_IN_FROM[i], file.name}, context.temp_allocator)
+				path, _ := filepath.join({root, from, file.name}, context.temp_allocator)
 				now, err := os.read_entire_file(path, context.temp_allocator)
 				// A file that's gone or can't be read is skipped: this is only about edits.
 				if err != nil do continue
-				if string(now) != string(file.data) do append(&changed, fmt.aprintf("%s/%s", BUILT_IN_FROM[i], file.name, allocator = allocator))
+				if string(now) != string(file.data) do append(changed, fmt.aprintf("%s/%s", from, file.name, allocator = changed.allocator))
 			}
 		}
+		for files, i in BUILT_IN do note(&changed, root, BUILT_IN_FROM[i], files)
+		for each in RUNTIME_PACKAGES do note(&changed, root, each.name, each.files)
 	}
 	return changed[:]
 }

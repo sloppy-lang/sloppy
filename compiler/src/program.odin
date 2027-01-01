@@ -7,20 +7,6 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
-// The runtime's C is these files, one after another. Each is in BUILT_IN_HASHES.
-RUNTIME_PARTS :: [?]string{SLOPPY_C, CUT_C, CUT_OUT_C}
-RUNTIME_C := SLOPPY_C + "\n#line 1 \"cut.c\"\n" + CUT_C + "\n#line 1 \"cut_out.c\"\n" + CUT_OUT_C
-@(private = "file")
-SLOPPY_C :: #load("../runtime/sloppy.c", string)
-@(private = "file")
-CUT_OUT_C :: #load("../runtime/cut_out.c", string)
-RUNTIME_H := #load("../runtime/sloppy.h", string)
-RUNTIME_PG_H := #load("../runtime/sloppy_pg.h", string)
-RUNTIME_SQLITE_H := #load("../runtime/sloppy_sqlite.h", string)
-RUNTIME_DB_H := #load("../runtime/sloppy_db.h", string)
-RUNTIME_VECTOR_H := #load("../runtime/sloppy_vector.h", string)
-RUNTIME_DECIMAL_H := #load("../runtime/sl_decimal.h", string)
-
 VERSION :: "0.1.0"
 // The commit this was built from, if the build gave it: `-define:SLOPPY_COMMIT=g$(git rev-parse --short HEAD)`. The `g` is as `git describe` writes it,
 // and it's needed because Odin reads an all-digit value as a number.
@@ -84,7 +70,7 @@ program_has_errors :: proc(file: ^Source_File) -> bool {
 // For an editor: one result per line, with tabs between its fields, and nothing at all if all's well. The fields are `error`, file, line, column, length,
 // message, help, code and fix; the file is a whole path, so it's unambiguous whatever directory this ran in. The last two can be empty.
 // After it come a `related` line for each other place it's about: file, line, column, length and what's there. A reader that only
-// looks at `error` lines can leave them. `sloppy test --machine` works the same way, in runtime/sl_tests.c and `run_project_tests`.
+// looks at `error` lines can leave them. `sloppy test --machine` works the same way, in rt/suite and `run_project_tests`.
 machine: bool
 
 // Tabs and line breaks would be read as field and result separators, so they're escaped with a backslash.

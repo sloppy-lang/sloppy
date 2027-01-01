@@ -51,7 +51,7 @@ Lab_Function :: struct {
 	code: [dynamic]Lab_Op,
 	outside: [dynamic]string, // what it takes other C it calls to be: see lab_outside_settle
 	widens: [dynamic]Lab_Widen,
-	c_form: bool, // the runtime's C calls it through its address, with C's types: a drop, a share or a trace (lab_mem_function)
+	c_form: bool, // the runtime calls it through its address, with C's types: a drop, a share or a trace (lab_mem_function)
 	c_addresses: bool, // and each word it takes is an address, as `debug`'s writer's are (lab_con_cut_at): only wasm32's text reads it
 	c_gives_address: bool, // and the word it gives is an address, as frames_for_core's is (lab_con_frames): only wasm32's text reads it
 	no_unwind: bool, // a helper whose calls say so (Lab_Call), which lab_verify_memory holds its body to
@@ -962,7 +962,7 @@ lab_finish :: proc(l: ^Lab_Lowering, returning := -1) {
 lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := false, lifted_self := -1, tag_box := false) -> (result: Lab_Op, success: bool) {
 	res, ok := e.res.(Res_Call)
 	if !ok do return {}, false
-	// What `any` makes is said, when a test fails, by the name it's bound to, or as the call is written: see sl_any_label.
+	// What `any` makes is said, when a test fails, by the name it's bound to, or as the call is written: see sl_any_called.
 	if res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "any" do lab_any_label(l, e)
 	bound := res.f.owner != nil && res.f.owner.kind == .Interface
 	if deferred && res.f.decl != nil && res.f.decl.is_extern do return lab_defer_extern(l, e, res)
@@ -2469,7 +2469,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, gap: ^Lab_Gap = nil) -> bool {
 	}
 	if lab_callers_place(f) && !lab_caller_safe(l) do return false
 	l.fn.name = aprintf("lab_%s", inst.name)
-	// A fixture for a test is its body, which the runner starts as a task of its own: see lab_ir_fixture_use.
+	// A fixture for a test is its body, which the runner starts as a task of its own: see lab_ir_fixture_call.
 	if lab_parked_fixture(f) do l.fn.name = aprintf("lab_%s_setup", inst.name)
 	else {
 		l.fn.display = lab_display_name(f)

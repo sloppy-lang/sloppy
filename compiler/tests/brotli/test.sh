@@ -159,8 +159,8 @@ command -v "$cc" >/dev/null || cc=cc
 b=lib/brotli
 if [ "$tool" = no ]; then
     skip "fuzzing: there's no brotli tool here to make its seeds"
-elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime -I$b/include -DBROTLI_EXTERNAL_DICTIONARY_DATA \
-    tests/brotli/fuzz.c lib/sl_brotli.c lib/sl_gzip.c runtime/sloppy.c "$dictionary" $b/common/*.c $b/dec/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
+elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime -I$b/include -DBROTLI_EXTERNAL_DICTIONARY_DATA -Dsl_blocking=call_here \
+    tests/brotli/fuzz.c lib/sl_brotli.c lib/sl_gzip.c build/kit/runtime/asan/runtime.o "$dictionary" $b/common/*.c $b/dec/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
     # Seeds small enough that a round is quick: text, a run, what won't compress and all three, at three qualities and the smallest window.
     seeds=$work/seeds
     mkdir -p "$seeds"

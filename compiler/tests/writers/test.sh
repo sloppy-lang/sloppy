@@ -7,7 +7,7 @@
 # Each .txt beside this is a module that a writer once got wrong. The start of opt/lab_text.odin says how one is written, and
 # opt/lab/world.odin what a function's name says of it. After those come random modules, the same ones each time. The start of
 # opt/lab/random/main.odin says how to run others, and for longer. And the quick ways that the optimizer's `lower` has through some of the runtime's
-# functions are compared with the C they stand for: opt/lab/quick_run/quick_run.odin says how.
+# functions are compared with those functions: opt/lab/quick_run/quick_run.odin says how.
 #
 # LLVM's are run for ARM64 too, where it's said how: LAB_ARM64_CC is what links a program for it, as `zig cc -target aarch64-linux-musl`, and
 # LAB_ARM64_RUN what runs one, as `qemu-aarch64`.
@@ -58,8 +58,8 @@ else
     skip "LLVM's for ARM64: LAB_ARM64_CC and LAB_ARM64_RUN don't say how to build and run a program for it"
 fi
 
-# What a writer makes of the quick ways, against the C. A run takes seconds, and for ARM64 half a minute, so those for one machine are all run at once.
-cc=$(command -v cc || command -v clang || command -v gcc) || { skip "the quick ways and the C: there's no C compiler, which links them"; finish_tests; }
+# What a writer makes of the quick ways, against the runtime. A run takes seconds, and for ARM64 half a minute, so those for one machine are all run at once.
+cc=$(command -v cc || command -v clang || command -v gcc) || { skip "the quick ways and the runtime: there's no C compiler, which links them"; finish_tests; }
 build_quick_run() { # OBJECT [TARGET]
     odin build "$work/quick_run.odin" -file "-collection:opt=$compiler/opt" -build-mode:obj -use-single-module "-out:$1" ${2:+"-target:$2"}
 }
@@ -79,9 +79,9 @@ quick_said() { # what came of each of these
     for way in "$@"; do
         dir="$work/quick-${way// /-}"
         if [ -e "$dir/fine" ]; then
-            pass "the quick ways and the C, by $way: $(tail -1 "$dir/said.txt")"
+            pass "the quick ways and the runtime, by $way: $(tail -1 "$dir/said.txt")"
         else
-            fail "the quick ways and the C, by $way: $(tail -20 "$dir/said.txt")"
+            fail "the quick ways and the runtime, by $way: $(tail -20 "$dir/said.txt")"
         fi
     done
 }

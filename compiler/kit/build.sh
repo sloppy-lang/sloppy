@@ -3,7 +3,7 @@
 #
 #   native.so   the native writer, for debug builds, on x86-64: on ARM64 those are LLVM's too, unoptimized
 #   llvm.so     the LLVM writer, for `--release`, `--backend llvm`, `-g` and the sanitizers
-#   runtime/    the runtime and the libraries' C, compiled for this machine, with their stamps and a manifest (prepare.py), and again
+#   runtime/    the runtime and the libraries' C, built for this machine, with their stamps and a manifest (prepare.py), and again
 #               with the simulation in runtime/sim, for a test program with a `sim test`
 #
 #   kit/build.sh                    the writers and the runtime, with its ASan and TSan variants, each with the simulation too
@@ -31,7 +31,7 @@
 #   KIT_PORTABLE=1 kit/build.sh     a kit that can be carried to another machine that has the same LLVM's shared library and a linker, as the
 #                                   Alpine image and archive have it (the Dockerfile): only the link recipe differs from a plain one's
 #
-# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, a C++ compiler,
+# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, Odin, a C++ compiler,
 # clang, python3, pkg-config with libpq's headers, and for llvm.so `llvm-config` of the same LLVM version as clang. Without llvm-config,
 # only `--backend native` works. A program built with the kit never starts any of these, but for a package's own C (`link "x.c"`), which
 # the compiler prepares with clang on the first build that links it.
@@ -215,8 +215,9 @@ fi
 
 # The runtime: everything prepare.py reads, which is the runtime's and the libraries' sources, the preludes it stamps and libpg_query.
 pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
-mapfile -t inputs < <(find runtime lib -type f; ls src/prelude*.slop kit/prepare.py "$pg_query")
-extra=("$(clang --version | head -1)" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
+mapfile -t inputs < <(find runtime rt lib kit/prepare -type f ! -name '*_test.odin'; ls src/prelude*.slop kit/prepare.py "$pg_query")
+odin=$(odin version) || fail "preparing the runtime needs odin"
+extra=("$(clang --version | head -1)" "$odin" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
 	${portable:+portable}
 	"$({ pkg-config --modversion libpq openssl sqlite3 sdl3 sdl3-ttf wayland-client 2>&1 || true; } | tr '\n' ' ')")
@@ -249,7 +250,7 @@ for target in "${targets[@]}"; do
 		say "SDL and its fonts for $target"
 		target_gooey=$(KIT_ZIG=$zig kit/gooey.sh "$target" | tail -1) || fail "Gooey's libraries for $target didn't build, as above"
 	fi
-	extra=("$(clang --version | head -1)" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} ${target_gooey:+"gooey=$(cat "$target_gooey/.tag")"} "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
+	extra=("$(clang --version | head -1)" "$odin" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} ${target_gooey:+"gooey=$(cat "$target_gooey/.tag")"} "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
 	digested=$(digest "${inputs[@]}")
 	if fresh "$target/runtime" "$digested"; then
 		say "$target's runtime is up to date"

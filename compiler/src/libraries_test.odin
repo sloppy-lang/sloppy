@@ -21,16 +21,6 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 	hashes := BUILT_IN_HASHES
 	zstd_hashes := ZSTD_HASHES
 	brotli_hashes := BROTLI_HASHES
-	// The runtime is several files in one, and those are all it is.
-	rest := RUNTIME_C
-	for part in RUNTIME_PARTS {
-		at := strings.index(rest, part)
-		if !testing.expect(t, at >= 0, "a part of the runtime isn't in it") do return
-		between := strings.trim_space(rest[:at])
-		testing.expectf(t, between == "" || strings.has_prefix(between, "#line ") && !strings.contains(between, "\n"), "in the runtime, but not in RUNTIME_PARTS: %q", between[:min(len(between), 200)])
-		rest = rest[at + len(part):]
-	}
-	testing.expect(t, rest == "", "the runtime ends with something that isn't in RUNTIME_PARTS")
 	for text in written {
 		if text == "" do continue
 		hashed := hash.fnv64a(transmute([]u8)text)
@@ -40,8 +30,7 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 
 // Every piece of C, and every file, that a build writes into the cache.
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
-	for part in RUNTIME_PARTS do append(&written, part) // which is all RUNTIME_C is made of
-	append(&written, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, RUNTIME_VECTOR_H, TASKS_LIB.c, TASKS_LIB.h, UNICODE_LIB.c, UNICODE_LIB.h)
+	append(&written, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, TASKS_H)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
 	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, CRYPTO_OPENSSL_LIB.c, CRYPTO_ARGON2_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
 	append(&written, WEBSOCKET_H, SHA1_H, CRC32_H, DIAL_H, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)
@@ -82,7 +71,8 @@ features_asked_unguarded :: proc(c: string, allocator := context.allocator) -> [
 	return found[:]
 }
 
-// The runtime's C, and the libraries', ask a feature-test macro in an `#if` of its own, so an older gcc reads it. gcc 13 has no `__has_feature`, and `#if !(defined(__has_feature) && __has_feature(address_sanitizer))` in sloppy.c failed every build with it.
+// The runtime's headers and the libraries' C ask a feature-test macro in an `#if` of its own, so an older gcc reads it. gcc 13 has no `__has_feature`, and
+// `#if !(defined(__has_feature) && __has_feature(address_sanitizer))` in one of them failed every build with it.
 // This reads the text, as no compiler here can be made to lack the macro: `-U` doesn't remove a built-in one.
 @(test)
 the_runtime_and_libraries_ask_a_feature_in_an_if_of_its_own :: proc(t: ^testing.T) {

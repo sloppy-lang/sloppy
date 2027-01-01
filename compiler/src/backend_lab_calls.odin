@@ -371,7 +371,7 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		if v.count != 2 || v.room >= 0 do return false
 		next := lab_con_pick(c, lab_con_is(c, lab_mem_op(&c.b, .And, .I64, v.words[0], num(c, 0xff)), 0), v.words[1], num(c, 0))
 		if c.g.tasks {
-			// From any thread that sets one, so through tasks.c, atomically.
+			// From any thread that sets one, so by the runtime, atomically.
 			lab_con_words(c, "sl_offer_frames_for_core", {lab_entry_symbol(&c.b, "frames_for_core")})
 			lab_con_words(c, "sl_task_set_locals", {next})
 		} else {
@@ -584,7 +584,7 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		lab_mem_op(&c.b, .Write, .Void, self, lab_mem_op(&c.b, .Offset, .I64, length_of(c, self), length_of(c, second), 1), STRING_LENGTH, 8)
 		lab_mem_land(&c.b, no)
 		answer(c, num(c, 0))
-	// A fixture for the whole run, which runtime/sl_tests.c asks the broker for and hosts, as RUN_FIXTURE_RUNTIME does.
+	// A fixture for the whole run, which rt/suite asks the broker for, and hosts.
 	case ".$fixtureUse":
 		if !lab_testing do return false
 		failed := lab_con_words(c, "sl_lab_fixture_asked", {first}, .I64)
@@ -987,9 +987,9 @@ lab_con_arms :: proc(c: ^Lab_Con, choice: Builtin_Choice, ret: ^C_Type) -> ^Lab_
 	return c.ok ? lab_con_end(c) : nil
 }
 
-// `bench(label) { work }`: in a test, `work` once. In `sloppy test --bench`'s program, runtime/counters.c's loop:
-// `while (sl_bench_more(b)) { run once }`, with sl_bench_more's look at the runs left before the clock written here, so a run costs what it
-// does there. A run that panics ends it, and the test then fails; without tasks it ends the run.
+// `bench(label) { work }`: in a test, `work` once. In `sloppy test --bench`'s program, `while more(b) { run once }`. `more` counts down the runs that are
+// left before the next look at the clock, and only then calls rt/counters' `sl_bench_turn`, so that a run costs what it does. A run that panics ends it, and
+// the test then fails; without tasks it ends the run.
 @(private = "file")
 lab_con_bench :: proc(c: ^Lab_Con, inst: ^Instance, label, work: int) -> bool {
 	held := lab_box_ctype(canon(inst.params[1]).ret)
@@ -1006,7 +1006,7 @@ lab_con_bench :: proc(c: ^Lab_Con, inst: ^Instance, label, work: int) -> bool {
 		b := lab_con_words(c, "sl_bench_start", {lab_mem_op(&c.b, .Read, .I64, label, value = STRING_BYTES, width = 8), length_of(c, label)}, .Obj)
 		finished := lab_mem_op(&c.b, .Slot, .Slot, num(c, 1))
 		head := lab_mem_op(&c.b, .Loop)
-		left := lab_mem_op(&c.b, .Read, .I64, b, value = 0, width = 8) // SlBench.left
+		left := lab_mem_op(&c.b, .Read, .I64, b, value = 0, width = 8) // `Bench.left`, which is first
 		turn := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, left, 0))
 		lab_mem_op(&c.b, .Write, .Void, b, lab_mem_op(&c.b, .Offset, .I64, left, num(c, -1), 1), 0, 8)
 		running := lab_mem_op(&c.b, .Jump)

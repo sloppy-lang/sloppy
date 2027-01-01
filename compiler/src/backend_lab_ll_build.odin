@@ -12,9 +12,9 @@ import "core:strings"
 // So far it takes what a short program in a page does, with tasks and as a file of tests: no SQL, no build-time evaluation and no C of
 // the program's own. What it can't print it says, as a build does (`unsupported: ...`).
 
-// What C's functions take and give on wasm32, read from clang's own `define` and `declare` lines for the runtime and the libraries
-// (site/c-sigs.sh writes them), and its struct types: a word goes to C as the `int`, `size_t` or address C has, and comes back, and a
-// struct passed by value goes as its address, made from the words the IR has it in (Lab_LL_C_Struct). One that can't is in `refused`,
+// What the runtime's and C's functions take and give on wasm32, read from LLVM's own `define` and `declare` lines for the runtime and the
+// libraries (site/c-sigs.sh writes them), and clang's struct types: a word goes to C as the `int`, `size_t` or address C has, and comes back,
+// and a struct passed by value goes as its address, made from the words the IR has it in (Lab_LL_C_Struct). One that can't is in `refused`,
 // by why.
 Lab_LL_C_Sigs :: struct {
 	sigs:    map[string]Lab_LL_C_Sig,
@@ -229,7 +229,7 @@ lab_ll_sigs: ^Lab_LL_C_Sigs
 LAB_LL_WAITING :: "waiting for the page to answer what the build asks"
 
 // The program for wasm32, or what keeps it from being printed. `sigs` is lab_ll_c_sigs's. With `roots`, the program that answers what a
-// build asks of them, as lab_ir_ask has a build make one, which reads its questions from standard input (runtime/sl_rules_ir.c).
+// build asks of them, as lab_ir_ask has a build make one, which reads its questions from standard input (rt/rules).
 lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Root = nil) -> (text, problem: string) {
 	unsupported :: proc(why: string, args: ..any) -> (string, string) {return "", fmt.aprintf(why, ..args)}
 	// A program's own `extern`s of system headers, checked against the facts the table has for them for wasm32 (lab_ll_system_prepared). Its
@@ -290,22 +290,10 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 		append(&links, key)
 	}
 	slice.sort(links[:])
-	// What reads the questions and writes the answers of a program of rules.
-	if len(roots) > 0 do append(&links, "rules")
-	if p.unicode do append(&links, "unicode")
-	if p.gen.cut_used do append(&links, "cut")
-	if p.gen.uses_decimal do append(&links, "decimal")
-	// The scheduler, built for the page on JavaScript Promise Integration (tasks.c's SL_WASM_JSPI), whose `main` calls the program's as
-	// `sl_program_main`, as C's is renamed for it.
-	// A file of tests links the runner, which has `main` (runtime/sl_tests.c), and always the scheduler, as a test that fails ends only itself.
-	if lab_testing do append(&links, "tests")
-	if p.gen.tasks || lab_testing do append(&links, "tasks")
 	// What the runtime calls through its address, with C's types: see ll_wordy.
 	natural: map[string]bool
 	for f in p.module.functions do if f.c_form do natural[f.name] = true
 	for f in entries do if f.c_form do natural[f.name] = true
-	// What the runner calls around the tests, as C declares them (runtime/sl_tests.c).
-	if lab_testing do for name in ([]string{"sl_tests_begin", "sl_tests_end"}) do natural[name] = true
 	addresses, gives_address: map[string]bool
 	for f in entries do if f.c_addresses do addresses[f.name] = true
 	for f in entries do if f.c_gives_address do gives_address[f.name] = true
@@ -323,8 +311,8 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 			for &ins in f.code do if ins.op == .Arg && int(ins.a) == i do ins.kind = .Obj
 		}
 	}
-	// And one that gives C an address gives it as one. Its call through what C gave it is to C's `bool (*)(SlObj *)` (tasks.c's
-	// sl_share_quietly), which the IR calls with words: as C has it, here.
+	// And one that gives the runtime an address gives it as one (rt/tasks' `Frames_For_Core`). What it calls through the address it was given takes an address and
+	// gives a bool, which the IR has as words.
 	for &f in all do if string(f.sig.name) in gives_address {
 		if f.sig.result == .I64 do f.sig.result = .Obj
 		for &ins in f.code do if ins.op == .Call_Ptr && ins.callee != nil && ins.callee.count == 1 && ins.callee.result == .I64 {
@@ -345,21 +333,11 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	// Every C function it calls is one the runtime has, as clang says it takes it.
 	defined: map[string]bool
 	for f in all do defined[string(f.sig.name)] = true
-	words := false
 	for f in all do for &ins in f.code {
 		if ins.callee == nil || ins.op == .Call_Ptr do continue
 		name := string(ins.callee.name)
 		if name in defined do continue
 		if refused, found := sigs.refused[name]; found do return "", lab_ll_not_here(lab_ll_library_of(&p, name), fmt.tprintf("`%s` %s", name, refused))
-		// C that fills a list of strings writes an address in each 4 bytes, where the program reads 8: it's called through what moves them
-		// into 8 (runtime/sl_list_words.c). Sorting by strings reads them 8 bytes apart.
-		if name == "sl_string_split" || name == "sl_string_split_on" || name == "sl_list_dir" || name == "sl_sort_order" {
-			wide := new_clone(ins.callee^)
-			wide.name = strings.clone_to_cstring(aprintf("%s_words", name))
-			ins.callee = wide
-			name = string(wide.name)
-			words = true
-		}
 		if name not_in sigs.sigs && ins.value == 0 do return "", lab_ll_not_here(lab_ll_library_of(&p, name), name)
 		// As many words as C takes, counting a struct's as the IR passes it: see ll_c_fits.
 		if c, known := &sigs.sigs[name]; known {
@@ -368,22 +346,13 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 			if wanted != int(ins.callee.count) do return unsupported("unsupported in emit-ll: `%s` takes %d words as C has it, and the IR passes %d", name, wanted, ins.callee.count)
 		}
 	}
-	if words do append(&links, "words")
 	slots: [dynamic]Lab_Datum
 	for binding in p.starts do append(&slots, Lab_Datum{name = p.gen.lets[binding], bytes = make([]u8, 8)})
-	// What the runner reads of coverage and `--since`, none of which the page has: as lab_cover_finish writes them when they're off.
-	if lab_testing {
-		hosts := 8 * max(len(p.gen.lab_hosts), 1)
-		append(&p.const_data, Lab_Datum{name = "sl_test_cover_on", bytes = make([]u8, 8), fixed = true},
-		       Lab_Datum{name = "sl_since_names", bytes = make([]u8, 24), fixed = true},
-		       Lab_Datum{name = "sl_test_host_names", bytes = make([]u8, hosts), fixed = true},
-		       Lab_Datum{name = "sl_test_host_hashes", bytes = make([]u8, hosts), fixed = true})
-	}
+	if lab_testing do lab_ir_test_table(&p)
 	lab_ir_unasked_settle(&p)
 	for item in p.const_data do append(&slots, item)
 	lab_ir_trace_data(p.traces[:], &slots)
 	data := Lab_LL_Data{literals = p.module.data, units = p.gen.lab_units[:], shares = p.shares[:], slots = slots[:]}
-	data.main = p.gen.tasks ? "sl_program_main" : "__main_argc_argv"
 	out := strings.builder_make()
 	fmt.sbprintf(&out, "; sloppy-link:%s%s\n", len(links) > 0 ? " " : "", strings.join(links[:], " "))
 	strings.write_string(&out, lab_ll_program_text(&module, sigs.sigs, &data, natural, sigs.globals))

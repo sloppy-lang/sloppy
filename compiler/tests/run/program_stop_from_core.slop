@@ -1,0 +1,20 @@
+import std/program
+
+// A stop that's said on another core is heard by every task that waits for one here, while what said it goes on.
+fn main() {
+  let heard: Channel<string> = Channel.bounded(2)
+  scope s {
+    for name in ["first", "second"] {
+      s.spawn(() => {
+        let _ = program.waitForStop()
+        heard.send(name)
+      })
+    }
+    yield() // both wait now
+    let both = s.parallel(() => {
+      program.stop()
+      return [heard.recv() ?? "nobody", heard.recv() ?? "nobody"].sorted()
+    })
+    print("${both.wait().join(", ")}") // expect: first, second
+  }
+}

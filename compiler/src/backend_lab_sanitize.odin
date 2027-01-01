@@ -18,9 +18,8 @@ import "core:strings"
 // A build-time evaluator a sanitized build asks for is built plain.
 lab_sanitizer: string // "address", "thread", or "" for none: set from `--sanitize` and `--tsan`
 
-// A test program with a `sim test` in it, whose runtime and libraries are compiled with the simulation (-DSL_SIM):
-// the kit's sim/, or asan-sim/ or tsan-sim/ with a sanitizer, which also have runtime/any.c as any.o. Set for a test build, and never for an
-// evaluator it asks for, which is built plain.
+// A test program with a `sim test` in it, or one that calls `any`, whose runtime and libraries are compiled with the simulation: the kit's sim/, or
+// asan-sim/ or tsan-sim/ with a sanitizer. Set for a test build, and never for an evaluator it asks for, which is built plain.
 lab_sim: bool
 
 // The variant of the kit a build reads, sim/ or a sanitizer's, if it reads one.

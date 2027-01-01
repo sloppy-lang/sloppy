@@ -60,7 +60,7 @@ That puts `sloppy` in `~/.local/bin`. [The install page](site/src/content/docs/i
 
 ## What's where
 
-- `compiler/`: the compiler, in Odin. `compiler/runtime` is the runtime, in C, `compiler/lib` the standard library, and `compiler/kit` what writes machine code.
+- `compiler/`: the compiler, in Odin. `compiler/rt` is the runtime, also in Odin, `compiler/lib` the standard library, and `compiler/kit` what writes machine code.
 - `site/`: the docs site and the playground.
 - `examples/`: small programs written in Sloppy, from a window to a chat server. See [`examples/README.md`](examples/README.md).
 - `editors/vscode`: a VS Code extension.

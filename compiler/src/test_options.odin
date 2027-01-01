@@ -9,7 +9,7 @@ FIXTURE_SCOPE_END_NS: i64 : 8_000_000_000 // an `i64`, as the compiler built for
 // `sloppy test --only text`: the tests with this in their names.
 test_filter: string
 
-// `sloppy test --counters` and `--bench`: a test program with runtime/counters.c in it, which no other program has.
+// `sloppy test --counters` and `--bench`: a test program that counts, with rt/counters in it, which no other program has.
 test_counters: bool
 test_bench: bool
 
