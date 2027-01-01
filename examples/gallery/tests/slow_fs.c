@@ -1,16 +1,21 @@
 /* A slow disk for tasks.slop's --slow-listing, through LD_PRELOAD and without FUSE. Under $SLOW_FS_DIR, opening a directory and looking at anything each take
  * $SLOW_FS_MS, as on a network mount. The caller waits, so the test can tell whether that was the frame's thread. What's slow to look at isn't in the kernel's
- * memory, so asking for a name from memory only, as the runtime does before going to its pool, gets the kernel's answer: not without waiting. */
+ * memory either. */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
 #include <errno.h>
-#include <stdarg.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static bool under(const char *path) {
     const char *dir = getenv("SLOW_FS_DIR");
@@ -37,17 +42,17 @@ int stat(const char *path, struct stat *info) {
     return real(path, info);
 }
 
-/* 437 is openat2, which the runtime uses only to ask for a name already in memory. */
-long syscall(long number, ...) {
-    long (*real)(long, ...) = (long (*)(long, ...))dlsym(RTLD_NEXT, "syscall");
-    va_list given;
-    va_start(given, number);
-    long a[6];
-    for (int i = 0; i < 6; i++) a[i] = va_arg(given, long);
-    va_end(given);
-    if (number == 437 && under((const char *)a[1])) {
-        errno = EAGAIN;
-        return -1;
-    }
-    return real(number, a[0], a[1], a[2], a[3], a[4], a[5]);
+/* Before going to its pool, the runtime asks the kernel for a name that's already in memory, with openat2 (437) and no function of C's that this could stand in
+ * for. So the kernel is told to answer each of those as it does for a name it would have to wait for. */
+__attribute__((constructor)) static void nothing_in_memory(void) {
+    struct sock_filter rules[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 437, 0, 1),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EAGAIN),
+        BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+    };
+    struct sock_fprog filter = {.len = sizeof rules / sizeof *rules, .filter = rules};
+    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0 && prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter) == 0) return;
+    perror("slow_fs: can't have names not in memory");
+    _exit(1);
 }

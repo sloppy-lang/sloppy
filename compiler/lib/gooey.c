@@ -7599,8 +7599,8 @@ const char *gooey_test_compare(GooeyTest *t, const SlString *name, const SlStrin
 /* A pipe holds 64 KiB, but a command can make its own bigger, as GNU cat does, up to Linux's limit for anyone but root. */
 enum { STREAM_QUEUE_LIMIT = 1 << 20, STREAM_LINE_LIMIT = 1 << 16, STREAM_PIPE_SIZE = 1 << 20, STREAM_FRAME_LINES = 1000, STREAM_GRACE_MS = 200, STREAM_KILL_WAIT_MS = 1000 };
 
-/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for, so no exit code can be known. What the program
-   itself has set since stays. */
+/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for, so no exit code can be known. This is done
+   before the first child, when nothing tells that from a program that ignored it itself, so that's undone too. What's set after that stays. */
 static void children_can_be_waited_for(void) {
     struct sigaction now;
     if (sigaction(SIGCHLD, NULL, &now) == 0 && now.sa_handler == SIG_IGN) signal(SIGCHLD, SIG_DFL);

@@ -61,7 +61,8 @@ struct SlProcess {
     bool stopped; /* as `sl_process_stopped` last heard */
 };
 
-/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for. What the program itself has set since stays. */
+/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for. This is done before the first child, when
+   nothing tells that from a program that ignored it itself, so that's undone too. What's set after that stays. */
 static void children_can_be_waited_for(void) {
     struct sigaction now;
     if (sigaction(SIGCHLD, NULL, &now) == 0 && now.sa_handler == SIG_IGN) signal(SIGCHLD, SIG_DFL);

@@ -194,7 +194,7 @@ one grace "ready" env GOOEY_REPLAY="$waits/long.replay" "$work/streams" --grace
 one left_group "ready" env STREAMS_PROGRAM="$work/streams" GOOEY_REPLAY="$waits/long.replay" "$work/streams" --left-group
 if gone_by_now "$work/left-group.pid"; then pass "left_group: gone"; else fail "left_group: still running"; kill -9 "$(cat "$work/left-group.pid")"; fi
 
-# Exit codes must be real, though the program was started with SIGCHLD ignored. Ignoring it later means the code is unknown, not 0.
+# Exit codes must be real, though the program was started with SIGCHLD ignored. Ignoring it after the first command means the code is unknown, not 0.
 one sigchld_inherited "no such node
 wpctl: exit 3" env GOOEY_REPLAY="$waits/long.replay" bash -c 'trap "" CHLD; exec "$1" --exit-code' _ "$work/streams"
 one sigchld_later "no such node

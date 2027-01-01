@@ -78,7 +78,8 @@ fn fresh(work: string): Check {
 
 fn start(check: Check, bin: string, work: string) {
   test_ignore_sigpipe() // what the child gets must not depend on this
-  check.fdsBefore = test_fd_count()
+  // And the two ends of a pipe that's opened with the first command and stays: it ends with this program, and then what's left of a command is stopped.
+  check.fdsBefore = test_fd_count() + 2
   let socket = "${work}/socket2.sock"
   test_serve(socket, "workspace>>2\nactivewindow>>foot,~\n")
   check.watch("socket", connectStream(socket))
@@ -372,7 +373,13 @@ fn main(args: List<string>) {
     return
   }
   if mode == "--exit-code" || mode == "--sigchld-ignored-later" {
-    if mode == "--sigchld-ignored-later" { test_ignore_sigchld() }
+    if mode == "--sigchld-ignored-later" {
+      // The first command finds out whether it's ignored, and undoes it. What's set after that stays.
+      let first = startStream(["true"])
+      while first.exitCode().isNone() { test_sleep_ms(1) }
+      first.close()
+      test_ignore_sigchld()
+    }
     let stream = startStream(["${bin}/wpctl", "fail"])
     runSurfaces(() => WaitForExit(stream, "wpctl"))
     return
