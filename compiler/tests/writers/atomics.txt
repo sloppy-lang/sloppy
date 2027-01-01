@@ -1,0 +1,114 @@
+// What a SWAP and a CAS give is the bytes that were there, with nothing above them. After 1 or 2 bytes the native writer left what %rax had above
+// them, and after a CAS of 4 that succeeded as well, since a cmpxchg only writes %rax when it fails.
+
+lab_fn_0_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap.1 %1, %0: i64
+  3 return %2
+
+lab_fn_1_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap_add.1 %1, %0: i64
+  3 return %2
+
+// It finds the byte it looks for here, and mostly doesn't in the next.
+
+lab_fn_2_0_i() i64
+  0 symbol tab_shared: obj
+  1 read.8 %0: i64
+  2 const 0: i64
+  3 cas.1 %0, %1 to %2: i64
+  4 return %3
+
+lab_fn_3_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 const 1: i64
+  3 cas.1 %1, %0 to %2: i64
+  4 return %3
+
+lab_fn_4_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap.2 %1, %0: i64
+  3 return %2
+
+lab_fn_5_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap_add.2 %1, %0: i64
+  3 return %2
+
+// It finds the 2 bytes it looks for here, and mostly doesn't in the next.
+
+lab_fn_6_0_i() i64
+  0 symbol tab_shared: obj
+  1 read.8 %0: i64
+  2 const 0: i64
+  3 cas.2 %0, %1 to %2: i64
+  4 return %3
+
+lab_fn_7_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 const 1: i64
+  3 cas.2 %1, %0 to %2: i64
+  4 return %3
+
+lab_fn_8_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap.4 %1, %0: i64
+  3 return %2
+
+lab_fn_9_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap_add.4 %1, %0: i64
+  3 return %2
+
+// It finds the 4 bytes it looks for here, and mostly doesn't in the next.
+
+lab_fn_10_0_i() i64
+  0 symbol tab_shared: obj
+  1 read.8 %0: i64
+  2 const 0: i64
+  3 cas.4 %0, %1 to %2: i64
+  4 return %3
+
+lab_fn_11_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 const 1: i64
+  3 cas.4 %1, %0 to %2: i64
+  4 return %3
+
+lab_fn_12_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap.8 %1, %0: i64
+  3 return %2
+
+lab_fn_13_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 swap_add.8 %1, %0: i64
+  3 return %2
+
+// It finds the 8 bytes it looks for here, and mostly doesn't in the next.
+
+lab_fn_14_0_i() i64
+  0 symbol tab_shared: obj
+  1 read.8 %0: i64
+  2 const 0: i64
+  3 cas.8 %0, %1 to %2: i64
+  4 return %3
+
+lab_fn_15_i_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 const 1: i64
+  3 cas.8 %1, %0 to %2: i64
+  4 return %3

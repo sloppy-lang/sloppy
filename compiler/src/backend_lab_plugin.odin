@@ -120,7 +120,7 @@ lab_emit_one :: proc(emit: Lab_Emit, module: ^Lab_ABI_Module, object: string, re
 	if why := lab_optimize(&optimized, lab_optimize_asked(), &written, threads); why != "" do return why
 	message: [1024]u8
 	if emit(&written, strings.clone_to_cstring(object), raw_data(message[:]), len(message) - 1) != 0 do return strings.clone(string(cstring(raw_data(message[:]))))
-	return ""
+	return lab_save(module, release ? "lab_emit_release" : "lab_emit", {object})
 }
 
 // Each part becomes an object of its own, so a thread can go on from packing
@@ -388,6 +388,7 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 		if failed != 0 {
 			return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
 		}
+		if why := lab_save(&view, emit_with != nil ? fmt.tprintf("%s_with", entry) : string(entry), objects, emit_with != nil, runtime, others); why != "" do return why
 		if show_time {
 			if optimized.any do fmt.eprintfln("backend lab: optimize_ns=%d", i64(time.tick_diff(packed, rewritten)))
 			fmt.eprintfln("backend lab: %s parts=%d functions=%d verify_pack_ns=%d emit_ns=%d", entry == "lab_emit_release_parts" ? "release" : "debug", len(objects), len(all),

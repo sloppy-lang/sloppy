@@ -1,0 +1,55 @@
+// A bool that comes from the other side is only its low byte. C on ARM64 says nothing of what's above that in the register, and what runs these puts
+// something there. The LLVM writer took it to be extended to 32 bits, as it is on x86-64, and tested them all, so a false went for true.
+
+// What a call gives.
+
+lab_fn_0_0_i() i64
+  0 call out_1_0_b() bool: bool
+  1 when %0 -> 4
+  2 const 7: i64
+  3 return %2
+  4: const 5: i64
+  5 return %4
+
+// What a function is passed, which it also passes on and gives back.
+
+lab_fn_1_b_i(bool) i64
+  0 arg 0: bool
+  1 unless %0 -> 4
+  2 const 5: i64
+  3 return %2
+  4: const 7: i64
+  5 return %4
+
+lab_fn_2_b_b(bool) bool
+  0 arg 0: bool
+  1 call out_2_b_i(%0) i64: i64
+  2 return %0
+
+// What's asked after a call that may have begun a panic.
+
+lab_fn_3_0_i() i64
+  0 call out_3_0_i() i64: i64
+  1 guard -> 3
+  2 return %0
+  3: unwind
+
+// Without optimizing, the writer did it only where a function has a thread's data, as LLVM then selects all its instructions in the other way.
+
+lab_fn_4_0_i() i64
+  0 const 0: i64
+  1 call out_4_0_b() bool: bool
+  2 unless %1 -> 5
+  3 symbol tls_data thread: obj
+  4 write.8 %3, %0
+  5: const 0: i64
+  6 return %5
+
+lab_fn_5_b_i(bool) i64
+  0 arg 0: bool
+  1 const 0: i64
+  2 unless %0 -> 5
+  3 symbol tls_data thread: obj
+  4 write.8 %3, %1
+  5: const 0: i64
+  6 return %5

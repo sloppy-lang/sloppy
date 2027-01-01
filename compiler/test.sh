@@ -222,7 +222,7 @@ compiler_tests() {
 	return "$code"
 }
 
-# The tests of our own optimizer. ASan makes them take three times as long, so --quick leaves it out, and with
+# The tests of our own optimizer, and of the lab that makes random programs for it. ASan makes them take three times as long, so --quick leaves it out, and with
 # musl clang has none.
 optimizer_tests() { # their folder, then what to call what's built and its report
 	local sanitize=()
@@ -238,6 +238,8 @@ optimizer_tests() { # their folder, then what to call what's built and its repor
 compiler_lane() {
 	step "SQL analyzer" odin test sql -out:build/sql_tests "${ODIN_TEST[@]}" "-define:ODIN_TEST_JSON_REPORT=$PWD/build/steps/SQL_analyzer.json"
 	step "optimizer" optimizer_tests opt optimizer
+	step "optimizer lab" optimizer_tests opt/lab optimizer_lab
+	[ "$(uname -m)" != x86_64 ] || step "lab runner" optimizer_tests opt/lab/runner lab_runner
 	step "compiler" compiler_tests
 	step "site lists" ../site/tests/lists.sh
 	$quick && return
@@ -251,6 +253,7 @@ compiler_lane() {
 	step "mutate.sh" tests/mutate_test.sh
 	step "lib.sh" tests/lib_test.sh
 	step "changed" tests/changed/test.sh
+	step "writers" tests/writers/test.sh
 	step "turns" tests/turns/test.sh
 	step "container" tests/container/test.sh
 	step "install" tests/install/test.sh
@@ -379,7 +382,7 @@ CHANGED=(
 	"compiler/src/*_test.odin compiler/tests/ok/* compiler/tests/err/* compiler/tests/run/* compiler/tests/waits/* compiler/tests/projects/* compiler/tests/habits/* = compiler, sweeps"
 	"compiler/sql/* compiler/src/sql_* compiler/src/prelude_sql* compiler/src/prelude_pg* compiler/src/prelude_sqlite* = SQL analyzer, compiler, sql pull, uses sql"
 	"compiler/src/* = all"
-	"compiler/opt/* = optimizer, compiler"
+	"compiler/opt/* = optimizer, optimizer lab, lab runner, writers, compiler"
 	"compiler/tests/opt/* = optimizer"
 	"compiler/lib/fetch* = compiler, site lists, fetch, h2, gRPC, uses fetch"
 	"compiler/lib/h2.* compiler/lib/hpack.* compiler/lib/ktls.h compiler/lib/tls_client.h compiler/lib/websocket.h = compiler, uses http, uses fetch, uses net"
@@ -687,7 +690,7 @@ fi
 
 # One report of everything that ran, with a suite for each step, and each script's checks as its tests. A step that said nothing about its checks is one test.
 odin_events build/steps/compiler.json build/steps/compiler.events build/tests.log
-for name in SQL_analyzer optimizer; do odin_events "build/steps/$name.json" "build/steps/$name.events" "build/steps/$name.log"; done
+for name in SQL_analyzer optimizer optimizer_lab lab_runner; do odin_events "build/steps/$name.json" "build/steps/$name.events" "build/steps/$name.log"; done
 while IFS=$'\t' read -r line code; do
 	name=${line#*s  }
 	events="build/steps/${name//[ \/]/_}.events"

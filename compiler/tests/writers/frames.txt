@@ -1,0 +1,65 @@
+// A call that's the last thing in a function can be a jump, if nothing outside the function can have an address in its frame, which is gone by then. In
+// each of these somebody has one: what's called gets it, or finds it where it was put.
+
+lab_fn_0_i_i(i64) i64
+  0 arg 0: i64
+  1 room 32: obj
+  2 write.8 %1, %0
+  3 write.8 %1 + 8, %0
+  4 write.8 %1 + 16, %0
+  5 write.8 %1 + 24, %0
+  6 call out_1_w_i(%1) i64: i64
+  7 return %6
+
+// Some way into it.
+
+lab_fn_2_i_i(i64) i64
+  0 arg 0: i64
+  1 room 40: obj
+  2 write.8 %1, %0
+  3 write.8 %1 + 8, %0
+  4 write.8 %1 + 16, %0
+  5 write.8 %1 + 24, %0
+  6 write.8 %1 + 32, %0
+  7 at %1 + 8: obj
+  8 call out_1_w_i(%7) i64: i64
+  9 return %8
+
+// Out of memory, so it was made a word.
+
+lab_fn_3_i_i(i64) i64
+  0 arg 0: i64
+  1 room 32: obj
+  2 write.8 %1, %0
+  3 write.8 %1 + 8, %0
+  4 write.8 %1 + 16, %0
+  5 write.8 %1 + 24, %0
+  6 room 8: obj
+  7 write.8 %6, %1
+  8 read.8 %6: obj
+  9 call out_1_w_i(%8) i64: i64
+ 10 return %9
+
+// One of two, by which way it went. After our optimizer the slot has the address itself.
+
+lab_fn_4_ib_i(i64, bool) i64
+  0 arg 0: i64
+  1 arg 1: bool
+  2 room 32: obj
+  3 write.8 %2, %0
+  4 write.8 %2 + 8, %0
+  5 write.8 %2 + 16, %0
+  6 write.8 %2 + 24, %0
+  7 room 8: obj
+  8 write.8 %7, %2
+  9 read.8 %7: i64
+ 10 symbol tab_shared: i64
+ 11 slot %10: slot
+ 12 when %1 -> 15
+ 13 store %11, %9
+ 15 load %11: i64
+ 16 room 8: obj
+ 17 write.8 %16, %15
+ 18 read.8 %16: obj
+ 19 call out_1_w_i(%18) i64: i64
+ 20 return %19

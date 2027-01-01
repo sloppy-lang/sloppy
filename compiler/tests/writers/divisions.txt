@@ -1,0 +1,36 @@
+// Two numbers that both fit in 4 bytes, divided in 8. The least of 4 bytes by -1 makes one that doesn't fit, so what the two are isn't enough to
+// divide them in 4: x86-64's instruction for that stops the program.
+
+lab_fn_0_0_i() i64
+  0 const -2147483648: i64
+  1 const -1: i64
+  2 div %0, %1: i64
+  3 return %2
+
+// The same two, or 0 and 1, each by one of the parameters, so that LLVM can tell how large they are and not which.
+
+lab_fn_1_ii_i(i64, i64) i64
+  0 arg 0: i64
+  1 arg 1: i64
+  2 const 63: i64
+  3 shl %0, %2: i64
+  4 const 32: i64
+  5 sar %3, %4: i64
+  6 sar %1, %2: i64
+  7 const 1: i64
+  8 or %6, %7: i64
+  9 div %5, %8: i64
+  10 return %9
+
+lab_fn_2_ii_i(i64, i64) i64
+  0 arg 0: i64
+  1 arg 1: i64
+  2 const 63: i64
+  3 shl %0, %2: i64
+  4 const 32: i64
+  5 sar %3, %4: i64
+  6 sar %1, %2: i64
+  7 const 1: i64
+  8 or %6, %7: i64
+  9 rem %5, %8: i64
+  10 return %9

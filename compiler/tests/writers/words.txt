@@ -1,0 +1,31 @@
+// What one side of a call says is a bool can be a word to the other. It's 0 or 1 in its low byte then, and anything above that. Where LLVM's writer has a
+// call agree with the function, it took the whole word for the bool, so a false went for true.
+
+// A word that a function gives as it came, and a call of it that takes it for a bool.
+
+lab_fn_0_0_b() i64
+  0 call out_1_0_b() i64: i64
+  1 return %0
+
+lab_fn_1_0_i() i64
+  0 call lab_fn_0_0_b() bool: bool
+  1 when %0 -> 4
+  2 const 7: i64
+  3 return %2
+  4: const 5: i64
+  5 return %4
+
+// A word that's passed on as it came to a function that has a bool there.
+
+lab_fn_2_b_i(bool) i64
+  0 arg 0: bool
+  1 unless %0 -> 4
+  2 const 5: i64
+  3 return %2
+  4: const 7: i64
+  5 return %4
+
+lab_fn_3_y_i(i64) i64
+  0 arg 0: i64
+  1 call lab_fn_2_b_i(%0) i64: i64
+  2 return %1

@@ -73,6 +73,7 @@ build/sloppy check ../examples/window/window.slop
 | `src/backend_lab_*.odin` | Lowering a checked program to the compiler's own IR, and writing it with the kit's writers |
 | `kit/` | The writers, `native.cpp` and `llvm.cpp`, with the IR they read in `lab.h`, and what builds the kit: `build.sh` and `prepare.py` |
 | `opt/` | Our own optimizer for that IR. It isn't finished, and no build uses it yet. `ir.odin` explains the form it works on, and `src/backend_lab_optimize.odin` how to turn it on |
+| `opt/lab/` | Programs that test the optimizer and the kit's writers, mostly with random modules. The start of each one's `main.odin` says how to use it |
 | `src/packages.odin` | Finding packages, what each shows, and what a name in a file can mean |
 | `src/libraries.odin` | What `import` can name |
 | `src/cache.odin` | The cache, its locks and pruning |

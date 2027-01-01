@@ -1,0 +1,17 @@
+// An AT of an address is an address, so an OFFSET can go on from it. The LLVM writer made a number of it, and then refused the OFFSET.
+
+lab_fn_0_n_i(i64) i64
+  0 arg 0: i64
+  1 symbol tab_shared: obj
+  2 at %1 + 36: obj
+  3 offset %2 + %0 * 1: obj
+  4 at %3 - 4: obj
+  5 read.8 %4: i64
+  6 return %5
+
+// And one of a number is a number.
+
+lab_fn_1_i_i(i64) i64
+  0 arg 0: i64
+  1 at %0 - 5: i64
+  2 return %1
