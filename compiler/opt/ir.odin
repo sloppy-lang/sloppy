@@ -318,10 +318,18 @@ Data_At :: struct {
 
 // A function with nothing in it but where it starts. It's in the arena itself.
 new_function :: proc(arena: ^Arena, sig: Lab_Sig) -> ^Function {
+	f := without_blocks(arena, sig, 1)
+	push(arena, &f.order, new_block(f))
+	return f
+}
+
+// `read` knows how many blocks there are before it makes the first one.
+@(private)
+without_blocks :: proc(arena: ^Arena, sig: Lab_Sig, insts: int) -> ^Function {
 	f := arena_new(arena, Function)
 	f.arena, f.sig, f.effects, f.kept = arena, sig, ANYTHING, true
+	reserve_list(arena, &f.insts, insts)
 	push(arena, &f.insts, Inst{block = NOWHERE})
-	push(arena, &f.order, new_block(f))
 	return f
 }
 
@@ -396,7 +404,7 @@ make_room :: proc(f: ^Function, bytes: i64) -> Id {
 }
 
 constant :: proc(f: ^Function, value: i64, kind := Kind.Word) -> Id {
-	return floating(f, {op = .Const, kind = kind, imm = value})
+	return #force_inline floating(f, {op = .Const, kind = kind, imm = value})
 }
 
 constant_of :: proc(f: ^Function, id: Id) -> (value: i64, is: bool) {
@@ -438,12 +446,12 @@ out_count :: #force_inline proc(f: ^Function, b: Block_Id) -> int {
 
 // Where in `floats` it is, or would be.
 @(private = "file")
-float_place :: proc(f: ^Function, inst: Inst, name: cstring) -> u32 {
+float_place :: #force_inline proc(f: ^Function, inst: Inst, name: cstring) -> u32 {
 	wrap := u32(len(f.floats) - 1)
 	at := float_hash(inst, name) & wrap
 	for ; f.floats[at] != NONE; at = (at + 1) & wrap {
 		is := get(f, f.floats[at])
-		if is.op == inst.op && is.kind == inst.kind && is.flags == inst.flags && is.imm == inst.imm && (name == nil || f.names.items[is.c] == name) do break
+		if is.op == inst.op && is.kind == inst.kind && is.flags == inst.flags && is.imm == inst.imm && (name == nil || same_name(f.names.items[is.c], name)) do break
 	}
 	return at
 }
@@ -484,7 +492,39 @@ takes :: #force_inline proc(f: ^Function, inst: ^Inst) -> (ids: [2][]Id) {
 }
 #assert(offset_of(Inst, b) == offset_of(Inst, a) + size_of(Id) && offset_of(Inst, c) == offset_of(Inst, b) + size_of(Id))
 
-// Whether that's where the flag is that says whether something is being unwound, which is what Unwound asks.
+// A sum that makes an Address stays in the same object as its first
+// operand. A word made with the same arithmetic can point anywhere.
+is_address_sum :: proc(inst: ^Inst) -> bool {
+	return inst.kind == .Address && (inst.op == .Add || inst.op == .Sub)
+}
+
+root_of :: proc(f: ^Function, id: Id) -> Id {
+	is := resolve(f, id)
+	for is_address_sum(get(f, is)) do is = resolve(f, get(f, is).a)
+	return is
+}
+
+// A new object can also be returned as a word.
+is_new :: proc(f: ^Function, id: Id) -> bool {
+	inst := get(f, id)
+	return (inst.op == .Call || inst.op == .Call_Ptr) && .Fresh in get_call(f, inst).effects
+}
+
+// The flag that Unwound asks about is one byte on its own. Its address
+// can come through a parameter, memory or arithmetic.
+can_be_flag :: proc(f: ^Function, address: Id, width: u8) -> bool {
+	if width != 1 do return false
+	root := root_of(f, address)
+	at := get(f, root)
+	#partial switch at.op {
+	case .Room, .Literal, .Text: return false
+	case .Symbol: return .Weak in at.flags || is_flag(f, root)
+	case .Call, .Call_Ptr: return !is_new(f, root)
+	}
+	return true
+}
+
+// Whether the address is the flag itself.
 is_flag :: proc(f: ^Function, address: Id) -> bool {
 	return get(f, address).op == .Symbol && name_of(f, address) == "sl_unwinding"
 }

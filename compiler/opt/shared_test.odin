@@ -94,7 +94,7 @@ lab_text_of :: proc(functions: []Lab_Fn) -> string {
 	return strings.to_string(b)
 }
 
-// Runs a pass on all of it, then `tidy`, and says what `check` finds wrong.
+// Runs a pass on all of it and says what `check` finds wrong.
 //
 // What's in the pass's `context.allocator` is gone after each function, as it is in a build. So one that leaves something there is found by the sanitizer.
 run_pass :: proc(program: ^Program, pass: ^Pass) -> Problem {
@@ -106,7 +106,6 @@ run_pass :: proc(program: ^Program, pass: ^Pass) -> Problem {
 		context.allocator = arena_allocator(&memory)
 		context.temp_allocator = context.allocator
 		problem := f == nil ? pass.program(program) : pass.function(f)
-		if problem == nil && f != nil && pass.function != tidy do problem = tidy(f)
 		why, wrong := problem.?
 		return wrong ? Problem(clone_text(why, outer)) : nil
 	}

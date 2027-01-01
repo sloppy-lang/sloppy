@@ -474,7 +474,7 @@ b2:
     v6 = and v5, 2
     v7 = ne v6, 0
     branch v7, b4, b3
-b3:
+b3 cold:
     call sl_retain_slow(obj p0) void effects(reads, counts)
     jump b5
 b4:
@@ -500,7 +500,7 @@ b2:
     v6 = and v5, 2
     v7 = ne v6, 0
     branch v7, b4, b3
-b3:
+b3 cold:
     call sl_retain_slow(obj p0) void effects(reads, counts)
     jump b5
 b4:
@@ -801,19 +801,36 @@ b8:
     return
 }
 
-=== also over what has nothing to do with a count: what comes after it in an object, or in one of several, a new object, and a call that only gives a result
+=== a parameter or a loaded address can be from before an object
+passes: lower
+runtime
+fn f(obj, obj) i64 {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load4 p1 + 8
+    call lab_retain(obj p0) void effects(reads, counts)
+    return v1
+}
+fn g(obj, obj) i64 {
+b0 cold:
+    v1: address = load8 p1
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load4 v1 + 8
+    call lab_retain(obj p0) void effects(reads, counts)
+    return v2
+}
+--- gives the same
+
+=== also over what comes after the count in a new object and a call that only gives a result, but not over a choice of two parameters
 passes: lower
 runtime
 fn f(obj, obj, i64) void {
 b0 cold:
     call lab_retain(obj p0) void effects(reads, counts)
-    v1 = load2 p1 + 4
-    v2 = load8 p0 + 16
-    store8 p1 + 24, p2
-    v3 = add v1, v2
-    v4 = call sl_buf_alloc(i64 v3) obj effects(fresh, runtime)
-    v5 = call pure(i64 v3) i64 effects()
-    store8 v4 + 16, v5
+    v1 = call sl_buf_alloc(i64 32) obj effects(fresh, runtime)
+    v2 = load2 v1 + 4
+    v3 = call pure(i64 v2) i64 effects()
+    store8 v1 + 16, v3
     call lab_retain(obj p0) void effects(reads, counts)
     return
 }
@@ -832,13 +849,10 @@ b1(v1: address, v2: address) cold:
 fn f(obj, obj, i64) void {
 b0 cold:
     call lab_retain_2(obj p0) void effects(reads, counts)
-    v1 = load2 p1 + 4
-    v2 = load8 p0 + 16
-    store8 p1 + 24, p2
-    v3 = add v1, v2
-    v4 = call sl_buf_alloc(i64 v3) obj effects(fresh, runtime)
-    v5 = call pure(i64 v3) i64 effects()
-    store8 v4 + 16, v5
+    v1 = call sl_buf_alloc(i64 32) obj effects(fresh, runtime)
+    v2 = load2 v1 + 4
+    v3 = call pure(i64 v2) i64 effects()
+    store8 v1 + 16, v3
     return
 }
 
@@ -847,9 +861,10 @@ b0 cold:
     branch p2, b1(p0, p1), b1(p1, p0)
 b1(v1: address, v2: address) cold:
     v3: address = select p2, v1, v2
-    call lab_retain_2(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
     v4 = load8 v1 + 16
     store8 v3 + 24, v4
+    call lab_retain(obj p0) void effects(reads, counts)
     return
 }
 
@@ -2307,12 +2322,36 @@ b3:
     v13 = and v12, 2
     v14 = ne v13, 0
     branch v14, b5, b4
-b4:
+b4 cold:
     call sl_retain_slow(obj p0) void effects(reads, counts)
     jump b6
 b5:
     jump b6
 b6:
+    return
+}
+
+=== a release of an immortal object is done without a call
+passes: lower
+runtime
+fn f(obj) void {
+b0:
+    call sl_release_slow(obj p0) void
+    return
+}
+--- gives
+fn f(obj) void {
+b0:
+    v1 = load2 p0 + 4
+    v2 = and v1, 2
+    v3 = ne v2, 0
+    branch v3, b2, b1
+b1 cold:
+    call sl_release_slow(obj p0) void effects(reads, writes, stays)
+    jump b3
+b2:
+    jump b3
+b3:
     return
 }
 
@@ -2322,6 +2361,7 @@ fn f(obj) obj {
 b0:
     v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(runtime, fresh)
     call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_release_slow(obj p0) void
     return v1
 }
 --- gives
@@ -2329,6 +2369,7 @@ fn f(obj) obj {
 b0:
     v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(fresh, runtime)
     call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_release_slow(obj p0) void
     return v1
 }
 

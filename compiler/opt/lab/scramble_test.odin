@@ -201,6 +201,12 @@ disguise :: proc(s: ^Scrambler) {
 	all := uses(s)
 	if len(all) == 0 do return
 	use := one_from(s.rnd, all)
+	// same_word can turn an address into a word. If the offset is an
+	// address too, that would leave only the offset as a possible base.
+	if use.what == .A {
+		inst := inst_of(s, use)
+		if opt.is_address_sum(inst) && opt.get(s.f, inst.b).kind == .Address do return
+	}
 	s.to = spot_before(s, use)
 	from := s.to.at
 	was, bytes := taken(s, use)^, bytes_read(s, use)
@@ -411,7 +417,8 @@ hoist :: proc(s: ^Scrambler) {
 	if !opt.has(inst.op, {.Pure}) || opt.has(inst.op, {.Guarded}) do return
 	above := make([dynamic]opt.Block_Id)
 	search: for up := s.shape.above[b]; up != opt.NOWHERE; up = s.shape.above[up] {
-		for ids in opt.takes(f, inst) do for a in ids do if a != opt.NONE {
+		for ids in opt.takes(f, inst) do for a in ids {
+			if a == opt.NONE do continue
 			is := opt.get(f, a)
 			if !opt.has(is.op, {.Floating}) && !opt.is_over(&s.shape, is.block, up) do break search
 		}

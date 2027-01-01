@@ -64,6 +64,11 @@ OTHERS :: `retain_quickly(obj) void
   1 call sl_retain_slow(%0) void
   2 return
 
+release_quickly(obj) void
+  0 arg 0: obj
+  1 call sl_release_slow(%0) void
+  2 return
+
 start_quickly(obj) void
   0 arg 0: obj
   1 call sl_b_init(%0) void

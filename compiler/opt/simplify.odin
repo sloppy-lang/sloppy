@@ -92,14 +92,15 @@ simplify :: proc(f: ^Function) -> Problem {
 		start(&s, f)
 		walk(&s)
 		changed := finish(&s) or_return
+		tidy(f) or_return
 		left -= 1
 		// What's in a room is known once it's a value. It can be the address of another room, so that's looked at again after.
-		if s.rooms {
+		if s.rooms && (empty_rooms(f) or_return) {
 			tidy(f) or_return
-			if empty_rooms(f) or_return do changed, left = true, max(left, 1)
+			left = max(left, 1)
+		} else if !changed || left == 0 {
+			return nil
 		}
-		if !changed || left == 0 do return nil
-		tidy(f) or_return
 	}
 }
 
@@ -112,6 +113,7 @@ start :: proc(s: ^Simplifier, f: ^Function) {
 		above := s.shape.above[b]
 		s.beside[b] = s.under[above]
 		s.under[above] = b
+		if get_block(f, b).head do load_once(f, &s.shape, b)
 	}
 	s.goes, s.scopes = scratch(u8, blocks, 0), scratch(Scope, blocks, Scope{})
 	s.going = scratch(Going, blocks, Going{way = NO_PLACE})
@@ -129,6 +131,37 @@ start :: proc(s: ^Simplifier, f: ^Function) {
 	}
 	s.rooms = rooms != 0
 	s.memory = memory_of(f, &s.shape, s.goes, rooms, cells)
+}
+
+// A scan often starts every turn by reading its length. Move only the
+// very first load to the one jump into the loop. It runs even for zero
+// turns. Nothing on any way back may write or observe an atomic change.
+@(private = "file")
+load_once :: proc(f: ^Function, shape: ^Shape, b: Block_Id) {
+	code := &get_block(f, b).code
+	load := get(f, code.items[0])
+	if load.op != .Load || get(f, load.a).block == b do return
+	ways, at := preds_of(shape, b), shape.place[b]
+	if len(ways) < 2 do return
+	from := ways[0].from
+	if end_of(f, from).op != .Jump || shape.place[ways[1].from] < at do return
+	last_back := shape.place[ways[len(ways)-1].from]
+	if last_back - at > 64 do return
+	for here in f.order.items[at:last_back+1] {
+		block := get_block(f, here)
+		if here != b && block.head do return
+		if shape.loop[here] != b do continue // a way out, as to a panic
+		for id in block.code.items {
+			i := get(f, id)
+			if has(i.op, {.Writes}) || .Atomic in i.flags do return
+		}
+	}
+	before := &get_block(f, from).code
+	push(f.arena, before, last(before^)^)
+	before.items[len(before.items)-2] = code.items[0]
+	load.block = from
+	copy(code.items, code.items[1:])
+	code.items = code.items[:len(code.items)-1]
 }
 
 @(private = "file")
@@ -302,6 +335,7 @@ go_over :: proc(s: ^Simplifier, b: Block_Id) -> bool {
 @(private = "file")
 go_over_params :: proc(s: ^Simplifier, b: Block_Id) {
 	f, params := s.f, get_block(s.f, b).params.items
+	if get_block(f, b).head && last_turn(s, b) do return
 	for id, k in params {
 		memory_come_to(&s.memory, id)
 		one := NONE
@@ -329,20 +363,86 @@ go_over_params :: proc(s: ^Simplifier, b: Block_Id) {
 	}
 }
 
+// After folding, all a loop does can be to add constants, with a possible
+// panic on each addition. For i < limit with i advancing by one, work out
+// the last value of each sum. If it fits then, it fits on every turn in
+// between. Only then can folding start at the last test and take the exit.
+@(private = "file")
+last_turn :: proc(s: ^Simplifier, b: Block_Id) -> bool {
+	MOST :: 8
+	f, head := s.f, get_block(s.f, b)
+	params, ways := head.params.items, preds_of(&s.shape, b)
+	if len(params) == 0 || len(params) > MOST || len(ways) != 2 || len(head.code.items) != 2 do return false
+	end := end_of(f, b)
+	if end.op != .Branch || end.a != head.code.items[0] do return false
+	test := get(f, end.a)
+	if test.op != .Lt do return false
+	limit := constant_of(f, test.b) or_return
+	// Predecessors are in function order: the entry and the backedge.
+	first, next := given_by(s, ways[0]), given_by(s, ways[1])
+	counter := 0
+	for counter < len(params) && params[counter] != test.a do counter += 1
+	if counter == len(params) do return false
+	initial := constant_of(f, first[counter]) or_return
+	turns, overflow := intrinsics.overflow_sub(limit, initial)
+	if overflow || turns <= 0 do return false
+	final: [MOST]i64
+	for param, k in params {
+		sum := get(f, next[k])
+		if get(f, param).kind != .Word || sum.op != .Add || sum.a != param do return false
+		start := constant_of(f, first[k]) or_return
+		by := constant_of(f, sum.b) or_return
+		if k == counter && by != 1 do return false
+		change, past := intrinsics.overflow_mul(turns, by)
+		if past do return false
+		final[k], past = intrinsics.overflow_add(start, change)
+		if past do return false
+	}
+	// Follow only the path where those sums fit. No other test, call or
+	// memory access may be skipped, even if its result isn't needed.
+	at := head.out[0].to
+	for left := MOST + 1; ; left -= 1 {
+		if left == 0 || at == b || len(preds_of(&s.shape, at)) != 1 do return false
+		block := get_block(f, at)
+		for id in block.code.items[:len(block.code.items)-1] {
+			op := get(f, id).op
+			if op != .Add && op != .Add_Over do return false
+		}
+		stop := end_of(f, at)
+		if stop.op == .Jump && at == ways[1].from do break
+		if stop.op != .Branch do return false
+		check := get(f, stop.a)
+		if check.op != .Add_Over || check.width != 8 || .Signed not_in check.flags do return false
+		matched := false
+		for id in next {
+			sum := get(f, id)
+			matched ||= sum.a == check.a && sum.b == check.b
+		}
+		if !matched do return false
+		at = block.out[1].to
+	}
+	for param, k in params do replace(f, param, constant(f, final[k]))
+	return true
+}
+
 // Which ways a loop's parameter goes.
 @(private = "file")
 Drift :: struct {
 	more, less: bool,
 }
 
-// What a loop's parameter can be, by what it can be when the loop is come to. If all that comes back is what it was and a number more, and none of these sums
-// wraps, it's never less than it was at first. The same goes for less.
+// A positive step that can't wrap only raises the upper bound, likewise
+// for a negative one. For anything else coming back, take only what the
+// operation guarantees, as an extension from four bytes does. Nothing
+// learned on this turn holds on the next.
 @(private = "file")
 around :: proc(s: ^Simplifier, head: Block_Id, k: int, first: Span) -> Span {
 	id, is := get_block(s.f, head).params.items[k], first
 	drift: Drift
 	for way in preds_of(&s.shape, head) {
-		if back(s, way, head) && !goes_on(s, given_by(s, way)[k], id, head, &drift, 4) do return get(s.f, id).kind == .Bool ? {0, 1} : ANY_WORD
+		if !back(s, way, head) do continue
+		given := given_by(s, way)[k]
+		if !goes_on(s, given, id, head, &drift, 4) do is = span_join(is, span_of(s.f, given))
 	}
 	if drift.more do is.high = max(i64)
 	if drift.less do is.low = min(i64)
@@ -499,6 +599,9 @@ go_over_end :: proc(s: ^Simplifier, b: Block_Id) {
 	else if goes == 3 && same_edge(block.out[0], block.out[1]) do goes = 1
 	s.goes[b] = goes
 	for e in 0 ..< count do if goes >> uint(e) & 1 != 0 {
+		// Only the arguments and a block we can go by need facts here.
+		// A block with just this way in learns them itself in `go_over`.
+		if len(block.out[e].args) == 0 && !is_light(s, block.out[e].to) do continue
 		before := scope_now(s)
 		if goes == 3 do learn(s, condition, e == 0) // the way it goes says something of what it gives, that isn't known any more where ways meet
 		give(s, b, block.out[e])

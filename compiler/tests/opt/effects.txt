@@ -320,6 +320,98 @@ b0:
     return 7
 }
 
+=== an address given to a function can be where the unwinding flag is
+passes: inline
+fn f(obj) i64 {
+b0:
+    v1 = unwound
+    branch v1, b2, b1
+b1:
+    call put(obj p0) void
+    v2 = unwound
+    branch v2, b2, b3
+b2:
+    return 0
+b3:
+    return 1
+}
+fn put(obj) void {
+b0:
+    store1 p0 - 8, 1
+    return
+}
+fn get(obj) i64 {
+b0:
+    v1 = load1 p0
+    return v1
+}
+fn change(obj) i64 {
+b0:
+    v1 = swap1 p0, 1
+    return v1
+}
+--- gives
+fn f(obj) i64 {
+b0:
+    v1 = unwound
+    branch v1, b2, b1
+b1:
+    store1 p0 - 8, 1
+    v2 = unwound
+    branch v2, b2, b3
+b2:
+    return 0
+b3:
+    return 1
+}
+
+fn put(obj) void {
+b0:
+    store1 p0 - 8, 1
+    return
+}
+
+fn get(obj) i64 effects(reads, stays) {
+b0:
+    v1 = load1 p0
+    return v1
+}
+
+fn change(obj) i64 {
+b0:
+    v1 = swap1 p0, 1
+    return v1
+}
+
+=== a byte written inside another variable leaves the flag as it was
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b2, b1
+b1:
+    v2: address = add &thread data, p0
+    store1 v2, 1
+    v3 = unwound
+    branch v3, b2, b3
+b2:
+    return 0
+b3:
+    return 1
+}
+--- gives
+fn f(i64) i64 effects(reads, writes, stays) {
+b0:
+    v1 = unwound
+    branch v1, b2, b1
+b1:
+    v2: address = add &thread data, p0
+    store1 v2, 1
+    return 1
+b2:
+    return 0
+}
+
 === whether something is being unwound can change without a write, so one that asks says that it stays
 passes: inline
 fn asks() i64 {

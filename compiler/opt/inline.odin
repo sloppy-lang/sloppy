@@ -18,11 +18,12 @@ import "core:slice"
 // A function that's done, for those that call it.
 Body :: struct {
 	f:        ^Function, // what a call of it can be replaced by, or nil where it stays a call
-	size:     u32, // about how many machine instructions it is, as `machine_size` says
+	size:     u32, // about how many machine instructions it is
 	work:     u32, // and how much of that it does when it's called, where each call in it is more
 	raised:   []Raised, // how unwinding is before what ends each block
 	only:     bool, // there's one call of it and nothing else refers to it, so it goes once that's replaced
 	spare:    u32, // where it isn't cold it may be this much larger than calling it, whatever the rules say
+	calls:    u32, // how many calls there are to copy, including in cold blocks
 	any_loop: bool, // it may go into a loop however large that is, whatever they say
 }
 
@@ -31,7 +32,23 @@ body_of :: proc(f: ^Function, only: bool) -> Body {
 	_, after := raised_in(f)
 	raised := arena_make(f.arena, Raised, len(after))
 	copy(raised, after)
-	return {f = f, size = machine_size(f), work = work_of(f), raised = raised, only = only}
+	body := Body{f = f, raised = raised, only = only}
+	// A cold block counts only for size. A call costs more work than its
+	// own instructions: the caller has to save registers too.
+	FOR_A_CALL :: 12
+	for b in f.order.items {
+		block := get_block(f, b)
+		size, calls := u32(len(block.params.items)), u32(0)
+		for id in block.code.items {
+			inst := get(f, id)
+			size += size_of_inst(f, inst)
+			if inst.op == .Call || inst.op == .Call_Ptr do calls += 1
+		}
+		body.calls += calls
+		body.size += size
+		if !block.cold do body.work += size + calls * FOR_A_CALL
+	}
+	return body
 }
 
 // Which calls are worth replacing. The numbers are of machine instructions, more or less, and are where the lab's programs stop getting faster: a program with
@@ -39,22 +56,13 @@ body_of :: proc(f: ^Function, only: bool) -> Body {
 Rules :: struct {
 	anywhere: u32, // a body that's this much larger than calling it goes anywhere, as that's about as small
 	usual:    u32, // where it isn't cold
+	small:    u32, // `usual` applies in a caller at most this large before any calls are replaced
 	in_loop:  u32, // and in a loop
 	loop:     u32, // which isn't larger than this
 	only:     u32, // one with a single call. A larger one spends its time in loops of its own, which have fewer registers in a larger function
 	grown:    u32, // what a caller isn't to grow past
 }
-RULES :: Rules{anywhere = 8, usual = 45, in_loop = 90, loop = max(u32), only = 500, grown = 4000}
-
-// About how many machine instructions a function is.
-machine_size :: proc(f: ^Function) -> (size: u32) {
-	for b in f.order.items {
-		block := get_block(f, b)
-		size += u32(len(block.params.items))
-		for id in block.code.items do size += size_of_inst(f, get(f, id))
-	}
-	return size
-}
+RULES :: Rules{anywhere = 8, usual = 45, small = max(u32), in_loop = 90, loop = max(u32), only = 500, grown = 4000}
 
 // How many of a function's instructions are left when it's machine code, about. What a value costs is where it's made, so a constant is free. Whether a sum fits
 // is known once the machine has added it up, so the Add that comes with it is all there is to count.
@@ -71,32 +79,17 @@ size_of_inst :: #force_inline proc(f: ^Function, inst: ^Inst) -> u32 {
 	return 1
 }
 
-// About how much a function does when it's called, in instructions. What's in cold blocks isn't run. And a call in it is more than what it takes here: whoever
-// calls others takes longer, and saves registers for them, so having it where it's called saves less of that.
-@(private = "file")
-work_of :: proc(f: ^Function) -> (work: u32) {
-	FOR_A_CALL :: 12
-	for b in f.order.items {
-		block := get_block(f, b)
-		if block.cold do continue
-		work += u32(len(block.params.items))
-		for id in block.code.items {
-			inst := get(f, id)
-			work += size_of_inst(f, inst)
-			if inst.op == .Call || inst.op == .Call_Ptr do work += FOR_A_CALL
-		}
-	}
-	return work
-}
-
 // Replaces calls in `f` by the bodies of what they call, where the rules say so, and says how many. `bodies` has one for each of the program's functions. With
 // `only`, it's only those calls that it looks at. What it leaves is for `tidy`.
 inline_into :: proc(f: ^Function, bodies: []Body, rules: Rules, only: []Id = nil) -> u32 {
 	some := false
-	for call in f.calls.items do some ||= call.to != NO_FUNCTION && bodies[call.to].f != nil
+	for &call in f.calls.items do if call.to != NO_FUNCTION && bodies[call.to].f != nil {
+		some = true
+		break
+	}
 	if !some do return 0
-	s := Inliner{known = {no_span, not_null}, f = f, bodies = bodies, rules = rules, size = machine_size(f), shape = shape(f)}
-	find_loops(&s)
+	s := Inliner{known = {no_span, not_null}, f = f, bodies = bodies, rules = rules, shape = shape(f)}
+	find_sizes(&s)
 	find_sites(&s, only)
 	if len(s.sites) == 0 do return 0
 	s.before, _ = raised_in(f)
@@ -109,7 +102,19 @@ inline_into :: proc(f: ^Function, bodies: []Body, rules: Rules, only: []Id = nil
 	s.reached[0] = true
 	order := f.order.items
 	f.order = {}
-	reserve_list(f.arena, &f.order, len(order) + len(s.sites) * 4)
+	// Growing a list leaves the old one in the arena. Reserve for all
+	// sites at once, allowing one jump per block that `size` didn't count.
+	blocks, insts, new_calls := 0, 0, 0
+	for &site in s.sites {
+		body := &bodies[site.to]
+		new_calls += int(body.calls)
+		blocks += len(body.f.order.items)
+		insts += int(body.size) + len(body.f.order.items)
+	}
+	reserve_list(f.arena, &f.calls, len(f.calls.items) + new_calls)
+	reserve_list(f.arena, &f.blocks, len(f.blocks.items) + blocks)
+	reserve_list(f.arena, &f.order, len(order) + blocks)
+	reserve_list(f.arena, &f.insts, len(f.insts.items) + insts)
 	next := 0
 	for b in order {
 		calls := next < len(s.sites) && s.sites[next].block == b
@@ -616,17 +621,21 @@ is_wanted :: proc(s: ^Inliner, call: ^Call, b: Block_Id) -> bool {
 	return body.work <= (in_loop ? s.rules.in_loop : s.rules.usual)
 }
 
-// How large each loop is, with those that are in it.
+// Count the caller and its loops in one pass. At an inner loop's head
+// its size is complete, so add it once to the loop around it.
 @(private = "file")
-find_loops :: proc(s: ^Inliner) {
+find_sizes :: proc(s: ^Inliner) {
 	s.loop_size = scratch(u32, len(s.f.blocks.items), 0)
-	for b in s.f.order.items {
-		if s.shape.loop[b] == NOWHERE do continue
+	#reverse for b in s.f.order.items {
 		block := get_block(s.f, b)
 		is := u32(len(block.params.items))
 		for id in block.code.items do is += size_of_inst(s.f, get(s.f, id))
-		for head := s.shape.loop[b]; head != NOWHERE; head = s.shape.outer[head] do s.loop_size[head] += is
+		s.size += is
+		head := s.shape.loop[b]
+		if head != NOWHERE do s.loop_size[head] += is
+		if head == b && s.shape.outer[b] != NOWHERE do s.loop_size[s.shape.outer[b]] += s.loop_size[b]
 	}
+	if s.size > s.rules.small do s.rules.usual = 0
 }
 
 // That a value isn't null holds in what's left of a block once it's been shown there, and in all that are under that. Of the blocks that show it only the last is

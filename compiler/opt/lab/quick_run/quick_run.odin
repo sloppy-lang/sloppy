@@ -69,6 +69,7 @@ SIZE_CLASSES :: 16
 foreign {
 	// What a writer made.
 	retain_quickly :: proc(object: rawptr) ---
+	release_quickly :: proc(object: rawptr) ---
 	retain_2 :: proc(object: rawptr) ---
 	retain_3 :: proc(object: rawptr) ---
 	retain_4 :: proc(object: rawptr) ---
@@ -79,6 +80,7 @@ foreign {
 	sl_alloc :: proc(size: uint, drop: rawptr) -> rawptr ---
 	sl_alloc_more :: proc(size, more: uint, drop: rawptr) -> rawptr ---
 	sl_retain_slow :: proc(object: rawptr) ---
+	sl_release_slow :: proc(object: rawptr) ---
 	sl_b_init :: proc(builder: ^Builder) ---
 	sl_b_string :: proc(builder: ^Builder, added: ^String) ---
 	sl_string_eq :: proc(a, b: ^String) -> bool ---
@@ -177,8 +179,11 @@ again :: proc() {
 	put_back(&before)
 }
 
+checked: int
+
 // Ends the program if the two ways gave or left something else. It was done by `what`, and `told` says with what.
 compare :: proc(one, other: rawptr, what: string, told: ..u64) {
+	checked += 1
 	keep(&quickly)
 	trying = false
 	differs: string
@@ -243,7 +248,7 @@ start :: proc() {
 // How often something happened that has to, or this shows less than it seems to.
 Happened :: enum {
 	Off_List, From_Chunk, Last_Of_Chunk, New_Chunk, Too_Large, Kept, Not_Kept, Started, Fits, Just_Fits, Just_Not, Grows, Has_Grown, No_Text, Is_So, Not_So,
-	Known_Fits, Known_Just_Fits, Known_Just_Not, Known_Zero, Several, Several_Flagged, Several_Of_None,
+	Known_Fits, Known_Just_Fits, Known_Just_Not, Known_Zero, Several, Several_Flagged, Several_Of_None, Last, Shared_Last,
 }
 happened: [Happened]int
 @(rodata)
@@ -271,6 +276,8 @@ HAPPENED := [Happened]string {
 	.Several         = "several counts of an object",
 	.Several_Flagged = "several of one with flags",
 	.Several_Of_None = "several of none",
+	.Last            = "the last release",
+	.Shared_Last     = "the last release of a shared object",
 }
 
 objects: [64]^Head // some of those that were made, to give back
@@ -284,9 +291,16 @@ give_back :: proc() {
 	objects[which] = objects[object_count]
 	size_class := object.size_class
 	if size_class == 0 do return
-	(^rawptr)(object)^ = lists[size_class]
-	lists[size_class] = object
-	counts[size_class] += 1
+	// Leave just one reference, and remove the made-up drop address before
+	// anything can call it. The runtime has to put this block back itself.
+	flags := u16(which & 1)
+	object.count, object.flags, object.drop = 1, flags, nil
+	happened[flags == 0 ? .Last : .Shared_Last] += 1
+	begin()
+	sl_release_slow(object)
+	again()
+	release_quickly(object)
+	compare(object, object, "last sl_release_slow", u64(flags), u64(size_class))
 }
 
 make_one :: proc(is: New) {
@@ -330,6 +344,11 @@ count_one :: proc() {
 	again()
 	retain_quickly(object)
 	compare(object, object, "sl_retain_slow", u64(object.flags))
+	begin()
+	sl_release_slow(object)
+	again()
+	release_quickly(object)
+	compare(object, object, "sl_release_slow", u64(object.flags))
 	object.flags = 0
 }
 
@@ -452,6 +471,7 @@ ask :: proc(is: Comparison, literal: ^String, text: string) {
 		if !is.second do a, b = b, a
 		so := is.by_runtime(a, b)
 		happened[so ? .Is_So : .Not_So] += 1
+		checked += 1
 		if is.quick(a, b) == so do continue
 		fail("%s says %v by the runtime and %v quickly, of a string of %d bytes and %s literal of %d that's the %s one", is.name, so, !so, len(text),
 			is.literal == nil ? "any" : "a known", literal.length, is.second ? "second" : "first")
@@ -479,6 +499,7 @@ ask_all :: proc(is: Comparison, literal: ^String) {
 		ask(is, literal, text[:i])
 		ask(is, literal, text[i:])
 	}
+	checked += 1
 	if is.quick(literal, literal) != is.by_runtime(literal, literal) do fail("%s of a string and itself differs from the runtime", is.name)
 }
 
@@ -487,17 +508,12 @@ run :: proc(made: []New, comparisons: []Comparison, literals: []Literal) {
 	arena: mem.Arena
 	mem.arena_init(&arena, texts[:])
 	context.allocator = mem.arena_allocator(&arena)
-	things := 0
 	for _ in 0 ..< 60 {
 		start()
 		for is in made {
 			if place.used > len(place.bytes) - (100 << 10) || below(40) == 0 do start()
 			make_one(is)
-			things += 1
-			if below(3) == 0 {
-				count_one()
-				things += 1
-			}
+			if below(3) == 0 do count_one()
 			if below(3) == 0 do count_several()
 			if below(3) == 0 do give_back()
 		}
@@ -513,9 +529,8 @@ run :: proc(made: []New, comparisons: []Comparison, literals: []Literal) {
 		else do for literal in literals do ask_all(is, literal.is)
 	}
 	for times, what in happened {
-		if what > .Not_Kept do things += times
 		if times < 20 do fail("there was only %d times: %s", times, HAPPENED[what])
 	}
-	DONE :: "%d things, by %d functions that make objects, %d that compare strings, %d that add a literal and six others"
-	fmt.printfln(DONE, things, len(made), len(comparisons), len(literals))
+	DONE :: "%d comparisons, by %d functions that make objects, %d that compare strings, %d that add a literal and seven others"
+	fmt.printfln(DONE, checked, len(made), len(comparisons), len(literals))
 }

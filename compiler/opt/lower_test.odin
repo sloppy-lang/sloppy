@@ -25,7 +25,7 @@ stores :: proc(counts: string, inside, after: int) -> string {
 
 // How many of the two are still a call, of `lab_retain` or `lab_release`.
 @(private = "file")
-calls_left :: proc(count: string, inside, after: int) -> (left: int) {
+calls_left :: proc(count: string, inside, after: int, nested := false) -> (left: int) {
 	arena: Arena
 	defer arena_clear(&arena)
 	context.allocator = arena_allocator(&arena)
@@ -41,7 +41,12 @@ b2:
     return
 }}
 `, name, count)
-	program := must(program_of({function_of(stores(fmt.aprintf("    call %s(obj p0) void\n", name), inside, after), &arena), function_of(one, &arena)}))
+	source := stores(fmt.aprintf("    call %s(obj p0) void\n", name), inside, after)
+	if nested {
+		source, _ = strings.replace(source, "    jump b1", "    jump b3\nb3 head:\n    jump b1", 1)
+		source, _ = strings.replace(source, "    return", "    v4 = lt p1, 0\n    branch v4, b3, b4\nb4:\n    return", 1)
+	}
+	program := must(program_of({function_of(source, &arena), function_of(one, &arena)}))
 	must(run_pass(program, find_pass("lower")))
 	f := program.functions[0]
 	for b in f.order.items {
@@ -64,12 +69,18 @@ a_count_stays_a_call_where_it_isnt_worth_its_size :: proc(t: ^testing.T) {
 		leaves(t, count, 0, 0, 0)
 		leaves(t, count, 0, 50, 0)
 		leaves(t, count, 50, 0, 0)
+		leaves(t, count, 0, 65, 0) // count the caller before the first replacement
+		leaves(t, count, 0, 66, 1)
 		leaves(t, count, 0, 90, 1)
 		leaves(t, count, 0, 1000, 1)
 		leaves(t, count, 150, 0, 1)
 	}
+	leaves(t, "release", 193, 0, 1)
+	leaves(t, "release", 194, 0, 2)
 	leaves(t, "release", 250, 0, 2)
 	leaves(t, "release", 1000, 1000, 2)
 	leaves(t, "retain", 250, 0, 1)
 	leaves(t, "retain", 1000, 1000, 1)
+	// The size of the outer loop includes the smaller one inside it.
+	testing.expect_value(t, calls_left("release", 180, 30, nested = true), 1)
 }

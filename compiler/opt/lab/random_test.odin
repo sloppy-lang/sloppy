@@ -41,6 +41,31 @@ every_pass_is_tried :: proc(t: ^testing.T) {
 	testing.expect(t, len(opt.PASSES) == 4, "a new pass needs two more of the tests above")
 }
 
+// After inlining, even an offset that's a word in the original function
+// can be an address. The first operand must still be its base.
+@(test)
+scrambling_keeps_the_base_of_an_address :: proc(t: ^testing.T) {
+	arena: opt.Arena
+	defer opt.arena_clear(&arena)
+	context.allocator = opt.arena_allocator(&arena)
+	for seed in 0 ..< 64 {
+		opt.arena_empty(&arena)
+		fs, problem := opt.parse(`fn both(obj, obj) obj {
+b0:
+    v1: address = add p0, p1
+    v2: address = sub v1, p1
+    return v2
+}`, &arena)
+		if !testing.expectf(t, problem == nil, "%v", problem) do return
+		rnd := random_from(u64(seed))
+		scramble(fs[0], &rnd)
+		if why, wrong := opt.check(fs[0]).?; wrong {
+			testing.expectf(t, false, "seed %d: %s", seed, why)
+			return
+		}
+	}
+}
+
 @(private = "file")
 Trial :: struct {
 	pass:      ^opt.Pass, // or nil, for nothing but reading and writing

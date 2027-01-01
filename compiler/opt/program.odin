@@ -210,7 +210,7 @@ Refers :: struct {
 
 @(private = "file")
 refers :: proc(names: ^Names, f: ^Function) -> (is: Refers) {
-	note :: proc(names: ^Names, f: ^Function, is: ^Refers, value: Id) {
+	note :: #force_inline proc(names: ^Names, f: ^Function, is: ^Refers, value: Id) {
 		id := resolve(f, value)
 		if get(f, id).op != .Symbol do return
 		name := name_of(f, id)
@@ -364,7 +364,6 @@ improve :: proc(w: ^Whole, f: ^Function) -> Problem {
 	if inline_into(f, w.bodies, RULES) != 0 do tidy(f) or_return
 	for round := 0; ; round += 1 {
 		simplify(f) or_return
-		tidy(f) or_return
 		if round == 3 || !find_callees(w.program, f, &found) || inline_into(f, w.bodies, RULES, found[:]) == 0 do break
 		tidy(f) or_return
 	}

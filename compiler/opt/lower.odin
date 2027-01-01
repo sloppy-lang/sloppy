@@ -38,30 +38,28 @@ lower :: proc(program: ^Program) -> Problem {
 // what that does takes long enough without. The numbers are where it stops paying: beyond them a program with everything in it grows by several times what the
 // loops of the lab gain. Only a retain is worth it in any loop, as it's the shortest and hardly ever has to call anything.
 @(private = "file")
-SMALL_FUNCTION :: 75
-@(private = "file")
-IN_SMALL :: Rules {
+QUICK_RULES :: Rules {
 	anywhere = 0,
 	usual    = 42, // which all of them are within, but those that clear a lot
+	small    = 75,
 	in_loop  = 90,
 	loop     = 200,
 	only     = 500,
 	grown    = 20000, // it's the last to make one larger, and `write` can't do more than 32768
 }
-@(private = "file")
-IN_LARGE :: Rules{anywhere = 0, usual = 0, in_loop = 90, loop = 200, only = 500, grown = 20000}
 
 @(private = "file")
 finish :: proc(quick: ^Quick_Ways, f: ^Function) -> Problem {
-	grew := inline_into(f, quick.bodies[:], machine_size(f) <= SMALL_FUNCTION ? IN_SMALL : IN_LARGE) != 0
+	grew := inline_into(f, quick.bodies[:], QUICK_RULES) != 0
 	settle_quick(quick, f)
-	return read_unwound(f) || grew ? tidy(f) : nil
+	read_unwound(f)
+	return grew ? tidy(f) : nil
 }
 
 // Whether something is being unwound is the byte at sl_unwinding, which is this thread's own, and 0 if nothing is. That's all there is to `lab_unwound`, which a
-// GUARD is a call of. So one is a read and a branch here, and not a call.
+// GUARD is a call of. Its branch is its only use: both new instructions are live and all edges stay as they are.
 @(private = "file")
-read_unwound :: proc(f: ^Function) -> (any: bool) {
+read_unwound :: proc(f: ^Function) {
 	for b in f.order.items {
 		code := &get_block(f, b).code
 		at := max(len(code.items) - 2, 0)
@@ -75,7 +73,5 @@ read_unwound :: proc(f: ^Function) -> (any: bool) {
 		last(code^)^ = asks
 		code.items[at] = byte
 		push(f.arena, code, end)
-		any = true
 	}
-	return any
 }

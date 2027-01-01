@@ -853,10 +853,11 @@ fold_memory :: proc(f: ^Function, inst: ^Inst) -> Id {
 // of an address, which nobody can say before the program is linked. So does an atomic one, which orders what's around it.
 @(private = "file")
 fold_never_changes :: proc(f: ^Function, inst: ^Inst) -> Id {
+	if .Atomic in inst.flags do return NONE
+	// A string's length is a word even when the load asked for an address.
+	if inst.imm == OBJECT_START && inst.width == 8 do if text, is := literal_text(f, inst.a); is do return constant(f, i64(len(text)))
 	from := get(f, inst.a)^
-	// How long a string is comes right after what every object starts with.
-	if inst.imm == OBJECT_START && inst.width == 8 do if text, is := literal_text(f, inst.a); is do return constant(f, i64(len(text)), inst.kind)
-	if from.op != .Symbol || from.flags != {} || .Atomic in inst.flags do return NONE
+	if from.op != .Symbol || from.flags != {} do return NONE
 	there, known := data_at(f, f.names.items[from.c])
 	if !known do return NONE
 	at := u64(inst.imm)

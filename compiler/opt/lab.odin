@@ -35,6 +35,17 @@ Lab_Inst :: struct {
 	few:          [12]u16,
 }
 
+// The compiler verifies the instructions. Both native paths still have
+// to check the pointers and counts that come across the writer ABI.
+lab_named :: #force_inline proc(name: cstring) -> bool {
+	return name != nil && (^u8)(name)^ != 0
+}
+
+lab_has_signature :: #force_inline proc(ins: ^Lab_Inst) -> bool {
+	sig := ins.callee
+	return sig != nil && sig.count <= LAB_MAX_PARAMS && (ins.op == .Call_Ptr || lab_named(sig.name))
+}
+
 Lab_Fn :: struct {
 	sig:        Lab_Sig,
 	code:       []Lab_Inst,

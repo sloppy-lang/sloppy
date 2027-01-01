@@ -5,6 +5,26 @@ import "core:fmt"
 import "core:strings"
 import "core:testing"
 
+@(test)
+floating_values_are_unique_until_replaced :: proc(t: ^testing.T) {
+	a: Arena
+	defer arena_clear(&a)
+	f := new_function(&a, {})
+	text := Inst{op = .Text, kind = .Address}
+	id := floating(f, text, arena_text(&a, "hello"))
+	zero := constant(f, 0)
+	testing.expect_value(t, zero, floating(f, {op = .Const, kind = .Word}))
+	testing.expect(t, constant(f, 0, .Address) != zero && constant(f, 0, .Bool) != zero)
+	replace(f, zero, constant(f, 1))
+	testing.expect_value(t, find_floating(f, {op = .Const, kind = .Word}), NONE)
+	again := constant(f, 0)
+	testing.expect(t, again != zero && get(f, again).op == .Const)
+	for n in 2 ..< 100 do constant(f, i64(n)) // grow the table
+	testing.expect_value(t, constant(f, 0), again)
+	testing.expect_value(t, find_floating(f, {op = .Const, kind = .Word}), again)
+	testing.expect_value(t, floating(f, text, "hello"), id)
+}
+
 // What `check` has to find that a text can't say: see tests/opt/check.txt for the rest.
 
 @(private = "file")

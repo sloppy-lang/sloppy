@@ -90,6 +90,24 @@ what_waits_comes_after :: proc(t: ^testing.T) {
 }
 
 @(test)
+reserving_a_batch_and_growing_a_list :: proc(t: ^testing.T) {
+	a: Arena
+	defer arena_clear(&a)
+	list: List(int)
+	reserve_list(&a, &list, 5)
+	for i in 0 ..< 5 do push(&a, &list, i)
+	old := list
+	reserve_list(&a, &list, 6)
+	testing.expect_value(t, list.room, 6)
+	testing.expect_value(t, len(list.items), 5)
+	list.items[0] = 10
+	testing.expect_value(t, old.items[0], 0)
+	for i in 5 ..< 100 do push(&a, &list, i)
+	for i in 1 ..< 100 do testing.expect_value(t, list.items[i], i)
+	testing.expect(t, list.room > 100)
+}
+
+@(test)
 an_arena_gives_what_was_asked_for :: proc(t: ^testing.T) {
 	a: Arena
 	defer arena_clear(&a)

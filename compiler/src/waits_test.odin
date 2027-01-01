@@ -312,6 +312,7 @@ the_runtime_has_what_its_headers_declare :: proc(t: ^testing.T) {
 
 @(test)
 c_with_no_guard_cannot_unwind :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
 	m := read_the_c(t)
 	come, _ := what_unwinds(t, &m)
 	for name in LAB_C_NO_UNWIND do expect_quiet(t, &m, come, name, "LAB_C_NO_UNWIND")
@@ -322,6 +323,7 @@ c_with_no_guard_cannot_unwind :: proc(t: ^testing.T) {
 // `lab_release` can come to any package's `drop`, so its number is made of what keeps one from unwinding.
 @(test)
 the_optimizer_knows_the_c :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
 	m := read_the_c(t)
 	come, ends := what_unwinds(t, &m)
 	// The hook is there in a program that has tasks.
@@ -392,6 +394,7 @@ text_number :: proc(m: ^C_Mentions, nodes: []string) -> u32 {
 // each that's on the list can. A function that's new, or that starts to wait, fails this until it's there.
 @(test)
 c_that_waits_is_on_the_list :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
 	m := read_the_c(t)
 	waits := what_waits(t, &m)
 	listed := make(map[string]bool)
@@ -465,6 +468,7 @@ lowered_to :: proc(t: ^testing.T, keys: map[string]bool) -> map[string]map[strin
 // `gives_way`, which is written by hand, says of each of the prelude's functions with no body what its C does.
 @(test)
 what_the_prelude_waits_in_is_known :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
 	m := read_the_c(t)
 	waits := what_waits(t, &m)
 	text, err := os.read_entire_file("src/prelude.slop", context.allocator)

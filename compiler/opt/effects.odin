@@ -1,5 +1,6 @@
 package opt
 
+import "base:runtime"
 import "core:slice"
 import "core:sync"
 
@@ -157,6 +158,14 @@ known_effects: map[string]Effects
 @(private = "file")
 known_effects_made: sync.Once
 
+// A compiler can load and unload the native writer many times.
+@(fini, private = "file")
+clear_known_effects :: proc "contextless" () {
+	if known_effects == nil do return
+	context = runtime.default_context()
+	delete(known_effects)
+}
+
 // What a call of this function may do, which isn't the program's own: ANYTHING, but for those that are known.
 effects_of :: proc(sig: ^Lab_Sig) -> Effects {
 	sync.once_do(&known_effects_made, proc() {
@@ -192,9 +201,8 @@ effects_in :: proc(f: ^Function) -> (may: Effects) {
 	// A room of the function's own, or an object that it made. Whoever calls it can't have known what was there, and a sum that makes an Address is of the same
 	// thing as its a.
 	is_own :: proc(f: ^Function, address: Id) -> bool {
-		inst := get(f, address)
-		for inst.kind == .Address && (inst.op == .Add || inst.op == .Sub) do inst = get(f, inst.a)
-		return inst.op == .Room || inst.op == .Call && .Fresh in get_call(f, inst).effects
+		root := root_of(f, address)
+		return get(f, root).op == .Room || is_new(f, root)
 	}
 	for b in f.order.items {
 		block := get_block(f, b)
@@ -206,11 +214,10 @@ effects_in :: proc(f: ^Function) -> (may: Effects) {
 			case .Unwound: may += {.Reads_Memory, .Stays}
 			case .Load:
 				if .Atomic in inst.flags do may += QUIET
-				else if !is_own(f, inst.a) do may += is_flag(f, inst.a) ? {.Reads_Memory, .Stays} : {.Reads_Memory}
+				else if !is_own(f, inst.a) do may += can_be_flag(f, inst.a, inst.width) ? {.Reads_Memory, .Stays} : {.Reads_Memory}
 			case .Store:
-				if is_flag(f, inst.a) do may += ANYTHING
-				else if !is_own(f, inst.a) do may += {.Writes_Memory}
-			case .Swap, .Swap_Add, .Cas: may += is_flag(f, inst.a) ? ANYTHING : QUIET
+				if !is_own(f, inst.a) do may += can_be_flag(f, inst.a, inst.width) ? ANYTHING : {.Writes_Memory}
+			case .Swap, .Swap_Add, .Cas: may += can_be_flag(f, inst.a, inst.width) ? ANYTHING : QUIET
 			case .Trap: may += {.Stays}
 			case .Call, .Call_Ptr: may += get_call(f, inst).effects - {.Fresh}
 			}
@@ -258,7 +265,7 @@ raised_in :: proc(f: ^Function) -> (before, after: []Raised) {
 raised_after :: proc(f: ^Function, inst: ^Inst, before: Raised) -> Raised {
 	#partial switch inst.op {
 	case .Call, .Call_Ptr: if .Unwinds in get_call(f, inst).effects do return {.Calm, .Rising}
-	case .Store, .Swap, .Swap_Add, .Cas: if is_flag(f, inst.a) do return {.Calm, .Rising}
+	case .Store, .Swap, .Swap_Add, .Cas: if can_be_flag(f, inst.a, inst.width) do return {.Calm, .Rising}
 	}
 	return before
 }

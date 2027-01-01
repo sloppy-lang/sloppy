@@ -51,8 +51,7 @@ Comparison_Kind :: struct {
 // another it's a body without a function, so once what's to be inlined is, `settle_quick` leaves the calls to the runtime.
 point_quick :: proc(quick: ^Quick_Ways, f: ^Function) -> Problem {
 	if quick.program.runtime {
-		shape: Shape // which few functions need, so it's made when it's asked for
-		for b in f.order.items do join_retains(quick, f, &shape, get_block(f, b))
+		for b in f.order.items do join_retains(quick, f, get_block(f, b))
 	}
 	for b in f.order.items {
 		code := get_block(f, b).code.items
@@ -74,6 +73,8 @@ ALLOC := Lab_Sig{name = "sl_alloc", result = .Obj, count = 2, params = {0 = .I64
 ALLOC_MORE := Lab_Sig{name = "sl_alloc_more", result = .Obj, count = 3, params = {0 = .I64, 1 = .I64, 2 = .Obj}}
 @(private = "file", rodata)
 RETAIN_SLOW := Lab_Sig{name = "sl_retain_slow", result = .Void, count = 1, params = {0 = .Obj}}
+@(private = "file", rodata)
+RELEASE_SLOW := Lab_Sig{name = "sl_release_slow", result = .Void, count = 1, params = {0 = .Obj}}
 @(private = "file", rodata)
 BUILDER_INIT := Lab_Sig{name = "sl_b_init", result = .Void, count = 1, params = {0 = .Obj}}
 @(private = "file", rodata)
@@ -97,7 +98,7 @@ ASKING := [Asked]Lab_Sig {
 @(private = "file")
 point_call :: proc(quick: ^Quick_Ways, f: ^Function, code: []Id, at: int) -> Problem {
 	calls :: proc(call: ^Call, sig: ^Lab_Sig) -> bool {
-		return string(call.sig.name) == string(sig.name) && misfit(call, sig) == ""
+		return same_name(call.sig.name, sig.name) && misfit(call, sig) == ""
 	}
 	call := get_call(f, get(f, code[at]))
 	if call.to != NO_FUNCTION || !strings.has_prefix(string(call.sig.name), "sl_") do return nil
@@ -126,7 +127,8 @@ point_call :: proc(quick: ^Quick_Ways, f: ^Function, code: []Id, at: int) -> Pro
 		sig.params[0] = call.sig.params[drop]
 		call.args[0] = call.args[drop]
 		call.sig = sig
-	case calls(call, &RETAIN_SLOW): call.to = way(quick, &RETAIN_SLOW, 0, retain)
+	case calls(call, &RETAIN_SLOW): call.to = way(quick, &RETAIN_SLOW, 0, count_slow)
+	case calls(call, &RELEASE_SLOW): call.to = way(quick, &RELEASE_SLOW, 0, count_slow)
 	case calls(call, &BUILDER_INIT): call.to = way(quick, &BUILDER_INIT, 0, start_builder)
 	case calls(call, &BUILDER_STRING): call.to = way(quick, &BUILDER_STRING, 0, add_string)
 	}
@@ -145,7 +147,7 @@ words_before :: proc(size: i64) -> u64 {
 // So the others come sooner than they did. The first one looks at the object anyway, so nothing is read that wasn't. And nobody can tell, as nothing that minds
 // counts may be between: it could see that the object is counted more often already, or let go of it.
 @(private = "file")
-join_retains :: proc(quick: ^Quick_Ways, f: ^Function, shape_of: ^Shape, block: ^Block) {
+join_retains :: proc(quick: ^Quick_Ways, f: ^Function, block: ^Block) {
 	MOST :: 4 // hardly any program has five, and each number is a function
 	KEPT :: 16 // objects, so that a block of thousands isn't gone through again for each
 	Group :: struct {
@@ -174,10 +176,7 @@ join_retains :: proc(quick: ^Quick_Ways, f: ^Function, shape_of: ^Shape, block: 
 			}
 			if len(groups) == KEPT do ordered_remove(&groups, 0)
 			append(&groups, Group{counted, inst.c, 1})
-		} else if len(groups) > 0 {
-			if (inst.op == .Load || inst.op == .Store) && is_one_of_several(get(f, inst.a)) && shape_of.first == nil do shape_of^ = shape(f)
-			if minds_counts(f, shape_of, inst) do clear(&groups)
-		}
+		} else if len(groups) > 0 && minds_counts(f, inst) do clear(&groups)
 		block.code.items[stay] = id
 		stay += 1
 	}
@@ -404,15 +403,16 @@ make_larger :: proc(f: ^Function, size: i64) {
 	give(&m, call_runtime(&m, &ALLOC_MORE, {.Runtime, .Fresh}, word(&m, size), more, drop))
 }
 
-// A count of an object with flags. A literal's, for one, isn't kept.
+// Both slow paths leave an immortal object alone. Leave every other case,
+// including a last release, to the runtime.
 @(private = "file")
-retain :: proc(f: ^Function, _: i64) {
+count_slow :: proc(f: ^Function, _: i64) {
 	m := Maker{f = f}
-	counted, done := next_block(&m), next_block(&m)
+	counted, done := next_block(&m, cold = true), next_block(&m)
 	none, immortal := word(&m, 0), word(&m, OBJECT_IMMORTAL)
 	branch(&m, combine(&m, .Ne, combine(&m, .And, load(&m, param(&m, 0), OBJECT_FLAGS, 2), immortal), none), done, counted)
 	m.at = counted
-	call_runtime(&m, &RETAIN_SLOW, effects_of(&RETAIN_SLOW), param(&m, 0))
+	call_runtime(&m, &f.sig, effects_of(&f.sig), param(&m, 0))
 	give(&m)
 	m.at = done
 	give(&m)

@@ -26,12 +26,17 @@ Chunk :: struct {
 MOST_AT_ONCE :: 8 << 20
 
 // Memory that can have anything in it.
-arena_take :: proc(a: ^Arena, size, align: int) -> rawptr #no_bounds_check {
+arena_take :: #force_inline proc(a: ^Arena, size, align: int) -> rawptr #no_bounds_check {
 	from := runtime.align_forward_uintptr(a.at, uintptr(align))
 	if a.at != 0 && from + uintptr(size) <= a.end {
 		a.at = from + uintptr(size)
 		return rawptr(from)
 	}
+	return grow_arena(a, size, align)
+}
+
+@(private = "file")
+grow_arena :: #force_no_inline proc(a: ^Arena, size, align: int) -> rawptr {
 	want := max(size_of(Chunk) + size + align, a.next, 4096)
 	a.next = min(want * 2, MOST_AT_ONCE)
 	bytes, err := mem.alloc_bytes_non_zeroed(want, align_of(Chunk), runtime.heap_allocator())
@@ -132,11 +137,14 @@ arena_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int,
 	return nil, .Mode_Not_Implemented
 }
 
-// So many of these in `context.allocator`, which is for what's forgotten once the function is done. That's an arena wherever a pass runs, and then this asks it
-// itself: what `make` goes through is many times the work of it.
-scratch :: proc($T: typeid, #any_int count: int, fill: T) -> []T {
+// Like `arena_some` for the thread's temporary memory. A pass runs with an arena, so ask it directly: what `make` goes through is many times the work of it.
+scratch_some :: #force_inline proc($T: typeid, #any_int count: int) -> []T {
 	memory := context.allocator
-	made := memory.procedure == arena_proc ? arena_some((^Arena)(memory.data), T, count) : make([]T, count)
+	return memory.procedure == arena_proc ? arena_some((^Arena)(memory.data), T, count) : make([]T, count)
+}
+
+scratch :: proc($T: typeid, #any_int count: int, fill: T) -> []T {
+	made := scratch_some(T, count)
 	for &item in made do item = fill
 	return made
 }
@@ -151,15 +159,20 @@ List :: struct($T: typeid) {
 // What it takes is put in even if it's in this list itself, which may move.
 push :: #force_inline proc(a: ^Arena, list: ^List($T), item: T) -> ^T #no_bounds_check {
 	count := len(list.items)
-	if count == int(list.room) do reserve_list(a, list, count + 1)
+	if count == int(list.room) do grow_list(a, list, count + 1)
 	list.items = ([^]T)(raw_data(list.items))[:count + 1]
 	list.items[count] = item
 	return &list.items[count]
 }
 
-reserve_list :: #force_no_inline proc(a: ^Arena, list: ^List($T), #any_int want: int) {
-	if want <= int(list.room) do return
-	size := max(want, int(list.room) * 2, 4)
+// Repeated appends, of one item or a whole block, mustn't copy the list each time.
+grow_list :: #force_no_inline proc(a: ^Arena, list: ^List($T), want: int) {
+	if want > int(list.room) do reserve_list(a, list, max(want, int(list.room) * 2, 4))
+}
+
+// When the whole batch is known, leave just that much room. The old list stays in the arena too.
+reserve_list :: proc(a: ^Arena, list: ^List($T), #any_int size: int) {
+	if size <= int(list.room) do return
 	to := ([^]T)(arena_take(a, size * size_of(T), align_of(T)))
 	copy(to[:len(list.items)], list.items)
 	list.items, list.room = to[:len(list.items)], u32(size)

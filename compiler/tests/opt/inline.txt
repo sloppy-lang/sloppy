@@ -133,7 +133,7 @@ b0:
     return 5
 }
 --- gives
-fn f(i64, obj, bool) void effects(writes) {
+fn f(i64, obj, bool) void {
 b0:
     v1 = extend1 p0
     v2 = ne v1, 0

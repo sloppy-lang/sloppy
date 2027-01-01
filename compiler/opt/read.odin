@@ -17,16 +17,18 @@ import "core:strings"
 // blocks and loops can be passed by, as nothing in them does. So few parameters turn out to have one value, which `tidy` takes out, and nothing is kept for
 // each slot and block.
 read :: proc(from: ^Lab_Fn, arena: ^Arena) -> (f: ^Function, problem: Problem) {
-	f = new_function(arena, from.sig)
+	f = without_blocks(arena, from.sig, len(from.code) + len(from.code) / 4 + 8)
 	f.from = from
 	r := Reader{f = f, code = from.code, ats = scratch(At, len(from.code), NOT_SEEN)}
 	look(&r) or_return
 	blocks := number(&r)
 	r.places = scratch(Place, blocks + 1, NOT_MADE)
-	reserve_list(arena, &f.blocks, blocks)
-	reserve_list(arena, &f.order, blocks)
-	for _ in 1 ..< blocks do push(arena, &f.order, new_block(f))
-	reserve_list(arena, &f.insts, len(r.code) + len(r.code) / 4 + 8)
+	f.blocks = {arena_some(arena, Block, blocks), u32(blocks)}
+	f.order = {arena_some(arena, Block_Id, blocks), u32(blocks)}
+	for &block, i in f.blocks.items {
+		block = NO_BLOCK
+		f.order.items[i] = Block_Id(i)
+	}
 	begin(&r, 0, 0)
 	for &ins, i in r.code {
 		at := &r.ats[i]
@@ -121,8 +123,7 @@ Reader :: struct {
 	asked:          [dynamic]Asked,
 	given, brought: [dynamic]Id,
 	loops:          [dynamic]Block_Id, // those that have blocks after here, the last one to start last
-	line:           [dynamic]Id, // the instructions of the block that's being made
-	block:          Block_Id, // which one that is
+	block:          Block_Id, // the block that's being made
 	open:           bool, // and whether it has no end yet
 }
 
@@ -136,11 +137,13 @@ broken :: proc(r: ^Reader, what: string) -> Problem {
 @(private = "file")
 look :: proc(r: ^Reader) -> Problem {
 	here := true
+	calls := 0
 	for &ins, i in r.code {
 		i, at := u32(i), &r.ats[i]
 		here = here || at.starts
 		if !here do continue // it comes after a TRAP or a call that never comes back, or only something like that goes to it
 		at.reached = true
+		if ins.callee != nil do calls += 1 // a Guard leaves room for calls copied by the inliner
 		#partial switch ins.op {
 		case .Slot: at.last = i
 		case .Store:
@@ -164,7 +167,9 @@ look :: proc(r: ^Reader) -> Problem {
 		case .Return, .Some, .None, .Pair, .Unwind, .Trap: here = false
 		}
 	}
-	return here ? broken(r, "its code ends before it returns") : nil
+	if here do return broken(r, "its code ends before it returns")
+	reserve_list(r.f.arena, &r.f.calls, calls)
+	return nil
 }
 
 @(private = "file")
@@ -230,10 +235,6 @@ begin :: proc(r: ^Reader, b: Block_Id, start: u32, until: u32 = 0) {
 @(private = "file")
 end :: proc(r: ^Reader, op: Op, a := NONE, b := NONE) {
 	add(r, {op = op, a = a, b = b})
-	code := &get_block(r.f, r.block).code
-	reserve_list(r.f.arena, code, len(r.line))
-	for id in r.line do push(r.f.arena, code, id)
-	clear(&r.line)
 	r.open = false
 }
 
@@ -284,11 +285,7 @@ branch :: proc(r: ^Reader, so: Id, yes, no: Block_Id, failing := false) -> Probl
 // One more in the block that's being made.
 @(private = "file")
 add :: proc(r: ^Reader, inst: Inst) -> Id {
-	put := inst
-	put.block = r.block
-	id := make_inst(r.f, put)
-	append(&r.line, id)
-	return id
+	return add_inst(r.f, r.block, inst)
 }
 
 // What an instruction made: as it is, and as the word or the Bool that it's taken as. The compiler has one stand for the other.
@@ -464,11 +461,16 @@ panics :: proc(name: string) -> bool {
 @(private = "file")
 call :: proc(r: ^Reader, ins: ^Lab_Inst, op: Op, target := NONE) -> (id: Id, problem: Problem) {
 	f, sig := r.f, ins.callee
-	if sig == nil do return NONE, broken(r, "a call of nothing")
+	if !lab_has_signature(ins) do return NONE, broken(r, "invalid call signature")
 	is := new_call(sig, raw_data(arena_make(f.arena, Id, sig.count)))
 	for kind, j in sig.params[:sig.count] {
-		if kind == .Addr && j < len(is.text) do is.text[j] = ins.text[j]
-		else if kind == .Bool do is.args[j] = as_bool(r, of(r, ins.args[j]) or_return)
+		if kind == .Addr {
+			if j >= len(is.text) || ins.text[j] == nil do return NONE, broken(r, "missing address argument")
+			is.text[j] = ins.text[j]
+			continue
+		}
+		if ins.args == nil do return NONE, broken(r, "missing call arguments")
+		if kind == .Bool do is.args[j] = as_bool(r, of(r, ins.args[j]) or_return)
 		else do is.args[j] = word(r, ins.args[j]) or_return
 	}
 	if ins.op == .Call || ins.op == .Call_Ptr do is.variadic = u8(ins.value)
@@ -625,11 +627,16 @@ one :: proc(r: ^Reader, i: u32, ins: ^Lab_Inst) -> Problem {
 	case .Const:
 		if ins.kind == .Bool do at.value = constant(f, ins.value != 0 ? 1 : 0, .Bool)
 		else do at.value = constant(f, ins.value, ins.value != 0 ? .Word : word_kind(ins.kind)) // the only address that's a constant is null
-	case .Literal: at.value = floating(f, {op = .Literal, kind = .Address}, ins.text[0])
+	case .Literal:
+		if !lab_named(ins.text[0]) do return broken(r, "missing literal symbol")
+		at.value = floating(f, {op = .Literal, kind = .Address}, ins.text[0])
 	case .Symbol:
+		if !lab_named(ins.text[0]) do return broken(r, "missing symbol name")
 		flags: Flags = ins.value == 1 ? {.Weak} : ins.value == 2 ? {.Thread} : {}
 		at.value = floating(f, {op = .Symbol, kind = .Address, flags = flags}, ins.text[0])
-	case .Text: at.value = floating(f, {op = .Text, kind = .Address}, ins.text[0])
+	case .Text:
+		if ins.text[0] == nil do return broken(r, "missing text")
+		at.value = floating(f, {op = .Text, kind = .Address}, ins.text[0])
 	case .Room: at.value = make_room(f, ins.value)
 
 	case .Slot:
@@ -684,6 +691,7 @@ one :: proc(r: ^Reader, i: u32, ins: ^Lab_Inst) -> Problem {
 		fails := add(r, {op = .Lt, kind = .Bool, a = at.value, b = constant(f, 0)})
 		return branch(r, fails, r.ats[ins.target].block, r.ats[i + 1].block, true)
 	case .Guard:
+		if !lab_has_signature(ins) do return broken(r, "invalid guard signature")
 		fails := add(r, {op = .Unwound, kind = .Bool})
 		return branch(r, fails, r.ats[ins.target].block, r.ats[i + 1].block, true)
 

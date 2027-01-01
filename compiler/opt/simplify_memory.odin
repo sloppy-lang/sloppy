@@ -39,8 +39,6 @@ MOST_BETWEEN :: 32 // as many blocks can lie between one and the one right above
 MOST_PENDING :: 16 // stores in one block, and retains
 @(private = "file")
 MOST_SOURCES :: 64 // values that an address can come from
-@(private = "file")
-MOST_CHOICES :: 8 // values looked at for one that's one of several. In large programs 32 find nothing more
 
 // An address: what it's made of and a number, and what it's an address in.
 @(private = "file")
@@ -151,15 +149,14 @@ Memory :: struct {
 	questions:    u32,
 }
 
-// Whether it's a sum that makes an Address, which is one of the same thing as its a.
-is_address_sum :: proc(inst: ^Inst) -> bool {
-	return inst.kind == .Address && (inst.op == .Add || inst.op == .Sub)
-}
-
 // Whether a Pure instruction makes something of an address that doesn't show any more of what.
 @(private = "file")
 hides_address :: proc(f: ^Function, inst: ^Inst) -> bool {
-	is_address :: proc(f: ^Function, id: Id) -> bool {return id != NONE && get(f, resolve(f, id)).kind == .Address}
+	is_address :: proc(f: ^Function, id: Id) -> bool {
+		if id == NONE do return false
+		is := resolve(f, id)
+		return get(f, is).kind == .Address || is_new(f, is)
+	}
 	if inst.kind == .Bool do return false // which isn't one
 	return (is_address(f, inst.a) && !is_address_sum(inst)) || is_address(f, inst.b) || is_address(f, inst.c)
 }
@@ -196,54 +193,16 @@ next_given :: proc(it: ^Given) -> (id: Id, more: bool) {
 	return get_block(it.f, way.from).out[way.edge].args[it.which], true
 }
 
-// Whether an address can be from before an object, as far as can be told by itself: a word can, and so can what's made of others, as a sum is of what isn't
-// known. One that was loaded or given is of something: the compiler keeps none that's from before an object.
+// A count is the first four bytes of an object. Use the offset to rule
+// it out only from a known object start: even an Address can be a word
+// from before the object that came through memory or a block parameter.
 @(private = "file")
-can_be_before :: proc(inst: ^Inst) -> bool {
-	return inst.kind != .Address || !(has(inst.op, {.Floating, .Reads}) || is_one_of_several(inst))
-}
-
-// Whether any of those can that this one is one of. Where there are too many to look at one can, as far as anybody knows.
-@(private = "file")
-any_can_be_before :: proc(f: ^Function, shape: ^Shape, several: Id) -> bool {
-	Choices :: struct {
-		ids:   [MOST_CHOICES]Id,
-		count: int,
-	}
-	// Whether this one can. If it can't, what it's one of is looked at too, once.
-	look :: proc(f: ^Function, all: ^Choices, id: Id) -> bool {
-		is := resolve(f, id)
-		if slice.contains(all.ids[:all.count], is) do return false
-		if can_be_before(get(f, is)) || all.count == MOST_CHOICES do return true
-		all.ids[all.count] = is
-		all.count += 1
-		return false
-	}
-	all: Choices
-	all.ids[0], all.count = several, 1
-	for next := 0; next < all.count; next += 1 {
-		inst := get(f, all.ids[next])
-		#partial switch inst.op {
-		case .Select: if look(f, &all, inst.b) || look(f, &all, inst.c) do return true
-		case .Phi:
-			it := given(f, shape, all.ids[next])
-			for id in next_given(&it) do if look(f, &all, id) do return true
-		}
-	}
-	return false
-}
-
-// Whether an address, some value and a number, can be that of a count: it's what an object starts with. So it isn't one if it's further on than that from an
-// address that isn't from before an object.
-@(private = "file")
-can_be_count :: proc(f: ^Function, shape: ^Shape, base: Id, at: i64) -> bool {
-	if at < OBJECT_COUNT + 4 || can_be_before(get(f, base)) do return true
-	return is_one_of_several(get(f, base)) && any_can_be_before(f, shape, base)
+can_be_count :: proc(f: ^Function, base, root: Id, at: i64) -> bool {
+	return at < OBJECT_COUNT + 4 || base != root || !is_new(f, base)
 }
 
 // Whether something can have to do with how often an object is counted: look at a count, let go of an object, or let another task or thread do so. For two
-// changes of a count to become one, or none, nothing that does may be between them. Only of a load or a store by an address that's one of several does it
-// ask for the function's shape.
+// changes of a count to become one, or none, nothing that does may be between them.
 //
 // - A load that can be of a count looks at it, and a store there changes it. Whether an object is only held once decides whether it's changed in place, and a
 //   change that should have been made to a copy shows in what the others hold.
@@ -251,16 +210,12 @@ can_be_count :: proc(f: ^Function, shape: ^Shape, base: Id, at: i64) -> bool {
 //   that unwinds lets go of what it holds on its way out, and while one waits, other tasks run, and the cycle collector, which looks at all counts. That leaves the
 //   calls that do nothing but give a result, and those that take memory from the runtime, which is a block that nobody holds any more.
 // - What's atomic is how another thread is told of an object, or that it can let go of one.
-minds_counts :: proc(f: ^Function, shape: ^Shape, inst: ^Inst) -> bool {
+minds_counts :: proc(f: ^Function, inst: ^Inst) -> bool {
 	#partial switch inst.op {
-	case .Load, .Store: return .Atomic in inst.flags || can_be_count(f, shape, inst.a, inst.imm)
+	case .Load, .Store: return .Atomic in inst.flags || can_be_count(f, inst.a, root_of(f, inst.a), inst.imm)
 	case .Call, .Call_Ptr: return get_call(f, inst).effects - {.Fresh, .Runtime} != {}
 	}
 	return has(inst.op, {.Reads, .Writes})
-}
-
-is_one_of_several :: proc(inst: ^Inst) -> bool {
-	return inst.op == .Phi || inst.op == .Select
 }
 
 // Nothing is known yet. `rooms` is how many the function has, and `cells` how many loads and stores there can be.
@@ -403,8 +358,8 @@ write :: proc(m: ^Memory, id: Id) {
 	effects := Effects{.Writes_Memory} // what's atomic lets this thread see what others wrote before
 	#partial switch inst.op {
 	case .Load:
-	case .Store: effects = is_flag(f, resolve(f, inst.a)) ? {.Unwinds} : {}
-	case .Swap, .Swap_Add, .Cas: if is_flag(f, resolve(f, inst.a)) do effects += {.Unwinds}
+	case .Store: effects = can_be_flag(f, inst.a, inst.width) ? {.Unwinds} : {}
+	case .Swap, .Swap_Add, .Cas: if can_be_flag(f, inst.a, inst.width) do effects += {.Unwinds}
 	case .Call, .Call_Ptr:
 		effects = get_call(f, inst).effects
 		if effects & {.Writes_Memory, .Unwinds, .Counts, .Runtime} == {} do return
@@ -421,13 +376,6 @@ write :: proc(m: ^Memory, id: Id) {
 // Addresses.
 
 @(private = "file")
-root_of :: proc(f: ^Function, id: Id) -> Id {
-	is := resolve(f, id)
-	for is_address_sum(get(f, is)) do is = resolve(f, get(f, is).a)
-	return is
-}
-
-@(private = "file")
 place_of :: proc(f: ^Function, address: Id, at: i64) -> Place {
 	is := Place{resolve(f, address), at, NONE}
 	for {
@@ -440,13 +388,6 @@ place_of :: proc(f: ^Function, address: Id, at: i64) -> Place {
 	}
 	if is.root == NONE do is.root = root_of(f, is.base)
 	return is
-}
-
-// Whether it's the address of a new object, which nothing from before it is.
-@(private = "file")
-is_new :: proc(f: ^Function, id: Id) -> bool {
-	inst := get(f, id)
-	return (inst.op == .Call || inst.op == .Call_Ptr) && .Fresh in get_call(f, inst).effects
 }
 
 @(private = "file")
@@ -574,7 +515,7 @@ of_runtime :: proc(m: ^Memory, id: Id) -> bool {
 
 // Whether a call can change what's at a place, or if `reads`, whether it can tell what's there.
 @(private = "file")
-touches :: proc(m: ^Memory, inst: ^Inst, place: Place, event: u32, reads: bool) -> bool {
+touches :: proc(m: ^Memory, inst: ^Inst, place: Place, width: u8, event: u32, reads: bool) -> bool {
 	f, call := m.f, get_call(m.f, inst)
 	if is_private(m, place.root, event) { // so only one that's given it knows of it
 		is_given := false
@@ -583,9 +524,9 @@ touches :: proc(m: ^Memory, inst: ^Inst, place: Place, event: u32, reads: bool) 
 	}
 	if .Writes_Memory in call.effects do return true
 	if reads && call.effects & {.Reads_Memory, .Stays} != {} do return true
-	if .Counts in call.effects && can_be_count(f, m.shape, place.base, place.at) do return true
+	if .Counts in call.effects && can_be_count(f, place.base, place.root, place.at) do return true
 	if .Runtime in call.effects && of_runtime(m, place.root) do return true
-	return .Unwinds in call.effects && get(f, place.root).op == .Symbol // where it says whether something is being unwound
+	return .Unwinds in call.effects && can_be_flag(f, place.root, width)
 }
 
 @(private = "file")
@@ -593,7 +534,7 @@ changes :: proc(m: ^Memory, event: u32, place: Place, width: u8) -> bool {
 	inst := get(m.f, m.events[event])
 	#partial switch inst.op {
 	case .Store: return may_meet(m, place, width, place_of(m.f, inst.a, inst.imm), inst.width, event)
-	case .Call, .Call_Ptr: return touches(m, inst, place, event, false)
+	case .Call, .Call_Ptr: return touches(m, inst, place, width, event, false)
 	case .Load: return !is_private(m, place.root, event)
 	case .Swap, .Swap_Add, .Cas:
 		return !is_private(m, place.root, event) || may_meet(m, place, width, place_of(m.f, inst.a, inst.imm), inst.width, event)
@@ -730,7 +671,7 @@ memory_store :: proc(m: ^Memory, id: Id, inst: ^Inst) -> bool {
 
 // A call, or anything that's atomic.
 memory_other :: proc(m: ^Memory, id: Id, inst: ^Inst) {
-	if minds_counts(m.f, m.shape, inst) do clear(&m.retained)
+	if minds_counts(m.f, inst) do clear(&m.retained)
 	done(m, id, inst)
 }
 
@@ -740,7 +681,7 @@ done :: proc(m: ^Memory, id: Id, inst: ^Inst) {
 	now, left := events_now(m), 0
 	for one in m.pending {
 		reads: bool
-		if inst.op == .Call || inst.op == .Call_Ptr do reads = touches(m, inst, one.place, now, true)
+		if inst.op == .Call || inst.op == .Call_Ptr do reads = touches(m, inst, one.place, one.width, now, true)
 		else do reads = !is_private(m, one.place.root, now) || may_meet(m, one.place, one.width, place_of(m.f, inst.a, inst.imm), inst.width, now)
 		if reads do continue
 		m.pending[left] = one
@@ -784,7 +725,7 @@ memory_release :: proc(m: ^Memory, object: Id) -> bool {
 
 @(private = "file")
 looks :: proc(m: ^Memory, at: Place, width: u8) {
-	if len(m.retained) == 0 || !can_be_count(m.f, m.shape, at.base, at.at) do return
+	if len(m.retained) == 0 || !can_be_count(m.f, at.base, at.root, at.at) do return
 	now, left := events_now(m), 0
 	for one in m.retained do if !may_meet(m, place_of(m.f, one.object, OBJECT_COUNT), 4, at, width, now) {
 		m.retained[left] = one

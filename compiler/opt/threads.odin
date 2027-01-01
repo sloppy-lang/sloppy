@@ -49,31 +49,35 @@ Worker :: struct($Shared: typeid) {
 	wrong:  Wrong,
 }
 
-// Runs `run` on this many threads, each with its own memory, and gives what went wrong for the lowest i. The one that asks only waits.
+// Runs `run` on this many threads, each with its own memory, and gives what went wrong for the lowest i. The caller is worker zero: a small program
+// needs no new thread for each pass, and the queue is still drained if the system can't start another thread.
 @(private = "file")
 on_threads :: proc(count: int, shared: ^$Shared, run: proc(w: ^Worker(Shared), memory: ^Arena)) -> Problem {
 	Given :: struct {
 		worker: Worker(Shared),
 		run:    proc(w: ^Worker(Shared), memory: ^Arena),
+		started: ^thread.Thread,
+	}
+	work :: proc(g: ^Given) {
+		memory: Arena
+		defer arena_clear(&memory)
+		context.allocator = arena_allocator(&memory)
+		context.temp_allocator = context.allocator
+		g.run(&g.worker, &memory)
 	}
 	given := make([]Given, count)
-	started := make([]^thread.Thread, count)
+	defer delete(given)
 	for &g, i in given {
-		g = {{shared = shared, thread = i, wrong = {at = max(int)}}, run}
-		started[i] = thread.create_and_start_with_poly_data(&g, proc(g: ^Given) {
-			memory: Arena
-			defer arena_clear(&memory)
-			context.allocator = arena_allocator(&memory)
-			context.temp_allocator = context.allocator
-			g.run(&g.worker, &memory)
-		}, context)
+		g.worker = {shared = shared, thread = i, wrong = {at = max(int)}}
+		g.run = run
+		if i != 0 do g.started = thread.create_and_start_with_poly_data(&g, work, context)
 	}
-	first := Wrong{at = max(int)}
-	for t, i in started {
-		if t == nil do panic("a thread couldn't be started")
-		thread.join(t)
-		thread.destroy(t)
-		wrong := given[i].worker.wrong
+	work(&given[0])
+	first := given[0].worker.wrong
+	for &g in given[1:] {
+		if g.started == nil do continue
+		thread.destroy(g.started) // joins before giving back the thread
+		wrong := g.worker.wrong
 		if wrong.at == max(int) do continue
 		if wrong.at < first.at {
 			if first.at != max(int) do delete(first.why, heap())
@@ -95,7 +99,8 @@ each_of :: proc(count, threads: int, data: rawptr, work: Work) -> Problem {
 		data:       rawptr,
 		work:       Work,
 	}
-	threads_used := max(threads, 1)
+	if count == 0 do return nil
+	threads_used := clamp(threads, 1, count)
 	shared := Shared{count = count, few = clamp(count / (threads_used * 16), 1, 64), data = data, work = work}
 	return on_threads(threads_used, &shared, proc(w: ^Worker(Shared), memory: ^Arena) {
 		s := w.shared
@@ -126,13 +131,16 @@ each_after_of :: proc(order: Order, threads: int, data: rawptr, work: Work) -> P
 		data:          rawptr,
 		work:          Work,
 	}
+	if len(order.waits) == 0 do return nil
 	shared := Shared{order = order, waits = make([]u32, len(order.waits)), data = data, work = work}
+	defer delete(shared.waits)
 	shared.ready = make([dynamic]int, 0, len(order.waits)) // so it never grows, which a thread would do with memory of its own
+	defer delete(shared.ready)
 	for waits, i in order.waits {
 		shared.waits[i] = waits
 		if waits == 0 do append(&shared.ready, i)
 	}
-	problem := on_threads(max(threads, 1), &shared, proc(w: ^Worker(Shared), memory: ^Arena) {
+	problem := on_threads(clamp(threads, 1, len(order.waits)), &shared, proc(w: ^Worker(Shared), memory: ^Arena) {
 		s := w.shared
 		more: [dynamic]int // in the heap, as it's there from one piece of work to the next
 		more.allocator = heap()

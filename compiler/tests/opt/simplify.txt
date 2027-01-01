@@ -447,6 +447,232 @@ b3:
     return 2
 }
 
+=== only the last test of a counted loop remains if each checked sum fits through the last turn
+passes: simplify
+fn f() i64 {
+b0:
+    jump b1(6, -2)
+b1(v1, v2) head:
+    v3 = lt v2, 1000000
+    branch v3, b2, b4(v1)
+b2:
+    v4 = add v2, 1
+    v5 = add_over8 signed v1, -3
+    branch v5, b5, b3
+b3:
+    v6 = add v1, -3
+    jump b1(v6, v4)
+b4(v7):
+    return v7
+b5 cold:
+    trap
+}
+--- gives
+fn f() i64 {
+b0:
+    return -3000000
+}
+
+=== the sum overflows on the last turn
+passes: simplify
+fn f() i64 {
+b0:
+    jump b1(0, 9223372036854775805)
+b1(v1, v2) head:
+    v3 = lt v1, 3
+    branch v3, b2, b4
+b2:
+    v4 = add v1, 1
+    v5 = add_over8 signed v2, 1
+    branch v5, b5, b3
+b3:
+    v6 = add v2, 1
+    jump b1(v4, v6)
+b4:
+    return v2
+b5 cold:
+    trap
+}
+--- gives the same
+
+=== a sum that fits in a word can still overflow a narrower check
+passes: simplify
+fn f() i64 {
+b0:
+    jump b1(0, 2147483645)
+b1(v1, v2) head:
+    v3 = lt v1, 3
+    branch v3, b2, b4
+b2:
+    v4 = add v1, 1
+    v5 = add_over4 signed v2, 1
+    branch v5, b5, b3
+b3:
+    v6 = add v2, 1
+    jump b1(v4, v6)
+b4:
+    return v2
+b5 cold:
+    trap
+}
+--- gives the same
+
+=== the check in the loop is of another sum
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, 4
+    branch v2, b2, b4
+b2:
+    v3 = add_over8 signed p0, v1
+    branch v3, b5, b3
+b3:
+    v4 = add v1, 1
+    jump b1(v4)
+b4:
+    return v1
+b5 cold:
+    trap
+}
+--- gives the same
+
+=== an effect on the way around the loop is needed on every turn
+passes: simplify
+fn f() i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, 10
+    branch v2, b2, b3
+b2:
+    v3 = add v1, 1
+    call out_g(i64 v1) void
+    jump b1(v3)
+b3:
+    return v1
+}
+--- gives the same
+
+=== the first load of a scan is the same on every turn, even with a call on the way out
+passes: simplify
+fn f(obj) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = load8 p0 + 16
+    v3 = lt v1, v2
+    branch v3, b2, b3
+b2:
+    v4 = add v1, 1
+    jump b1(v4)
+b3:
+    call out_g(i64 v2) void
+    return v1
+}
+--- gives
+fn f(obj) i64 {
+b0:
+    v1 = load8 p0 + 16
+    jump b1(0)
+b1(v2) head:
+    v3 = lt v2, v1
+    branch v3, b2, b3
+b2:
+    v4 = add v2, 1
+    jump b1(v4)
+b3:
+    call out_g(i64 v1) void
+    return v2
+}
+
+=== one way around the loop can change what it reads on the next turn
+passes: simplify
+fn f(obj, bool) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = load8 p0 + 16
+    v3 = lt v1, v2
+    branch v3, b2, b4
+b2:
+    v4 = add v1, 1
+    branch p1, b3, b1(v4)
+b3:
+    store8 p0 + 16, v4
+    jump b1(v4)
+b4:
+    return v1
+}
+--- gives the same
+
+=== no read before its guard
+passes: simplify
+fn f(obj) i64 {
+b0:
+    v1 = eq p0, 0
+    branch v1, b3(0), b1(0)
+b1(v2) head:
+    v3 = load8 p0 + 16
+    v4 = lt v2, v3
+    branch v4, b2, b3(v2)
+b2:
+    v5 = add v2, 1
+    jump b1(v5)
+b3(v6):
+    return v6
+}
+--- gives the same
+
+=== an atomic load stays in the loop
+passes: simplify
+fn f(obj) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = load8 atomic p0
+    v3 = lt v1, v2
+    branch v3, b2, b3
+b2:
+    v4 = add v1, 1
+    jump b1(v4)
+b3:
+    return v1
+}
+--- gives the same
+
+=== the next turn reads from a different address
+passes: simplify
+fn f(obj) obj {
+b0:
+    jump b1(p0)
+b1(v1: address) head:
+    v2: address = load8 v1 + 16
+    v3 = eq v2, 0
+    branch v3, b2, b1(v2)
+b2:
+    return v1
+}
+--- gives the same
+
+=== a call on the way back could change the length
+passes: simplify
+fn f(obj) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = load8 p0 + 16
+    v3 = lt v1, v2
+    branch v3, b2, b3
+b2:
+    v4 = call out_g(i64 v1) i64
+    jump b1(v4)
+b3:
+    return v1
+}
+--- gives the same
+
 === a loop's counter that starts at 0 and has 1 added isn't negative, and doesn't overflow under a length
 passes: simplify
 fn f(i64) i64 {
@@ -543,6 +769,122 @@ b6 cold:
     return 1
 b7:
     return v7
+}
+
+=== a wrapped sum comes back extended from four bytes
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = extend4 v1
+    v3 = add v2, p0
+    v4 = extend4 v3
+    v5 = lt v4, p1
+    branch v5, b1(v4), b2
+b2:
+    return v2
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = add v1, p0
+    v3 = extend4 v2
+    v4 = lt v3, p1
+    branch v4, b1(v3), b2
+b2:
+    return v1
+}
+
+=== both ways back give a byte, but one extends it with its sign
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = extend1 v1
+    v3 = extend2 signed v1
+    call out_pair(i64 v2, i64 v3) void
+    v4 = call out_next(i64 p0) i64
+    v5 = eq v4, 0
+    branch v5, b3, b2
+b2:
+    v6 = extend1 v4
+    v7 = extend1 signed v4
+    v8 = lt v4, 0
+    branch v8, b1(v7), b1(v6)
+b3:
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = extend1 v1
+    call out_pair(i64 v2, i64 v1) void
+    v3 = call out_next(i64 p0) i64
+    v4 = eq v3, 0
+    branch v4, b3, b2
+b2:
+    v5 = extend1 v3
+    v6 = extend1 signed v3
+    v7 = lt v3, 0
+    branch v7, b1(v6), b1(v5)
+b3:
+    return v1
+}
+
+=== one way back gives a byte, another can give any word
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = extend4 v1
+    v3 = call out_next(i64 v2) i64
+    v4 = eq v3, 0
+    branch v4, b3, b2
+b2:
+    v5 = extend1 v3
+    v6 = lt v3, 7
+    branch v6, b1(v5), b1(p0)
+b3:
+    return v1
+}
+--- gives the same
+
+=== the initial value can be negative even when every remainder is unsigned
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(-1)
+b1(v1) head:
+    v2 = lt v1, 0
+    v3 = lt v1, 31
+    call out_pair(bool v2, bool v3) void
+    v4 = add v1, p0
+    v5 = urem8 v4, 31
+    v6 = eq v5, 0
+    branch v6, b2, b1(v5)
+b2:
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(-1)
+b1(v1) head:
+    v2 = eq v1, -1
+    call out_pair(bool v2, bool true) void
+    v3 = add v1, p0
+    v4 = urem8 v3, 31
+    v5 = eq v4, 0
+    branch v5, b2, b1(v4)
+b2:
+    return v1
 }
 
 === a counter whose sum can wrap can be anything
@@ -1504,6 +1846,8 @@ b0:
     call out_equal(bool v12) void
     v13 = call sl_string_eq(str *lab_str_1, str *lab_str_5) bool
     call out_equal(bool v13) void
+    v14: address = load8 *lab_str_1 + 16
+    call out_a(i64 v14) void
     return
 }
 --- gives
@@ -1522,6 +1866,7 @@ b0:
     call out_ends(bool true) void
     call out_equal(bool true) void
     call out_equal(bool false) void
+    call out_a(i64 6) void
     return
 }
 
@@ -1544,6 +1889,8 @@ b0:
     call out_starts(bool v6) void
     v7 = call sl_string_contains(str *lab_str_1, str *lab_str_1) bool
     call out_contains(bool v7) void
+    v8 = load8 atomic *lab_str_1 + 16
+    call out_a(i64 v8) void
     return
 }
 --- gives the same
@@ -1868,22 +2215,25 @@ b0:
     call out_a(i64 v1, i64 v2, obj v3, i64 v4, obj v5, i64 v6, i64 v8) void effects(reads, stays)
     call out_b(i64 v1, i64 v2, obj v3, i64 v4, obj v5, i64 v6, i64 v8) void effects(reads, counts)
     v9 = load4 p0
-    v10: address = load8 &a
-    v11 = load8 v10 + 16
-    v12 = load8 v7 + 32
-    call out_c(i64 v9, i64 v2, obj v10, i64 v11, obj v5, i64 v6, i64 v12) void effects(reads, runtime)
-    v13: address = load8 &a
+    v10 = load8 p0 + 16
+    v11: address = load8 &a
+    v12 = load8 v11 + 16
+    v13: address = load8 p0 + 24
     v14 = load8 v13 + 16
-    call out_d(i64 v9, i64 v2, obj v13, i64 v14, obj v5, i64 v6, i64 v12) void effects(writes)
-    v15 = load4 p0
-    v16 = load8 p0 + 16
-    v17: address = load8 &a
-    v18: address = load8 p0 + 24
-    call out_e(i64 v15, i64 v16, obj v17, obj v18) void effects(stays)
+    v15 = load8 v7 + 32
+    call out_c(i64 v9, i64 v10, obj v11, i64 v12, obj v13, i64 v14, i64 v15) void effects(reads, runtime)
+    v16: address = load8 &a
+    v17 = load8 v16 + 16
+    call out_d(i64 v9, i64 v10, obj v16, i64 v17, obj v13, i64 v14, i64 v15) void effects(writes)
+    v18 = load4 p0
+    v19 = load8 p0 + 16
+    v20: address = load8 &a
+    v21: address = load8 p0 + 24
+    call out_e(i64 v18, i64 v19, obj v20, obj v21) void effects(stays)
     return 0
 }
 
-=== and one that counts can have changed what's at an address that's one of several, if one of those is a word
+=== and one that counts can have changed what's at an address that's one of several, whether words or addresses given to the function
 passes: simplify
 fn f(obj, obj, i64, bool) i64 {
 b0:
@@ -1905,8 +2255,9 @@ b1(v1: address, v2: address):
     v3 = load8 v1 + 16
     v4 = load8 v2 + 16
     call out_a() void effects(counts)
-    v5 = load8 v2 + 16
-    call out_b(i64 v3, i64 v4, i64 v3, i64 v5) void
+    v5 = load8 v1 + 16
+    v6 = load8 v2 + 16
+    call out_b(i64 v3, i64 v4, i64 v5, i64 v6) void
     return 0
 }
 
@@ -1959,7 +2310,39 @@ b2(v6: address):
     return 0
 }
 
-=== a call that unwinds changes what's at a symbol, as it says there whether something is unwound
+=== a write through a reconstructed address can clear the flag
+passes: simplify
+fn f() i64 {
+b0:
+    v1 = unwound
+    branch v1, b1, b2
+b1:
+    v2 = and &thread sl_unwinding, -256
+    v3 = extend1 &thread sl_unwinding
+    v4 = or v2, v3
+    store1 v4, 0
+    v5 = unwound
+    branch v5, b3, b2
+b2:
+    return 2
+b3:
+    return 3
+}
+--- gives the same
+
+=== a byte read through a parameter can change across a call that unwinds
+passes: simplify
+fn f(obj) i64 {
+b0:
+    v1 = load1 p0
+    call out_x() void effects(unwinds)
+    v2 = load1 p0
+    v3 = sub v2, v1
+    return v3
+}
+--- gives the same
+
+=== a call that unwinds changes what's at the flag
 passes: simplify
 fn f(obj) i64 {
 b0:
@@ -2676,6 +3059,35 @@ b2:
     return 0
 }
 
+=== a call can give a new object's address as a word
+passes: simplify
+fn f(i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) i64 effects(fresh, runtime)
+    branch p1, b1, b2
+b1:
+    v2 = add v1, p0
+    store8 v2 + 16, 123
+    jump b2
+b2:
+    v3 = load8 v1 + 16
+    return v3
+}
+--- gives the same
+
+=== a read through the computed address can see a store
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) i64 effects(fresh, runtime)
+    store8 v1 + 16, 123
+    v2 = xor v1, p0
+    v3 = load8 v2 + 16
+    store8 v1 + 16, 456
+    return v3
+}
+--- gives the same
+
 === a word that turns out to be a new object's address can be written by, on a way between two blocks too
 passes: simplify
 fn f(obj, i64, bool) i64 {
@@ -2910,7 +3322,7 @@ fn f(obj, obj, i64, bool) i64 {
 b0:
     call lab_retain(obj p0) void effects(reads, counts)
     v1 = load8 p0 + 16
-    v2 = load4 p1 + 4
+    v2 = load4 p0 + 4
     store8 p0 + 24, v2
     v3 = call sl_alloc(i64 32, i64 0) obj effects(fresh, runtime)
     store8 v3 + 16, v1
@@ -2930,7 +3342,7 @@ b0:
 fn f(obj, obj, i64, bool) i64 {
 b0:
     v1 = load8 p0 + 16
-    v2 = load4 p1 + 4
+    v2 = load4 p0 + 4
     store8 p0 + 24, v2
     v3 = call sl_alloc(i64 32, i64 0) obj effects(fresh, runtime)
     store8 v3 + 16, v1
@@ -3020,7 +3432,7 @@ b0:
     return 0
 }
 
-=== and so can one by an address that's one of several, if any of those can be from before an object. If each is of something it's past the count
+=== and so can one by an address that's one of several, if any can be from before an object
 passes: simplify
 fn f(obj, obj, i64, bool) i64 {
 b0:
@@ -3065,7 +3477,9 @@ b0:
     v1: address = add p1, p2
     branch p3, b1(p1, p2, v1), b1(p0, p1, p0)
 b1(v2: address, v3: address, v4: address):
+    call lab_retain(obj p0) void effects(reads, counts)
     v5 = load8 v2 + 16
+    call lab_release(obj p0) void
     call lab_retain(obj p0) void effects(reads, counts)
     v6 = load8 v3 + 16
     call lab_release(obj p0) void
@@ -3084,7 +3498,9 @@ b0:
     v1: address = select p3, p1, p0
     v2: address = select p3, p2, p1
     v3: address = select p3, p1, p2
+    call lab_retain(obj p0) void effects(reads, counts)
     v4 = load8 v1 + 16
+    call lab_release(obj p0) void
     call lab_retain(obj p0) void effects(reads, counts)
     v5 = load8 v2 + 16
     call lab_release(obj p0) void
@@ -3095,7 +3511,7 @@ b0:
     return 0
 }
 
-=== also around a loop, and where one of those is one of several itself. But only a few are looked at
+=== also around a loop, and where one of those is one of several itself
 passes: simplify
 fn around(obj, obj, i64, bool) i64 {
 b0:
@@ -3142,7 +3558,9 @@ fn around(obj, obj, i64, bool) i64 {
 b0:
     jump b1(p1, p1, 0)
 b1(v1: address, v2: address, v3) head:
+    call lab_retain(obj p0) void effects(reads, counts)
     v4 = load8 v1 + 16
+    call lab_release(obj p0) void
     call lab_retain(obj p0) void effects(reads, counts)
     v5 = load8 v2 + 16
     call lab_release(obj p0) void
@@ -3161,7 +3579,9 @@ b0:
     v1: address = select p6, p2, p3
     v2: address = select p5, p1, v1
     v3: address = select p4, p0, v2
+    call lab_retain(obj p0) void effects(reads, counts)
     v4 = load8 v3 + 16
+    call lab_release(obj p0) void
     return v4
 }
 
@@ -3176,6 +3596,33 @@ b0:
     call lab_release(obj p0) void
     return v5
 }
+
+=== an address can have been passed in from before the object, so a load at a positive offset can see the retain
+passes: simplify
+fn f(obj, obj) i64 {
+b0:
+    v1 = load4 p1 + 8
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load4 p1 + 8
+    call lab_release(obj p0) void
+    v3 = sub v2, v1
+    return v3
+}
+--- gives the same
+
+=== and a word from before the object can come to a join as an address
+passes: simplify
+fn f(obj, obj, bool) i64 {
+b0:
+    v1 = add p0, -8
+    branch p2, b1(v1), b1(p1)
+b1(v2: address):
+    call lab_retain(obj p0) void effects(reads, counts)
+    v3 = load4 v2 + 8
+    call lab_release(obj p0) void
+    return v3
+}
+--- gives the same
 
 === a call can tell if it reads, and it can let go of the object if it writes or counts. What's atomic can tell others that they may
 passes: simplify

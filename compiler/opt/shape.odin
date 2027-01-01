@@ -89,7 +89,7 @@ find_preds :: proc(f: ^Function, s: ^Shape) {
 	first := scratch(u32, blocks + 2, 0)
 	for b in f.order.items do for edge in get_block(f, b).out[:out_count(f, b)] do first[edge.to + 2] += 1
 	for b in 1 ..< blocks + 2 do first[b] += first[b - 1]
-	s.preds = scratch(Pred, first[blocks + 1], Pred{})
+	s.preds = scratch_some(Pred, first[blocks + 1])
 	for b in f.order.items do for edge, e in get_block(f, b).out[:out_count(f, b)] {
 		at := &first[edge.to + 1]
 		s.preds[at^] = {b, u32(e)}
@@ -272,7 +272,7 @@ join :: proc(f: ^Function, b: Block_Id, ways: []u32) {
 		replace_given(f, next)
 		end_of(f, b).op = .Nothing
 		block.code.items = block.code.items[:len(block.code.items) - 1]
-		reserve_list(f.arena, &block.code, len(block.code.items) + len(from.code.items))
+		grow_list(f.arena, &block.code, len(block.code.items) + len(from.code.items))
 		for id in from.code.items {
 			push(f.arena, &block.code, id)
 			get(f, id).block = b
@@ -293,34 +293,41 @@ stays :: proc(f: ^Function, inst: ^Inst) -> bool {
 // rest, since what it takes is in the edges.
 @(private = "file")
 mark_used :: proc(f: ^Function, s: ^Shape) {
-	use :: #force_inline proc(f: ^Function, id: ^Id, left: ^[dynamic]Id) {
+	use :: #force_inline proc(f: ^Function, id: ^Id, left: []Id, n: ^int) {
 		is := resolve(f, id^)
 		inst := get(f, is)
 		id^ = is
 		if is_used(inst) do return
 		inst.mark |= 1
-		if inst.block != NOWHERE do append(left, is)
+		if inst.block != NOWHERE {
+			left[n^] = is
+			n^ += 1
+		}
 	}
-	left := make([dynamic]Id, 0, len(f.insts.items))
+	// Each instruction goes on the stack at most once, when it gets its mark.
+	left := scratch_some(Id, len(f.insts.items))
+	n := 0
 	for &inst in f.insts.items do inst.mark = 0
 	for b in f.order.items {
 		block := get_block(f, b)
 		for id, i in block.params.items do get(f, id).mark = (u32(i) + 1) << 1
 		for id in block.code.items do if stays(f, get(f, id)) {
 			get(f, id).mark = 1
-			append(&left, id)
+			left[n] = id
+			n += 1
 		}
 	}
-	for len(left) > 0 {
-		inst := get(f, pop(&left))
+	for n > 0 {
+		n -= 1
+		inst := get(f, left[n])
 		if inst.op != .Phi {
-			for ids in takes(f, inst) do for &id in ids do if id != NONE do use(f, &id, &left)
+			for ids in takes(f, inst) do for &id in ids do if id != NONE do use(f, &id, left, &n)
 			continue
 		}
 		which := (inst.mark >> 1) - 1
 		for pred in preds_of(s, inst.block) {
 			args := get_block(f, pred.from).out[pred.edge].args
-			if int(which) < len(args) do use(f, &args[which], &left)
+			if int(which) < len(args) do use(f, &args[which], left, &n)
 		}
 	}
 }
