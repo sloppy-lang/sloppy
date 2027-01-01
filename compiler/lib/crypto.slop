@@ -34,6 +34,11 @@ import std/json
 import std/time { Instant, Now }
 import std/format { Redacted }
 
+link "sl_crypto.c"
+link "sl_crypto_openssl.c"
+link "sl_crypto_argon2.c"
+link "crypto"
+
 extern "sl_crypto.h" checked {
   fn sl_crypto_random(count: int): Bytes?
   fn sl_crypto_sha256(data: Bytes): Bytes

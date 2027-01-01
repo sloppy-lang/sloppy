@@ -711,17 +711,13 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
     source, header = lib / f"{stem}.c", lib / f"{stem}.h"
     inputs = [hashlib.sha256(path.read_bytes()).hexdigest()
               for path in (lib / f"{name}.slop", source, header)]
-    if name in ("crypto", "http", "fetch"):
+    if name in ("http", "fetch"):
         inputs.append(hashlib.sha256((lib / "sl_sha1.h").read_bytes()).hexdigest())
     if name in ("http", "fetch"):
         inputs.append(hashlib.sha256((lib / "websocket.h").read_bytes()).hexdigest())
     if name in ("fetch", "net"):
         inputs.append(hashlib.sha256((lib / "sl_dial.h").read_bytes()).hexdigest())
     extras = []
-    if name == "crypto":
-        extras.append("sl_crypto_openssl")
-        inputs.append(hashlib.sha256((lib / "sl_crypto_openssl.c").read_bytes()).hexdigest())
-        inputs.append(hashlib.sha256((lib / "sl_crypto_argon2.c").read_bytes()).hexdigest())
     if name in ("http", "fetch"):
         extras.append(f"{stem}_h2")
         inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
@@ -755,27 +751,16 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
         prefixes += ("sl_ws_",)
     if name == "gzip":
         prefixes += ("sl_inflate_",)
-    if name == "crypto" and not lacks_libs():
-        prefixes += ("sl_openssl_",)
     subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
     exported = functions(work / f"{name}.o")
-    if name == "crypto" and not lacks_libs():
-        # Argon2id is OpenSSL's from 3.2 only. With an older one the kit has none, and a program that hashes a password is
-        # refused.
-        made = subprocess.run([clang, *flags, *ON_TASKS, "-I", sources, "-c", lib / "sl_crypto_argon2.c", "-o", "sl_crypto_argon2.o"],
-                              cwd=work, capture_output=True)
-        if made.returncode == 0:
-            prepared.append("sl_crypto_argon2.o")
-            exported |= functions(work / "sl_crypto_argon2.o")
     for unit in extras:
         obj = f"{unit}.o"
-        # OpenSSL is this machine's, and a target's kit has none of what needs it: TLS and OpenSSL's hashes, which a program that doesn't
-        # reach them doesn't link (lab_ir_bundle_objects).
-        if lacks_libs() and (unit == "sl_crypto_openssl" or unit.endswith("_tls")):
+        # OpenSSL is this machine's, and a target's kit has none of what needs it, which is TLS, and which a program that doesn't reach it
+        # doesn't link (lab_ir_bundle_objects).
+        if lacks_libs() and unit.endswith("_tls"):
             continue
         # Only http.c provides the out-of-line header helpers.
-        unit_flags = ON_TASKS if unit == "sl_crypto_openssl" else extra
-        subprocess.run([clang, *flags, *unit_flags, "-I", sources, "-c", lib / f"{unit}.c", "-o", obj],
+        subprocess.run([clang, *flags, *extra, "-I", sources, "-c", lib / f"{unit}.c", "-o", obj],
                        cwd=work, check=True)
         prepared.append(obj)
         exported |= functions(work / obj)
@@ -847,7 +832,7 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             subprocess.run([clang, *flags, "-c", lib / f"{unit}.c", "-o", obj], cwd=work, check=True)
             prepared.append(obj)
         on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql", "dbus"}
-        for name in ("process", "watch", "crypto", "http", "fetch", "log",
+        for name in ("process", "watch", "http", "fetch", "log",
                      "net", "gzip", "archive", "mail", "pgparse", "dynamicsql", "dbus"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.

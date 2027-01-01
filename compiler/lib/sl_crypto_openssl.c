@@ -1,6 +1,6 @@
 /*
  * The part of `import std/crypto` that's OpenSSL's: public-key signatures and AES-256-GCM, and Argon2id in sl_crypto_argon2.c, which OpenSSL has only from 3.2. Only
- * a program that reaches one of these functions builds this and links libcrypto; `import std/jwt` checks its signatures here too. A key is held by the program as DER,
+ * a program that reaches one of these functions links this and libcrypto; `import std/jwt` checks its signatures here too. A key is held by the program as DER,
  * SPKI for a public one and PKCS#8 for a private one, and is made again for each use, so there's nothing to free or keep in step between threads. "JWT" in compiler/docs/internals.md says what that costs.
  *
  * OpenSSL's error queue is per thread and fetch_tls.c reads it, so whatever fails here clears it before returning.

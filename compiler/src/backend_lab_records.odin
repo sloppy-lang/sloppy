@@ -64,7 +64,7 @@ lab_movable_owner :: proc(t: ^Type) -> bool {
 	if t == nil || !lab_heap_record(t) || t.info.pkg == nil || t.info.pkg.lib == nil do return false
 	lib := t.info.pkg.lib.name
 	switch lib {
-	case "crypto", "http", "fetch", "net", "archive", "brotli", "gzip", "zstd", "watch", "dynamicsql":
+	case "http", "fetch", "net", "archive", "brotli", "gzip", "zstd", "watch", "dynamicsql":
 		return lab_handle_owner(t)
 	}
 	return false

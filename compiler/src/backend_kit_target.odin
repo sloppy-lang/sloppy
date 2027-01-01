@@ -182,15 +182,32 @@ lab_target_lacks :: proc(name: string) -> string {
 	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it: a build for another target links only what its kit holds", name, lab_target.triple)
 }
 
-// What a program that hashes a password is told where this machine's kit was made with an OpenSSL that has no Argon2id, as a release's is, on Ubuntu 22.04.
-// The kit's musl target has an OpenSSL of its own, where it was given one (kit/libs.sh), so there's a way to build it even so.
-kit_lacks_argon2 :: proc() -> string {
-	LACKS :: "std/crypto's passwords (crypto.hashPassword, crypto.verifyPassword) are Argon2id, which OpenSSL has from 3.2, and this compiler's kit was made with an older one."
-	triple := LAB_HOST_ARCH == .AArch64 ? "aarch64-linux-musl" : "x86_64-linux-musl"
-	if dir := kit_target_dir(kit_dir, triple); dir != "" && path_exists(fmt.tprintf("%s/runtime/libcrypto.a", dir)) {
-		return fmt.tprintf("%s `--target %s` builds it, as a static program with the kit's own OpenSSL.", LACKS, triple)
+// That a C file of std's isn't in the kit, which was made where it couldn't be compiled (Lab_IR_Lacks), and what to do. A kit can have it for another target all the
+// same: a release's is made with the OpenSSL of Ubuntu 22.04, which has no Argon2id, and a newer one for its static programs (kit/libs.sh).
+kit_lacks :: proc(p: ^Lab_IR_Prepared) -> (not_there, help: string) {
+	if lab_target.triple != "" {
+		not_there = fmt.tprintf("isn't in the kit for %s", lab_target.triple)
+		if cross_target == "" do return not_there, kit_target_why()
+		return not_there, fmt.tprintf("Prepare a kit that has it, with `KIT_LIBS=1 compiler/kit/build.sh --target %s`. A build for another target links only what its kit holds.", lab_target.triple)
 	}
-	return LACKS + " Install OpenSSL 3.2 or newer, then build the compiler and its kit here with install.sh."
+	not_there = "isn't in this compiler's kit"
+	for t in KIT_TARGETS do if t.arch == LAB_HOST_ARCH && kit_target_has(t.triple, p.source) {
+		return not_there, fmt.tprintf("Build it with `--target %s`, whose part of the kit has it.", t.triple)
+	}
+	return not_there, "Install what it takes, then build the compiler and its kit here with install.sh."
+}
+
+// Whether what the kit has for a target was made from that file of std's.
+@(private = "file")
+kit_target_has :: proc(triple, source: string) -> bool {
+	dir := kit_target_dir(kit_dir, triple)
+	if dir == "" do return false
+	prepared, _ := os.read_all_directory_by_path(fmt.tprintf("%s/runtime/%s", dir, LAB_IR_STD), context.temp_allocator)
+	for each in prepared {
+		manifest, err := os.read_entire_file(fmt.tprintf("%s/manifest.txt", each.fullpath), context.temp_allocator)
+		if err == nil && strings.contains(string(manifest), fmt.tprintf("\nsource\t%s\t", source)) do return !strings.contains(string(manifest), "\nlacks\t")
+	}
+	return false
 }
 
 // What a program with a window is told where the kit can't build one. SDL opens the desktop's libraries while a program runs, which a static musl one can't,

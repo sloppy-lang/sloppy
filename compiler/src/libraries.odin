@@ -78,14 +78,7 @@ LIBRARIES := []Library {
 	{name = "json", slop = #load("../lib/json.slop", string)},
 	{name = "html", slop = #load("../lib/html.slop", string), with = {{"build", #load("../lib/html_build.slop", string)}}},
 	{name = "openapi", slop = #load("../lib/openapi.slop", string)},
-	{
-		name = "crypto",
-		slop = #load("../lib/crypto.slop", string),
-		c_name = "sl_crypto",
-		c = #load("../lib/sl_crypto.c", string),
-		h = #load("../lib/sl_crypto.h", string),
-		lends_strings = true,
-	},
+	{name = "crypto", slop = #load("../lib/crypto.slop", string)},
 	// What a `schema` brings, by name, whose declarations are the SQL preludes': see `sql_package`.
 	{name = "sql", slop = ""},
 	{
@@ -317,27 +310,6 @@ HTTP_H2_LIB := Library {
 	on_tasks = true,
 }
 
-// The part of `import std/crypto` that's OpenSSL's: signatures, which `import std/jwt` checks with too, AES-GCM and Argon2id. A `crypto` extern whose C name starts with
-// `CRYPTO_OPENSSL_PREFIX` reaches it, and its declarations are in `sl_crypto.h` with the rest. It needs libcrypto, not `openssl`, as there's no TLS in it. `on_tasks`
-// is only for its flags: a handler calls this on a task's stack, but it doesn't need the scheduler.
-CRYPTO_OPENSSL_LIB := Library {
-	name = "crypto",
-	c_name = "sl_crypto_openssl",
-	c = #load("../lib/sl_crypto_openssl.c", string),
-	on_tasks = true,
-}
-CRYPTO_OPENSSL_PREFIX :: "sl_openssl_"
-
-// Argon2id, for `crypto`'s passwords, which OpenSSL has only from 3.2: built and linked only in a program that reaches a `crypto` extern whose C name starts with
-// `CRYPTO_ARGON2_PREFIX`. So a program that signs or seals, and doesn't hash a password, builds with OpenSSL 3.0, and one that does says it needs 3.2.
-CRYPTO_ARGON2_LIB := Library {
-	name = "crypto",
-	c_name = "sl_crypto_argon2",
-	c = #load("../lib/sl_crypto_argon2.c", string),
-	on_tasks = true,
-}
-CRYPTO_ARGON2_PREFIX :: "sl_openssl_argon2"
-
 CLAY_H := #load("../lib/clay.h", string)
 // nanosvg, from memononen/nanosvg 239e102, for Gooey's SVG images, with its changes for Gooey marked `changed for Gooey`. Its licence is lib/nanosvg-LICENSE.txt.
 NANOSVG_H := #load("../lib/nanosvg.h", string)
@@ -430,8 +402,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../runtime/tasks.h", "fnv64a"),
 	#load_hash("../lib/gooey.c", "fnv64a"),
 	#load_hash("../lib/gooey.h", "fnv64a"),
-	#load_hash("../lib/sl_crypto.c", "fnv64a"),
-	#load_hash("../lib/sl_crypto.h", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.c", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.h", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql_sqlite.c", "fnv64a"),
@@ -474,8 +444,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/h2.h", "fnv64a"),
 	#load_hash("../lib/hpack.c", "fnv64a"),
 	#load_hash("../lib/hpack.h", "fnv64a"),
-	#load_hash("../lib/sl_crypto_openssl.c", "fnv64a"),
-	#load_hash("../lib/sl_crypto_argon2.c", "fnv64a"),
 	#load_hash("../lib/websocket.h", "fnv64a"),
 	#load_hash("../lib/sl_dial.h", "fnv64a"),
 	#load_hash("../lib/sl_sha1.h", "fnv64a"),

@@ -27,7 +27,7 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	// These libraries lend runtime strings and counted buffers, or use
 	// checked handles. Keep
 	// blocking calls on the ordinary task path.
-	if f.library == "crypto" || f.library == "net" || f.library == "archive" ||
+	if f.library == "net" || f.library == "archive" ||
 	   f.library == "brotli" || f.library == "gzip" || f.library == "zstd" || f.library == "watch" {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
@@ -89,7 +89,7 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	// Only what a test holds: a program that shows windows has none.
 	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
 	switch lib {
-	case "fetch", "http", "crypto", "net", "archive", "brotli", "gzip", "zstd", "watch":
+	case "fetch", "http", "net", "archive", "brotli", "gzip", "zstd", "watch":
 		return true
 	}
 	return false
@@ -337,7 +337,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		kind = .Str
 	} else if (adapted || sig.runtime) && lab_ref_option(ret) &&
 	          (types_equal(ret.args[0], t_string) || adapted && lab_extern_handle(ret.args[0]) ||
-	           adapted && (lab_bytes(ret.args[0]) || (f.library == "crypto" || f.library == "process") && lab_mut_bytes(ret.args[0])) ||
+	           adapted && (lab_bytes(ret.args[0]) || f.library == "process" && lab_mut_bytes(ret.args[0])) ||
 	           sig.runtime && (lab_bytes(ret.args[0]) || lab_mut_bytes(ret.args[0]))) {
 		kind = .Obj
 	} else if ret.kind == .Void || lab_float_type(ret) || lab_f32_prim(ret) || adapted && (lab_narrow_int(ret) || lab_u64_type(ret) || lab_i64_type(ret)) || adapted && lab_raw_pointer(ret) {

@@ -28,12 +28,32 @@ lab_ir_lacks_said :: proc(p: ^Lab_IR_Prepared) -> string {
 	return tprintf("`%s` needs `<%s>`, which isn't there%s", file, p.lacks.header, path == p.source ? "" : tprintf(" (`%s` includes it)", shown_path(p.lacks.at)))
 }
 
-// Says that the program needs something from such a file, where the package links it.
+// Says that the program needs something from such a file, where the package links it. Std's C was compiled for the kit, or for a page, and not here, so that's said
+// where the program imports the library.
 lab_ir_say_unmet :: proc(u: Lab_IR_Unmet) -> string {
 	p := u.from
+	if p.package_dir == STD_DIR {
+		not_there, help := LAB_LL_NOT_HERE, ""
+		if lab_ll_sigs == nil do not_there, help = kit_lacks(p)
+		message := tprintf("what this program uses of `std/%s` %s: %s", p.pkg.lib.name, not_there, p.lacks.header != "" ? tprintf("it takes `<%s>`", p.lacks.header) : p.lacks.says)
+		if lab_ir_say_of_std(p.pkg.lib.name, message, help) do return LAB_IR_REPORTED
+		return strings.concatenate({LAB_IR_WRONG, message, help == "" ? "" : ". ", help})
+	}
 	help := tprintf("The program needs `%s` from `%s`.", u.name, filepath.base(p.source))
 	if p.lacks.header != "" do help = strings.concatenate({INSTALL_HEADER, " ", help})
 	return lab_ir_mistake(p.pkg, p.link.pos, p.link.end, lab_ir_lacks_said(p), help)
+}
+
+// Says something of a library of std's where the program imports it. Returns false where only another library does, as that isn't a line of the program's.
+lab_ir_say_of_std :: proc(library, message: string, help := "") -> bool {
+	for pkg in c.packages {
+		if pkg.ast == nil || pkg.lib != nil || is_compilers_own(pkg) do continue
+		for d in pkg.ast.imports do if d.path == tprintf("std/%s", library) {
+			report(pkg.file, d.pos, d.path_end > d.pos.offset ? d.path_end : d.end, message, help)
+			return true
+		}
+	}
+	return false
 }
 
 // What's written in the program from `pos` to `end`, as a message quotes it: `cint`, `out i32`, `pointer Bytes`.

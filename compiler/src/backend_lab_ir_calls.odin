@@ -666,7 +666,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return false
 	}
 	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
-	if f.decl.is_blocking && f.library != "crypto" && f.library != "archive" && !(f.library == "log" && f.name == "sl_log_wait") do return false
+	if f.decl.is_blocking && f.library != "archive" && !(f.library == "log" && f.name == "sl_log_wait") do return false
 	if is_sql_pkg(f.pkg) {
 		// The shared driver's dispatch is for the engines it was built
 		// with. Never give a PostgreSQL connection to a SQLite-only copy.
@@ -691,10 +691,6 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
 		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
-	case "crypto":
-		// OpenSSL and Argon2 use the same header, but separate objects: see lab_ir_runtime_objects.
-		return f.pkg.lib != nil && f.pkg.lib == find_library("crypto") && f.decl.c_sig.header == "sl_crypto.h" &&
-		       (strings.has_prefix(f.name, "sl_crypto_") || strings.has_prefix(f.name, CRYPTO_OPENSSL_PREFIX))
 	case "grpc":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("grpc") && f.decl.c_sig.header == "http.h" && f.name == "sl_http_named"
 	case "log":
@@ -791,10 +787,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 				switch t.info.drops.name {
 				case "sl_http_close": return "HttpConn *"
 				case "sl_http_mp_free": return "HttpMultipart *"
-				}
-			case "crypto":
-				switch t.info.drops.name {
-				case "sl_crypto_derived_free", "sl_crypto_hashing_free", "sl_crypto_file_free", "sl_openssl_argon2_free": return "void *"
 				}
 			case "process": return "SlProcess *"
 			case "prelude": return "SlFsJob *"

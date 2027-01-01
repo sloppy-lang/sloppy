@@ -685,11 +685,11 @@ lab_ir_opaque_spelling :: proc(info: ^Named_Info) -> string {
 	return tprintf("%s *", info.name)
 }
 
-// An opaque type of the program's own extern block: a pointer that only
+// An opaque type of a package's own `extern` block: a pointer that only
 // C knows what's at, owned through its `drops` function if it has one.
 lab_ir_opaque :: proc(t: ^Type) -> ^Named_Info {
 	t := prune(t)
-	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil || t.info.pkg.lib != nil || is_sql_pkg(t.info.pkg) do return nil
+	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil || t.info.pkg.lib != nil && !lab_ir_links_its_c(t.info.pkg) || is_sql_pkg(t.info.pkg) do return nil
 	d := t.info.type_decl
 	if d == nil || d.c_struct != nil || d.c_number != "" do return nil
 	return t.info

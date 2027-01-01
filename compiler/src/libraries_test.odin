@@ -32,7 +32,7 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
 	append(&written, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, TASKS_H)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
-	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, CRYPTO_OPENSSL_LIB.c, CRYPTO_ARGON2_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
+	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
 	append(&written, WEBSOCKET_H, SHA1_H, CRC32_H, DIAL_H, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)
 	for font in GOOEY_FONTS do append(&written, font[1])
 	append(&written, ZSTD_ENC_LIB.c, SQLITE_DECIMAL_C)
@@ -390,7 +390,7 @@ only_argon2id_needs_openssl_3_2 :: proc(t: ^testing.T) {
 		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:]})
 		return state.exit_code == 0, string(stderr)
 	}
-	NEEDS :: "are Argon2id, which OpenSSL has from 3.2"
+	NEEDS :: "need OpenSSL 3.2 or newer"
 	for file in others {
 		ok, said := compiles(cc, string(cflags), dir, file, false)
 		testing.expectf(t, ok, "%s doesn't compile with OpenSSL %s:\n%s", file, version, said)

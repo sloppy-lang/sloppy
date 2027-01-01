@@ -250,7 +250,8 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	// own C, a header beside it or an archive, isn't on the page.
 	imports, archives, prepared, import_err := lab_ir_imports()
 	if import_err != "" do return "", strings.has_prefix(import_err, LAB_IR_WRONG) ? import_err : aprintf("unsupported: %s", import_err)
-	if len(archives) > 0 do return unsupported("a prebuilt library, `%s`, %s", archives[0], LAB_LL_NOT_HERE)
+	// Std's C that needs a library wasn't compiled for a page either, as that hasn't its headers.
+	for a in archives do if len(a.args) > 0 && !lab_ir_is_std(a.pkg) do return unsupported("a prebuilt library, `%s`, %s", a.args[0].link, LAB_LL_NOT_HERE)
 	for &one in prepared {
 		if one.package_dir == STD_DIR do lab_ll_prepared_sigs(&one, sigs)
 		else if !one.system do return unsupported("the program's own C, `%s`, %s", one.source, LAB_LL_NOT_HERE)
@@ -294,6 +295,7 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	choice := lab_ir_choice(prepared)
 	for name in lab_ir_called(&p, entries[:]) do choice.names[name] = true
 	lab_ir_choose_named(&choice)
+	if unmet := lab_ir_unmet(&choice, prepared); len(unmet) > 0 do return "", lab_ir_say_unmet(unmet[0])
 	for o in choice.objects do if o.in_program do append(&links, strings.trim_suffix(o.path, ".o"))
 	for key in p.bundles {
 		if key == "math" || key == "prelude" do continue
@@ -471,13 +473,6 @@ lab_ll_not_here :: proc(key, detail: string) -> string {
 	case "term": why = ": it reads and draws on a terminal, which its runtime hasn't got"
 	}
 	message := tprintf("`std/%s` %s%s", shown, LAB_LL_NOT_HERE, why)
-	// Where the program imports it, in one of its own packages.
-	for pkg in c.packages {
-		if pkg.ast == nil || pkg.lib != nil || is_compilers_own(pkg) do continue
-		for d in pkg.ast.imports do if d.path == tprintf("std/%s", shown) {
-			report(pkg.file, d.pos, d.path_end > d.pos.offset ? d.path_end : d.end, message)
-			return LAB_IR_REPORTED
-		}
-	}
+	if lab_ir_say_of_std(shown, message) do return LAB_IR_REPORTED
 	return tprintf("unsupported: %s", message)
 }

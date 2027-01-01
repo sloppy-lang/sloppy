@@ -1,5 +1,5 @@
 /*
- * Argon2id, for `import std/crypto`'s passwords, from OpenSSL, which has it from 3.2. Only a program that reaches one of these functions builds this and links
+ * Argon2id, for `import std/crypto`'s passwords, from OpenSSL, which has it from 3.2. Only a program that reaches one of these functions links this and
  * libcrypto, so with an older OpenSSL, as Ubuntu 24.04's 3.0, only a program that hashes or checks a password doesn't build, and it says why. One built with 3.2
  * and run where libcrypto is older, which has the same name, finds no Argon2id there, and `crypto`'s `argon2id` panics, saying OpenSSL couldn't make the hash.
  */
@@ -13,7 +13,7 @@
 #include <stdlib.h>
 
 #ifndef OSSL_KDF_PARAM_ARGON2_MEMCOST
-#error "std/crypto's passwords (crypto.hashPassword, crypto.verifyPassword) are Argon2id, which OpenSSL has from 3.2, and this OpenSSL's headers are older: `pkg-config --modversion libcrypto` says which. Install OpenSSL 3.2 or newer, or build where it's there."
+#error "crypto.hashPassword and crypto.verifyPassword need OpenSSL 3.2 or newer"
 #else
 
 /* Where an Argon2id hash is made: on the blocking pool in a program with tasks, which mustn't touch the program's objects, so it writes here and the task reads it

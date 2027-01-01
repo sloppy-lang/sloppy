@@ -684,8 +684,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				if !known {
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
-					if key == "crypto" || key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)SHA1_H))
-					if key == "crypto" do wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)CRYPTO_OPENSSL_LIB.c), sha256_hex(transmute([]u8)CRYPTO_ARGON2_LIB.c))
+					if key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)SHA1_H))
 					if key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)WEBSOCKET_H))
 					if key == "fetch" || key == "net" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)DIAL_H))
 					if key == "http" || key == "fetch" {
@@ -723,10 +722,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				prototypes[line[:at]] = line[at+1:]
 			}
 			for name, sig in signatures {
-				// Argon2id isn't in a kit made with an OpenSSL older than 3.2, as kit/prepare.py has it. A target's kit has it with the rest, or none.
-				if lab_target.triple == "" && name not_in prototypes && strings.has_prefix(name, CRYPTO_ARGON2_PREFIX) do return aprintf("%s%s", LAB_IR_WRONG, kit_lacks_argon2())
-				// What OpenSSL does in crypto isn't in a target's kit, as kit/prepare.py has it.
-				if lab_target.triple != "" && name not_in prototypes && strings.has_prefix(name, CRYPTO_OPENSSL_PREFIX) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("What `import std/crypto` does with OpenSSL"))
 				if lab_target.triple != "" && name not_in prototypes && strings.contains(name, "_tls_") do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
 				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", abi, name, sig, prototypes[name])
 			}
@@ -886,20 +881,10 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	if server_tls do append(objects, aprintf("%s/http_tls.o", runtime))
 	if client_tls do append(objects, aprintf("%s/fetch_tls.o", runtime))
 	if net_tls do append(objects, aprintf("%s/sl_net_tls.o", runtime))
-	crypto := p.bundles["crypto"]
-	openssl, argon2 := false, false
-	for symbol in crypto {
-		if strings.has_prefix(symbol, CRYPTO_ARGON2_PREFIX) do argon2 = true
-		else if strings.has_prefix(symbol, CRYPTO_OPENSSL_PREFIX) do openssl = true
-	}
-	if openssl do append(objects, aprintf("%s/sl_crypto_openssl.o", runtime))
-	if argon2 do append(objects, aprintf("%s/sl_crypto_argon2.o", runtime))
-	openssl ||= argon2
 	tls := server_tls || client_tls || net_tls
 	// A target's kit has no OpenSSL, which is this machine's.
-	if lab_target.triple != "" && (tls || openssl) && "libssl.a" not_in artifacts do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(tls ? "TLS, with OpenSSL," : "What `import std/crypto` does with OpenSSL"))
-	if tls do append(objects, "-lssl")
-	if tls || openssl do append(objects, "-lcrypto")
+	if lab_target.triple != "" && tls && "libssl.a" not_in artifacts do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
+	if tls do append(objects, "-lssl", "-lcrypto")
 	if p.gen.tasks || "log" in p.bundles do append(objects, "-lpthread")
 	for path in objects^[first_runtime:] {
 		if strings.has_prefix(path, "-") do continue

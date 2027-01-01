@@ -69,6 +69,7 @@ run_kit :: proc(args: []string) -> int {
 	runs := run_children(commands[:], capture = true, at_most = os.get_processor_core_count())
 	wrong := false
 	used := make(map[string]bool)
+	left_out := make([dynamic]string)
 	for run, i in runs {
 		at, library := commands[i][3], commands[i][4]
 		if run.cant_start != "" || run.code != 0 {
@@ -77,9 +78,15 @@ run_kit :: proc(args: []string) -> int {
 			fmt.eprintfln("sloppy: %s%s for %s: %s", STD, library, at, why != "" ? why : fmt.tprintf("ended with %d", run.code))
 			continue
 		}
-		for key in strings.split_lines(strings.trim_space(string(run.stdout))) do used[fmt.aprintf("%s/%s", at, key)] = true
+		for line in strings.split_lines(strings.trim_space(string(run.stdout))) {
+			key, _, lacks := strings.partition(line, "\t")
+			used[fmt.aprintf("%s/%s", at, key)] = true
+			// A variant's the same as the runtime it's one of.
+			if lacks != "" && strings.has_suffix(at, "runtime") do add_once(&left_out, fmt.aprintf("%s: %s", at, lacks))
+		}
 	}
 	if wrong do return 1
+	for said in left_out do fmt.eprintfln("sloppy: %s. A program that needs it is refused.", said)
 	for at in runtimes do kit_tidy(kit, at, used)
 	for at in runtimes do if above, _, variant := strings.partition(at, "runtime/"); variant != "" do kit_share(kit, fmt.tprintf("%sruntime", above), variant)
 	for at in runtimes do write_atomic(fmt.tprintf("%s/%s/%s/%s", kit, at, LAB_IR_STD, LAB_IR_STD_ID), id)
@@ -87,7 +94,8 @@ run_kit :: proc(args: []string) -> int {
 }
 
 // `sloppy __kit-library KIT RUNTIME LIBRARY`: prepares what LIBRARY and those it imports link, for the runtime at RUNTIME in KIT, holds what they declare to
-// the headers, as a build does, and prints the name of each preparation. run_kit starts it, where std's files are written out.
+// the headers, as a build does, and prints the name of each preparation, with why after a tab where a file can't be compiled. run_kit starts it, where std's files
+// are written out.
 run_kit_library :: proc(args: []string) -> int {
 	if len(args) != 3 do return 2
 	kit, at, library := args[0], args[1], find_library(args[2])
@@ -99,7 +107,7 @@ run_kit_library :: proc(args: []string) -> int {
 	for with in library.with do append(&imports, with.library)
 	prepared, ok := kit_prepare_std(fmt.aprintf("%s/%s", kit, at), imports[:])
 	if !ok do return 1
-	for p in prepared do fmt.println(filepath.base(p.dir))
+	for &p in prepared do fmt.printfln("%s\t%s", filepath.base(p.dir), p.lacks == {} ? "" : lab_ir_lacks_said(&p))
 	return 0
 }
 

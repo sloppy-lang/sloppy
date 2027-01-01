@@ -188,7 +188,7 @@ if ! $argon2; then
     skip "passwords.slop: OpenSSL $openssl_is has no Argon2id, which it has from 3.2"
     if build/sloppy build -o "$work/passwords" tests/crypto/passwords.slop >"$work/passwords.err" 2>&1; then
         fail "passwords.slop builds with OpenSSL $openssl_is, which has no Argon2id"
-    elif grep -qF "are Argon2id, which OpenSSL has from 3.2" "$work/passwords.err"; then
+    elif grep -qF "crypto.hashPassword and crypto.verifyPassword need OpenSSL 3.2 or newer" "$work/passwords.err"; then
         pass "passwords.slop doesn't build with OpenSSL $openssl_is, and says it needs 3.2"
     else
         fail "passwords.slop doesn't build with OpenSSL $openssl_is, and should say it needs 3.2:"

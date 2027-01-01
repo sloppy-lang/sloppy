@@ -62,7 +62,10 @@ run_page_facts :: proc(args: []string) -> int {
 		if !ok do return 1
 		for p in prepared do if !p.system {
 			at := lab_ll_prepared_dir(p.source)
-			for name in ([]string{"manifest.txt", "objects.txt", "facts.txt"}) do if !print_file(&out, fmt.tprintf("%s/%s", p.dir, name), fmt.tprintf("%s/%s", at, name)) do return 1
+			for name in ([]string{"manifest.txt", "objects.txt", "facts.txt"}) {
+				if name != "manifest.txt" && p.lacks != {} do continue
+				if !print_file(&out, fmt.tprintf("%s/%s", p.dir, name), fmt.tprintf("%s/%s", at, name)) do return 1
+			}
 			there := fmt.tprintf("%s/%s", dir, at)
 			moved := make_directories(there) == nil
 			for o in p.objects do moved &&= os.rename(o.path, fmt.tprintf("%s/%s", there, o.name)) == nil
