@@ -2,41 +2,15 @@
 package sloppy
 
 import "core:mem"
+import "../kit/elf"
 
 // ELF64 ET_REL, with one string table for both symbols and sections. The
 // first three sections double as the indices of their local section symbols.
-Lab_ELF_Header :: struct {
-	ident: [16]u8,
-	kind, machine: u16le,
-	version: u32le,
-	entry, phoff, shoff: u64le,
-	flags: u32le,
-	ehsize, phentsize, phnum, shentsize, shnum, shstrndx: u16le,
-}
-Lab_ELF_Section :: struct {
-	name, kind: u32le,
-	flags, addr, offset, size: u64le,
-	link, info: u32le,
-	alignment, entsize: u64le,
-}
-Lab_ELF_Symbol :: struct {
-	name: u32le,
-	info, other: u8,
-	section: u16le,
-	value, size: u64le,
-}
-Lab_ELF_Rela :: struct {
-	offset: u64le,
-	kind, symbol: u32le,
-	addend: i64le,
-}
-
-lab_elf_string :: proc(table: ^[dynamic]u8, text: string) -> u32le {
-	at := len(table)
-	append(table, ..transmute([]u8)text)
-	append(table, 0)
-	return u32le(at)
-}
+Lab_ELF_Header :: elf.Header
+Lab_ELF_Section :: elf.Section
+Lab_ELF_Symbol :: elf.Symbol
+Lab_ELF_Rela :: elf.Rela
+lab_elf_string :: elf.add_string
 
 lab_elf_external :: proc(symbols: ^[dynamic]Lab_ELF_Symbol, names: ^[dynamic]u8, externals: ^map[string]u32le, name: string) -> u32le {
 	index, found := externals^[name]
@@ -49,7 +23,7 @@ lab_elf_external :: proc(symbols: ^[dynamic]Lab_ELF_Symbol, names: ^[dynamic]u8,
 }
 
 // The program's constant data: its literals, the units of its heap unions, and the table of what `share` walks.
-// The optimizer looks up here what a literal's text is, so `literal_at` in opt/linked.odin has to know how one is laid out.
+// The optimizer looks up a literal's text here: see `literal_at` in opt/linked.odin.
 lab_adapter_object :: proc(literals: []Lab_Data, units: []Lab_Unit, shares: []Lab_Share_Row) -> []u8 {
 	RODATA :: 1
 	DATA :: 2
