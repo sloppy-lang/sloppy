@@ -845,12 +845,10 @@ ll_body :: proc(w: ^Lab_LL, f: ^Lab_ABI_Fn) {
 		case .Unwind:
 			if ret == "void" do ll_line(w, "ret void")
 			else do ll_line(w, "ret %s zeroinitializer", ll_type(fn_ret, fn_agg))
-		case .Nothing, .Read_Kept, .Exchange, .Indirect:
-			ll_line(w, "unreachable ; only while packing")
 		}
 		w.values[i] = v
 		#partial switch ins.op {
-		case .Jump, .When, .Unless, .Add, .Sub, .Mul, .Guard, .Byte_At, .Return, .Some, .None, .Unwind, .Pair, .Nothing, .Read_Kept, .Exchange, .Indirect:
+		case .Jump, .When, .Unless, .Add, .Sub, .Mul, .Guard, .Byte_At, .Return, .Some, .None, .Unwind, .Pair:
 			ended = true
 		}
 	}

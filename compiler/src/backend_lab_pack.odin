@@ -235,12 +235,12 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 					args := f.calls[ins.a].args
 					dst.a, dst.b = 0, 0
 					lab_pack_direct(dst, d, len(args) > 0 ? args[0] : 0, len(args) > 1 ? args[1] : 0)
-					expands ||= dst.op == .Read_Kept || dst.op == .Exchange
+					expands ||= dst.op == LAB_READ_KEPT || dst.op == LAB_EXCHANGE
 					break
 				}
 				dst.op, dst.callee = .Call, calls[ins.a]
 				if lab_check_call(f.calls[ins.a].instance) do check = pc
-				if dst.callee.name == "" do dst.op, expands = .Indirect, true // the closure is its first argument
+				if dst.callee.name == "" do dst.op, expands = LAB_INDIRECT, true // the closure is its first argument
 				args := f.calls[ins.a].args
 				if len(args) > len(dst.few) do many = make([^]u16, len(args))
 				for arg, j in args {
@@ -256,8 +256,8 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 				}
 				// What a body does itself can't have failed.
 				if pc > 0 do #partial switch fn.code[pc-1].op {
-				case .Read, .Read_Kept, .Exchange, .Const, .Symbol:
-					dst.op, dst.callee, dst.target = .Nothing, nil, 0
+				case .Read, LAB_READ_KEPT, LAB_EXCHANGE, .Const, .Symbol:
+					dst.op, dst.callee, dst.target = LAB_NOTHING, nil, 0
 					expands = true
 				}
 			case .Byte_At, .Div, .Rem, .Panic:
@@ -322,8 +322,8 @@ lab_pack_direct :: proc(dst: ^Lab_ABI_Inst, d: ^Lab_Direct, a, b: int) {
 	dst.few[0] = u16(d.width)
 	switch d.kind {
 	case .Read:      dst.op = .Read
-	case .Read_Kept: dst.op = .Read_Kept
-	case .Exchange:  dst.op = .Exchange
+	case .Read_Kept: dst.op = LAB_READ_KEPT
+	case .Exchange:  dst.op = LAB_EXCHANGE
 	case .Const:     dst.op, dst.a, dst.b, dst.few[0] = .Const, 0, 0, 0
 	case .Indirect, .Renamed: unreachable()
 	case .Symbol:    dst.op, dst.a, dst.b, dst.few[0], dst.text[0] = .Symbol, 0, 0, 0, d.symbol
@@ -339,9 +339,9 @@ lab_expand :: proc(code: []Lab_ABI_Inst, lines: []u32 = nil, names: []Lab_ABI_Na
 	for ins, i in code {
 		moved[i], starts[i] = u16(n), u16(n)
 		#partial switch ins.op {
-		case .Nothing:
-		case .Read_Kept, .Exchange: n += 2
-		case .Indirect:
+		case LAB_NOTHING:
+		case LAB_READ_KEPT, LAB_EXCHANGE: n += 2
+		case LAB_INDIRECT:
 			moved[i] += 1
 			n += 2
 		case: n += 1
@@ -357,10 +357,10 @@ lab_expand :: proc(code: []Lab_ABI_Inst, lines: []u32 = nil, names: []Lab_ABI_Na
 	moved_lines := lines == nil ? nil : make([]u32, n)
 	at := 0
 	for ins, i in code {
-		if ins.op == .Nothing do continue
+		if ins.op == LAB_NOTHING do continue
 		// Each instruction it's written as is from the same line.
 		if lines != nil do for j in at ..< min(int(i + 1 < len(code) ? starts[i+1] : u16(n)), n) do moved_lines[j] = lines[i]
-		if ins.op == .Indirect {
+		if ins.op == LAB_INDIRECT {
 			out[at] = {op = .Read, kind = .Obj, a = moved[ins.args[0]], value = 16} // SlClosure.fn
 			out[at].few[0] = 8
 			at += 1
@@ -370,7 +370,7 @@ lab_expand :: proc(code: []Lab_ABI_Inst, lines: []u32 = nil, names: []Lab_ABI_Na
 		at += 1
 		#partial switch ins.op {
 		case .Arg: // a parameter's number
-		case .Call, .Indirect, .Guard, .Byte_At, .Panic, .Literal, .Const, .Defer_Push: dst.a, dst.b = 0, 0 // nothing a writer reads
+		case .Call, LAB_INDIRECT, .Guard, .Byte_At, .Panic, .Literal, .Const, .Defer_Push: dst.a, dst.b = 0, 0 // nothing a writer reads
 		case: dst.a, dst.b = moved[ins.a], moved[ins.b]
 		}
 		if ins.target != 0 || ins.op == .Jump do dst.target = starts[ins.target]
@@ -380,14 +380,14 @@ lab_expand :: proc(code: []Lab_ABI_Inst, lines: []u32 = nil, names: []Lab_ABI_Na
 			for j in 0 ..< count do dst.args[j] = moved[dst.args[j]]
 		}
 		#partial switch ins.op {
-		case .Indirect: dst.op, dst.a = .Call_Ptr, u16(at-2)
-		case .Read_Kept:
+		case LAB_INDIRECT: dst.op, dst.a = .Call_Ptr, u16(at-2)
+		case LAB_READ_KEPT:
 			dst.op = .Read
 			out[at] = {op = .Call, callee = &lab_helpers.retain}
 			out[at].few[0] = u16(at-1)
 			out[at].args = raw_data(out[at].few[:])
 			at += 1
-		case .Exchange:
+		case LAB_EXCHANGE:
 			dst.op, dst.b = .Read, 0
 			out[at] = {op = .Write, a = dst.a, b = moved[ins.b], value = ins.value} // of the base, and what goes there
 			out[at].few[0] = ins.few[0]

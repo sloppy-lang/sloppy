@@ -6,6 +6,7 @@ import "core:reflect"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "../opt"
 
 Lab_Module :: struct {
 	version: int,
@@ -92,7 +93,7 @@ Lab_Env_Part :: struct {
 	type: ^Type,
 	how:  enum u8 {Word, Pair, Box},
 }
-Lab_Shown :: enum u8 {None, Int, Bool, Float, String, Object, Unsigned, Float32}
+Lab_Shown :: opt.Lab_Shown
 
 // What a binding is, in the instance being lowered, with what's still a literal's type settled.
 lab_name_type :: proc(l: ^Lab_Lowering, b: ^Binding) -> ^Type {

@@ -3,12 +3,13 @@ package sloppy
 import "core:fmt"
 import "core:slice"
 import "core:strings"
+import "../opt"
 
 // What a `-g` build tells a debugger its values are (lab ABI 10): a table of types, as C would declare them, made from lowering's own
 // layouts, named as the source names them, and what the gdb script it carries needs to know of each. The member names (`f_sku`, `tag`,
 // `as`, `v_f_Draft`, `items`, `entries`) are what the script (runtime/sloppy_gdb.py) goes by. The table is
 // made once, on the main thread, after lowering and before packing: each named local's type, and what that reaches.
-Lab_Debug_Kind :: enum u8 {Base, Pointer, Struct, Union, Typedef}
+Lab_Debug_Kind :: opt.Lab_Type_Kind
 
 Lab_Debug_Type :: struct {
 	name:    string,
