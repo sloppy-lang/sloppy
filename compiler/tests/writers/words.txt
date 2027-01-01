@@ -29,3 +29,16 @@ lab_fn_3_y_i(i64) i64
   0 arg 0: i64
   1 call lab_fn_2_b_i(%0) i64: i64
   2 return %1
+
+// A conversion to the same float type leaves the word alone.
+
+lab_fn_4_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4 %0: i64
+  2 to_float.4.4 %1: i64
+  3 return %2
+
+lab_fn_5_i_i(i64) i64
+  0 arg 0: i64
+  1 to_float.8.8 %0: i64
+  2 return %1

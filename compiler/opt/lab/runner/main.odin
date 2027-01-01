@@ -35,7 +35,7 @@ main :: proc() {
 // Gets ready all that's the same for every question. This thread is the one that answers, as the module's thread-locals are its own.
 begin :: proc() {
 	if !lab.map_shared() do fail("can't have the memory at %x and %x", lab.SHARED_BASE, lab.BLOCKS_BASE)
-	if !make_code() do fail("can't have memory for code")
+	if code.enter == nil && !make_code() do fail("can't have memory for code")
 	world = lab.new_world(&tls_data.bytes, &sl_unwinding)
 	world.back = called_back
 	called_back_name = lab.read_name("lab_fn_0_iw_i") or_else panic("that's a name")
@@ -50,8 +50,11 @@ fail :: proc(format: string, args: ..any) -> ! {
 // Answers what it's asked until there's no more. False if that was no question, or the machine has no room for it.
 answer :: proc(from, to: posix.FD) -> bool {
 	between := &(shared(Between, 1) or_return)[0]
+	defer linux.munmap(between, size_of(Between))
 	runs: []lab.Ran
+	defer if runs != nil do linux.munmap(raw_data(runs), uint(len(runs) * size_of(lab.Ran)))
 	scratch: opt.Arena
+	defer opt.arena_clear(&scratch)
 	context.allocator = opt.arena_allocator(&scratch)
 	for {
 		opt.arena_empty(&scratch)
@@ -66,8 +69,9 @@ answer :: proc(from, to: posix.FD) -> bool {
 		for name in strings.split_by_byte_iterator(&rest, '\n') do append(&names, name)
 		if len(names) != int(ask.functions) do return false
 		if count > len(runs) {
+			more := shared(lab.Ran, count * 2) or_return
 			if runs != nil do linux.munmap(raw_data(runs), uint(len(runs) * size_of(lab.Ran)))
-			runs = shared(lab.Ran, count * 2) or_return
+			runs = more
 		}
 		ran := runs[:count]
 		mem.zero_slice(ran)

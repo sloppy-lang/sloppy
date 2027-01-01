@@ -1,0 +1,15 @@
+// An address made again after four other strings have displaced it from the writer's recent ones must still be the address we stored.
+lab_fn_0_0_b() bool
+  0 room 8: obj
+  1 text "first": i64
+  2 text "second": i64
+  3 text "third": i64
+  4 text "fourth": i64
+  5 text "fifth": i64
+  6 write.8 %0, %1
+  7 swap.8 %0, %2: i64
+  8 swap.8 %0, %3: i64
+  9 swap.8 %0, %4: i64
+ 10 swap.8 %0, %5: i64
+ 11 eq %7, %1: bool
+ 12 return %11

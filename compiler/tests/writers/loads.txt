@@ -1,0 +1,76 @@
+// A field on either side of a comparison, including a signed comparison at an indexed address.
+
+lab_fn_0_pin_b(obj, i64, i64) bool
+  0 arg 0: obj
+  1 arg 1: i64
+  2 arg 2: i64
+  3 offset %0 + %2 * 8: obj
+  4 read.8 %3: i64
+  5 lt %4, %1: bool
+  6 return %5
+
+lab_fn_1_pi_b(obj, i64) bool
+  0 arg 0: obj
+  1 arg 1: i64
+  2 read.8 %0 + 16: i64
+  3 ult %1, %2: bool
+  4 return %3
+
+// Only the load is narrow. Compare all eight bytes after extending it.
+
+lab_fn_2_pi_b(obj, i64) bool
+  0 arg 0: obj
+  1 arg 1: i64
+  2 read.4s %0 + 4: i64
+  3 lt %2, %1: bool
+  4 return %3
+
+// One read for both the checked operation and its result. A subtraction can't swap the operands.
+
+lab_fn_3_pin_i(obj, i64, i64) i64
+  0 arg 0: obj
+  1 arg 1: i64
+  2 arg 2: i64
+  3 offset %0 + %2 * 8: obj
+  4 read.8 %3: i64
+  5 add %4, %1 -> 7: i64
+  6 return %5
+  7: const 77: i64
+  8 return %7
+
+lab_fn_4_pi_i(obj, i64) i64
+  0 arg 0: obj
+  1 arg 1: i64
+  2 read.8 %0 + 16: i64
+  3 sub %1, %2 -> 5: i64
+  4 return %3
+  5: const 88: i64
+  6 return %5
+
+lab_fn_5_pi_i(obj, i64) i64
+  0 arg 0: obj
+  1 arg 1: i64
+  2 read.8 %0 + 16: i64
+  3 sub %2, %1 -> 5: i64
+  4 return %3
+  5: const 99: i64
+  6 return %5
+
+lab_fn_6_pi_i(obj, i64) i64
+  0 arg 0: obj
+  1 arg 1: i64
+  2 read.8 %0: i64
+  3 mul %1, %2 -> 5: i64
+  4 return %3
+  5: const 111: i64
+  6 return %5
+
+// Keep the loaded value if the failure path needs it.
+
+lab_fn_7_pi_i(obj, i64) i64
+  0 arg 0: obj
+  1 arg 1: i64
+  2 read.8 %0: i64
+  3 mul %1, %2 -> 5: i64
+  4 return %3
+  5: return %2

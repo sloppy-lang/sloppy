@@ -79,6 +79,7 @@ make_code :: proc() -> bool {
 	for write, i in ([4]proc(to: ^Piece){write_enter, write_leave, write_stub, write_thread_pointer}) {
 		piece: Piece
 		write(&piece)
+		defer delete(piece)
 		made[i] = &memory[used]
 		used = mem.align_forward_int(used + assemble(piece[:], memory[used:]), 16)
 	}

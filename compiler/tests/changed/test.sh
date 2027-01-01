@@ -60,6 +60,8 @@ runs "fetch runs fetch, h2 and gRPC" with compiler/lib/fetch.c fetch h2 gRPC com
 runs "fetch doesn't run an app that doesn't fetch" without compiler/lib/fetch.c window all
 runs "the SQL analyzer runs its steps" with compiler/sql/analyze.odin "SQL analyzer" compiler "sql pull"
 runs "the SQL analyzer doesn't run apps without a database" without compiler/sql/analyze.odin gallery window all
+runs "the allocator runs both native packages and the writers" with compiler/kit/codegen/scan.odin codegen x86-64 writers compiler
+runs "the optimizer runs the lab and its consumers" with compiler/opt/shape.odin optimizer "optimizer lab" "lab runner" codegen x86-64 writers compiler
 runs "Gooey runs every app" with compiler/lib/gooey.c gallery window compiler
 runs "the gallery runs the gallery" with examples/gallery/gallery.slop gallery
 runs "the gallery runs no other app" without examples/gallery/gallery.slop window all

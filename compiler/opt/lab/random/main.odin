@@ -4,11 +4,11 @@
 //	lab-random [OPTION...] [MODULE...]
 //
 //	--kit KIT             whose native.so and llvm.so are the writers: build/kit if nothing's said
-//	--ways WAY,...        native, llvm0 (llvm.so as in a debug build) and llvm (as in a release), these two in 4 parts, and those --way names. All of them if
-//	                      nothing's said
+//	--ways WAY,...        native and llvm0 (debug builds), native-release and llvm (releases), and those --way names. All for the target if nothing's said
 //	--way NAME=SO[:ENTRY] another writer, by lab_emit or the entry that's named. One that ends in _parts has the module written in 4 parts
 //	--opt PASS,...        has our optimizer go over each module with these passes (opt/passes.odin) before it's written, or with `read` and no more. And there's
-//	                      one more way, `opt`, that no writer has a part in: the interpreter runs what came of it. It's the only way unless --ways names others
+//	                      one more way, `opt`, that no writer has a part in: the interpreter runs what came of it. It's the only way unless --ways names others.
+//	                      A native release always runs its own passes, so it can't take --opt
 //	--set NAME=VALUE      a variable that the writers read, as LAB_LLVM_RELEASE_PIPELINE. One that a writer doesn't know is refused, also where it was set before
 //	--seeds FROM-TO       these modules. If nothing's said it's from 0 on, or from what --from says, for --seconds (50)
 //	--jobs N              how many at once: 6
@@ -43,8 +43,7 @@ import "core:time"
 import lab "../"
 import opt "../../"
 
-// How many objects LLVM writes of a module. A real build has more than one, and only there are calls from one to another made to agree with what they call, and
-// small functions copied.
+// A real build writes several parts. LLVM can then agree on calls between parts and copy small functions across them.
 PARTS :: 4
 
 Way :: struct {
@@ -52,6 +51,7 @@ Way :: struct {
 	writer:            lab.Writer, // none for `opt`
 	by_passes:         bool, // that's `opt`
 	told:              bool, // it's told of the object with the data beside the module, as a build tells it of what else is linked
+	llvm, own_passes:  bool,
 }
 
 Options :: struct {
@@ -127,12 +127,14 @@ wait_for :: proc(pid: posix.pid_t) -> (status: i32) {
 }
 
 // A writer says nothing of a variable that it doesn't know, and writes what it would without. Then nothing fails, and nothing of what was asked for was tried.
-// So each has to be in the writer by its name. LAB_LLVM_... are for llvm.so alone.
+// So each has to be in the writer by its name. The two entries in native.so have different controls. LAB_OPT itself is for the compiler.
 check_settings :: proc() {
 	for name in options.settings {
 		read := false
 		for way in options.ways {
-			if way.by_passes || !way.writer.any_target && strings.has_prefix(name, "LAB_LLVM_") do continue
+			if way.by_passes || !way.llvm && strings.has_prefix(name, "LAB_LLVM_") do continue
+			if strings.has_prefix(name, "LAB_OPT") && !(way.own_passes && name == "LAB_OPT_CHECK") do continue
+			if !way.own_passes && strings.has_prefix(name, "LAB_X64_") do continue
 			bytes, err := os.read_entire_file(way.path, context.allocator)
 			if err != nil do fail("can't read %s", way.path)
 			defer delete(bytes)
@@ -146,7 +148,8 @@ check_settings :: proc() {
 load_ways :: proc() {
 	all: [dynamic]Way
 	llvm := fmt.aprintf("%s/llvm.so", options.kit)
-	append(&all, Way{name = "native", path = fmt.aprintf("%s/native.so", options.kit), entry = "lab_emit"})
+	native := fmt.aprintf("%s/native.so", options.kit)
+	append(&all, Way{name = "native", path = native, entry = "lab_emit"}, Way{name = "native-release", path = native, entry = "lab_emit_release_parts"})
 	append(&all, Way{name = "llvm0", path = llvm, entry = "lab_emit_debug_parts"}, Way{name = "llvm", path = llvm, entry = "lab_emit_release_parts"})
 	append(&all, ..options.ways[:])
 	if options.optimized {
@@ -165,7 +168,11 @@ load_ways :: proc() {
 			}
 			if !lab.has_entry(writer, way.entry) do fail("%s has no %s", way.path, way.entry)
 			way.writer = writer
-			if with := fmt.aprintf("%s_with", way.entry); lab.writes_parts(way.entry) && lab.has_entry(writer, with) do way.entry, way.told = with, true
+			way.llvm = lab.has_entry(writer, "lab_prepare_runtime")
+			way.own_passes = strings.contains(way.entry, "release") && lab.has_entry(writer, "lab_release_passes")
+			if way.own_passes && options.optimized do fail("%s runs its own passes and doesn't take --opt", way.name)
+			if with := fmt.aprintf("%s_with", way.entry); strings.has_suffix(way.entry, "_parts") && lab.has_entry(writer, with) do way.entry = with
+			way.told = strings.has_suffix(way.entry, "_parts_with")
 		}
 		append(&options.ways, way)
 	}
@@ -189,7 +196,7 @@ takes_cas :: proc(way: Way) -> bool {
 // done in numbers. So a load of another room or symbol gives what was there before a write by such a sum, though the sum comes to that very place. sloppy-dev
 // keeps the case in spikes/speed-lab/ir/native58/llvm-frame. No program counts one thing's address from another's.
 goes_beyond :: proc(way: Way) -> bool {
-	return !way.writer.any_target
+	return !way.llvm
 }
 
 read_options :: proc() {
@@ -260,17 +267,20 @@ read_options :: proc() {
 	}
 	for entry in os.environ(context.allocator) or_else nil {
 		name, _, _ := strings.partition(entry, "=")
-		if strings.has_prefix(name, "LAB_LLVM_") do options.settings[name] = true
+		if strings.has_prefix(name, "LAB_LLVM_") || strings.has_prefix(name, "LAB_X64_") || strings.has_prefix(name, "LAB_OPT") do options.settings[name] = true
 	}
 	delete_key(&options.settings, "LAB_LLVM_THREADS") // which `main` sets
+	delete_key(&options.settings, "LAB_X64_THREADS")
 	delete_key(&options.settings, "LAB_LLVM_PRUNE") // which test.sh sets, and says what stays in the cache and nothing of what's written
 	options.how.arm64 = strings.has_prefix(options.target, "aarch64")
 	if runner == "" {
 		self, err := os.get_executable_directory(context.allocator)
 		if err != nil do fail("where is lab-runner? %s", os.error_string(err))
-		runner = fmt.aprintf("%s/lab-runner", self)
+		options.runner = make([]string, 1)
+		options.runner[0] = fmt.aprintf("%s/lab-runner", self)
+	} else {
+		options.runner = split(runner, " ")[:]
 	}
-	options.runner = split(runner, " ")[:]
 	if err := os.make_directory_all(options.out); err != nil && !os.is_dir(options.out) do fail("%s: %s", options.out, os.error_string(err))
 }
 
@@ -336,6 +346,7 @@ run :: proc() -> (status: int) {
 main :: proc() {
 	libc.signal(i32(posix.Signal.SIGPIPE), auto_cast libc.SIG_IGN)
 	if os.get_env("LAB_LLVM_THREADS", context.allocator) == "" do _ = os.set_env("LAB_LLVM_THREADS", "1") // there's a process for each of the jobs already
+	if os.get_env("LAB_X64_THREADS", context.allocator) == "" do _ = os.set_env("LAB_X64_THREADS", "1")
 	opt.effects_elsewhere = lab.effects_by_name
 	read_options()
 	load_ways()

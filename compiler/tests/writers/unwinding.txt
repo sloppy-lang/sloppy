@@ -1,0 +1,23 @@
+// The second guard must see the write. Both cells hold the address of this thread's flag.
+
+lab_fn_0_i_i(i64) i64
+   0 arg 0: i64
+   1 call lab_fn_1_0_i() i64: i64
+   2 guard -> 15
+   3 symbol sl_unwinding thread: obj
+   4 room 16: obj
+   5 write.8 %4, %3
+   6 write.8 %4 + 8, %3
+   7 const 1: i64
+   8 and %0, %7: i64
+   9 offset %4 + %8 * 8: obj
+  10 read.8 %9: obj
+  11 write.1 %10, %7
+  12 call lab_fn_1_0_i() i64: i64
+  13 guard -> 15
+  14 return %12
+  15: unwind
+
+lab_fn_1_0_i() i64
+   0 const 5: i64
+   1 return %0

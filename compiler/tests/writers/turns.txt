@@ -1,0 +1,30 @@
+// Both arms of a branch after inlining give two words to the same block. One swaps them. Both must last across the outside call and the
+// test of whether it started unwinding. `turns.c` checks them on every turn and walks the stack through this function too.
+lab_fn_0_iinb_i(i64, i64, i64, bool) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  arg 2: i64
+    3  arg 3: bool
+    4  const 0: i64
+    5  const 1: i64
+    6  slot %0: slot
+    7  slot %1: slot
+    8  slot %2: slot
+    9: loop
+   10  load %6: i64
+   11  load %7: i64
+   12  load %8: i64
+   13  lt %4, %12: bool
+   14  unless %13 -> 23
+   15  call out_1_ii_v_u(%10, %11) void
+   16  guard -> 26
+   17  when %3 -> 20
+   18  store %6, %11
+   19  store %7, %10
+   20: offset %12 + %5 * -1: i64
+   21  store %8, %20
+   22  jump -> 9
+   23: add %10, %5 -> 25: i64
+   24  return %23
+   25: panic lab_panic("turns.slop:12", "integer overflow in +") void
+   26: unwind

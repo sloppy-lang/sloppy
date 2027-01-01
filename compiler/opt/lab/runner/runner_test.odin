@@ -8,6 +8,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/linux"
 import "core:sys/posix"
 import "core:testing"
 import "core:time"
@@ -638,6 +639,13 @@ questions_are_answered_one_after_the_other :: proc(t: ^testing.T) {
 // read and write, so the kernel kills it when it wants to exit.
 @(test)
 a_process_can_end_after_its_last_run :: proc(t: ^testing.T) {
+	// A process that inherited a filter (as in Docker) can't switch
+	// to strict mode. Both calls would return without testing the runner.
+	PR_GET_SECCOMP :: 21
+	if linux.prctl(PR_GET_SECCOMP, 0, 0, 0, 0) != nil {
+		fmt.println("SKIPPED: this process can't enter strict seccomp mode")
+		return
+	}
 	get_ready(t)
 	context.allocator = context.temp_allocator
 	// prctl(PR_SET_SECCOMP, SECCOMP_MODE_STRICT): mov eax, 157; mov edi, 22; mov esi, 1; syscall; ret

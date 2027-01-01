@@ -222,10 +222,11 @@ compiler_tests() {
 	return "$code"
 }
 
-# The tests of our own optimizer, and of the lab that makes random programs for it. ASan makes them take three times as long, so --quick leaves it out, and with
+# The tests of our optimizer, the native writer and the lab that makes random programs for them. ASan makes them take three times as long, so --quick leaves it out, and with
 # musl clang has none.
 optimizer_tests() { # their folder, then what to call what's built and its report
 	local sanitize=()
+	if [ "$1" = opt/lab/runner ] && [ "$(uname -m)" != x86_64 ]; then echo "SKIPPED the runner's tests use x86-64 instructions"; return 77; fi
 	if ! $quick && echo 'int main(void) { return 0; }' | clang -fsanitize=address -x c - -o "build/$2_asan" 2>/dev/null && "build/$2_asan"; then sanitize=(-sanitize:address); fi
 	odin test "$1" "-out:build/$2_tests" "${ODIN_TEST[@]}" ${sanitize[@]+"${sanitize[@]}"} "-define:ODIN_TEST_JSON_REPORT=$PWD/build/steps/$2.json"
 }
@@ -240,7 +241,9 @@ compiler_lane() {
 	step "runtime" rt/test.sh $($quick && echo --quick)
 	step "optimizer" optimizer_tests opt optimizer
 	step "optimizer lab" optimizer_tests opt/lab optimizer_lab
-	[ "$(uname -m)" != x86_64 ] || step "lab runner" optimizer_tests opt/lab/runner lab_runner
+	step "lab runner" optimizer_tests opt/lab/runner lab_runner
+	step "codegen" optimizer_tests kit/codegen codegen
+	step "x86-64" optimizer_tests kit/x86_64 x86-64
 	step "compiler" compiler_tests
 	step "site lists" ../site/tests/lists.sh
 	$quick && return
@@ -385,8 +388,10 @@ CHANGED=(
 	"compiler/src/*_test.odin compiler/tests/ok/* compiler/tests/err/* compiler/tests/run/* compiler/tests/waits/* compiler/tests/projects/* compiler/tests/habits/* = compiler, sweeps"
 	"compiler/sql/* compiler/src/sql_* compiler/src/prelude_sql* compiler/src/prelude_pg* compiler/src/prelude_sqlite* = SQL analyzer, compiler, sql pull, uses sql"
 	"compiler/src/* = all"
-	"compiler/opt/* = optimizer, optimizer lab, lab runner, writers, compiler"
+	"compiler/opt/* = optimizer, optimizer lab, lab runner, codegen, x86-64, writers, compiler"
 	"compiler/tests/opt/* = optimizer"
+	"compiler/kit/codegen/* = codegen, x86-64, writers, compiler"
+	"compiler/kit/x86_64/* compiler/kit/elf/* = x86-64, writers, compiler"
 	"compiler/lib/fetch* = compiler, site lists, fetch, h2, gRPC, uses fetch"
 	"compiler/lib/*.ttf compiler/lib/*OFL.txt compiler/lib/*-LICENSE* compiler/lib/wlr-layer-shell* = compiler, uses gooey"
 	"compiler/lib/protobuf/* = compiler, uses proto, uses grpc"
@@ -705,7 +710,7 @@ fi
 
 # One report of everything that ran, with a suite for each step, and each script's checks as its tests. A step that said nothing about its checks is one test.
 odin_events build/steps/compiler.json build/steps/compiler.events build/tests.log
-for name in SQL_analyzer optimizer optimizer_lab lab_runner; do odin_events "build/steps/$name.json" "build/steps/$name.events" "build/steps/$name.log"; done
+for name in SQL_analyzer optimizer optimizer_lab lab_runner codegen x86-64; do odin_events "build/steps/$name.json" "build/steps/$name.events" "build/steps/$name.log"; done
 while IFS=$'\t' read -r line code; do
 	name=${line#*s  }
 	events="build/steps/${name//[ \/]/_}.events"

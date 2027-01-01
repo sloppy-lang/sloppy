@@ -1,0 +1,40 @@
+// Pass the arguments in the other order, and return exactly what the call gives.
+
+lab_fn_0_ii_i(i64, i64) i64
+  0 arg 0: i64
+  1 arg 1: i64
+  2 call out_0_ii_i(%1, %0) i64: i64
+  3 return %2
+
+// The last call on either path jumps to a shared void return, as in lab_release.
+
+lab_fn_1_ib_v(i64, bool) void
+  0 arg 0: i64
+  1 arg 1: bool
+  2 when %1 -> 5
+  3 call out_1_i_v(%0) void
+  4 jump -> 6
+  5: call out_2_i_v(%0) void
+  6: return
+
+// It can't be a jump if the return gives something else, there's work on the way to it, or an argument goes on the stack.
+
+lab_fn_2_i_i(i64) i64
+  0 arg 0: i64
+  1 call out_3_i_i(%0) i64: i64
+  2 const 37: i64
+  3 return %2
+
+lab_fn_3_ib_v(i64, bool) void
+  0 arg 0: i64
+  1 arg 1: bool
+  2 const 9: i64
+  3 when %1 -> 5
+  4 call out_1_i_v(%0) void
+  5: call out_2_i_v(%2) void
+  6 return
+
+lab_fn_4_i_i(i64) i64
+  0 arg 0: i64
+  1 call out_4_iiiiiii_i(%0, %0, %0, %0, %0, %0, %0) i64: i64
+  2 return %1

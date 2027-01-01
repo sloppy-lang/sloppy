@@ -8,27 +8,20 @@ import opt ".."
 
 // A writer of machine code, as kit/lab.h says what one has, called from here as the compiler does.
 Writer :: struct {
-	path:       string,
-	handle:     posix.Symbol_Table,
-	any_target: bool, // it's told what to write for. Another writes x86-64 alone
+	path:   string,
+	handle: posix.Symbol_Table,
 }
 
 // LabRelease there: what a writer is told of the rest of a program.
-Release :: struct {
-	runtime:      cstring,
-	others:       [^]cstring,
-	other_count:  uintptr,
-	optimized:    b32,
-	narrow:       [^]cstring,
-	narrow_count: uintptr,
-}
+Release :: opt.Lab_Release
 
 // Ready to write for this target.
 open_writer :: proc(path, target: string) -> (writer: Writer, problem: opt.Problem) {
 	writer = {path = path, handle = posix.dlopen(strings.clone_to_cstring(path), {.NOW})}
 	if writer.handle == nil do return {}, strings.clone_from_cstring(posix.dlerror())
+	handle := writer.handle
+	defer if problem != nil do posix.dlclose(handle)
 	set_target := (proc "c" (triple: cstring, error: [^]u8, capacity: uintptr) -> i32)(posix.dlsym(writer.handle, "lab_target"))
-	writer.any_target = set_target != nil
 	if set_target == nil {
 		if target != "" && !strings.has_prefix(target, "x86_64") do return {}, fmt.aprintf("%s writes only x86-64, and not %s", path, target)
 		return writer, nil

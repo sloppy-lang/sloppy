@@ -1,0 +1,139 @@
+// The lab gives n from 0 to 7. Add 16 to the end so the interpreter
+// sees whole groups and tails. sums.c also tries empty and short inputs.
+
+lab_fn_0_pnn_i(obj, i64, i64) i64
+   0 arg 0: obj
+   1 arg 1: i64
+   2 arg 2: i64
+   3 at %2 + 16: i64
+   4 const 0: i64
+   5 slot %1: slot
+   6 slot %4: slot
+   7: loop
+   8 load %5: i64
+   9 load %6: i64
+  10 lt %8, %3: bool
+  11 unless %10 -> 19
+  12 offset %0 + %8 * 1: obj
+  13 read.1 %12: i64
+  14 offset %9 + %13 * 1: i64
+  15 at %8 + 1: i64
+  16 store %6, %14
+  17 store %5, %15
+  18 jump -> 7
+  19: return %9
+
+// Sum and sum of prefixes, wrapping at 32 bits.
+lab_fn_1_pnniip_v(obj, i64, i64, i64, i64, obj) void
+   0 arg 0: obj
+   1 arg 1: i64
+   2 arg 2: i64
+   3 arg 3: i64
+   4 arg 4: i64
+   5 arg 5: obj
+   6 at %2 + 16: i64
+   7 slot %1: slot
+   8 slot %3: slot
+   9 slot %4: slot
+  10: loop
+  11 load %7: i64
+  12 load %8: i64
+  13 load %9: i64
+  14 lt %11, %6: bool
+  15 unless %14 -> 27
+  16 at %11 + 1: i64
+  17 offset %0 + %11 * 1: obj
+  18 read.1 %17: i64
+  19 offset %12 + %18 * 1: i64
+  20 extend.4 %19: i64
+  21 offset %13 + %20 * 1: i64
+  22 extend.4 %21: i64
+  23 store %7, %16
+  24 store %8, %20
+  25 store %9, %22
+  26 jump -> 10
+  27: write.8 %5, %12
+  28 write.8 %5 + 8, %13
+  29 return
+
+// Weighted bytes, with both a displacement and a step other than one.
+lab_fn_2_pnniip_v(obj, i64, i64, i64, i64, obj) void
+   0 arg 0: obj
+   1 arg 1: i64
+   2 arg 2: i64
+   3 arg 3: i64
+   4 arg 4: i64
+   5 arg 5: obj
+   6 at %2 + 16: i64
+   7 slot %1: slot
+   8 slot %3: slot
+   9 slot %4: slot
+  10: loop
+  11 load %7: i64
+  12 load %8: i64
+  13 load %9: i64
+  14 lt %11, %6: bool
+  15 unless %14 -> 28
+  16 at %11 + 1: i64
+  17 offset %0 + %11 * 1: obj
+  18 read.1 %17 + 3: i64
+  19 wmul %18, %12: i64
+  20 offset %13 + %19 * 1: i64
+  21 extend.4 %20: i64
+  22 at %12 - 7: i64
+  23 extend.4 %22: i64
+  24 store %7, %16
+  25 store %8, %23
+  26 store %9, %21
+  27 jump -> 10
+  28: write.8 %5, %12
+  29 write.8 %5 + 8, %13
+  30 return
+
+// Keep the signed extension. In the next loop keep the incoming float
+// intact through every turn, even when it's in the first vector register.
+lab_fn_3_pnn_i(obj, i64, i64) i64
+   0 arg 0: obj
+   1 arg 1: i64
+   2 arg 2: i64
+   3 at %2 + 16: i64
+   4 const 0: i64
+   5 slot %1: slot
+   6 slot %4: slot
+   7: loop
+   8 load %5: i64
+   9 load %6: i64
+  10 lt %8, %3: bool
+  11 unless %10 -> 19
+  12 offset %0 + %8 * 1: obj
+  13 read.1s %12: i64
+  14 offset %9 + %13 * 1: i64
+  15 at %8 + 1: i64
+  16 store %6, %14
+  17 store %5, %15
+  18 jump -> 7
+  19: return %9
+
+lab_fn_4_pnnf_i(obj, i64, i64, f64) i64
+   0 arg 0: obj
+   1 arg 1: i64
+   2 arg 2: i64
+   3 arg 3: i64
+   4 at %2 + 16: i64
+   5 const 0: i64
+   6 slot %1: slot
+   7 slot %5: slot
+   8: loop
+   9 load %6: i64
+  10 load %7: i64
+  11 lt %9, %4: bool
+  12 unless %11 -> 20
+  13 offset %0 + %9 * 1: obj
+  14 read.1 %13: i64
+  15 offset %10 + %14 * 1: i64
+  16 at %9 + 1: i64
+  17 store %7, %15
+  18 store %6, %16
+  19 jump -> 8
+  20: xor %10, %3: i64
+  21 return %20

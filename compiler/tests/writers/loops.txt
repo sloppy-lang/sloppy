@@ -1,0 +1,123 @@
+// Two different steps around the same loop. One step can fall through to the test; the way in has to jump over it, even for no turns.
+
+lab_fn_0_i_i(i64) i64
+   0 arg 0: i64
+   1 const 31: i64
+   2 and %0, %1: i64
+   3 const 0: i64
+   4 const 2: i64
+   5 slot %3: slot
+   6: loop
+   7 load %5: i64
+   8 lt %7, %2: bool
+   9 unless %8 -> 19
+  10 and %7, %4: i64
+  11 eq %10, %3: bool
+  12 when %11 -> 16
+  13 at %7 + 2: i64
+  14 store %5, %13
+  15 jump -> 6
+  16: at %7 + 1: i64
+  17 store %5, %16
+  18 jump -> 6
+  19: return %7
+
+// Spill even with all registers available. Stack-to-stack moves, a boolean argument and a cycle on the way back from a call.
+// The join after the call can use the same stack words for the pair passed back around the loop.
+
+lab_fn_1_iiiiiiiiiiiinb_i(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, bool) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 arg 2: i64
+   3 arg 3: i64
+   4 arg 4: i64
+   5 arg 5: i64
+   6 arg 6: i64
+   7 arg 7: i64
+   8 arg 8: i64
+   9 arg 9: i64
+  10 arg 10: i64
+  11 arg 11: i64
+  12 arg 12: i64
+  13 arg 13: bool
+  14 const 0: i64
+  15 slot %0: slot
+  16 slot %1: slot
+  17 slot %12: slot
+  18: loop
+  19 load %15: i64
+  20 load %16: i64
+  21 load %17: i64
+  22 lt %14, %21: bool
+  23 unless %22 -> 31
+  24 call out_1_iiiiiiiiiiii_v(%20, %19, %3, %2, %5, %4, %7, %6, %9, %8, %11, %10) void
+  25 when %13 -> 28
+  26 store %15, %20
+  27 store %16, %19
+  28: at %21 - 1: i64
+  29 store %17, %28
+  30 jump -> 18
+  31: return %19
+
+// Here every argument dies at the call. The spare register for a stack-to-stack move must still be free.
+
+lab_fn_2_iiiiiiiiiiiiib_i(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, bool) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 arg 2: i64
+   3 arg 3: i64
+   4 arg 4: i64
+   5 arg 5: i64
+   6 arg 6: i64
+   7 arg 7: i64
+   8 arg 8: i64
+   9 arg 9: i64
+  10 arg 10: i64
+  11 arg 11: i64
+  12 arg 12: i64
+  13 arg 13: bool
+  14 call out_2_iiiiiiiiiiiibi_i(%1, %0, %3, %2, %5, %4, %7, %6, %9, %8, %11, %10, %13, %12) i64: i64
+  15 return %14
+
+// A single way around. The increment can come after the read, which still needs the old index.
+
+lab_fn_3_pn_i(obj, i64) i64
+   0 arg 0: obj
+   1 arg 1: i64
+   2 const 0: i64
+   3 slot %2: slot
+   4 slot %2: slot
+   5: loop
+   6 load %3: i64
+   7 load %4: i64
+   8 lt %6, %1: bool
+   9 unless %8 -> 17
+  10 at %6 + 1: i64
+  11 store %3, %10
+  12 offset %0 + %6 * 1: obj
+  13 read.1 %12: i64
+  14 offset %7 + %13 * 1: i64
+  15 store %4, %14
+  16 jump -> 5
+  17: return %7
+
+// Here the body needs the new index too. Don't move the increment past the product.
+
+lab_fn_4_in_i(i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 const 0: i64
+   3 slot %2: slot
+   4 slot %0: slot
+   5: loop
+   6 load %3: i64
+   7 load %4: i64
+   8 lt %6, %1: bool
+   9 unless %8 -> 16
+  10 at %6 + 1: i64
+  11 store %3, %10
+  12 wmul %7, %10: i64
+  13 xor %12, %6: i64
+  14 store %4, %13
+  15 jump -> 5
+  16: return %7

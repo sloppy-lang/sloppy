@@ -1,0 +1,70 @@
+// A write to a 32-bit register clears the high half. Include a product with a displacement, an immediate
+// larger than a signed 32-bit word and a third argument that has to live through a wrapping multiply.
+
+lab_fn_0_ii_i(i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 offset %0 + %1 * 1: i64
+   3 extend.4 %2: i64
+   4 return %3
+
+lab_fn_1_i_i(i64) i64
+   0 arg 0: i64
+   1 at %0 - 17: i64
+   2 const 5: i64
+   3 wmul %1, %2: i64
+   4 extend.4 %3: i64
+   5 return %4
+
+lab_fn_2_i_i(i64) i64
+   0 arg 0: i64
+   1 const 8589934589: i64
+   2 wmul %0, %1: i64
+   3 extend.4 %2: i64
+   4 return %3
+
+lab_fn_3_iii_i(i64, i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 arg 2: i64
+   3 wmul %0, %1: i64
+   4 extend.4 %3: i64
+   5 xor %4, %2: i64
+   6 return %5
+
+// Keep the full result when it's used too, the sign for a signed extension, and the original overflow test.
+
+lab_fn_4_ii_i(i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 offset %0 + %1 * -1: i64
+   3 extend.4 %2: i64
+   4 xor %2, %3: i64
+   5 return %4
+
+lab_fn_5_ii_i(i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 or %0, %1: i64
+   3 extend.4s %2: i64
+   4 return %3
+
+lab_fn_6_pi_i(obj, i64) i64
+   0 arg 0: obj
+   1 arg 1: i64
+   2 read.8 %0: i64
+   3 mul %1, %2 -> 6: i64
+   4 extend.4 %3: i64
+   5 return %4
+   6: const 99: i64
+   7 return %6
+
+lab_fn_7_ii_i(i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 extend.4 %0: i64
+   3 extend.4 %1: i64
+   4 mul.4 %2, %3 -> 6: i64
+   5 return %4
+   6: const 88: i64
+   7 return %6

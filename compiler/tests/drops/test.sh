@@ -125,7 +125,9 @@ of_a_shape() { # which, and how many
     for i in $(seq 1 "$2"); do
         case $1 in
         record | union) kept="[make$i(s)].length > args.length" ;;
-        *) kept="make$i(s)(kept)" ;;
+        # With just `kept`, these all return false. Use an input, and don't count a source path per overflow check.
+        closure) kept="make$i(s)(kept +% args.length)" ;;
+        captures) kept="make$i(s)(kept)" ;;
         esac
         echo "  if $kept { kept += 1 }"
     done

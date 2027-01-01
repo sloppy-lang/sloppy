@@ -1,0 +1,57 @@
+// The same operands, signed and unsigned. A negative index can pass the first test and fail the second.
+
+lab_fn_0_ii_i(i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 lt %0, %1: bool
+   3 unless %2 -> 8
+   4 ult %0, %1: bool
+   5 unless %4 -> 10
+   6 const 1: i64
+   7 return %6
+   8: const 2: i64
+   9 return %8
+  10: const 3: i64
+  11 return %10
+
+// The call can change the flags.
+
+lab_fn_1_ii_i(i64, i64) i64
+   0 arg 0: i64
+   1 arg 1: i64
+   2 lt %0, %1: bool
+   3 unless %2 -> 9
+   4 call out_1_ii_v(%0, %1) void
+   5 ult %0, %1: bool
+   6 unless %5 -> 11
+   7 const 1: i64
+   8 return %7
+   9: const 2: i64
+  10 return %9
+  11: const 3: i64
+  12 return %11
+
+// Keep a comparison's result for after the join. A constant on the left reverses the machine condition.
+
+lab_fn_2_i_b(i64) bool
+   0 arg 0: i64
+   1 const 7: i64
+   2 lt %1, %0: bool
+   3 unless %2 -> 6
+   4 call out_2_i_v(%0) void
+   5 jump -> 7
+   6: call out_3_i_v(%0) void
+   7: return %2
+
+// The same, with a call between the comparison and the branch.
+
+lab_fn_3_i_b(i64) bool
+   0 arg 0: i64
+   1 const 7: i64
+   2 lt %1, %0: bool
+   3 call out_4_i_v(%0) void
+   4 unless %2 -> 7
+   5 call out_2_i_v(%0) void
+   6 jump -> 8
+   7: call out_3_i_v(%0) void
+   8: return %2
