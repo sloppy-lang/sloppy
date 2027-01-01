@@ -608,10 +608,10 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	if !input || !out do return "missing @OBJECTS@ or @OUTPUT@ in link.txt"
 	append(&command, ..searched[:])
-	// A release build without `-g` or a sanitizer is stripped: what nothing uses goes, as does every
-	// library nothing is used from, and the symbols with it.
+	// What nothing uses goes, as every program is given the whole runtime. It takes `ld.lld` no time that shows.
+	append(&command, "--gc-sections")
+	// A release build without `-g` or a sanitizer is stripped: every library nothing is used from goes, and the symbols with it.
 	stripped := release && !lab_line_tables
-	if release do append(&command, "--gc-sections")
 	if stripped do append(&command, "--strip-all")
 	// Pack relative relocations when lld links against a glibc that has
 	// GLIBC_ABI_DT_RELR, which lld then makes the program need, so an older glibc refuses to start it rather than run it wrong.
