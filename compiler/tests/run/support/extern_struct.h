@@ -3,6 +3,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+/* A header can turn one of C's names into its library's own, as SDL's does with `main`. What a struct looks like is learned with neither. */
+#define main extern_struct_main
+#define printf extern_struct_printf
+
 /* What tests/run/extern_struct.slop declares: structs passed, returned and filled, with more in them than the declaration names. */
 typedef struct {
     float x, y;

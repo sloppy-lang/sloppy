@@ -763,15 +763,13 @@ kit_struct_row :: proc(k: ^Kit_Prep, node: Kit_JSON, key, probe, at: string, typ
 	nested := make([dynamic]Kit_Nested, context.temp_allocator)
 	kit_struct_fields(k, node, typedefs, &fields, &nested, depth)
 	append(rows, Kit_Row{key, probe, at, kit_str(node, "tagUsed"), fields[:]})
-	append(probes, fmt.tprintf("printf(\"%%zu %%zu\\n\", sizeof(%s), _Alignof(%s));", probe, probe))
-	for f in fields {
-		append(probes, f.kind == "field" ? fmt.tprintf("printf(\"%%zu\\n\", offsetof(%s, %s));", probe, f.name) : "printf(\"0\\n\");")
-	}
+	append(probes, fmt.tprintf("sizeof(%s)", probe), fmt.tprintf("_Alignof(%s)", probe))
+	for f in fields do if f.kind == "field" do append(probes, fmt.tprintf("__builtin_offsetof(%s, %s)", probe, f.name))
 	for n in nested do kit_struct_row(k, n.node, n.key, fmt.tprintf("__typeof__(((%s *)0)->%s)", probe, n.field), at, typedefs, rows, probes, depth + 1)
 }
 
 // Each complete struct a wanted header defines: its size, alignment, and each field's offset, C type and array bound, as the C compiler lays them out
-// for this machine. Read from the headers alone, by a probe compiled with the same flags and run here.
+// for the machine that's built for. Read from the headers alone, with the same flags.
 @(private = "file")
 kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit_JSON, wanted: map[string]bool, package_dir: string) -> (lines: [dynamic]string, ok: bool) {
 	typedefs := make(map[string]string, context.temp_allocator)
@@ -839,77 +837,68 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 			key, probe = named[0][1], named[0][0]
 		} else do continue
 		append(&enum_rows, [2]string{key, fmt.tprintf("%s:%s", kit_shown(r.file_at, package_dir), r.line != "" ? r.line : "None")})
-		append(&probes, fmt.tprintf("printf(\"%%zu %%d\\n\", sizeof(%s), (%s)-1 < 0);", probe, probe))
+		append(&probes, fmt.tprintf("sizeof(%s)", probe), fmt.tprintf("(%s)-1 < 0", probe))
 	}
 	if len(rows) == 0 && len(enum_rows) == 0 do return lines, true
-	source := fmt.tprintf("%s/layouts.c", k.work)
 	// A field's name can be a macro the header defines after the struct, as glibc's `si_pid` is `_sifields._kill.si_pid`: the probe means the field.
 	undefs := make(map[string]bool, context.temp_allocator)
-	for r in rows do for f in r.fields do if f.kind == "field" && f.name != "printf" && f.name != "offsetof" do undefs[fmt.tprintf("#undef %s\n", f.name)] = true
-	text := fmt.tprintf("#include <stdio.h>\n#include <stddef.h>\n%s%sint main(void) {{\n%s\nreturn 0;\n}}\n", prelude, strings.concatenate(kit_sorted_keys(undefs)[:]),
-	                    strings.join(probes[:], "\n", context.temp_allocator))
-	if os.write_entire_file(source, transmute([]u8)text) != nil {
-		k.problem = fmt.aprintf("can't write %s", source)
-		return
-	}
-	numbers := kit_layout_numbers(k, flags, source) or_return
-	next := 0
+	for r in rows do for f in r.fields do if f.kind == "field" do undefs[fmt.tprintf("#undef %s\n", f.name)] = true
+	numbers := kit_constants_of_c(k, flags, fmt.tprintf("%s%s", prelude, strings.concatenate(kit_sorted_keys(undefs)[:])), probes[:]) or_return
 	typedef_view := typedefs
 	for row in rows {
-		if next >= len(numbers) do return
-		size, _, align := strings.partition(numbers[next], " ")
-		next += 1
-		append(&lines, fmt.aprintf("struct\t%s\t%s\t%s\t%s\t%s", row.key, row.at, row.tag, size, align))
+		append(&lines, fmt.aprintf("struct\t%s\t%s\t%s\t%s\t%s", row.key, row.at, row.tag, numbers[0], numbers[1]))
+		numbers = numbers[2:]
 		for f in row.fields {
-			if next >= len(numbers) do return
-			offset := numbers[next]
-			next += 1
+			offset := "0"
+			if f.kind == "field" do offset, numbers = numbers[0], numbers[1:]
 			append(&lines, fmt.aprintf("field\t%s\t%s\t%s\t%s\t%s|%s\t%s", row.key, f.name, f.kind, offset, f.qual, kit_canonical(k, f.plain, typedef_view), f.bound))
 		}
 	}
 	for e in enum_rows {
-		if next >= len(numbers) do return
-		size, _, signed := strings.partition(numbers[next], " ")
-		next += 1
-		append(&lines, fmt.aprintf("enum\t%s\t%s\t%s\t%s", e[0], e[1], size, signed == "1" ? "signed" : "unsigned"))
+		append(&lines, fmt.aprintf("enum\t%s\t%s\t%s\t%s", e[0], e[1], numbers[0], numbers[1] == "1" ? "signed" : "unsigned"))
+		numbers = numbers[2:]
 	}
 	return lines, true
 }
 
-// What each printf of the layouts program would print, without linking or running it: its numbers are constants C works out, which clang's IR has as
-// the arguments of the call. A target's program can't run here, and a sanitizer's needs a runtime that the kit's own clang doesn't have.
-// A call with no number prints "0".
+// What each of these constant expressions is, after that C. Each is handed to a function that's only declared, in a file that's compiled no further than
+// clang's IR, which has its number. So nothing is linked or run: a target's program can't run here, and a sanitizer's takes a runtime that the kit's own
+// clang doesn't have.
 @(private = "file")
-kit_layout_numbers :: proc(k: ^Kit_Prep, flags: []string, source: string) -> (said: []string, ok: bool) {
-	ir := fmt.tprintf("%s/layouts.ll", k.work)
-	command := make([dynamic]string, context.temp_allocator)
-	append(&command, k.clang)
-	append(&command, ..flags)
-	append(&command, "-O0", "-S", "-emit-llvm", source, "-o", ir)
-	kit_run(k, command[:]) or_return
-	text, err := os.read_entire_file(ir, context.temp_allocator)
+kit_constants_of_c :: proc(k: ^Kit_Prep, flags: []string, before: string, constants: []string) -> (numbers: []string, ok: bool) {
+	source, ir := fmt.tprintf("%s/numbers.c", k.work), fmt.tprintf("%s/numbers.ll", k.work)
+	text := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&text, "%svoid sloppy_number(long long);\nvoid sloppy_numbers(void) {{\n", before)
+	for c in constants do fmt.sbprintf(&text, "sloppy_number(%s);\n", c)
+	strings.write_string(&text, "}\n")
+	if os.write_entire_file(source, text.buf[:]) != nil {
+		k.problem = fmt.aprintf("can't write %s", source)
+		return
+	}
+	kit_run(k, slice.concatenate([][]string{{k.clang}, flags, {"-O0", "-S", "-emit-llvm", source, "-o", ir}}, context.temp_allocator)) or_return
+	said, err := os.read_entire_file(ir, context.temp_allocator)
 	if err != nil {
 		k.problem = fmt.aprintf("can't read %s", ir)
 		return
 	}
-	out := make([dynamic]string, context.temp_allocator)
-	for line in strings.split_lines(string(text), context.temp_allocator) {
-		at := strings.index(line, "@printf(")
-		if at < 0 || !strings.contains(line, "call ") do continue
-		given, _, _ := strings.partition(line[at + len("@printf("):], ")") // `-g` puts the line it's at after the call
-		args := strings.split(given, ",", context.temp_allocator)
-		numbers := make([dynamic]string, context.temp_allocator)
-		for arg in args[1:] {
-			words := strings.fields(arg, context.temp_allocator)
-			if len(words) == 0 || !strings.has_prefix(words[0], "i") {
-				k.problem = fmt.aprintf("can't read a layout from %s: %s", ir, line)
-				return
-			}
-			append(&numbers, words[len(words) - 1])
+	found := make([dynamic]string, context.temp_allocator)
+	for line in strings.split_lines(string(said), context.temp_allocator) {
+		// `  call void @sloppy_number(i64 noundef 24)`, and with `-g` then the line it's at.
+		call, is, given := strings.partition(line, "@sloppy_number(")
+		if is == "" || !strings.contains(call, "call ") do continue
+		given, _, _ = strings.partition(given, ")")
+		number := given[strings.last_index_byte(given, ' ') + 1:]
+		if _, is_number := strconv.parse_i64_of_base(number, 10); !is_number {
+			k.problem = fmt.aprintf("can't read a constant from clang's IR: %s", line)
+			return
 		}
-		append(&out, len(numbers) == 0 ? "0" : strings.join(numbers[:], " ", context.temp_allocator))
+		append(&found, number)
 	}
-	return out[:], true
+	if len(found) != len(constants) {
+		k.problem = fmt.aprintf("clang's IR has %d constants of %d", len(found), len(constants))
+		return
+	}
+	return found[:], true
 }
 
 @(private = "file")
