@@ -206,21 +206,27 @@ check "a failed checkout: and keeps nothing" sh -c "! find '$XDG_CACHE_HOME/slop
 "$sloppy" test --since HEAD src/shop >"$out" 2>&1
 check "and with a git that works, it's read again" grep -qx "no function has changed since HEAD" "$out"
 
-# Stopped while the program at a commit is checked: the next run checks it again, rather than keeping that it doesn't check.
-mkdir -p src/big
-{
-    for i in $(seq 1 6000); do printf 'pub fn g%d(x: int): int { return x + %d }\n' "$i" "$i"; done
-    printf 'test "big" { assert g1(1) == 2 }\n'
-} >src/big/big.slop
+# Stopped while the program at a commit is checked: the next run checks it again, rather than keeping that it doesn't check. The run starts each check as it was
+# started itself, by the name it was given, so here that's a script, where the check at the commit says it has started and then goes on until it's stopped.
+mkdir -p src/big "$work/held"
+printf 'pub fn g1(x: int): int { return x + 1 }\npub fn g2(x: int): int { return x + 2 }\ntest "big" { assert g1(1) == 2 }\n' >src/big/big.slop
 git add -A
 git commit -qm big
 sed -i 's/return x + 2 }/return x + 2 + 0 }/' src/big/big.slop
-"$sloppy" test --since HEAD --jobs 2 src/big >"$out" 2>&1 &
+cat >"$work/held/sloppy" <<EOF
+#!/bin/sh
+case "\$*" in *"--since-top $XDG_CACHE_HOME"*) : >"$work/held/started"; exec sleep 300 ;; esac
+exec "$sloppy" "\$@"
+EOF
+chmod +x "$work/held/sloppy"
+(exec -a "$work/held/sloppy" "$sloppy" test --since HEAD --jobs 2 src/big) >"$out" 2>&1 &
 running=$!
-for _ in $(seq 1 600); do
-    pgrep -f -- "--since-top $XDG_CACHE_HOME" >/dev/null && break
+for _ in $(seq 1 3000); do
+    [ -e "$work/held/started" ] && break
+    kill -0 "$running" 2>/dev/null || break
     sleep 0.02
 done
+check "stopped while checking at the commit: that check had started" [ -e "$work/held/started" ]
 kill -TERM "$running"
 wait "$running"
 is "stopped while checking at the commit: it ends as stopped" 143 "$?"
