@@ -53,6 +53,8 @@ import std/html { Html }
 import std/format { Redacted }
 import std/uuid { Uuid }
 
+link "sl_mail.c"
+
 extern "sl_mail.h" checked {
   fn sl_mail_base64(data: Bytes, lines: bool): string
   fn sl_mail_from_base64(text: string): string?
