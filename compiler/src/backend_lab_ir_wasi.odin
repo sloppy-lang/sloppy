@@ -49,8 +49,8 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 	return p, "the page can't compile C"
 }
 
-kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, dir, root: string, system: bool) -> string {
-	return "the page can't compile C"
+kit_prepare_header :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, system: bool, kit: ^Lab_Kit) -> (p: Lab_IR_Prepared, why: string) {
+	return p, "the page can't compile C"
 }
 
 // A C macro is called through an entry compiled for the program, which the page would have to compile.

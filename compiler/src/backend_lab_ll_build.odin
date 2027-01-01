@@ -397,7 +397,8 @@ lab_ll_has_prepared :: proc(pkg: ^Package) -> bool {
 
 // Adds what the functions of a prepared C file take and give on wasm32, which its headers say.
 lab_ll_prepared_sigs :: proc(p: ^Lab_IR_Prepared, sigs: ^Lab_LL_C_Sigs) {
-	for name, fact in p.facts {
+	for name in p.functions {
+		fact, _ := lab_ir_fact(p, name)
 		if fact.variadic || !fact.prototype do continue
 		symbol := p.entries[name] or_else name
 		sig := Lab_LL_C_Sig{result = lab_ll_c_type(fact.result.canon), params = make([]string, len(fact.params)), structs = make([]^Lab_LL_C_Struct, len(fact.params))}

@@ -293,7 +293,7 @@ Lab_IR_Prepared :: struct {
 	objects: []Lab_IR_Object,
 	manifest: string, // the SHA-256 of its manifest.txt, which is this preparation
 	headers: []string,
-	facts: map[string]Lab_IR_Fact,
+	functions: map[string]string, // each function the headers declare, as its row of facts.txt: see lab_ir_fact
 	macros, exports: map[string]bool,
 	typedefs: map[string]string, // each typedef the headers see, resolved, and each enum as `enum X`, as the integer it is
 	structs: map[string]^Lab_IR_Struct, // each struct they define, by what it canonically is
@@ -582,21 +582,26 @@ lab_ir_unprepared :: proc(pkg: ^Package, pos: Pos, what, why: string) -> string 
 // A preparation's facts.txt, read into `p`, or why it can't be: "header facts from another version" or "invalid header facts". A
 // build reads them from what was prepared (lab_ir_prepared), and `emit-ll` a system header's from its table (lab_ll_system_prepared).
 lab_ir_read_facts :: proc(p: ^Lab_IR_Prepared, facts_text: string) -> string {
-	facts := strings.split_lines(strings.trim_right(facts_text, "\n"), context.temp_allocator)
-	if len(facts) == 0 || facts[0] != LAB_IR_FACTS_FORMAT do return "header facts from another version"
-	for line in facts[1:] {
+	rest := strings.trim_right(strings.clone(facts_text), "\n")
+	format, _ := strings.split_lines_iterator(&rest)
+	if format != LAB_IR_FACTS_FORMAT do return "header facts from another version"
+	for line in strings.split_lines_iterator(&rest) {
+		// A system header has hundreds of these three.
+		kind, _, row := strings.partition(line, "\t")
+		name, _, more := strings.partition(row, "\t")
+		switch {
+		case kind == "fn" && more != "":
+			p.functions[name] = row
+			continue
+		case kind == "macro" && more == "":
+			p.macros[name] = true
+			continue
+		case kind == "export" && more == "":
+			p.exports[name] = true
+			continue
+		}
 		fields := strings.split(line, "\t", context.temp_allocator)
 		switch {
-		case fields[0] == "fn" && len(fields) >= 6:
-			fact := Lab_IR_Fact{name = strings.clone(fields[1]), at = strings.clone(fields[2]), linkage = strings.clone(fields[3]),
-			                    variadic = fields[4] == "variadic", prototype = true, result = lab_ir_c_type(fields[5])}
-			params := make([dynamic]Lab_IR_C_Type)
-			for field in fields[6:] {
-				if field == "?" do fact.prototype = false
-				else do append(&params, lab_ir_c_type(field))
-			}
-			fact.params = params[:]
-			p.facts[fact.name] = fact
 		case fields[0] == "struct" && len(fields) == 6:
 			size, size_ok := strconv.parse_int(fields[4])
 			align, align_ok := strconv.parse_int(fields[5])
@@ -612,7 +617,6 @@ lab_ir_read_facts :: proc(p: ^Lab_IR_Prepared, facts_text: string) -> string {
 			copy(more, s.fields)
 			more[len(s.fields)] = {name = strings.clone(fields[2]), kind = strings.clone(fields[3]), offset = offset, type = lab_ir_c_type(fields[5]), bound = strings.clone(fields[6])}
 			s.fields = more
-		case fields[0] == "macro" && len(fields) == 2: p.macros[strings.clone(fields[1])] = true
 		case fields[0] == "entry" && len(fields) == 3: p.entries[strings.clone(fields[1])] = strings.clone(fields[2])
 		case fields[0] == "typedef" && len(fields) == 3: p.typedefs[strings.clone(fields[1])] = strings.clone(fields[2])
 		case fields[0] == "enum" && len(fields) == 5:
@@ -629,40 +633,58 @@ lab_ir_read_facts :: proc(p: ^Lab_IR_Prepared, facts_text: string) -> string {
 			case: return "invalid header facts"
 			}
 			p.typedefs[strings.clone(fields[1])] = spelled
-		case fields[0] == "export" && len(fields) == 2: p.exports[strings.clone(fields[1])] = true
 		case: return "invalid header facts"
 		}
 	}
-	// What the headers say is an enum is that integer, wherever it's said.
-	enums :: proc(t: ^Lab_IR_C_Type, typedefs: map[string]string) {
-		if !strings.contains(t.canon, "enum ") do return
-		words := strings.split(t.canon, " ")
-		kept := make([dynamic]string, context.temp_allocator)
-		for i := 0; i < len(words); i += 1 {
-			if words[i] == "enum" && i + 1 < len(words) {
-				if to, known := typedefs[tprintf("enum %s", words[i + 1])]; known {
-					append(&kept, to)
-					i += 1
-					continue
-				}
-			}
-			append(&kept, words[i])
-		}
-		t.canon = strings.join(kept[:], " ")
-	}
-	for _, &fact in p.facts {
-		enums(&fact.result, p.typedefs)
-		for &param in fact.params do enums(&param, p.typedefs)
-	}
-	for _, s in p.structs do for &field in s.fields do enums(&field.type, p.typedefs)
+	for _, s in p.structs do for &field in s.fields do lab_ir_enums(&field.type, p.typedefs)
 	changed := make([dynamic]Lab_IR_C_Type, context.temp_allocator)
 	for name, to in p.typedefs {
 		t := Lab_IR_C_Type{name, to}
-		enums(&t, p.typedefs)
+		lab_ir_enums(&t, p.typedefs)
 		if t.canon != to do append(&changed, t)
 	}
 	for t in changed do p.typedefs[t.spelled] = t.canon
 	return ""
+}
+
+// What the headers say of a function they declare. It's read from its row when it's asked for, as `math.h` alone declares 1,650 and a program calls a few.
+lab_ir_fact :: proc(p: ^Lab_IR_Prepared, name: string) -> (fact: Lab_IR_Fact, found: bool) {
+	row := p.functions[name] or_return
+	fields := strings.split(row, "\t", context.temp_allocator)
+	if len(fields) < 5 do return
+	fact = Lab_IR_Fact{name = fields[0], at = fields[1], linkage = fields[2], variadic = fields[3] == "variadic", prototype = true, result = lab_ir_c_type(fields[4])}
+	lab_ir_enums(&fact.result, p.typedefs)
+	params := make([dynamic]Lab_IR_C_Type)
+	for field in fields[5:] {
+		if field == "?" {
+			fact.prototype = false
+			continue
+		}
+		param := lab_ir_c_type(field)
+		lab_ir_enums(&param, p.typedefs)
+		append(&params, param)
+	}
+	fact.params = params[:]
+	return fact, true
+}
+
+// What the headers say is an enum is that integer, wherever it's said.
+@(private = "file")
+lab_ir_enums :: proc(t: ^Lab_IR_C_Type, typedefs: map[string]string) {
+	if !strings.contains(t.canon, "enum ") do return
+	words := strings.split(t.canon, " ")
+	kept := make([dynamic]string, context.temp_allocator)
+	for i := 0; i < len(words); i += 1 {
+		if words[i] == "enum" && i + 1 < len(words) {
+			if to, known := typedefs[tprintf("enum %s", words[i + 1])]; known {
+				append(&kept, to)
+				i += 1
+				continue
+			}
+		}
+		append(&kept, words[i])
+	}
+	t.canon = strings.join(kept[:], " ")
 }
 
 // A system header's facts as `emit-ll`'s table has them for wasm32 (site/c-sigs.sh), with nothing to check them against: the table is the
@@ -935,7 +957,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 	if sig != nil && sig.is_const {
 		// A macro, an enum constant or a variable, read through the entry preparation compiled for it, which gives it back as C's
 		// `(NAME)+0` would be: a variable each time it's read.
-		fact, found := p.facts[name]
+		fact, found := lab_ir_fact(p, name)
 		symbol, entered := p.entries[name]
 		if (!found || fact.linkage != "const" || !entered) && (p.system || p.macros[name]) {
 			// A system header's, which its preparation reads no values of, as there are hundreds: read through an entry the build compiles,
@@ -986,7 +1008,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		}
 		return lab_ir_import_error(pkg, d.pos, name, tprintf("is a macro in the header prepared with %s, and taking `%s` back from one isn't supported yet", header, type_name(sig != nil ? sig.ret_resolved : f.ret)))
 	}
-	fact, found := p.facts[name]
+	fact, found := lab_ir_fact(p, name)
 	if !found {
 		// The block's header, where what's prepared is a C file the package links.
 		named := header_named(d, header)
@@ -1609,14 +1631,19 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		seen := false
 		for j in first ..< len(ready) do for whole in ready[j].headers do seen ||= whole == declared[i]
 		if seen do continue
-		if prepares && package_file_exists(declared[i]) {
-			if why := kit_prepare_header(runtime, pkg, h, dir, root, false); why != "" do return nil, why
-		}
 		at: Pos
 		for d in ast.fns do if d.is_extern && d.c_header == h do at = d.pos
-		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, kit = kit)
-		if why == LAB_IR_NOT_PREPARED do continue
-		if why != "" do return nil, lab_ir_unprepared(pkg, at, h, why)
+		l := Link_Decl{path = h, pos = at}
+		p: Lab_IR_Prepared
+		why: string
+		if prepares && package_file_exists(declared[i]) {
+			p, why = kit_prepare_header(runtime, pkg, l, dir, root, false, kit)
+			if why != "" do return nil, why
+		} else {
+			p, why = lab_ir_prepared(runtime, pkg, l, dir, root, kit = kit)
+			if why == LAB_IR_NOT_PREPARED do continue
+			if why != "" do return nil, lab_ir_unprepared(pkg, at, h, why)
+		}
 		if p.lacks != {} do return nil, lab_ir_import_error(pkg, at, h, tprintf("can't prepare it: %s", lab_ir_lacks_said(&p)))
 		// By the name the package has it, which can be a link to where it was prepared.
 		p.headers = slice.clone(declared[i:i + 1])
@@ -1643,14 +1670,19 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 			append(ready, p)
 			continue
 		}
-		if prepares {
-			if why := kit_prepare_header(runtime, pkg, h, dir, root, true); why != "" do return nil, why
-		}
 		at: Pos
 		for d in ast.fns do if d.is_extern && (d.c_header == h || d.c_header == "" && d.c_sig != nil && d.c_sig.header == h) do at = d.pos
-		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, true, kit)
-		if why == LAB_IR_NOT_PREPARED do continue
-		if why != "" do return nil, lab_ir_unprepared(pkg, at, h, why)
+		l := Link_Decl{path = h, pos = at}
+		p: Lab_IR_Prepared
+		why: string
+		if prepares {
+			p, why = kit_prepare_header(runtime, pkg, l, dir, root, true, kit)
+			if why != "" do return nil, why
+		} else {
+			p, why = lab_ir_prepared(runtime, pkg, l, dir, root, true, kit)
+			if why == LAB_IR_NOT_PREPARED do continue
+			if why != "" do return nil, lab_ir_unprepared(pkg, at, h, why)
+		}
 		// It covers the name the block gives, wherever the sysroot has it.
 		p.headers = slice.clone(declared[i:i + 1])
 		p.read = facts
@@ -1696,7 +1728,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		// A macro is called through its entry, named once every one is known: see kit_macro_entries.
 		if ready[j].macros[name] do continue
 		// One the header links under another name is called by that one. See lab_ir_check_prepared.
-		fact, declared := ready[j].facts[name]
+		fact, declared := lab_ir_fact(&ready[j], name)
 		if declared && strings.has_prefix(fact.linkage, "asm:") do name, declared = fact.linkage[len("asm:"):], false
 		// lab_ir_check_prepared found the header's prototype of one it declares.
 		if why := std ? "" : lab_ir_kept_name(name); why != "" {
@@ -1717,7 +1749,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		name := info.drops.name
 		j, ok := covered[d.c_header]
 		if !ok do continue
-		fact, known := ready[j].facts[name]
+		fact, known := lab_ir_fact(&ready[j], name)
 		header := filepath.base(ready[j].source)
 		at, end := d.drops.pos, d.drops.end
 		drops := tprintf("`%s` drops with `%s`", d.name, name)

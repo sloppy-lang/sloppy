@@ -1764,27 +1764,21 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 	return
 }
 
-// A header of the package's own that goes with none of its links, prepared on its own for the `static` functions and structs in it, or a system
-// header, prepared for this machine. Gives whether it was made or was there; why not, if it couldn't be.
-kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, dir, root: string, system: bool) -> string {
+// The same of a header by itself: one of the package's own that goes with none of its links, for the `static` functions and structs in it, or a system header.
+kit_prepare_header :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, system: bool, kit: ^Lab_Kit) -> (p: Lab_IR_Prepared, why: string) {
 	prepared := lab_ir_prepared_root(runtime, lab_ir_is_std(pkg))
-	whole := lab_ir_source(dir, header)
+	whole := lab_ir_source(dir, l.path)
 	cflags := system ? nil : lab_ir_package_cflags(pkg)
-	key := system ? lab_ir_prepared_key(tprintf("<%s>", header), lab_ir_is_std(pkg) ? STD_DIR : "", "", nil) : lab_ir_prepared_key(whole, dir, root, nil, cflags)
+	key := system ? lab_ir_prepared_key(tprintf("<%s>", l.path), lab_ir_is_std(pkg) ? STD_DIR : "", "", nil) : lab_ir_prepared_key(whole, dir, root, nil, cflags)
 	held := kit_hold_preparation(prepared, key)
 	defer let_go(held)
-	if path_exists(fmt.tprintf("%s/%s/manifest.txt", prepared, key)) {
-		at: Pos
-		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = header, pos = at}, dir, root, system)
-		if why == "" && p.lacks == {} do return ""
-	}
-	problem := system ? kit_prepare_system(prepared, header) : kit_prepare_source(prepared, whole, {whole}, dir, root, nil, cflags)
-	if problem != "" {
-		at: Pos
-		for d in pkg.ast.fns do if d.is_extern && d.c_header == header do at = d.pos
-		return lab_ir_import_error(pkg, at, header, tprintf("can't prepare it: %s", problem))
-	}
-	return ""
+	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, system, kit)
+	if why == "" && p.lacks == {} do return
+	problem := system ? kit_prepare_system(prepared, l.path) : kit_prepare_source(prepared, whole, {whole}, dir, root, nil, cflags)
+	if problem != "" do return p, lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s", problem))
+	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, system, kit)
+	if why != "" do why = lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s. Build it again", why))
+	return
 }
 
 // A function-like macro the program declares, `fn shout(a: int): int` for `#define shout(a) ...`, has no symbol to call.
