@@ -1,5 +1,6 @@
 package sloppy
 
+import "core:os"
 import "core:strings"
 
 // Which objects of a program's C it's linked with.
@@ -84,6 +85,57 @@ lab_ir_choose_named :: proc(choice: ^Lab_IR_Choice) {
 lab_ir_in_program :: proc(choice: ^Lab_IR_Choice, p: ^Lab_IR_Prepared, o: ^Lab_IR_Object) -> bool {
 	for other in choice.objects {
 		if other.object == o || p.linked && other.from.linked && o.name == LAB_IR_FILE_OBJECT && other.name == LAB_IR_FILE_OBJECT && other.from.source == p.source do return other.in_program
+	}
+	return false
+}
+
+// A name that the program needs and nothing in it defines, and the file that would, which couldn't be compiled here: see Lab_IR_Lacks.
+Lab_IR_Unmet :: struct {
+	name: string,
+	from: ^Lab_IR_Prepared,
+}
+
+// Finds them, in what the program's own code calls of an `extern` block and what the C in the program calls. Which file has one can only be told from its text. Where
+// none says the name, as a macro can make it, it's taken to be the first that couldn't be compiled of the package that declares it.
+lab_ir_unmet :: proc(choice: ^Lab_IR_Choice, prepared: []Lab_IR_Prepared) -> []Lab_IR_Unmet {
+	Uncompiled :: struct {
+		p:    ^Lab_IR_Prepared,
+		text: string,
+	}
+	files := make([dynamic]Uncompiled, context.temp_allocator)
+	for &p in prepared do if p.lacks != {} {
+		text, std := std_file(strings.trim_prefix(p.source, STD_DIR + "/"))
+		if !std || p.package_dir != STD_DIR {
+			bytes, _ := os.read_entire_file(p.source, context.temp_allocator)
+			text = string(bytes)
+		}
+		append(&files, Uncompiled{&p, text})
+	}
+	if len(files) == 0 do return nil
+	found := make([dynamic]Lab_IR_Unmet)
+	look :: proc(found: ^[dynamic]Lab_IR_Unmet, files: []Uncompiled, choice: ^Lab_IR_Choice, name: string, pkg: ^Package) {
+		if name not_in choice.names || name in choice.defined do return
+		for other in found do if other.name == name do return
+		from: ^Lab_IR_Prepared
+		for file in files do if from == nil && says_word(file.text, name) do from = file.p
+		for file in files do if from == nil && file.p.pkg == pkg do from = file.p
+		if from != nil do append(found, Lab_IR_Unmet{name, from})
+	}
+	for &p in prepared do for name in p.outside do look(&found, files[:], choice, name, p.pkg)
+	// The runtime has those that start with `sl_`, and a file that couldn't be compiled only calls them.
+	for o in choice.objects do if o.in_program do for name in o.needs do if !strings.has_prefix(name, "sl_") do look(&found, files[:], choice, name, nil)
+	return found[:]
+}
+
+// Whether C has a word in it, and not only as a part of a longer one.
+@(private = "file")
+says_word :: proc(text, word: string) -> bool {
+	for from := 0; from < len(text); {
+		at := strings.index(text[from:], word)
+		if at < 0 do return false
+		at += from
+		from = at + len(word)
+		if (at == 0 || !is_c_identifier_byte(text[at - 1])) && (from == len(text) || !is_c_identifier_byte(text[from])) do return true
 	}
 	return false
 }

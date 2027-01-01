@@ -278,6 +278,13 @@ Lab_IR_Fact :: struct {
 	params: []Lab_IR_C_Type,
 }
 
+// What a file that `link` names needs and hasn't got where it's compiled, which isn't a mistake in it: a library's header that isn't there, or whatever its own
+// `#error` says. Only a program that needs something the file defines is refused then: see lab_ir_unmet.
+Lab_IR_Lacks :: struct {
+	header, says: string, // the one or the other, or neither where it lacks nothing
+	at:           string, // the line, as `/app/sign.c:3`
+}
+
 // A `link "x.c"` that was prepared, or a header on its own.
 Lab_IR_Prepared :: struct {
 	source, dir: string,
@@ -296,6 +303,7 @@ Lab_IR_Prepared :: struct {
 	runtime: bool, // includes the runtime's headers
 	tasks: bool, // and the scheduler's, so a program it's in has tasks
 	linked: bool, // a C file a package links, and not a header prepared on its own
+	lacks: Lab_IR_Lacks, // why it couldn't be compiled, so none of the above is known of it
 	// What it was prepared with: its package's directory, the program's root and the defines, or none of them for a system header.
 	package_dir, root: string,
 	defines: []string,
@@ -494,6 +502,11 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 		case "absent":
 			// A file an `#include` would have found first, had it been there.
 			if path_exists(fields[1]) do return p, tprintf("`%s` is new, and an `#include` finds it before what was prepared", fields[1])
+		case "lacks":
+			if len(fields) != 4 || fields[1] != "header" && fields[1] != "says" do return p, "invalid preparation manifest"
+			p.lacks.at = strings.clone(fields[2])
+			if fields[1] == "header" do p.lacks.header = strings.clone(fields[3])
+			else do p.lacks.says = strings.clone(fields[3])
 		case "source", "header", "dep", "runtime", "object", "objects", "facts", "library":
 			if len(fields) != 3 || len(fields[2]) != 64 do return p, "invalid preparation manifest"
 			switch fields[0] {
@@ -535,6 +548,10 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 		return p, "prepared for another package or set of defines"
 	}
 	for d, i in defines do if d != l.defines[i] do return p, "prepared with other defines"
+	if p.lacks != {} {
+		p.source, p.pkg, p.link, p.package_dir = source, pkg, l, strings.clone(dir)
+		return p, ""
+	}
 	if len(objects) == 0 != system || (objects_digest == "") != system || facts_digest == "" do return p, "incomplete preparation"
 	if !system {
 		text, there := said(page, p.dir, "objects.txt")
@@ -1012,10 +1029,10 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		// One the header gives another name to link by, `__asm__("other_name")`, is called by that name, as C would call it.
 		label := fact.linkage[len("asm:"):]
 		if !lab_ir_import_identifier(label) do return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it as `%s`, which isn't supported yet: it isn't a name a call can be made by", fact.at, label))
-		if !p.exports[label] && !lab_ir_links_prebuilt(pkg) do return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it as `%s`, but what was prepared from %s doesn't define that", fact.at, label, header))
+		if !p.exports[label] && !lab_ir_has_more(pkg, p.read) do return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it as `%s`, but what was prepared from %s doesn't define that", fact.at, label, header))
 	case fact.linkage != "extern":
 		return lab_ir_import_error(pkg, d.pos, name, tprintf("%s links it under another name (%s)", fact.at, fact.linkage))
-	case !p.exports[name] && fact.linkage != "static" && !lab_ir_links_prebuilt(pkg):
+	case !p.exports[name] && fact.linkage != "static" && !lab_ir_has_more(pkg, p.read):
 		return lab_ir_mistake(pkg, d.pos, d.pos.offset + len(d.name), tprintf("`%s` is declared in %s, and nothing that's linked defines it", name, fact.at),
 		                      "`link` the C file or the library that has it.")
 	}
@@ -1576,6 +1593,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 			}
 			p.read = facts
 			p.linked = true
+			if p.lacks != {} do facts.partial[pkg] = true
 			append(ready, p)
 		}
 	}
@@ -1599,6 +1617,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, kit = kit)
 		if why == LAB_IR_NOT_PREPARED do continue
 		if why != "" do return nil, lab_ir_unprepared(pkg, at, h, why)
+		if p.lacks != {} do return nil, lab_ir_import_error(pkg, at, h, tprintf("can't prepare it: %s", lab_ir_lacks_said(&p)))
 		// By the name the package has it, which can be a link to where it was prepared.
 		p.headers = slice.clone(declared[i:i + 1])
 		p.read = facts
@@ -1729,7 +1748,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		switch {
 		case fact.linkage == "static" && name in ready[j].entries:
 			// Called through the entry preparation compiled for it, as a declared one is: see lab_ir_check_prepared.
-		case fact.linkage == "extern" && (name in ready[j].exports || lab_ir_links_prebuilt(pkg)):
+		case fact.linkage == "extern" && (name in ready[j].exports || lab_ir_has_more(pkg, facts)):
 		case fact.linkage == "extern":
 			said = true
 			lab_ir_mistake(pkg, at, end, tprintf("%s, which %s declares and nothing that's linked defines", drops, fact.at), "`link` the C file or the library that has it.")
@@ -2013,13 +2032,11 @@ lab_ir_prebuilt :: proc(pkg: ^Package, dir: string) -> (args: []Lab_IR_Arg, why:
 	return out[:], ""
 }
 
-// Whether a package links what's built already, which may define what its headers declare and none of its prepared C does: the linker says
-// if nothing does.
-lab_ir_links_prebuilt :: proc(pkg: ^Package) -> bool {
-	for l in pkg.ast.links {
-		if !lab_ir_compiled(l.path) && l.path != "m" do return true
-	}
-	return false
+// Whether something else that a package links may define what its headers declare and none of its prepared C does: what's built already, where the linker says
+// if nothing does, or C that couldn't be compiled here.
+lab_ir_has_more :: proc(pkg: ^Package, facts: ^Lab_IR_Facts) -> bool {
+	for l in pkg.ast.links do if !lab_ir_compiled(l.path) && l.path != "m" do return true
+	return facts.partial[pkg]
 }
 
 // Whether a package's header goes with one of its links: the only link, the same name, or a header the C file includes.

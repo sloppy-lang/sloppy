@@ -453,6 +453,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	linked: Lab_IR_Linked
 	if len(prepared) > 0 || len(prebuilt) > 0 do linked = lab_ir_linked(lab_ir_called(&p, entries[:]), prepared, prebuilt, lab_ir_library_dirs(prebuilt, lines, runtime), aprintf("%s/runtime.o", runtime))
 	lab_stage("linked C", aprintf("%d of the objects", len(linked.objects)))
+	if linked.unmet.from != nil do return lab_ir_say_unmet(linked.unmet)
 	if linked.waits != "" && !p.gen.tasks && len(roots) == 0 do return aprintf("unsupported: `%s` includes tasks.h, in a program without tasks", linked.waits)
 	if lab_testing {
 		covered := lab_cover_finish(&p, entries[:])

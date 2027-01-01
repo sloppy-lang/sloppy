@@ -167,6 +167,7 @@ kit_find_library :: proc(arg: string, dirs: []string) -> string {
 Lab_IR_Linked :: struct {
 	objects, prebuilt: []string,
 	waits:             string, // one of the objects that only a program with tasks can have
+	unmet:             Lab_IR_Unmet, // what it would have of C that couldn't be compiled here, where there's something
 }
 
 @(private = "file")
@@ -190,11 +191,11 @@ Linking :: struct {
 }
 
 // What a package's C and its declarations have from a library, whether anything that does is in the program, and whether the package links an object that's
-// built already, which is in the program whatever it has from one.
+// built already, which is in the program whatever it has from one. And whether part of its C couldn't be compiled here, so what that has from one isn't known.
 @(private = "file")
 Wants :: struct {
-	names:          map[string]bool,
-	in_use, object: bool,
+	names:                 map[string]bool,
+	in_use, object, lacks: bool,
 }
 
 // Chooses it from what the program's own code calls. A package's libraries are left out with the C that needs them, so a program that only hashes needs no
@@ -212,6 +213,7 @@ lab_ir_linked :: proc(called: map[string]bool, prepared: []Lab_IR_Prepared, pack
 			l.wants[i].object ||= object
 		}
 	}
+	for p in prepared do if p.lacks != {} do for b, i in packages do l.wants[i].lacks ||= b.pkg == p.pkg
 	if len(l.libraries) > 0 do append(&l.libraries, Library{arg = runtime, pkg = -1, given = true})
 	// A flag can mean more than what's linked, as `--export-dynamic` lets a library find a function of the program's by its name.
 	if flagged do give_all(&l)
@@ -219,6 +221,22 @@ lab_ir_linked :: proc(called: map[string]bool, prepared: []Lab_IR_Prepared, pack
 		lab_ir_choose_named(&l.choice)
 		if len(l.libraries) == 0 || !choose_libraries(&l) do break
 	}
+
+	// A library that can't be read may have anything, and then the linker says what's missing.
+	unmet := slice.to_dynamic(lab_ir_unmet(&l.choice, prepared))
+	for library in l.libraries do if library.given && len(unmet) > 0 {
+		path := kit_find_library(library.arg, dirs)
+		if path == "" do continue
+		readable := kit_each_name(path, &unmet, proc(unmet: ^[dynamic]Lab_IR_Unmet, name: string, defined: bool) -> bool {
+			for u, i in unmet do if defined && u.name == name {
+				ordered_remove(unmet, i)
+				break
+			}
+			return len(unmet) == 0
+		})
+		if !readable do clear(&unmet)
+	}
+	if len(unmet) > 0 do return {unmet = unmet[0]}
 
 	objects, prebuilt := make([dynamic]string), make([dynamic]string)
 	waits := ""
@@ -232,7 +250,7 @@ lab_ir_linked :: proc(called: map[string]bool, prepared: []Lab_IR_Prepared, pack
 		if arg.flag do append(&prebuilt, arg.text)
 		else if given do add_once(&prebuilt, arg.text)
 	}
-	return {objects[:], prebuilt[:], waits}
+	return {objects[:], prebuilt[:], waits, {}}
 }
 
 @(private = "file")
@@ -245,7 +263,7 @@ give_all :: proc(l: ^Linking) {
 //
 // The program can do without a library where its package says what it's for, as the library has something that the package's C or declarations have from
 // one, nothing that does is in the program, and the library has nothing that the program names for another reason, as `malloc`. One that isn't there
-// can't be linked anyway.
+// can't be linked anyway, and where part of the package's C couldn't be compiled, it's likely to be that part's.
 @(private = "file")
 choose_libraries :: proc(l: ^Linking) -> (more: bool) {
 	want :: proc(l: ^Linking, pkg: ^Package, name: string, in_use: bool) {
@@ -266,7 +284,7 @@ choose_libraries :: proc(l: ^Linking) -> (more: bool) {
 	look := false
 	for &library in l.libraries do if !library.given {
 		wants := &l.wants[library.pkg]
-		library.given = wants.in_use || wants.object || len(wants.names) == 0
+		library.given = (wants.in_use || wants.object || len(wants.names) == 0) && !(wants.lacks && kit_find_library(library.arg, l.dirs) == "")
 		look ||= !library.given
 	}
 	for o in l.choice.objects do if !o.in_program && o.from.linked do for names in ([2][]string{o.defines, o.weak}) do for name in names do look ||= !strings.has_prefix(name, "sl_")

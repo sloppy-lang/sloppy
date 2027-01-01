@@ -270,6 +270,7 @@ Lab_IR_Facts :: struct {
 	by_address: map[^Fn_Decl]bool, // one whose entry takes the address of each struct C takes by value, and of room for one C gives back
 	on_tasks:  map[string]bool, // each name that brings C that includes `tasks.h` into a program that calls it
 	tasks:     bool, // such C is in the program whatever it calls
+	partial:   map[^Package]bool, // one that links C that couldn't be compiled here: see Lab_IR_Lacks
 }
 
 // A declaration of a C macro that takes arguments, and the preparation of the headers that define it.

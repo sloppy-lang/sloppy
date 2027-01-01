@@ -26,6 +26,8 @@ import "core:sys/posix"
 //   facts.txt         each function's prototype, each struct's layout, the macros and typedefs
 //   manifest.txt      every file that was read with its SHA-256, and where an `#include` would have found one first, had it been there
 //
+// A file that couldn't be compiled for want of something that isn't the package's has manifest.txt alone, which says what: see kit_lacking.
+//
 // A system header (`extern "stdlib.h"`, with no such file in the package) gets facts.txt and manifest.txt only, for this machine's headers and C library.
 
 // Where a build with the kit keeps prepared C: `prepared-c` in the cache, apart for each sanitizer and the simulation, as each compiles it differently,
@@ -57,6 +59,7 @@ Kit_Prep :: struct {
 	problem: string,
 	read:     ^map[string]string, // what each file the last try read held before this one: see kit_prepare_source
 	saved:    string, // a file that changed while it was read, so nothing was kept
+	lacked:   Lab_IR_Lacks, // why the source couldn't be compiled when that was last tried
 }
 
 KIT_PREPARE_TRIES :: 5
@@ -66,12 +69,12 @@ KIT_PREPARE_TRIES :: 5
 // The manifest says what each file it read held, which is asked once the C compiler has read them. One saved meanwhile would be written down as
 // what it holds now, beside an object of what it held, and every later build would take that object as made from it. So where one changed since the
 // preparation began, it's done again, and what's kept is of files that held still.
-kit_prepare_source :: proc(prepared, source: string, headers: []string, package_dir, root: string, defines, cflags: []string) -> string {
+kit_prepare_source :: proc(prepared, source: string, headers: []string, package_dir, root: string, defines, cflags: []string, lacked := Lab_IR_Lacks{}) -> string {
 	read := make(map[string]string)
 	saved := ""
 	for _ in 0 ..< KIT_PREPARE_TRIES {
 		for path in read do read[path] = strings.clone(kit_sha(path))
-		k, why := kit_prep_begin(prepared, package_dir)
+		k, why := kit_prep_begin(prepared, package_dir, lacked)
 		if why != "" do return why
 		k.read = &read
 		problem := kit_prep_source(&k, prepared, source, headers, package_dir, root, defines, cflags)
@@ -100,17 +103,20 @@ kit_prepare_system :: proc(prepared, header: string) -> string {
 
 
 @(private = "file")
-kit_prep_begin :: proc(prepared, package_dir: string) -> (k: Kit_Prep, why: string) {
+kit_prep_begin :: proc(prepared, package_dir: string, lacked := Lab_IR_Lacks{}) -> (k: Kit_Prep, why: string) {
 	if prepared == "" do return k, "there's nowhere to keep what's made of it, as neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME to a directory for it."
 	no_clang: string
 	k.clang, no_clang = kit_clang()
 	if k.clang == "" do return k, fmt.tprintf("preparing a package's own C for `--backend` takes clang, once, and %s", no_clang)
-	run := run_child({k.clang, "-dumpmachine"}, capture = true)
-	machine := strings.trim_space(string(run.stdout))
-	// wasm32's facts, for the page's table, are prepared by wasi-sdk's clang, which is for that machine: see page_facts.odin.
-	wasm := strings.has_prefix(lab_target.triple, "wasm32-") && strings.has_prefix(machine, "wasm32-")
-	if run.code != 0 || !wasm && (!strings.has_prefix(machine, KIT_GCC_ARCH) || !strings.contains(machine, "linux")) {
-		return k, fmt.aprintf("preparing a package's own C needs a clang for Linux on %s, and %s is %s", LAB_HOST_ARCH == .X86_64 ? "x86-64" : "ARM64", k.clang, machine)
+	k.lacked = lacked
+	if lacked == {} {
+		run := run_child({k.clang, "-dumpmachine"}, capture = true)
+		machine := strings.trim_space(string(run.stdout))
+		// wasm32's facts, for the page's table, are prepared by wasi-sdk's clang, which is for that machine: see page_facts.odin.
+		wasm := strings.has_prefix(lab_target.triple, "wasm32-") && strings.has_prefix(machine, "wasm32-")
+		if run.code != 0 || !wasm && (!strings.has_prefix(machine, KIT_GCC_ARCH) || !strings.contains(machine, "linux")) {
+			return k, fmt.aprintf("preparing a package's own C needs a clang for Linux on %s, and %s is %s", LAB_HOST_ARCH == .X86_64 ? "x86-64" : "ARM64", k.clang, machine)
+		}
 	}
 	if err := make_directories(prepared); err != nil do return k, fmt.aprintf("can't make %s: %s", prepared, os.error_string(err))
 	template := strings.clone_to_cstring(fmt.tprintf("%s/.prepare-XXXXXX", prepared), context.temp_allocator)
@@ -1195,11 +1201,23 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		compiled = fmt.tprintf("%s/source.c", work)
 		if os.write_entire_file(compiled, transmute([]u8)fmt.tprintf("#include \"%s\"\n", source)) != nil do return fmt.tprintf("can't write %s", compiled)
 	}
+	// Each build asks again what it lacks, as a library can be there by now. The preprocessor says so alone.
+	if k.lacked != {} && kit_lacking(k, flags[:], includes, source, compiled) == k.lacked do return ""
 	_, in_every_link, every_link_ok := kit_system_names(k)
 	if !every_link_ok do return fail(k)
 	objects, object_rows := make([dynamic]string), make([dynamic]string)
 	append(&object_rows, LAB_IR_OBJECTS_FORMAT)
-	if !kit_compile(k, flags[:], includes, {"-MMD", "-MF", fmt.tprintf("%s/source.d", work)}, {"-c", compiled, "-o", fmt.tprintf("%s/%s", work, LAB_IR_FILE_OBJECT)}) do return fail(k)
+	manifest := make([dynamic]string)
+	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", lab_ir_prepared_target()), fmt.tprintf("source\t%s\t%s", source, kit_sha(source)),
+	       fmt.tprintf("package\t%s", package_dir), fmt.tprintf("root\t%s", root))
+	for d in defines do append(&manifest, fmt.tprintf("define\t%s", d))
+	if !kit_compile(k, flags[:], includes, {"-MMD", "-MF", fmt.tprintf("%s/source.d", work)}, {"-c", compiled, "-o", fmt.tprintf("%s/%s", work, LAB_IR_FILE_OBJECT)}) {
+		lacks := kit_lacking(k, flags[:], includes, source, compiled)
+		if lacks == {} do return fail(k)
+		append(&manifest, fmt.tprintf("lacks\t%s\t%s\t%s", lacks.header != "" ? "header" : "says", lacks.at, lacks.header != "" ? lacks.header : lacks.says))
+		if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
+		return kit_keep(k, {"manifest.txt"}, fmt.tprintf("%s/%s", prepared_dir, key)) ? "" : fail(k)
+	}
 	if !kit_prep_object(k, LAB_IR_FILE_OBJECT, in_every_link, &objects, &object_rows) do return fail(k)
 	defined := make(map[string]bool)
 	for row in object_rows do for kind in ([]string{"defines\t", "weak\t"}) do if strings.has_prefix(row, kind) do defined[row[len(kind):]] = true
@@ -1399,10 +1417,6 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	for s in kit_sorted_keys(exported) do append(&lines, fmt.tprintf("export\t%s", s))
 	if k.problem != "" do return fail(k)
 	if !kit_write(k, fmt.tprintf("%s/facts.txt", work), lines[:]) || !kit_write(k, fmt.tprintf("%s/objects.txt", work), object_rows[:]) do return fail(k)
-	manifest := make([dynamic]string)
-	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", lab_ir_prepared_target()), fmt.tprintf("source\t%s\t%s", source, kit_sha(source)),
-	       fmt.tprintf("package\t%s", package_dir), fmt.tprintf("root\t%s", root))
-	for d in defines do append(&manifest, fmt.tprintf("define\t%s", d))
 	for h in headers do append(&manifest, fmt.tprintf("header\t%s\t%s", h, kit_sha(h)))
 	for l in local do append(&manifest, fmt.tprintf("%s\t%s\t%s", l.kind, l.path, l.digest))
 	if !std {
@@ -1447,15 +1461,87 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	for name in objects do append(&manifest, fmt.tprintf("object\t%s\t%s", name, kit_sha(fmt.tprintf("%s/%s", work, name))))
 	for kind in ([]string{"objects", "facts"}) do append(&manifest, fmt.tprintf("%s\t%s.txt\t%s", kind, kind, kit_sha(fmt.tprintf("%s/%s.txt", work, kind))))
 	if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
-	out := fmt.tprintf("%s/out", work)
-	if make_directories(out) != nil do return fmt.tprintf("can't make %s", out)
 	append(&objects, "objects.txt", "facts.txt", "manifest.txt")
-	for name in objects {
-		from := fmt.tprintf("%s/%s", work, name)
-		if os.rename(from, fmt.tprintf("%s/%s", out, name)) != nil do return fmt.tprintf("can't move %s", from)
+	return kit_keep(k, objects[:], fmt.tprintf("%s/%s", prepared_dir, key)) ? "" : fail(k)
+}
+
+// Keeps these files of `work` as the preparation `to`.
+@(private = "file")
+kit_keep :: proc(k: ^Kit_Prep, names: []string, to: string) -> bool {
+	out := fmt.tprintf("%s/out", k.work)
+	if make_directories(out) != nil {
+		k.problem = fmt.aprintf("can't make %s", out)
+		return false
 	}
-	if !kit_publish(k, out, fmt.tprintf("%s/%s", prepared_dir, key)) do return fail(k)
-	return ""
+	for name in names {
+		from := fmt.tprintf("%s/%s", k.work, name)
+		if os.rename(from, fmt.tprintf("%s/%s", out, name)) != nil {
+			k.problem = fmt.aprintf("can't move %s", from)
+			return false
+		}
+	}
+	return kit_publish(k, out, to)
+}
+
+// What a file that couldn't be compiled lacks, or nothing where it's a mistake in the file, or may be one. It can lack a library's header, `#include <x.h>`
+// with no such file, or what its own `#error` asks for, and so can a header it includes. A header in quotes that isn't there is the package's own, by the
+// wrong name.
+//
+// A program that needs nothing the file defines is built without it, so this isn't for a file that does something unasked, in a constructor, say.
+@(private = "file")
+kit_lacking :: proc(k: ^Kit_Prep, flags, includes: []string, source, compiled: string) -> (lacks: Lab_IR_Lacks) {
+	text, err := os.read_entire_file(source, context.temp_allocator)
+	if err != nil || kit_mentions_unasked(string(text)) do return
+	said := run_child(slice.concatenate([][]string{{k.clang}, flags, includes, {"-E", "-fdiagnostics-show-category=name", "-fno-caret-diagnostics", "-o", "/dev/null", compiled}}), capture = true)
+	if said.cant_start != "" || said.code == 0 do return
+	// The first error, as `/app/sign.c:3:10: fatal error: 'openssl/evp.h' file not found [Lexical or Preprocessor Issue]`.
+	for line in strings.split_lines(string(said.stderr), context.temp_allocator) {
+		place, is, message := strings.partition(line, ": fatal error: ")
+		if is == "" do place, is, message = strings.partition(line, ": error: ")
+		if is == "" do continue
+		in_line := strings.last_index_byte(place, ':')
+		if in_line < 0 do return
+		at := place[:in_line]
+		if says := strings.trim_suffix(message, " [User-Defined Issue]"); len(says) < len(message) {
+			says, _ = strings.replace_all(says, "\t", " ")
+			says = strings.trim_space(says)
+			if len(says) > 2 && says[0] == '"' && says[len(says) - 1] == '"' do says = says[1:len(says) - 1]
+			return {says = says, at = at}
+		}
+		header := strings.trim_suffix(message, "' file not found [Lexical or Preprocessor Issue]")
+		if len(header) == len(message) || !strings.has_prefix(header, "'") || kit_byte_at(at, place[in_line + 1:]) != '<' do return
+		return {header = header[1:], at = at}
+	}
+	return
+}
+
+// Whether C has a word, in a comment too, for what a program does or keeps without a call to it: `constructor`, `__destructor__`, `section("x")`.
+@(private = "file")
+kit_mentions_unasked :: proc(text: string) -> bool {
+	end := 0
+	for at := 0; at < len(text); at = end {
+		end = at + 1
+		if !is_word_char(text[at]) do continue
+		for end < len(text) && is_word_char(text[end]) do end += 1
+		switch strings.trim(text[at:end], "_") {
+		case "constructor", "destructor": return true
+		case "section": if strings.has_prefix(strings.trim_left_space(text[end:]), "(") do return true
+		}
+	}
+	return false
+}
+
+// What a file has at a place that clang names, `/app/sign.c:3` and then the column.
+@(private = "file")
+kit_byte_at :: proc(at, column: string) -> u8 {
+	colon := strings.last_index_byte(at, ':')
+	line, line_ok := strconv.parse_int(at[colon + 1:])
+	in_line, column_ok := strconv.parse_int(column)
+	text, err := os.read_entire_file(at[:max(colon, 0)], context.temp_allocator)
+	if err != nil || !line_ok || !column_ok do return 0
+	lines := strings.split_lines(string(text), context.temp_allocator)
+	if line < 1 || line > len(lines) || in_line < 1 || in_line > len(lines[line - 1]) do return 0
+	return lines[line - 1][in_line - 1]
 }
 
 @(private = "file")
@@ -1644,7 +1730,7 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 	defer let_go(held)
 	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, kit = kit)
 	had := kit_prepared_headers(fmt.tprintf("%s/%s", prepared, key))
-	missing := false
+	missing := p.lacks != {}
 	for h in named do missing ||= !slice.contains(had, h)
 	if why == "" && !missing do return
 	// What another program that links it declared from is kept, while it's there.
@@ -1652,11 +1738,13 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 	for h in had do if path_exists(h) do append(&headers, h)
 	for h in named do if !slice.contains(headers[:], h) do append(&headers, h)
 	if !path_exists(source) do return p, lab_ir_import_error(pkg, l.pos, l.path, "there's no such file to link")
-	if problem := kit_prepare_source(prepared, source, headers[:], dir, root, l.defines, cflags); problem != "" {
+	if problem := kit_prepare_source(prepared, source, headers[:], dir, root, l.defines, cflags, why == "" ? p.lacks : {}); problem != "" {
 		return p, lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s", problem))
 	}
 	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, kit = kit)
 	if why != "" do why = lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s. Build it again", why))
+	// What a program could need it for, only an `extern` block says.
+	else if p.lacks != {} && len(declared) == 0 do why = lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s", lab_ir_lacks_said(&p)))
 	return
 }
 
@@ -1671,8 +1759,8 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, dir, root: st
 	defer let_go(held)
 	if path_exists(fmt.tprintf("%s/%s/manifest.txt", prepared, key)) {
 		at: Pos
-		_, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = header, pos = at}, dir, root, system)
-		if why == "" do return ""
+		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = header, pos = at}, dir, root, system)
+		if why == "" && p.lacks == {} do return ""
 	}
 	problem := system ? kit_prepare_system(prepared, header) : kit_prepare_source(prepared, whole, {whole}, dir, root, nil, cflags)
 	if problem != "" {

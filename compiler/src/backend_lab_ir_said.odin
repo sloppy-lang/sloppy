@@ -1,5 +1,6 @@
 package sloppy
 
+import "core:path/filepath"
 import "core:strings"
 
 // What a build says of a C import the program gets wrong: a declaration in an `extern` block that disagrees with its header in a way
@@ -14,6 +15,25 @@ lab_ir_mistake :: proc(pkg: ^Package, pos: Pos, end: int, message: string, help 
 	if end <= pos.offset do end = pos.offset + 1
 	report(pkg.file, pos, end, message, help)
 	return LAB_IR_REPORTED
+}
+
+// What to do about a library's header that isn't there.
+INSTALL_HEADER :: "Install the library that has this header, or link it as `pkg:name` if pkg-config knows it."
+
+// Why a file that a package links couldn't be compiled here: see Lab_IR_Lacks.
+lab_ir_lacks_said :: proc(p: ^Lab_IR_Prepared) -> string {
+	file := shown_path(p.source)
+	if p.lacks.header == "" do return tprintf("`%s` can't be compiled here: %s", file, p.lacks.says)
+	path, _, _ := strings.partition(p.lacks.at, ":")
+	return tprintf("`%s` needs `<%s>`, which isn't there%s", file, p.lacks.header, path == p.source ? "" : tprintf(" (`%s` includes it)", shown_path(p.lacks.at)))
+}
+
+// Says that the program needs something from such a file, where the package links it.
+lab_ir_say_unmet :: proc(u: Lab_IR_Unmet) -> string {
+	p := u.from
+	help := tprintf("The program needs `%s` from `%s`.", u.name, filepath.base(p.source))
+	if p.lacks.header != "" do help = strings.concatenate({INSTALL_HEADER, " ", help})
+	return lab_ir_mistake(p.pkg, p.link.pos, p.link.end, lab_ir_lacks_said(p), help)
 }
 
 // What's written in the program from `pos` to `end`, as a message quotes it: `cint`, `out i32`, `pointer Bytes`.

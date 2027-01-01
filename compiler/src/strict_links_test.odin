@@ -694,6 +694,111 @@ a_library_is_needed_only_for_the_c_that_calls_it :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// C that needs a library's header that isn't there, or whose own `#error` says it can't be compiled here, is an error only in a program that needs something from
+// it. So a package can be used where a library that only a part of it needs isn't there. What's likely a mistake in the package is an error in every program that
+// imports it, and so is C that would do something unasked.
+@(test)
+c_that_cant_be_compiled_here_is_needed_only_where_its_called :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux do return
+	env, cache := fresh_cache("uncompiled")
+	defer os.remove_all(cache)
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	far :: "#include \"shelf.h\"\nint64_t shelf_far(int64_t n) { return 3 * n; }\n"
+	missing :: "#include <far/real.h>\n"
+	needs :: "shelf/shelf.slop:2:6: error: `shelf/far.c` "
+	Case :: struct {
+		name:      string,
+		far:       string, // shelf/far.c
+		near_says: string, // what a program says or prints that calls nothing in it
+		far_says:  string, // and one that does
+	}
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"near.slop", "import shelf\n\nfn main() { print(\"${shelf.near(20)}\") }\n"},
+		{"far.slop", "import shelf\n\nfn main() { print(\"${shelf.far(20)}\") }\n"},
+		{"shelf/shelf.slop", "link \"near.c\"\nlink \"far.c\"\n\nextern \"shelf.h\" checked {\n  fn shelf_near(n: int): int\n  fn shelf_far(n: int): int\n}\n\npub fn near(n: int): int { return shelf_near(n) }\npub fn far(n: int): int { return shelf_far(n) }\n"},
+		{"shelf/shelf.h", "#include <stdint.h>\nint64_t shelf_near(int64_t n);\nint64_t shelf_far(int64_t n);\n"},
+		{"shelf/near.c", "#include \"shelf.h\"\nint64_t shelf_near(int64_t n) { return n + 1; }\n"},
+		{"shelf/all.h", missing},
+		{"include/far/real.h", ""},
+	})
+	write :: proc(t: ^testing.T, dir, name, text: string) {
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, name), text) == nil, name)
+	}
+	// What it prints where it's right, or what it says.
+	run :: proc(dir: string, env: []string, args: ..string) -> string {
+		code, output := sloppy_in_env(dir, env, ..args)
+		return fmt.aprintf("%s%s", code == 0 ? "" : "refused: ", output)
+	}
+	install :: "help: Install the library that has this header, or link it as `pkg:name` if pkg-config knows it. The program needs `shelf_far` from `far.c`."
+	for one in ([]Case {
+		{"a library's header", missing + far, "21\n", needs + "needs `<far/real.h>`, which isn't there\n"},
+		{"one that a header of the package includes", "#include \"all.h\"\n" + far, "21\n", needs + "needs `<far/real.h>`, which isn't there (`shelf/all.h:1` includes it)\n"},
+		{"what its own `#error` says", "#error \"it takes FAR's version 3\"\n" + far, "21\n", needs + "can't be compiled here: it takes FAR's version 3\n"},
+		{"a header of the package's own", "#include \"far/real.h\"\n" + far, "", "fatal error: 'far/real.h' file not found"},
+		{"a mistake", "int shelf = more;\n" + far, "", "error: use of undeclared identifier 'more'"},
+		{"a mistake the preprocessor finds", "#if FAR(3)\n#endif\n" + far, "", "error: function-like macro 'FAR' is not defined"},
+		{"a file that runs something by itself", missing + "__attribute__((constructor)) static void starts(void) {}\n" + far, "", "fatal error: 'far/real.h' file not found"},
+		{"one that keeps something", missing + "__attribute__((used, __section__ (\"kept\"))) static int kept = 1;\n" + far, "", "fatal error: 'far/real.h' file not found"},
+		{"one with a longer word", missing + "int intersection(int);\nvoid constructors(void);\n" + far, "21\n", needs + "needs `<far/real.h>`, which isn't there\n"},
+	}) {
+		write(t, dir, "shelf/far.c", one.far)
+		for program in ([]string{"near.slop", "far.slop"}) {
+			said := run(dir, env, "run", program)
+			if program == "near.slop" && one.near_says != "" {
+				testing.expectf(t, said == one.near_says, "%s, and nothing calls it:\n%s", one.name, said)
+				continue
+			}
+			testing.expectf(t, strings.has_prefix(said, "refused: ") && strings.contains(said, one.far_says), "%s, in %s:\n%s", one.name, program, said)
+			if strings.contains(one.far_says, "needs `") do testing.expectf(t, strings.contains(said, install), "%s, and what to do:\n%s", one.name, said)
+		}
+	}
+
+	// A release asks the same, and a build where the header is there by then finds it.
+	write(t, dir, "shelf/far.c", missing + far)
+	said := run(dir, env, "run", "--release", "near.slop")
+	testing.expect_value(t, said, "21\n")
+	said = run(dir, env, "run", "--release", "far.slop")
+	testing.expectf(t, strings.contains(said, needs), "--release:\n%s", said)
+	said = run(dir, overriding(env, {fmt.aprintf("CPATH=%s/include", dir)}), "run", "far.slop")
+	testing.expect_value(t, said, "60\n")
+
+	// Its author is told by a check of the package, and who uses it isn't.
+	warning :: "shelf.slop:2:6: warning: `far.c` needs `<far/real.h>`, which isn't there\n  help: Install the library that has this header, or link it as `pkg:name` if pkg-config knows it. Until then, only a program that needs nothing from `far.c` can be built here.\n"
+	said = run(fmt.aprintf("%s/shelf", dir), env, "check", "shelf.slop")
+	testing.expect_value(t, said, warning)
+	said = run(dir, env, "check", "near.slop")
+	testing.expect_value(t, said, "")
+
+	// What's called from C counts, and the file that has it is the one that's named. Where another has it too, the program has that one's.
+	write(t, dir, "shelf/near.c", "#include \"shelf.h\"\nint64_t shelf_far_off(void);\nint64_t shelf_near(int64_t n) { return n + shelf_far_off(); }\n")
+	write(t, dir, "shelf/far.c", missing + far + "int64_t shelf_far_off(void) { return 2; }\n")
+	said = run(dir, env, "run", "near.slop")
+	testing.expectf(t, strings.contains(said, needs) && strings.contains(said, "The program needs `shelf_far_off` from `far.c`."), "what C calls:\n%s", said)
+	package_of :: proc(links: string) -> string {
+		return strings.concatenate({links, "\nextern \"shelf.h\" checked {\n  fn shelf_near(n: int): int\n  fn shelf_far(n: int): int\n}\n\npub fn near(n: int): int { return shelf_near(n) }\npub fn far(n: int): int { return shelf_far(n) }\n"})
+	}
+	write(t, dir, "shelf/off.c", "#include <off/real.h>\n#include \"shelf.h\"\nint64_t shelf_far_off(void) { return 3; }\n")
+	write(t, dir, "shelf/far.c", missing + far)
+	write(t, dir, "shelf/shelf.slop", package_of("link \"near.c\"\nlink \"far.c\"\nlink \"off.c\"\n"))
+	said = run(dir, env, "run", "near.slop")
+	testing.expectf(t, strings.contains(said, "shelf/shelf.slop:3:6: error: `shelf/off.c` needs `<off/real.h>`, which isn't there\n"), "one of two:\n%s", said)
+	write(t, dir, "shelf/off.c", "#include \"shelf.h\"\nint64_t shelf_far_off(void) { return 4; }\nint64_t shelf_far(int64_t n) { return 5 * n; }\n")
+	said = run(dir, env, "run", "far.slop")
+	testing.expectf(t, said == "100\n", "one that another file has:\n%s", said)
+
+	// Nor is the library it's for.
+	write(t, dir, "shelf/near.c", "#include \"shelf.h\"\nint64_t shelf_near(int64_t n) { return n + 1; }\n")
+	write(t, dir, "shelf/shelf.slop", package_of("link \"near.c\"\nlink \"far.c\"\nlink \"shelf_real\"\n"))
+	for way in ([]string{"--release", "--sanitize"}) {
+		said = run(dir, env, "run", way, "near.slop")
+		testing.expectf(t, said == "21\n", "without its library either, with %s:\n%s", way, said)
+	}
+	said = run(dir, env, "run", "far.slop")
+	testing.expectf(t, strings.contains(said, needs), "without its library either:\n%s", said)
+}
+
 // The compiler's word on a mistake in linked C is only said where it's true: a function an `extern` block declares that a linked file calls without
 // its header is that file's error, in the C compiler's words, and not the block's; and a header's `static` function isn't what two linked files both
 // define. A header that defines what's called, which one linked file includes, has nothing wrong with it.
