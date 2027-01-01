@@ -9,7 +9,7 @@ lab_reply_set :: proc(t: ^Type) -> bool {
 	if t == nil || t.kind != .Set || len(type_members(t)) < 2 || !lab_result_closed(t) do return false
 	for m in type_members(t) {
 		m := prune(m)
-		simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_held_option(m) || lab_option_type(m) || lab_result_type(m) ||
+		simple := lab_simple_type(m) || lab_raw_pointer(m) || lab_interface(m) || lab_ref_option(m) || lab_held_option(m) || lab_option_type(m) || lab_result_type(m) ||
 		          lab_number_type(m) || lab_decimal_type(m) || lab_string_wrapper(m) || lab_float_word(m) || lab_char_type(m) || lab_f32_type(m)
 		if simple do continue
 		if !lab_reference(lab_kind(m)) do return false
@@ -45,7 +45,7 @@ lab_set_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type) -> (int, 
 		return lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 	}
 	from_kind := lab_result_value_kind(from)
-	if kind != from_kind || !lab_reference(kind) && !lab_simple_type(from) && !lab_number_type(from) && !lab_char_type(from) && !lab_float_word(from) do return 0, false
+	if kind != from_kind || !lab_reference(kind) && !lab_simple_type(from) && !lab_raw_pointer(from) && !lab_number_type(from) && !lab_char_type(from) && !lab_float_word(from) do return 0, false
 	return lab_box_conversion(l, e, id, to, convert)
 }
 
@@ -216,7 +216,7 @@ lab_set_pattern :: proc(l: ^Lab_Lowering, t: ^Type, box, tag: int, p: ^Pattern, 
 	if pat, typed := p.v.(Pat_Typed); typed && pat.name == "_" do return true
 	item := members[at]
 	item_kind := lab_result_value_kind(item)
-	if !lab_reference(item_kind) && !lab_simple_type(item) && !lab_ref_option(item) && !lab_held_option(item) && !lab_option_type(item) && !lab_result_type(item) &&
+	if !lab_reference(item_kind) && !lab_simple_type(item) && !lab_raw_pointer(item) && !lab_ref_option(item) && !lab_held_option(item) && !lab_option_type(item) && !lab_result_type(item) &&
 	   !lab_number_type(item) && !lab_char_type(item) && !lab_float_type(item) && !lab_f32_type(item) && !lab_float_word(item) && !lab_interface(item) {
 		return false
 	}

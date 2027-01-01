@@ -67,7 +67,7 @@ lab_ir_helper_id :: proc(t: ^Type, iface: ^Type = nil) -> int {
 
 lab_ir_alias :: proc(t: ^Type) -> bool {
 	return t != nil && t.kind == .Named && t.info.kind == .Distinct &&
-	       (lab_heap_wrapper(t) || lab_decimal_type(t) || lab_wrapped_option(t) != nil || lab_held_wrapper(t))
+	       (lab_heap_wrapper(t) || lab_raw_pointer(t) || lab_decimal_type(t) || lab_wrapped_option(t) != nil || lab_held_wrapper(t))
 }
 
 // The memory builders share these layout descriptors with the mixed

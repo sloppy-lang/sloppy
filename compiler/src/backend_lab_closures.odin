@@ -6,7 +6,7 @@ import "core:slice"
 // around inline C values, and some IR integers are really pointer bits.
 // Neither has this calling convention.
 lab_lambda_kind :: proc(t: ^Type) -> Lab_Kind {
-	if lab_simple_type(t) do return lab_kind(t)
+	if lab_simple_type(t) || lab_raw_pointer(t) do return lab_kind(t)
 	if !lab_result_closed(t) || !lab_move_slot_type(t) || lab_movable_owner(t) do return .Void
 	ct := lab_box_ctype(t)
 	if !ct.heap || !ct.rc do return .Void
@@ -19,7 +19,7 @@ lab_lambda_kind :: proc(t: ^Type) -> Lab_Kind {
 lab_callback_result :: proc(t: ^Type) -> bool {
 	if !lab_result_closed(t) || lab_raw_pointer(t) do return false
 	if lab_movable_owner(t) do return lab_kind(t) == .Obj && lab_box_ctype(t).heap
-	if lab_option_type(t) && !lab_ref_option(t) do return !lab_raw_pointer(prune(t.args[0]))
+	if lab_option_type(t) && !lab_ref_option(t) do return true
 	return lab_float_word(t) || lab_char_type(t) || lab_number_type(t) || lab_nullable(t) ||
 	       lab_result_inner(t) || lab_enum(t)
 }
@@ -41,7 +41,6 @@ lab_callback_word :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, takes: bool, 
 		l.locals[b] = lab_argument(l, .Obj, takes)
 		append(keys, lab_record_key(t))
 	case lab_option_type(t):
-		if lab_raw_pointer(prune(t.args[0])) do return false
 		present := lab_argument(l, .Bool, false)
 		l.options[b] = {present, lab_argument(l, .I64, false)}
 		append(keys, "", "")

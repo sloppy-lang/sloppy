@@ -45,6 +45,8 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	case lab_interface(t):
 		ct.rc = true
 		ct.held, ct.held_drop = ct.lab_id, aprintf("lab_drop_%s", ct.lab_id)
+	case lab_raw_pointer(t):
+		ct.name = "int64_t" // its bits, which nothing here follows or counts
 	case lab_erased(t), lab_pool_held(t), lab_log_held(t):
 		// A counted reference to the concrete cell, config or pool state.
 		ct.heap, ct.rc, ct.name = true, true, "SlObj *"

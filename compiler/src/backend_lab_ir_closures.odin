@@ -86,7 +86,7 @@ lab_ir_cancel_work :: proc(g: ^Gen, env: Lab_Closure) -> ^Lab_Function {
 lab_ir_closure_word :: proc(g: ^Gen, t: ^Type) -> bool {
 	if !lab_result_closed(t) do return false
 	if lab_simple_type(t) || lab_float_word(t) || lab_number_type(t) || lab_char_type(t) || t.kind == .Void do return true
-	if lab_string_wrapper(t) || lab_db_handle(t) || lab_extern_handle(t) do return lab_ir_require(g, t)
+	if lab_string_wrapper(t) || lab_db_handle(t) || lab_extern_handle(t) || lab_raw_pointer(t) do return lab_ir_require(g, t)
 	if lab_bytes(t) || lab_mut_bytes(t) || lab_weak(t) || lab_heap_wrapper(t) || lab_boxed_number(t) do return lab_ir_require(g, t)
 	if !lab_closure_type(t) && !lab_channel(t) && !lab_task_handle(t) && !lab_atom(t) && !lab_counter(t) && !lab_shared_map(t) &&
 	   !(t.kind == .Named && (is_list(t.info) || is_table(t.info) || t.info == chars_info || t.info == graphemes_info)) &&

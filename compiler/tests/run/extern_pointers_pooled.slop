@@ -1,0 +1,27 @@
+// What `blocking` C takes, returns and leaves can be a pointer without `drops`, in a program with tasks too.
+link "support/extern_pointers.c"
+
+extern "support/extern_pointers.h" checked {
+  type Node = "Node *"
+  blocking fn node_first(): Node
+  blocking fn node_next(node: Node): Node?
+  blocking fn node_number(node: Node): int
+  blocking fn node_count(first: Node?): int
+  blocking fn node_find(number: int, found: out Node): bool
+}
+
+fn main() {
+  scope s {
+    s.spawn(() => print("${node_number(node_first())}")) // expect: 1
+  }
+  var at: Node? = Some(node_first())
+  while let node = at {
+    at = node_next(node)
+    print("${node_number(node)}, then ${node_count(at)}")
+  }
+  // expect: 1, then 2
+  // expect: 2, then 1
+  // expect: 3, then 0
+  let (found, node) = node_find(2)
+  print("${found} ${node_count(node)} ${debug(node_find(9))}") // expect: true 2 (false, None)
+}

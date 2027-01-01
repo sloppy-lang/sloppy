@@ -56,7 +56,7 @@ lab_result_type :: proc(t: ^Type) -> bool {
 		// also be forwarded when it has a supported held layout.
 		for m in type_members(err) {
 			m := prune(m)
-			simple := lab_simple_type(m) || lab_interface(m) || lab_nullable(m) || lab_option_type(m) || lab_held_option(m) || lab_nominal_int(m) || lab_string_wrapper(m)
+			simple := lab_simple_type(m) || lab_raw_pointer(m) || lab_interface(m) || lab_nullable(m) || lab_option_type(m) || lab_held_option(m) || lab_nominal_int(m) || lab_string_wrapper(m)
 			// Strict enums use the same tagged heap layout as other
 			// unions, including when held by an error set.
 			if simple || lab_enum(m) || lab_result_type(m) do continue
@@ -67,7 +67,7 @@ lab_result_type :: proc(t: ^Type) -> bool {
 	}
 	// A Result or a held option as the error, as `Result<int, Result<int, string>>`, is held in a box of its own, as one as the value is: asked
 	// last, as this is asked of every Result and the rest answer for most.
-	if !lab_simple_type(err) && !lab_reference(lab_kind(err)) && !lab_held_wrapper(err) && !lab_float_type(err) && !lab_float_word(err) && !lab_nullable(err) && !lab_option_type(err) &&
+	if !lab_simple_type(err) && !lab_raw_pointer(err) && !lab_reference(lab_kind(err)) && !lab_held_wrapper(err) && !lab_float_type(err) && !lab_float_word(err) && !lab_nullable(err) && !lab_option_type(err) &&
 	   !lab_result_type(err) && !lab_held_option(err) && !(lab_word_number(err) || lab_decimal_type(err)) {return false}
 	return true
 }
@@ -398,7 +398,7 @@ lab_wrapper :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion) -
 		t = prune(t.args[0])
 	}
 	if conv.info != t.info do return 0, false
-	if !lab_string_wrapper(t) && !lab_nominal_int(t) && !lab_heap_wrapper(t) && !lab_float_word(t) && !lab_f32_type(t) do return 0, false
+	if !lab_string_wrapper(t) && !lab_nominal_int(t) && !lab_heap_wrapper(t) && !lab_float_word(t) && !lab_f32_type(t) && !lab_raw_pointer(t) do return 0, false
 	base := lab_wrapper_base(t)
 	if base == nil do return 0, false
 	arg := v.args[0].value

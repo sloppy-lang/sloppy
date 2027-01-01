@@ -199,7 +199,7 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 		self = v.words[0]
 		c.fn.params[self], c.fn.code[self].kind = .Obj, .Obj
 	}
-	showing, inner := t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info), -1
+	showing, inner := t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info) && !lab_raw_pointer(t), -1
 	if showing {
 		if self < 0 do return nil
 		inner = lab_con_showing(&c, b, self)
@@ -225,7 +225,7 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 		})
 	case .Named:
 		switch {
-		case hides_its_insides(t) || lab_channel(t):
+		case hides_its_insides(t) || lab_channel(t) || lab_raw_pointer(t):
 			lab_con_say(&c, b, t.info.name)
 		case is_by_value_union(t.info), t.info.kind == .Union:
 			base, at, tag: int

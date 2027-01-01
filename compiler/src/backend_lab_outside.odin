@@ -1037,12 +1037,11 @@ lab_ir_slot_text :: proc(t: ^Type) -> bool {
 	return types_equal(t, t_string)
 }
 
-// An `out` handle, which C leaves its pointer to, and which comes back as a `T?`.
+// An `out` handle or plain pointer, which C leaves its pointer to, and which comes back as a `T?`.
 lab_ir_slot_handle :: proc(t: ^Type) -> bool {
 	if t == nil do return false
-	t := canon(t)
-	if t.kind == .Named && t.info == option_info && len(t.args) == 1 && t.args[0] != nil do t = canon(t.args[0])
-	return is_handle(t)
+	t := lab_slot_handle_type(t)
+	return is_handle(t) || lab_raw_pointer(t)
 }
 
 @(private = "file")
@@ -1168,9 +1167,9 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 		// An optional text or handle is a pointer or NULL by the time it's handed over.
 		if t.kind == .Named && t.info == option_info && len(t.args) == 1 {
 			inner := canon(t.args[0])
-			if inner.kind == .Prim && inner.prim == .String || is_handle(inner) do continue
+			if inner.kind == .Prim && inner.prim == .String || is_handle(inner) || lab_raw_pointer(inner) do continue
 		}
-		if t.kind != .Prim && !is_handle(t) && !runtime || c_struct_of(t) != nil do return nil
+		if t.kind != .Prim && !is_handle(t) && !lab_raw_pointer(t) && !runtime || c_struct_of(t) != nil do return nil
 	}
 	at, width, size := blocking_fields(f)
 	c: Lab_Con
@@ -1557,6 +1556,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			lab_mem_land(&c.b, none)
 			append(&args, Passed{lab_mem_op(&c.b, .Load, .I64, data), 'p'}, Passed{lab_mem_op(&c.b, .Load, .I64, length), 'i'})
 		case c_struct_of(t) != nil, !runtime && is_c_bytes(t): return nil
+		case inner != nil && !object && lab_raw_pointer(inner): append(&args, Passed{i, 'p'}) // NULL for `None` already
 		case inner != nil:
 			if !object || !lab_ref_option(t) do return nil
 			text := inner.kind == .Prim
@@ -1748,9 +1748,13 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		for slot, k in slots {
 			x := sig.params[slot.param]
 			if x.kind != .Out || !lab_ir_slot_handle(x.resolved) do continue
+			left := lab_mem_op(&c.b, .Read, .I64, slot.room, width = 8)
+			if lab_raw_pointer(lab_slot_handle_type(x.resolved)) {
+				handles[k] = lab_mem_op(&c.b, .Slot, .Slot, left) // C's own still
+				continue
+			}
 			drop := lab_box_ctype(lab_slot_handle_type(x.resolved)).drop_fn
 			if drop == "" do return nil
-			left := lab_mem_op(&c.b, .Read, .I64, slot.room, width = 8)
 			at := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
 			none := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, left, 0))
 			lab_mem_op(&c.b, .Store, .Void, at, lab_word(&c, handle_of(&c, left, drop)))
@@ -1794,7 +1798,8 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		}
 		if !c.ok do return nil
 		if len(parts) == 1 {
-			lab_mem_op(&c.b, .Return, a = parts[0])
+			if call.result == .Optional do optional(&c, parts[0])
+			else do lab_mem_op(&c.b, .Return, a = parts[0])
 			return lab_con_end(&c)
 		}
 		whole := lab_box_ctype(ret)
@@ -1879,7 +1884,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			// An address that only C knows what's at.
 			r := go(&c, thunk, f, name, args[:], "p")
 			unwind(&c, s)
-			lab_mem_op(&c.b, .Pair, .Void, lab_con_pick(&c, lab_con_is(&c, r, 0), lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)), r)
+			optional(&c, r)
 			break
 		}
 		// `Db?` is only ever what a driver's open gives. A checked
@@ -1971,6 +1976,12 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	case: return nil
 	}
 	return lab_con_end(&c)
+}
+
+// Returns a pointer that stays C's as a `T?`, whose tag is 0 for Some.
+@(private = "file")
+optional :: proc(c: ^Lab_Con, r: int) {
+	lab_mem_op(&c.b, .Pair, .Void, lab_con_pick(c, lab_con_is(c, r, 0), lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)), r)
 }
 
 @(private = "file")

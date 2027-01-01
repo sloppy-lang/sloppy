@@ -1,0 +1,94 @@
+// A pointer of C's without `drops` can be kept wherever a value can: in a record, a union, a list, a map, a tuple and a closure, and as an
+// error. It can have methods, and it's shown as its type's name, as a handle is.
+import std/collections { Map }
+
+link "support/extern_pointers.c"
+
+extern "support/extern_pointers.h" checked {
+  type Node = "Node *"
+  fn node_first(): Node
+  fn node_next(node: Node): Node?
+  fn node_number(node: Node): int
+  fn node_count(first: Node?): int
+  fn node_find(number: int, found: out Node): bool
+}
+
+type Place = { node: Node, name: string }
+
+type At = | Here(Node) | Nowhere
+
+type Cursor(Node)
+
+fn Node.label(self): string { return "node ${node_number(self)}" }
+
+fn same<T>(x: T): T { return x }
+
+fn place(name: string, node: Node): Place { return Place { node, name } }
+
+fn say(at: At) {
+  match at {
+    .Here(node) => print("here: ${node_number(node)}"),
+    .Nowhere => print("nowhere"),
+  }
+}
+
+fn missing(number: int): Result<int, Node> {
+  let (_, found) = node_find(number)
+  return match found { Some(node) => Err(node), None => Ok(number) }
+}
+
+fn named(it: Node | string): string {
+  return match it { node: Node => node.label(), name: string => name }
+}
+
+fn main() {
+  let first = same(node_first())
+  let here = place("first", first)
+  print("${here.name}: ${node_number(here.node)}, ${here == Place { node: first, name: "first" }}") // expect: first: 1, true
+  print(debug(here)) // expect: Place { node: Node, name: "first" }
+  say(.Here(here.node)) // expect: here: 1
+  say(.Nowhere) // expect: nowhere
+
+  var all = MutList.empty<Node>()
+  var at: Node? = Some(first)
+  while let node = at {
+    all.push(node)
+    at = node_next(node)
+  }
+  print("${all.freeze().map(node => node_number(node))}") // expect: [1, 2, 3]
+
+  let pairs = [1, 2].map(n => (n, all[n]))
+  for (n, node) in pairs { print("${n}: ${node_number(node)}") }
+  // expect: 1: 2
+  // expect: 2: 3
+
+  let byName = Map.empty<string, Node>().put("last", all[2])
+  print("${node_number(byName.get("last") ?? first)}") // expect: 3
+
+  let next: fn(Node): Node? = node => node_next(node)
+  let number: fn(Node?): int = node => match node { Some(n) => node_number(n), None => 0 }
+  print("${number(next(first))} ${number(next(all[2]))}") // expect: 2 0
+  let second = next(first)
+  let later = () => node_number(first) + number(second)
+  print("${later()}") // expect: 3
+
+  print("${first} ${debug(second)} ${[first]}") // expect: Node Some(Node) [Node]
+  print(debug(here, total: 100)) // expect: Place { node: Node, name: "first" }
+
+  for number in [2, 9] {
+    match missing(number) {
+      Ok(free) => print("${free} is free"),
+      Err(node) => print("${node.label()} is there"),
+    }
+  }
+  // expect: node 2 is there
+  // expect: 9 is free
+  print(debug((missing(2), missing(9)))) // expect: (Err(Node), Ok(9))
+  print("${named(first)}, ${named("a name")}") // expect: node 1, a name
+
+  // `None` is NULL.
+  print("${node_count(first)} ${node_count(next(first))} ${node_count(None)}") // expect: 3 2 0
+
+  let cursor = Cursor(first)
+  print("${cursor.value.label()}, ${cursor}") // expect: node 1, Node
+}

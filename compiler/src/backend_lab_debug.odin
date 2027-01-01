@@ -203,6 +203,8 @@ lab_debug_value :: proc(d: ^Lab_Debug_Types, raw: ^Type, word: bool) -> int {
 	if lab_ir_alias(t) {
 		if b := lab_wrapper_base(t); b != nil && lab_ir_layout(g, b) == lab_ir_layout(g, t) do return one_value(d, t, lab_debug_value(d, b, word))
 	}
+	// What C has there is C's, so a debugger shows where it is.
+	if lab_raw_pointer(t) do return one_value(d, t, pointer(d, 0))
 	ct := lab_ir_layout(g, t)
 	if ct == nil do return 0
 	// An option of an object is its address, or null for None.

@@ -1697,6 +1697,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if base := lab_body_type(l, v.base); kind == .Str && lab_json_opaque(base) && is_one_value(base) {
 			return lab_json_member(l, v, t, base, e.pos)
 		}
+		if base != nil && lab_raw_pointer(base) && reads_held(base, v.name) do return lab_expr(l, v.base)
 		if kind == .I64 && base != nil && lab_nominal_int(base) {
 			if reads_held(base, v.name) do return lab_number_value(l, v.base, base)
 			inner := prune(lab_wrapper_base(base))
@@ -1773,7 +1774,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			if conv.info != bytes_info || v.asks || call_made(v) != nil || len(v.args) != 1 do return 0, false
 			return lab_bytes_cast(l, e, v.args[0].value)
 		}
-		if conv, ok := e.res.(Res_Conversion); ok && (lab_string_wrapper(t) || lab_heap_wrapper(t)) {
+		if conv, ok := e.res.(Res_Conversion); ok && (lab_string_wrapper(t) || lab_heap_wrapper(t) || lab_raw_pointer(t)) {
 			return lab_wrapper(l, e, v, conv)
 		}
 		if conv, ok := e.res.(Res_Conversion); ok && kind == .I64 do return lab_number_conversion(l, e, v, conv)
@@ -2400,7 +2401,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, gap: ^Lab_Gap = nil) -> bool {
 		if i == 0 && result_self do kind = .Obj
 		if kind == .Void do return false
 		if i < offset && kind != .Obj && f.default_self == nil && f.owner != option_info &&
-		   !lab_text_self(f, t) && !lab_string_wrapper(t) {
+		   !lab_text_self(f, t) && !lab_string_wrapper(t) && !lab_raw_pointer(t) {
 			return false
 		}
 		binding := i < offset ? f.self_binding : f.bindings[i - offset]

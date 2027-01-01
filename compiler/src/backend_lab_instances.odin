@@ -193,7 +193,7 @@ lab_simple_type :: proc(t: ^Type) -> bool {
 // Only ordinary one-word values. A named heap object keeps its concrete
 // layout key; special aggregate ABIs and closures aren't interchangeable.
 lab_instance_type :: proc(t: ^Type) -> bool {
-	return lab_simple_type(t) || lab_string_wrapper(t) || t != nil && t.kind == .Named && lab_kind(t) == .Obj
+	return lab_simple_type(t) || lab_raw_pointer(t) || lab_string_wrapper(t) || t != nil && t.kind == .Named && lab_kind(t) == .Obj
 }
 
 // The checked tree is shared. Substitute through the entire type, including

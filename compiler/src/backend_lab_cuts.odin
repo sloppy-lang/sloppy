@@ -54,7 +54,7 @@ show :: proc(c: ^Lab_Con, b, k: int, t: ^Type, v: Lab_Con_Value, top := false) {
 	case top && t.kind == .Prim && t.prim == .Char:
 		run(c, "sl_b_char", {word(b), v})
 		over(c, b, k)
-	case hides_its_insides(t): lab_con_cut_say(c, b, k, t.info.name)
+	case hides_its_insides(t) || lab_raw_pointer(t): lab_con_cut_say(c, b, k, t.info.name)
 	case:
 		// Discover recursive formatters by layout.
 		p := c.g.ir_only

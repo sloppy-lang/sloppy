@@ -296,6 +296,13 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 				at += 1
 				continue
 			}
+			if lab_raw_pointer(t) {
+				// An address says nothing to who reads it, and differs each time. As a handle does, it shows its type's name.
+				_ = lab_expr(l, part) or_return
+				args[at] = lab_literal(l, shown_as(t, debug).info.name)
+				at += 1
+				continue
+			}
 			seen := make(map[^Type]bool, context.temp_allocator)
 			if !lab_ir_show(l.gen, t, &seen, debug) do return 0, false
 			// A float type of one's own with no show of its own is shown as its float, below.

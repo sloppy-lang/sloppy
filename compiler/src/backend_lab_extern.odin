@@ -68,10 +68,11 @@ lab_log_held :: proc(t: ^Type) -> bool {
 	       t.info.pkg != nil && t.info.pkg.lib != nil && t.info.pkg.lib.name == "log" && t.info.drops == nil
 }
 
-// A plain foreign pointer with no drop function or special runtime wrapper.
-// Sloppy never owns it, so the IR carries only the raw pointer bits.
+// A plain foreign pointer with no drop function or special runtime wrapper,
+// or a distinct type of one. Sloppy never owns it, so the IR carries only
+// the raw pointer bits.
 lab_raw_pointer :: proc(t: ^Type) -> bool {
-	t := prune(t)
+	t := lab_wrapper_leaf(t)
 	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.drops != nil do return false
 	if is_sql_pkg(t.info.pkg) do return false
 	return !lab_log_held(t)
@@ -411,6 +412,14 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			// A handle is borrowed, even on a last read. The
 			// owner stays in its frame through this call and its guard.
 			call.args[i] = lab_expr(l, arg) or_return
+		} else if adapted && lab_option_type(t) && lab_raw_pointer(t.args[0]) {
+			// NULL for `None`, whatever its payload's word is.
+			opt := lab_option(l, arg) or_return
+			slot := lab_add(l, {op = .Slot, kind = .Slot, a = opt.value})
+			some := lab_add(l, {op = .When, a = opt.present})
+			lab_add(l, {op = .Store, a = slot, b = lab_add(l, {op = .Const, kind = .I64})})
+			l.fn.code[some].target = len(l.fn.code)
+			call.params[i], call.args[i] = .I64, lab_add(l, {op = .Load, kind = .I64, a = slot})
 		} else if adapted && lab_ref_option(t) || mode == .Param && i == 2 {
 			// Or `Bytes?` to the program's own C, as an `SlBytes`: see lab_con_extern.
 			// And a handle's to C that takes NULL for `None`.
