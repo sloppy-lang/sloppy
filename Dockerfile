@@ -28,7 +28,7 @@ RUN cd /sloppy/compiler && mkdir -p build && sql/deps.sh && \
     odin build src -out:build/sloppy -o:speed -source-code-locations:filename ${COMMIT:+"-define:SLOPPY_COMMIT=$COMMIT"}
 # Without the sanitizers' runtimes, which musl has none of. It names nothing of this image's but by where a build finds it, so the archive's
 # works on another Alpine.
-RUN cd /sloppy/compiler && KIT_PORTABLE=1 kit/build.sh --no-sanitizers
+RUN cd /sloppy/compiler && ODIN=/odin/odin KIT_PORTABLE=1 kit/build.sh --no-sanitizers
 
 # The compiler's own tests, on musl: compiler/test_alpine.sh --suite.
 FROM compiler AS test
@@ -75,7 +75,7 @@ COPY --from=llvm /llvm-22 /llvm-22
 FROM toolchain AS release
 COPY compiler /sloppy/compiler
 ARG COMMIT=
-RUN cd /sloppy/compiler && COMMIT=$COMMIT CXX=g++-12 KIT_LLVM=/llvm-22 ./release.sh "$(uname -m)-linux-gnu.2.28"
+RUN cd /sloppy/compiler && COMMIT=$COMMIT KIT_LLVM=/llvm-22 ./release.sh "$(uname -m)-linux-gnu.2.28"
 # As it goes in the image, from the archive itself. Alpine has no glibc, so what of it the compiler and the kit's programs are linked with goes
 # beside them, where glibc's loader looks. What they build has none of it.
 RUN mkdir -p /image/usr/local/bin /image/usr/local/lib/sloppy /image/usr/share/licenses/glibc && cd /image/usr/local && \

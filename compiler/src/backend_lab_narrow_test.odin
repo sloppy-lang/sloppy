@@ -50,16 +50,18 @@ narrow_operations_are_verified :: proc(t: ^testing.T) {
 	for &f, i in bad do testing.expectf(t, lab_verify_memory(&f) != "", "case %d was accepted", i)
 }
 
-// Each narrow operation, written by the writer SLOPPY_LAB_PLUGIN names, gives what C gives for a number of that type, as
+// Each narrow operation, written by native.so (or the writer SLOPPY_LAB_PLUGIN names), gives what C gives for a number of that type, as
 // sloppy.h has it: `+%` as a cast of the words' sum, `+` as __builtin_add_overflow, shifts and division as SL_SHL, SL_SHR and SL_DIV
-// do once the operands are in range. The writer sees them as it does in a build: through the debug entry for native.so, the
-// optimized one for a writer that has it.
+// do once the operands are in range. Check both the debug and the release entry where the writer has both.
 @(test)
 narrow_operations_agree_with_c :: proc(t: ^testing.T) {
 	when ODIN_ARCH != .amd64 do return
 	else {
 		plugin := os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
-		if plugin == "" do return
+		if plugin == "" {
+			plugin = "build/kit/native.so"
+			if !path_exists(plugin) do return
+		}
 		temp := os.get_env("TMPDIR", context.allocator)
 		work := fmt.aprintf("%s/sloppy-lab-narrow-%d", temp != "" ? temp : "/tmp", os.get_pid())
 		if !testing.expect(t, os.make_directory(work) == nil) do return
@@ -143,15 +145,17 @@ narrow_operations_agree_with_c :: proc(t: ^testing.T) {
 		strings.write_string(&driver, "  printf(\"%d of %d wrong\\n\", wrong, made);\n  return wrong != 0;\n}\n")
 		object, source, program := fmt.aprintf("%s/narrow.o", work), fmt.aprintf("%s/driver.c", work), fmt.aprintf("%s/narrow", work)
 		write_atomic(source, strings.to_string(driver))
-		release := strings.contains(plugin, "llvm")
-		if err := lab_emit_memory(functions[:], plugin, object, release); !testing.expectf(t, err == "", "%s", err) do return
 		run :: proc(command: ..string) -> (string, bool) {
 			runs := run_children({command}, capture = true, timeout_seconds = 120)
 			return strings.concatenate({string(runs[0].stdout), string(runs[0].stderr)}), runs[0].code == 0 && runs[0].cant_start == ""
 		}
-		said, linked := run("clang", "-std=gnu11", "-O1", "-w", source, object, "-o", program)
-		if !testing.expectf(t, linked, "%s", said) do return
-		out, ran := run(program)
-		testing.expectf(t, ran && strings.has_prefix(out, "0 of "), "%s", out)
+		for release in ([]bool{false, true}) {
+			if release && !lab_release_parts_entry(plugin, "lab_emit_release") do continue
+			if err := lab_emit_memory(functions[:], plugin, object, release); !testing.expectf(t, err == "", "%s", err) do return
+			said, linked := run("clang", "-std=gnu11", "-O1", "-w", source, object, "-o", program)
+			if !testing.expectf(t, linked, "%s", said) do return
+			out, ran := run(program)
+			testing.expectf(t, ran && strings.has_prefix(out, "0 of "), "release=%t: %s", release, out)
+		}
 	}
 }

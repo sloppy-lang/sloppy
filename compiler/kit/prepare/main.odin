@@ -122,7 +122,8 @@ make_object :: proc(s: ^Settings, way: Way) -> (problem: string) {
 	if err := os.make_directory_all(text_dir); err != nil do return fmt.aprintf("can't make %s: %v", text_dir, err)
 
 	odin: [dynamic]string
-	append(&odin, "odin", "build", s.source, "-build-mode:llvm-ir", "-use-single-module", "-no-entry-point", "-default-to-nil-allocator", "-disable-init-fini",
+	command := os.get_env("ODIN", context.temp_allocator)
+	append(&odin, command != "" ? command : "odin", "build", s.source, "-build-mode:llvm-ir", "-use-single-module", "-no-entry-point", "-default-to-nil-allocator", "-disable-init-fini",
 	       "-disable-non-constant-globals", "-source-code-locations:filename", "-o:minimal", fmt.aprintf("-out:%s", text_dir))
 	append(&odin, ..s.odin)
 	append(&odin, fmt.aprintf("-define:RELEASE=%v", way.release), fmt.aprintf("-define:TRACE=%v", !way.release), fmt.aprintf("-define:SIM=%v", way.simulated))
@@ -138,8 +139,13 @@ make_object :: proc(s: ^Settings, way: Way) -> (problem: string) {
 	if way.sanitizer != .None do odins, _ = strings.replace_all(odins, s.source, s.rt) // a report names the sources, as the copy is gone by then
 	left_alone := s.left_alone[way.sanitizer][:]
 	mended, found := mend(odins, way, s.wasm, left_alone)
+	marker: string
+	if way.release && s.writer == nil && strings.has_prefix(s.triple, "x86_64-") {
+		// The allocator's five thread-local variables have the names that the native writer expects.
+		marker = "@sl_release_runtime.sloppy = hidden constant i8 1\n"
+	}
 	if found != len(left_alone) do return fmt.aprintf("the sanitizer has to leave %v alone, and Odin wrote %d procedures by those names", left_alone, found)
-	if err := os.write_entire_file(text_path, strings.concatenate({mended, s.assembly})); err != nil do return fmt.aprintf("can't write %s: %v", text_path, err)
+	if err := os.write_entire_file(text_path, strings.concatenate({mended, marker, s.assembly})); err != nil do return fmt.aprintf("can't write %s: %v", text_path, err)
 
 	clang: [dynamic]string
 	append(&clang, s.clang, fmt.aprintf("--target=%s", s.triple), "-O2", "-ffunction-sections", "-fdata-sections", "-Wno-override-module")

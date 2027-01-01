@@ -98,7 +98,7 @@ for triple in "$@"; do
   rm -rf "$deps/odin"
   mkdir "$deps/odin"
   # Source locations are only file names, and `-s` leaves out debugging information, so nothing says where this machine keeps its checkout.
-  odin build src -build-mode:obj "-target:${odin_os}_$odin_arch" -o:speed -source-code-locations:filename "-out:$deps/odin/sloppy.o" \
+  "${ODIN:-odin}" build src -build-mode:obj "-target:${odin_os}_$odin_arch" -o:speed -source-code-locations:filename "-out:$deps/odin/sloppy.o" \
     ${commit:+"-define:SLOPPY_COMMIT=$commit"}
   $ZIG cc -target "$triple" -s -o "$deps/sloppy" "$deps"/odin/*.o "$deps/libsqlite3.a" "$deps/libpg_query.a" "${libs[@]}"
 

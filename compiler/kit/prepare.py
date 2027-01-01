@@ -452,7 +452,7 @@ def make_runtime(compiler, out, clang, llvm, ways):
     """The runtime's object for each of `ways`, out of its Odin: see kit/prepare. With `llvm`, a release's is made by that writer, which a program
     inlines from as it writes it, and OUT/WAY.bc is what it reads for that."""
     program = out / "prepare"
-    subprocess.run(["odin", "build", compiler / "kit" / "prepare", "-o:minimal", f"-out:{program}"], check=True)
+    subprocess.run([os.getenv("ODIN") or "odin", "build", compiler / "kit" / "prepare", "-o:minimal", f"-out:{program}"], check=True)
     triple = TARGET["triple"] if TARGET else HOST_TRIPLE
     subprocess.run([program, compiler / "rt", out, triple, "--clang", clang, *(["--writer", llvm] if llvm else []), *ways], check=True)
 

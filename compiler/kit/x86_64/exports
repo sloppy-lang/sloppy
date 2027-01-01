@@ -1,0 +1,4 @@
+{
+	global: lab_*;
+	local: *;
+};

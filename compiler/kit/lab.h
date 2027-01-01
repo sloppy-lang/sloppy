@@ -159,6 +159,9 @@ extern "C" {
 int lab_emit(const LabModule *module, const char *path, char *error, size_t capacity); // zero on success
 // Optional. A writer exporting this entry promises optimized object code.
 int lab_emit_release(const LabModule *module, const char *path, char *error, size_t capacity);
+// Optional. A writer with this entry runs the named compiler passes itself
+// on all its release paths. Give it the original module, even in the lab.
+const char *lab_release_passes(void);
 // Optional, and optimized too. Writes the module as `count` objects, one at each of `paths`.
 // Which object a function goes in depends only on its name and `count`. `cache` is null, or a
 // directory where the writer may keep objects between builds, keyed by everything they depend on.
@@ -181,7 +184,7 @@ typedef struct {
 int lab_emit_release_parts_with(const LabModule *module, const char *const *paths, size_t count,
     const char *cache, const LabRelease *release, char *error, size_t capacity);
 // Optional. What the writer writes for until it's told again: a target's triple as `--target` names it
-// (x86_64-linux-musl, aarch64-linux-musl, aarch64-linux-gnu), or "" for x86-64 Linux, the default. The
+// (x86_64-linux-gnu, x86_64-linux-musl, aarch64-linux-musl, aarch64-linux-gnu), or "" for the host. The
 // compiler says it each time it loads the writer. A writer without it writes x86-64 Linux alone.
 int lab_target(const char *triple, char *error, size_t capacity);
 // Optional, for preparation. Reads the runtime as bitcode from clang, makes the names that are

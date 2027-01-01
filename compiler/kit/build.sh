@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the kit that `--backend native` and `--backend llvm` build programs with, into build/kit, where a compiler in build/ finds it:
 #
-#   native.so   the native writer, for debug builds, on x86-64: on ARM64 those are LLVM's too, unoptimized
-#   llvm.so     the LLVM writer, for `--release`, `--backend llvm`, `-g` and the sanitizers
+#   native.so   the native writer, for debug and release builds on x86-64
+#   llvm.so     the LLVM writer, the default for `--release`, and for ARM64, `-g` and the sanitizers
 #   runtime/    the runtime and the database drivers, built for this machine, with their stamps and a manifest (prepare.py), and again
 #               with the simulation in runtime/sim, for a test program with a `sim test`
 #   */std/      in each of those, the C that std's packages link, which the compiler prepares as a build prepares a program's
@@ -12,7 +12,7 @@
 #   kit/build.sh --no-sanitizers    without the sanitizers' variants, and `--sanitize` and `--tsan` are refused
 #   kit/build.sh --target TRIPLE    also the runtime for another target, x86_64 or aarch64, -linux-musl or -linux-gnu, into
 #                                   TRIPLE/, with which `--target TRIPLE` builds strictly (src/backend_kit_target.odin). It needs llvm.so
-#                                   and a zig that's already been fetched, which KIT_ZIG names (`zig` without it), for the target's C
+#                                   for ARM64, and a zig that's already been fetched, which KIT_ZIG names (`zig` without it), for the target's C
 #                                   library, headers, startup files and builtins, which it copies in: a build never starts zig. Once per
 #                                   target, and kept up to date as the rest is each time it's given
 #   KIT_OUT=DIR kit/build.sh        into DIR instead
@@ -34,8 +34,8 @@
 #                                   Alpine image and archive have it (the Dockerfile): only the link recipe differs from a plain one's
 #   SLOPPY=FILE kit/build.sh        with FILE as the compiler, built from these sources, in place of build/sloppy
 #
-# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, the compiler, Odin, a C++ compiler,
-# clang, python3, pkg-config with libpq's headers, and for llvm.so `llvm-config` of the same LLVM version as clang. Without llvm-config,
+# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, the compiler, Odin (ODIN says which),
+# clang, python3, pkg-config with libpq's headers, and for llvm.so clang++ and `llvm-config` of the same LLVM version as clang. Without llvm-config,
 # only `--backend native` works. A program built with the kit never starts any of these, but for a package's own C (`link "x.c"`), which
 # the compiler prepares with clang on the first build that links it.
 set -euo pipefail
@@ -65,8 +65,6 @@ sloppy=$(readlink -f "${SLOPPY:-build/sloppy}")
 [ -x "$sloppy" ] || fail "the compiler prepares std's C, and there's none at ${SLOPPY:-build/sloppy}: build it first, as CONTRIBUTING.md says, or name one with SLOPPY"
 command -v python3 >/dev/null || fail "preparing the runtime needs python3"
 command -v clang >/dev/null || fail "preparing the runtime needs clang"
-cxx=${CXX:-c++}
-command -v "$cxx" >/dev/null || fail "the writers need a C++ compiler: there's no $cxx (CXX says which)"
 llvm_config=${LLVM_CONFIG:-llvm-config}
 kit_llvm=${KIT_LLVM:-}
 portable=${KIT_PORTABLE:+1}
@@ -80,6 +78,7 @@ if [ -n "$kit_llvm" ]; then
 fi
 clang_major=$(clang -dumpversion | cut -d. -f1)
 if command -v "$llvm_config" >/dev/null; then
+	command -v clang++ >/dev/null || fail "building llvm.so needs clang++"
 	llvm_major=$("$llvm_config" --version | cut -d. -f1)
 	# The release runtime is clang's bitcode, which only an LLVM at least as new can read: the same version keeps it simple.
 	[ "$llvm_major" = "$clang_major" ] || fail "llvm-config is LLVM $llvm_major and clang is $clang_major; the runtime's bitcode needs them the same (LLVM_CONFIG says which llvm-config)"
@@ -87,7 +86,9 @@ else
 	# The native writer writes x86-64 alone.
 	[ "$machine" = Linux-x86_64 ] || fail "the kit for $machine is LLVM's writer, which needs llvm-config of clang's version, $clang_major (LLVM_CONFIG says which)"
 	llvm_config=
-	say "no llvm-config here, so no llvm.so: \`--backend llvm\`, \`--release\`, \`-g\` and the sanitizers will be refused"
+	# Don't ship a previous build's LLVM writer or its tools with a runtime prepared without it.
+	rm -rf "$out/llvm.so" "$out/llvm.so.inputs" "$out/ld.lld" "$out/ld.lld.inputs" "$out/clang"
+	say "no llvm-config here, so no llvm.so: use \`--backend native --release\` for optimized builds. Full debug information, sanitizers, loops and benchmarks need LLVM."
 fi
 mkdir -p "$out"
 
@@ -114,22 +115,36 @@ replace_runtime() { # DIR
 	rm -rf "$1/runtime.old"
 }
 
-native_flags=(-std=c++17 -O3 -DNDEBUG -fPIC -shared -pthread)
-# A kit carried to other machines has the C++ library in it, so it doesn't ask theirs for one as new as this one's.
-[ -z "$kit_llvm" ] || native_flags+=(-static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL)
-extra=("$($cxx --version | head -1)" "${native_flags[*]}")
-native=$(digest kit/native.cpp kit/lab.h)
+# For a release the writer takes the optimizer's SSA directly. The compiler
+# can also run those passes in the lab, before giving a module to LLVM.
 if [ "$machine" != Linux-x86_64 ]; then
+	rm -f "$out/native.so" "$out/native.so.inputs"
 	say "no native.so: it writes x86-64, and debug builds here are LLVM's, unoptimized"
-elif fresh native.so "$native"; then
-	say "native.so is up to date"
 else
-	say "building native.so"
-	"$cxx" "${native_flags[@]}" kit/native.cpp -o "$out/.native.so.$$"
-	mv -f "$out/.native.so.$$" "$out/native.so"
-	echo "$native" >"$out/native.so.inputs"
+	odin=${ODIN:-odin}
+	command -v "$odin" >/dev/null || fail "building native.so needs Odin: there's no $odin (ODIN says which)"
+	native_flags=(-build-mode:shared -reloc-mode:pic -no-entry-point -o:speed -disable-assert -no-bounds-check
+		-source-code-locations:filename -extra-linker-flags:-Wl,-z,defs,--version-script=kit/x86_64/exports)
+	extra=("$("$odin" version)" "${native_flags[@]}")
+	mapfile -t native_sources < <(find opt kit/codegen kit/elf kit/x86_64 -maxdepth 1 -name '*.odin' ! -name '*_test.odin')
+	native=$(digest kit/lab.h kit/x86_64/exports "${native_sources[@]}")
+	if fresh native.so "$native"; then
+		say "native.so is up to date"
+	else
+		say "building native.so"
+		# Odin names symbols after the output. Keep that name stable even
+		# when two builds of the same kit overlap.
+		(
+			work=$(mktemp -d "$out/.native.XXXXXXXX")
+			trap 'rm -rf "$work"' EXIT
+			"$odin" build kit/x86_64 "${native_flags[@]}" -out:"$work/native.so"
+			mv -f "$work/native.so" "$out/native.so"
+		)
+		echo "$native" >"$out/native.so.inputs"
+	fi
 fi
 
+llvm=
 if [ -n "$llvm_config" ] && [ -z "$kit_llvm" ]; then
 	extra=("$(clang++ --version | head -1)" "$("$llvm_config" --version) $("$llvm_config" --libdir)" "-O3 -DNDEBUG -fPIC -shared")
 	llvm=$(digest kit/llvm.cpp kit/lab.h)
@@ -240,7 +255,7 @@ fi
 # The runtime: everything prepare.py reads, which is the runtime's sources, the database drivers' with the preludes and libraries it stamps, and libpg_query.
 pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
 mapfile -t inputs < <(find runtime rt kit/prepare -type f ! -name '*_test.odin'; ls lib/*dynamicsql* lib/notify*.slop src/prelude*.slop kit/prepare.py "$pg_query")
-odin=$(odin version) || fail "preparing the runtime needs odin"
+odin=$("${ODIN:-odin}" version) || fail "preparing the runtime needs odin"
 extra=("$(clang --version | head -1)" "$odin" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
 	${portable:+portable} "$(versions libpq sqlite3)")
@@ -259,7 +274,7 @@ std_against "$out" "$(versions openssl sdl3 sdl3-ttf wayland-client)"
 
 # Each target's runtime, from the same sources, with the zig its C library comes from.
 for target in "${targets[@]}"; do
-	[ -n "$llvm_config" ] || fail "a runtime for $target needs llvm.so, which needs llvm-config"
+	[ -n "$llvm_config" ] || [[ $target = x86_64-linux-* ]] || fail "a runtime for $target needs llvm.so, which needs llvm-config"
 	zig=${KIT_ZIG:-zig}
 	zig_version=$("$zig" version) || fail "$target's runtime needs a zig, which KIT_ZIG names, and \`$zig version\` failed"
 	target_libs=
@@ -272,14 +287,14 @@ for target in "${targets[@]}"; do
 		say "SDL and its fonts for $target"
 		target_gooey=$(KIT_ZIG=$zig kit/gooey.sh "$target" | tail -1) || fail "Gooey's libraries for $target didn't build, as above"
 	fi
-	extra=("$(clang --version | head -1)" "$odin" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} ${target_gooey:+"gooey=$(cat "$target_gooey/.tag")"} "zig=$zig_version" "llvm=$(sha256sum "$out/llvm.so" | cut -d' ' -f1)" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
+	extra=("$(clang --version | head -1)" "$odin" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} ${target_gooey:+"gooey=$(cat "$target_gooey/.tag")"} "zig=$zig_version" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
 	digested=$(digest "${inputs[@]}")
 	if fresh "$target/runtime" "$digested"; then
 		say "$target's runtime is up to date"
 	else
 		say "preparing the runtime for $target"
 		rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
-		python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
+		python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
 			${target_gooey:+--gooey-libs "$target_gooey"}
 		replace_runtime "$out/$target"
 		echo "$digested" >"$out/$target/runtime.inputs"
