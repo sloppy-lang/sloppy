@@ -736,7 +736,12 @@ lab_condition :: proc(l: ^Lab_Lowering, e: ^Expr, v: If_Expr) -> bool {
 		return true
 	}
 	if v.cond == nil do return false
-	if v.let_name == "" do return lab_branch(l, v.cond, false)
+	if v.let_name == "" {
+		outer := l.deciding
+		l.deciding = e
+		defer l.deciding = outer
+		return lab_branch(l, v.cond, false)
+	}
 	return lab_condition_binding(l, v.cond, c.bindings[e])
 }
 

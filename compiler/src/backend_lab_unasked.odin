@@ -9,25 +9,37 @@ import "core:slice"
 // runs them. A call that passes on a parameter of its own that's folded, as it is, gives this one only if that one is given, so it holds
 // through a function that hands its parameter to another, as `Api.health` hands its checks to `healthHandler`. The native writer reads the
 // word at run time, and does what the function always did.
+//
+// A release also knows which way an `if` like `if level > 4 { ... }` goes that calls C, where `level` is an `int` parameter. It does where each
+// call in the program writes out what it gives, or leaves it to a default that's written out, and all of those numbers compare alike. LLVM
+// optimizes a program in many parts, each alone, so it doesn't see what a call in another part gives. With this, a program that compresses
+// only at low levels has none of the C that only the high ones need. An `if` that calls no C is left alone: folding those too makes LLVM
+// inline more, and programs came out larger as often as smaller.
 
 Lab_IR_Unasked :: struct {
-	folds:  u64, // the parameters, by their place among those written, that it takes as `[]` when they're not given
-	given:  u64, // those a call gives something, or every one if the function is reached other than by a call written out
-	called: bool, // by a call written out, which none of a function that's only reached otherwise is, as a function's value or a table's slot
-	passed: [dynamic]Lab_IR_Passed,
+	folds:   u64, // the parameters, by their place among those written, that it takes as `[]` when they're not given
+	given:   u64, // those a call gives something, or every one if the function is reached other than by a call written out
+	called:  bool, // by a call written out, which none of a function that's only reached otherwise is, as a function's value or a table's slot
+	numbers: map[int][2]i64, // the least and the greatest number a call writes out for an `int`, by its place, which one that's given can also be
+	passed:  [dynamic]Lab_IR_Passed,
 }
 
-// A call that gives parameter `index` the parameter `from_index` of the function it's in, which that folds, as it is: given only if that is.
+// A call that gives parameter `index` the parameter `from_index` of the function it's in, which that folds, or which is an `int`, as it is:
+// given only if that is.
 Lab_IR_Passed :: struct {
 	index:      int,
 	from:       ^Instance,
 	from_index: int,
 }
 
-// Where a folded parameter reads whether it's given: the function and the parameter's place.
+// What a word says of a parameter, by the function and the parameter's place: whether it's given, whether the numbers that calls have for it
+// differ in how they compare with `with`, or one of those numbers.
 Lab_IR_Unasked_Flag :: struct {
 	inst:  ^Instance,
 	index: int,
+	says:  enum u8 {Given, Differ, Number},
+	op:    Binary_Op,
+	with:  i64,
 }
 
 // What an empty list's items are: nothing to read, at an address no list's items are at.
@@ -70,6 +82,87 @@ lab_ir_empty_list_object :: proc(l: ^Lab_Lowering, t: ^Type, key: string) -> (st
 	g.ir_only.empty_lists[name] = datum
 	g.ir_only.const_objects[name] = true
 	return name, true
+}
+
+// Whether the parameter of `inst` at `index` is one that a release knows the numbers of.
+@(private = "file")
+lab_ir_unasked_int :: proc(inst: ^Instance, index: int) -> bool {
+	at := index + (inst.f.has_self ? 1 : 0)
+	return ir_only_release && at < len(inst.params) && types_equal(inst.params[at], t_int)
+}
+
+// A call has one of `least` to `greatest` for the parameter at `index`. Returns whether that's news.
+@(private = "file")
+lab_ir_unasked_number :: proc(u: ^Lab_IR_Unasked, index: int, least, greatest: i64) -> bool {
+	said, some := u.numbers[index]
+	now := some ? [2]i64{min(said[0], least), max(said[1], greatest)} : [2]i64{least, greatest}
+	if some && now == said do return false
+	u.numbers[index] = now
+	return true
+}
+
+// The number that `e` writes out, itself or as the name of a constant.
+@(private = "file")
+lab_ir_unasked_written :: proc(e: ^Expr) -> (n: i64, ok: bool) {
+	if e == nil do return
+	if ref, constant := e.res.(Res_Const); constant {
+		b := ref.binding
+		if b == nil || b.at_start != nil || b.const_value == e || !types_equal(b.type, t_int) do return
+		return lab_default_int_expr(b.const_value)
+	}
+	return lab_default_int_expr(e)
+}
+
+@(private = "file")
+lab_ir_unasked_holds :: proc(op: Binary_Op, a, b: i64) -> bool {
+	#partial switch op {
+	case .Lt: return a < b
+	case .Le: return a <= b
+	case .Gt: return a > b
+	case .Ge: return a >= b
+	case .Eq: return a == b
+	}
+	return a != b
+}
+
+// Whether an arm of the `if` whose condition is being lowered calls C.
+@(private = "file")
+lab_ir_unasked_to_c :: proc(l: ^Lab_Lowering) -> bool {
+	if l.deciding == nil do return false
+	v := l.deciding.v.(If_Expr) or_return
+	calls := false
+	visit := Tree_Visit{data = &calls, expr = proc(v: ^Tree_Visit, e: ^Expr) {
+		if res, call := e.res.(Res_Call); call && res.f != nil && res.f.decl != nil && res.f.decl.is_extern do (^bool)(v.data)^ = true
+	}}
+	tree_visit_block(&visit, v.then)
+	tree_visit_expr(&visit, v.otherwise)
+	return calls
+}
+
+// What `v` compares, in a release, where it decides whether C is called, and its left side is a parameter and its right a number that's
+// written out: not `a`, the parameter, but a number that calls write out for it. It's `a` still where some call gives it another way, or the
+// comparison comes out differently for two of the numbers.
+lab_ir_unasked_compared :: proc(l: ^Lab_Lowering, v: Binary, a: int, pos: Pos) -> int {
+	p := l.gen.ir_only
+	if p == nil || !ir_only_release do return a
+	with, written := lab_ir_unasked_written(v.right)
+	if !written do return a
+	inst, at, is_param := lab_ir_unasked_param(v.left)
+	if !is_param || !lab_ir_unasked_int(inst, at) || !lab_ir_unasked_to_c(l) || !lab_ir_may_write() do return a
+	differ := aprintf("lab_differ_%s_%d_%v_%x", inst.name, at, v.op, transmute(u64)with)
+	number := aprintf("lab_number_%s_%d", inst.name, at)
+	p.unasked_flags[differ] = {inst, at, .Differ, v.op, with}
+	p.unasked_flags[number] = {inst, at, .Number, v.op, 0}
+	does := lab_ir_unasked_given(l, pos, differ)
+	for_all := lab_ir_unasked_word(l, pos, number)
+	local := lab_join_slot(l, .I64)
+	otherwise := lab_add(l, {op = .Unless, a = does})
+	lab_add(l, {op = .Store, a = local, b = a})
+	done := lab_add(l, {op = .Jump})
+	l.fn.code[otherwise].target = len(l.fn.code)
+	lab_add(l, {op = .Store, a = local, b = for_all})
+	l.fn.code[done].target = len(l.fn.code)
+	return lab_join_value(l, local, .I64)
 }
 
 // At the start of `inst`'s body: each parameter whose default is `[]` that the body asks something of is the empty list when it's not
@@ -137,21 +230,27 @@ lab_ir_unasked_prologue :: proc(l: ^Lab_Lowering, inst: ^Instance) {
 			l.locals[b] = value
 		}
 		lab_ir_unasked_of(g.ir_only, inst).folds |= bit
-		g.ir_only.unasked_flags[flag] = {inst, i}
+		g.ir_only.unasked_flags[flag] = {inst = inst, index = i}
 	}
 }
 
 @(private = "file")
-lab_ir_unasked_given :: proc(l: ^Lab_Lowering, pos: Pos, flag: string) -> int {
+lab_ir_unasked_word :: proc(l: ^Lab_Lowering, pos: Pos, name: string) -> int {
 	read := Lab_Call{instance = aprintf("fn_static_%s_%d", gf.fc.name, len(l.fn.calls)), result = .I64, no_unwind = true}
-	l.globals[read.instance] = flag
-	word := lab_call_at(l, pos, read)
+	l.globals[read.instance] = name
+	return lab_call_at(l, pos, read)
+}
+
+@(private = "file")
+lab_ir_unasked_given :: proc(l: ^Lab_Lowering, pos: Pos, flag: string) -> int {
+	word := lab_ir_unasked_word(l, pos, flag)
 	zero := lab_add(l, {op = .Const, kind = .I64})
 	return lab_add(l, {op = .Ne, kind = .Bool, a = word, b = zero})
 }
 
 // A call written out to `inst`, which `f` was resolved to with `slots` in its parameters' places: each it leaves to its default isn't given,
-// nor is one that's a folded parameter of the function it's in, passed on as it is, unless that one is.
+// nor is one that's a folded parameter of the function it's in, passed on as it is, unless that one is. An `int` isn't given either where its
+// number is written out, in the call or as the default.
 lab_ir_unasked_call :: proc(inst: ^Instance, f: ^Fn_Info, slots: []^Expr) {
 	p := g.ir_only
 	if p == nil || inst == nil || !lab_ir_may_write() do return
@@ -163,8 +262,18 @@ lab_ir_unasked_call :: proc(inst: ^Instance, f: ^Fn_Info, slots: []^Expr) {
 	u.called = true
 	offset := f.has_self ? 1 : 0
 	for slot, i in slots {
-		if slot == nil || i < len(f.decl.args) && slot == f.decl.args[i].default || lab_ir_empty_literal(slot) do continue
-		if from, at, ok := lab_ir_unasked_param(p, slot); ok && i + offset < len(inst.params) {
+		default := i < len(f.decl.args) ? f.decl.args[i].default : nil
+		number := lab_ir_unasked_int(inst, i)
+		if number {
+			if n, written := lab_ir_unasked_written(slot != nil ? slot : default); written {
+				u = lab_ir_unasked_of(p, inst)
+				lab_ir_unasked_number(u, i, n, n)
+				continue
+			}
+		} else if slot == nil || slot == default || lab_ir_empty_literal(slot) {
+			continue
+		}
+		if from, at, ok := lab_ir_unasked_param(slot); ok && i + offset < len(inst.params) && (number || p.unasked[from].folds & (1 << uint(at)) != 0) {
 			from_offset := from.f.has_self ? 1 : 0
 			if at + from_offset < len(from.params) && types_equal(from.params[at + from_offset], inst.params[i + offset]) {
 				// Each instance is lowered once, from the main thread, so this is only added to, and an instance is never there twice.
@@ -178,24 +287,22 @@ lab_ir_unasked_call :: proc(inst: ^Instance, f: ^Fn_Info, slots: []^Expr) {
 	}
 }
 
-// The parameter of the function being lowered that `value` is, as it is, if that's one it folds: the function and its place.
+// The parameter that `value` is, as it is, of the function being lowered or of the one that the closure being lowered is in: the function and
+// its place.
 @(private = "file")
-lab_ir_unasked_param :: proc(p: ^Lab_IR_Program, value: ^Expr) -> (from: ^Instance, at: int, ok: bool) {
+lab_ir_unasked_param :: proc(value: ^Expr) -> (from: ^Instance, at: int, ok: bool) {
 	from = gf.emitting
+	if from != nil && from.name == "" do from = from.asked_by
 	if from == nil || value == nil do return
 	if _, is_name := value.v.(Ident); !is_name do return
 	local, is_local := value.res.(Res_Local)
 	if !is_local || local.binding == nil || local.binding.is_var || local.binding.assigned do return
-	u, known := p.unasked[from]
-	if !known || u.folds == 0 do return
-	for b, i in from.f.bindings {
-		if b == local.binding && i < 64 && u.folds & (1 << uint(i)) != 0 do return from, i, true
-	}
+	for b, i in from.f.bindings do if b == local.binding && i < 64 do return from, i, true
 	return
 }
 
 // Once every body is lowered and every helper built: which folded parameters are given, as a word for each, and the empty lists, as
-// constant data. A parameter passed on from one that's given is given too.
+// constant data. A parameter passed on from one that's given is given too, and may be any number that one may be.
 lab_ir_unasked_settle :: proc(p: ^Lab_IR_Program) {
 	if p.unasked_settled do return
 	p.unasked_settled = true
@@ -207,7 +314,10 @@ lab_ir_unasked_settle :: proc(p: ^Lab_IR_Program) {
 				bit := u64(1) << uint(passed.index)
 				if u.given & bit != 0 do continue
 				from, known := p.unasked[passed.from]
-				if known && from.given & (1 << uint(passed.from_index)) == 0 do continue
+				if known && from.given & (1 << uint(passed.from_index)) == 0 {
+					if n, some := from.numbers[passed.from_index]; some do changed |= lab_ir_unasked_number(&u, passed.index, n[0], n[1])
+					continue
+				}
 				u.given |= bit
 				changed = true
 			}
@@ -219,7 +329,19 @@ lab_ir_unasked_settle :: proc(p: ^Lab_IR_Program) {
 	for name in flags {
 		flag := p.unasked_flags[name]
 		datum := Lab_Datum{name = name, bytes = make([]u8, 8), fixed = true}
-		if u, known := p.unasked[flag.inst]; !known || u.given & (1 << uint(flag.index)) != 0 do datum.bytes[0] = 1
+		u, known := p.unasked[flag.inst]
+		given := !known || u.given & (1 << uint(flag.index)) != 0
+		numbers, some := u.numbers[flag.index]
+		switch flag.says {
+		case .Given:
+			datum.bytes[0] = given ? 1 : 0
+		case .Differ:
+			between := (flag.op == .Eq || flag.op == .Ne) && numbers[0] < flag.with && flag.with < numbers[1]
+			differ := between || lab_ir_unasked_holds(flag.op, numbers[0], flag.with) != lab_ir_unasked_holds(flag.op, numbers[1], flag.with)
+			datum.bytes[0] = given || !some || differ ? 1 : 0
+		case .Number:
+			(^i64le)(raw_data(datum.bytes))^ = i64le(numbers[0])
+		}
 		append(&p.const_data, datum)
 	}
 	if len(p.empty_lists) == 0 do return

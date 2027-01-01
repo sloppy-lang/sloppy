@@ -1,0 +1,109 @@
+// A release works out which way an `if` goes that calls C, where it compares a parameter with a number that's written out and every call writes out what it
+// gives. It has to go the way the parameter would: where the calls' numbers are all on one side of it, on both, or the same, and where one isn't written out.
+
+extern "inttypes.h" checked {
+  fn imaxabs(n: int): int
+}
+
+let THREE = 3
+
+// Each way that `n` compares with 3 adds a number of its own: 1, 2, 4, 8, 16 and 32.
+fn below(n: int): int {
+  var ways = 0
+  if n < 3 { ways += imaxabs(-1) }
+  if n <= 3 { ways += imaxabs(-2) }
+  if n > 3 { ways += imaxabs(-4) }
+  if n >= 3 { ways += imaxabs(-8) }
+  if n == 3 { ways += imaxabs(-16) }
+  if n != 3 { ways += imaxabs(-32) }
+  return ways
+}
+fn above(n: int): int {
+  var ways = 0
+  if n < 3 { ways += imaxabs(-1) }
+  if n <= 3 { ways += imaxabs(-2) }
+  if n > 3 { ways += imaxabs(-4) }
+  if n >= 3 { ways += imaxabs(-8) }
+  if n == 3 { ways += imaxabs(-16) }
+  if n != 3 { ways += imaxabs(-32) }
+  return ways
+}
+fn same(n: int): int {
+  var ways = 0
+  if n < THREE { ways += imaxabs(-1) }
+  if n <= THREE { ways += imaxabs(-2) }
+  if n > THREE { ways += imaxabs(-4) }
+  if n >= THREE { ways += imaxabs(-8) }
+  if n == THREE { ways += imaxabs(-16) }
+  if n != THREE { ways += imaxabs(-32) }
+  return ways
+}
+fn around(n: int): int {
+  var ways = 0
+  if n < 3 { ways += imaxabs(-1) }
+  if n <= 3 { ways += imaxabs(-2) }
+  if n > 3 { ways += imaxabs(-4) }
+  if n >= 3 { ways += imaxabs(-8) }
+  if n == 3 { ways += imaxabs(-16) }
+  if n != 3 { ways += imaxabs(-32) }
+  return ways
+}
+fn upTo(n: int): int {
+  var ways = 0
+  if n < 3 { ways += imaxabs(-1) }
+  if n <= 3 { ways += imaxabs(-2) }
+  if n > 3 { ways += imaxabs(-4) }
+  if n >= 3 { ways += imaxabs(-8) }
+  if n == 3 { ways += imaxabs(-16) }
+  if n != 3 { ways += imaxabs(-32) }
+  return ways
+}
+
+// One call gives it a number, and one what it was given itself.
+fn size(n: int = 1 << 4): string {
+  if n > 20 { return "large ${imaxabs(-n)}" }
+  if n < 0 { return "negative ${imaxabs(n)}" } else if n == 2 || n == 7 { return "small ${imaxabs(-n)}" }
+  return "small"
+}
+fn sized(n: int): string { return size(n: n) }
+
+// What it's called with by itself isn't written out.
+fn countdown(n: int): int {
+  if n <= 0 { return imaxabs(0) }
+  return 1 + countdown(n - 1)
+}
+
+// And here it is, both times.
+fn twice(n: int): int {
+  if n > 1 { return imaxabs(-10) + twice(1) }
+  return n
+}
+
+fn making(n: int = 3): fn(): string { return () => if n > 4 { "above ${imaxabs(-n)}" } else { picked(n) } }
+fn picked(n: int): string { return if n == 3 { "three ${imaxabs(-n)}" } else { "another" } }
+
+fn asked(n: int): string { return if n == 7 { "seven ${imaxabs(-n)}" } else { "not seven" } }
+
+interface Says {
+  fn says(self, n: int): string
+}
+type Loud: Says = {}
+fn Loud.says(self, n: int): string { return if n > 2 { "MANY ${imaxabs(-n)}" } else { "FEW" } }
+fn through(s: Says, n: int): string { return s.says(n) }
+
+fn main(args: List<string>) {
+  print("${below(1)} ${below(-2)}") // expect: 35 35
+  print("${above(4)} ${above(9)}") // expect: 44 44
+  print("${same(3)} ${same(THREE)}") // expect: 26 26
+  print("${around(1)} ${around(3)} ${around(5)}") // expect: 35 26 44
+  print("${upTo(2)} ${upTo(3)}") // expect: 35 26
+
+  print("${size()}, ${size(n: 2)}, ${sized(-1)}, ${sized(7)}") // expect: small, small 2, negative 1, small 7
+  print("${countdown(4)} ${twice(2)}") // expect: 4 11
+  print("${making()()}, ${making(n: 2)()}, ${making(n: 5)()}") // expect: three 3, another, above 5
+
+  let chosen = asked
+  print("${chosen(7)}, ${asked(6)}") // expect: seven 7, not seven
+  print("${through(Loud {}, 3)}, ${(Loud {}).says(1)}") // expect: MANY 3, FEW
+  print(asked(args.length + 7)) // expect: seven 7
+}

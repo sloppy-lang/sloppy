@@ -520,6 +520,7 @@ Lab_Lowering :: struct {
 	fn: Lab_Function,
 	cover: string, // a lambda's byte, by what `lab_cover_lambda` knows it by
 	loop: ^Lab_Loop, // innermost enclosing runtime loop, for break/continue in value arms
+	deciding: ^Expr, // the `if` whose condition is being lowered: see lab_ir_unasked_compared
 	byte_run: [2]^Binding, // the bytes and the counter of a loop that only runs where `bytes.at(i)` is in range: see lab_byte_run
 	read_once: [dynamic]Lab_Read_Once, // lists the loops around read the length and items of once: see lab_read_lists_once
 	in_range: [dynamic][2]^Binding, // a list and a position the loops around go through: see lab_in_range
@@ -1995,6 +1996,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		case .Eq: op = .Eq
 		case .Ne: op = .Ne
 		}
+		if op >= .Lt && op <= .Ne do a = lab_ir_unasked_compared(l, v, a, e.pos)
 		if op != .Unset do return lab_add(l, {op = op, kind = kind, a = a, b = b, line = int(e.pos.line)}), true
 	}
 	return 0, false

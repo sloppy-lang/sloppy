@@ -823,6 +823,46 @@ c_that_cant_be_compiled_here_is_needed_only_where_its_called :: proc(t: ^testing
 	testing.expectf(t, strings.contains(said, needs), "without its library either:\n%s", said)
 }
 
+// A package can keep what only some numbers need in a C file of its own, as its high levels. A release of a program whose calls all write out other numbers has
+// none of it, by whatever way the number gets there.
+@(test)
+c_that_no_number_leads_to_isnt_in_a_release :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux do return
+	env, cache := fresh_cache("levels")
+	defer os.remove_all(cache)
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"pack/pack.slop", "link \"low.c\"\nlink \"high.c\"\n\nextern \"pack.h\" checked {\n  fn pack_run(n: int, level: int): int\n  fn pack_high()\n}\n\nfn checked(level: int): int {\n  if level > 4 { pack_high() }\n  return level\n}\n\npub fn run(n: int, level: int = 3): int { return pack_run(n, checked(level)) }\npub fn all(n: int, level: int = 3): int { return pack_run(n, checked(level)) + 1 }\n"},
+		{"pack/pack.h", "#include <stdint.h>\nint64_t pack_run(int64_t n, int64_t level);\nvoid pack_high(void);\nvoid pack_with(int64_t (*finder)(int64_t));\n"},
+		{"pack/low.c", "#include \"pack.h\"\nstatic int64_t (*finder)(int64_t);\nvoid pack_with(int64_t (*with)(int64_t)) { finder = with; }\nint64_t pack_run(int64_t n, int64_t level) { return level > 4 ? finder(n) : n * level; }\n"},
+		{"pack/high.c", "#include \"pack.h\"\nstatic const char table[] = \"what only the high levels need\";\nstatic int64_t far(int64_t n) { return n + table[n & 15]; }\nvoid pack_high(void) { pack_with(far); }\n"},
+	})
+	Case :: struct {
+		main:  string,
+		says:  string,
+		high: bool,
+	}
+	for one in ([]Case {
+		{"fn main() { print(\"${pack.run(5)} ${pack.all(5)}\") }", "15 16\n", false},
+		{"let LEVEL = 4\nfn main() { print(\"${pack.run(5, level: 2)} ${pack.run(5, level: LEVEL)} ${pack.all(5, level: 1)}\") }", "10 20 6\n", false},
+		{"fn making(level: int = 3): fn(int): int { return n => pack.run(n, level: level) }\nfn main() {\n  let (a, b) = (making(), making(level: 1))\n  print(\"${a(5)} ${b(5)}\")\n}", "15 5\n", false},
+		{"fn main() { print(\"${pack.run(1, level: 2)} ${pack.run(1, level: 5)}\") }", "2 105\n", true},
+		{"fn making(level: int = 3): fn(int): int { return n => pack.run(n, level: level) }\nfn main() {\n  let (a, b) = (making(), making(level: 9))\n  print(\"${a(1)} ${b(1)}\")\n}", "3 105\n", true},
+		{"fn main(args: List<string>) { print(\"${pack.run(1, level: args.length + 5)}\") }", "105\n", true},
+		{"fn main() {\n  let f = pack.run\n  print(\"${f(1, 5)}\")\n}", "105\n", true},
+	}) {
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", dir), strings.concatenate({"import pack\n\n", one.main, "\n"})) == nil)
+		code, output := sloppy_in_env(dir, env, "build", "--release", "-o", "out", "main.slop")
+		if !testing.expectf(t, code == 0, "it doesn't build:\n%s\n%s", one.main, output) do continue
+		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, env = env})
+		testing.expectf(t, string(stdout) == one.says, "it prints %q:\n%s", string(stdout), one.main)
+		built, _ := os.read_entire_file(fmt.tprintf("%s/out", dir), context.allocator)
+		testing.expectf(t, strings.contains(string(built), "what only the high levels need") == one.high, "the C for the high levels is %s:\n%s", one.high ? "missing" : "there", one.main)
+	}
+}
+
 // The compiler's word on a mistake in linked C is only said where it's true: a function an `extern` block declares that a linked file calls without
 // its header is that file's error, in the C compiler's words, and not the block's; and a header's `static` function isn't what two linked files both
 // define. A header that defines what's called, which one linked file includes, has nothing wrong with it.

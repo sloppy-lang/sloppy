@@ -66,7 +66,7 @@ Lab_IR_Program :: struct {
 	const_bindings: map[^Binding]string,
 	const_objects: map[string]bool,
 	const_data: [dynamic]Lab_Datum,
-	unasked: map[^Instance]Lab_IR_Unasked, // parameters whose default is `[]`: see backend_lab_unasked.odin
+	unasked: map[^Instance]Lab_IR_Unasked, // parameters that are the same whoever calls: see backend_lab_unasked.odin
 	unasked_flags: map[string]Lab_IR_Unasked_Flag,
 	unasked_settled: bool,
 	empty_lists: map[string]Lab_Datum,
