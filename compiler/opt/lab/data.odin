@@ -303,19 +303,18 @@ object_file :: proc(o: ^Object, arm64: bool) -> []u8 {
 		.Data_Addresses  = ".rela.data",
 		.No_Stack        = ".note.GNU-stack",
 	}
-	BITS, SYMBOLS, TEXTS, RELOCATIONS :: 1, 2, 3, 4 // Elf_Section.kind
-	WRITTEN, LOADED :: 1, 2 // and its flags
+	LOADED, WRITTEN :: opt.ELF_LOADED, opt.ELF_WRITTEN
 	RELOCATION :: size_of(opt.Elf_Relocation)
 	sections := [Section]opt.Elf_Section {
 		.None            = {},
-		.Rodata          = {kind = BITS, flags = LOADED, align = 8},
-		.Relro           = {kind = BITS, flags = LOADED | WRITTEN, align = 8},
-		.Data            = {kind = BITS, flags = LOADED | WRITTEN, align = 8},
-		.Symbols         = {kind = SYMBOLS, link = u32(Section.Names), info = 3, align = 8, entry_size = size_of(opt.Elf_Symbol)},
-		.Names           = {kind = TEXTS, align = 1},
-		.Relro_Addresses = {kind = RELOCATIONS, link = u32(Section.Symbols), info = u32(Section.Relro), align = 8, entry_size = RELOCATION},
-		.Data_Addresses  = {kind = RELOCATIONS, link = u32(Section.Symbols), info = u32(Section.Data), align = 8, entry_size = RELOCATION},
-		.No_Stack        = {kind = BITS, align = 1},
+		.Rodata          = {kind = .Program_Bits, flags = LOADED, align = 8},
+		.Relro           = {kind = .Program_Bits, flags = LOADED | WRITTEN, align = 8},
+		.Data            = {kind = .Program_Bits, flags = LOADED | WRITTEN, align = 8},
+		.Symbols         = {kind = .Symbols, link = u32(Section.Names), info = 3, align = 8, entry_size = size_of(opt.Elf_Symbol)},
+		.Names           = {kind = .Strings, align = 1},
+		.Relro_Addresses = {kind = .Relocations_With_Add, link = u32(Section.Symbols), info = u32(Section.Relro), align = 8, entry_size = RELOCATION},
+		.Data_Addresses  = {kind = .Relocations_With_Add, link = u32(Section.Symbols), info = u32(Section.Data), align = 8, entry_size = RELOCATION},
+		.No_Stack        = {kind = .Program_Bits, align = 1},
 	}
 	append(&o.contents[.Symbols], ..mem.slice_to_bytes(o.symbols[:]))
 	append(&o.contents[.Relro_Addresses], ..mem.slice_to_bytes(o.relocations[.Relro][:]))

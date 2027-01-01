@@ -39,15 +39,9 @@ NOWHERE :: -1
 @(private = "file")
 RELOCATABLE :: 1 // Elf_Header.kind
 @(private = "file")
-SYMBOLS, RELOCATIONS_WITH_ADD, NO_BYTES, RELOCATIONS :: 2, 4, 8, 9 // Elf_Section.kind
-@(private = "file")
-LOADED :: 2 // Elf_Section.flags
-@(private = "file")
 UNDEFINED, ABSOLUTE, ELSEWHERE :: 0, 0xfff1, 0xffff // Elf_Symbol.section, and the last of them for Elf_Header.section_names
 @(private = "file")
-GLOBAL, WEAK :: 1, 2 // Elf_Symbol.info >> 4
-@(private = "file")
-FUNCTION :: 2 // and & 15
+FUNCTION :: 2 // Elf_Symbol.info & 15
 
 // Loads the objects that are at these paths, with a line each.
 load :: proc(program: ^Program, paths: string) -> opt.Problem {
@@ -103,13 +97,13 @@ open_object :: proc(path: string, top: ^int) -> (object: Object, problem: opt.Pr
 	object = {bytes = bytes, sections = sections, placed = make([]int, count)}
 	section_names := raw_data(bytes[sections[names_in].at:])
 	for &section, i in sections {
-		if section.kind == SYMBOLS {
+		if section.kind == .Symbols {
 			object.symbols = mem.slice_data_cast([]opt.Elf_Symbol, bytes[section.at:][:section.size])
 			object.names = raw_data(bytes[sections[section.link].at:])
 		}
 		object.placed[i] = NOWHERE
 		// Nothing here unwinds the stack.
-		if section.flags & LOADED == 0 || cstring(section_names[section.name:]) == ".eh_frame" do continue
+		if section.flags & opt.ELF_LOADED == 0 || cstring(section_names[section.name:]) == ".eh_frame" do continue
 		object.placed[i] = mem.align_forward_int(top^, max(int(section.align), 1))
 		top^ = object.placed[i] + int(section.size)
 	}
@@ -125,10 +119,10 @@ is_loaded :: proc(object: ^Object, section: int) -> bool {
 @(private = "file")
 define :: proc(program: ^Program, object: ^Object, constants: ^[dynamic]lab.Placed_Object) {
 	for &section, i in object.sections {
-		if is_loaded(object, i) && section.kind != NO_BYTES do copy(program.memory[object.placed[i]:], object.bytes[section.at:][:section.size])
+		if is_loaded(object, i) && section.kind != .No_Bits do copy(program.memory[object.placed[i]:], object.bytes[section.at:][:section.size])
 	}
 	for &symbol in object.symbols[min(1, len(object.symbols)):] {
-		if symbol.section == UNDEFINED || !is_loaded(object, int(symbol.section)) || symbol.info & 15 != FUNCTION && symbol.info >> 4 != GLOBAL do continue
+		if symbol.section == UNDEFINED || !is_loaded(object, int(symbol.section)) || symbol.info & 15 != FUNCTION && opt.elf_bind(symbol) != .Global do continue
 		name := cstring(object.names[symbol.name:])
 		at := address_in(program, object, &symbol)
 		if string(name) not_in program.functions do program.functions[string(name)] = at
@@ -161,13 +155,13 @@ link :: proc(program: ^Program, object: ^Object) -> opt.Problem {
 		}
 		if symbol.section == UNDEFINED {
 			if at, there := program.functions[name]; there do values[i] = at
-			else if symbol.info >> 4 != WEAK && name != "" do values[i] = stub_of(program, name)
+			else if opt.elf_bind(symbol) != .Weak && name != "" do values[i] = stub_of(program, name)
 		} else if is_loaded(object, int(symbol.section)) do values[i] = address_in(program, object, &symbol)
 		else if symbol.section == ABSOLUTE do values[i] = symbol.value
 	}
 	for &section in object.sections {
-		if section.kind != RELOCATIONS && section.kind != RELOCATIONS_WITH_ADD || !is_loaded(object, int(section.info)) do continue
-		if section.kind == RELOCATIONS do return "relocations of another kind"
+		if section.kind != .Relocations && section.kind != .Relocations_With_Add || !is_loaded(object, int(section.info)) do continue
+		if section.kind == .Relocations do return "relocations of another kind"
 		for &is in mem.slice_data_cast([]opt.Elf_Relocation, object.bytes[section.at:][:section.size]) {
 			if int(is.symbol) >= len(values) do return "a relocation of no symbol"
 			at := &program.memory[object.placed[section.info] + int(is.at)]

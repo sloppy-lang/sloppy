@@ -79,13 +79,14 @@ object_of :: proc(functions: []Function, align: u64 = 1) -> []u8 {
 		sections[i + 1] = {at = u64(len(object)), size = u64(len(bytes)), align = 1}
 		append(&object, ..bytes)
 	}
-	sections[1].kind, sections[1].flags, sections[1].align = 1, 2 | 4, align // it's loaded, and runs
-	sections[2].kind, sections[2].link = 2, 3
-	sections[3].kind = 3
-	sections[4].kind, sections[4].link, sections[4].info = 4, 2, 1
-	sections[5].kind, sections[5].link, sections[5].info = 4, 2, 6
-	sections[6] = {name = unwinding_name, kind = 1, flags = 2, align = 1}
-	sections[7] = {kind = 8, flags = 1 | 2, size = 1 << 16, align = 1} // that has no bytes in the file
+	RUNS :: 4
+	sections[1].kind, sections[1].flags, sections[1].align = .Program_Bits, opt.ELF_LOADED | RUNS, align
+	sections[2].kind, sections[2].link = .Symbols, 3
+	sections[3].kind = .Strings
+	sections[4].kind, sections[4].link, sections[4].info = .Relocations_With_Add, 2, 1
+	sections[5].kind, sections[5].link, sections[5].info = .Relocations_With_Add, 2, 6
+	sections[6] = {name = unwinding_name, kind = .Program_Bits, flags = opt.ELF_LOADED, align = 1}
+	sections[7] = {kind = .No_Bits, flags = opt.ELF_WRITTEN | opt.ELF_LOADED, size = 1 << 16, align = 1}
 	header := opt.Elf_Header {
 		magic         = {0x7f, 'E', 'L', 'F'},
 		kind          = 1,
@@ -609,7 +610,7 @@ what_is_wrong_with_an_object_is_said :: proc(t: ^testing.T) {
 	relocations := &mem.slice_data_cast([]opt.Elf_Section, object[header.sections:])[4]
 	(^opt.Elf_Relocation)(&object[relocations.at]).symbol = 3
 	wrong(t, object, "a relocation of no symbol")
-	relocations.kind = 9
+	relocations.kind = .Relocations
 	wrong(t, object, "relocations of another kind")
 }
 

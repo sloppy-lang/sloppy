@@ -28,7 +28,7 @@ read_linked :: proc(paths: []string, threads: int) -> (linked: ^Linked, problem:
 	for path, i in paths do linked.files[i].path = path
 	problem = each(len(paths), threads, linked, proc(linked: ^Linked, i, thread: int) -> Problem {
 		file := &linked.files[i]
-		return read_linked_file(file, file.path, false)
+		return each_object(&file.mapped, file.path, file, read_object)
 	})
 	if problem != nil {
 		linked_clear(linked)
@@ -47,7 +47,7 @@ read_linked :: proc(paths: []string, threads: int) -> (linked: ^Linked, problem:
 
 linked_clear :: proc(linked: ^Linked) {
 	for &file in linked.files {
-		for bytes in file.mapped.items do virtual.unmap_file(bytes)
+		unmap(&file.mapped)
 		arena_clear(&file.arena)
 	}
 	arena_clear(&linked.arena)
@@ -66,7 +66,7 @@ linked_data :: proc(linked: ^Linked) -> Data_At {
 Linked_File :: struct {
 	path:   string,
 	arena:  Arena,
-	mapped: List([]u8), // the file, and the members of an archive that only names them
+	mapped: Mapped,
 	needed: List(string),
 	data:   List(Linked_Datum),
 }
@@ -77,19 +77,54 @@ Linked_Datum :: struct {
 	is:   Datum,
 }
 
+// What `each_object` read, where it is in the files, so they stay mapped until `unmap`: one file, and the members of an archive that only names them.
+Mapped :: struct {
+	arena: Arena,
+	files: List([]u8),
+}
+
+unmap :: proc(mapped: ^Mapped) {
+	for bytes in mapped.files.items do virtual.unmap_file(bytes)
+	arena_clear(&mapped.arena)
+}
+
+// Calls `visit` with an object or a shared library, or with each member of an archive, which `member` says it is.
+each_object :: proc(mapped: ^Mapped, path: string, data: $T, visit: proc(data: T, elf: ^Elf, member: bool) -> Problem) -> Problem {
+	Visitor :: struct {data: T, visit: proc(data: T, elf: ^Elf, member: bool) -> Problem}
+	visitor := Visitor{data, visit}
+	return visit_file({mapped, path, &visitor, proc(visitor: rawptr, elf: ^Elf, member: bool) -> Problem {
+		v := (^Visitor)(visitor)
+		return v.visit(v.data, elf, member)
+	}}, path, false)
+}
+
 @(private = "file")
-read_linked_file :: proc(file: ^Linked_File, path: string, member: bool) -> Problem {
+Visit :: struct {
+	mapped: ^Mapped,
+	path:   string, // the file that was asked for
+	data:   rawptr,
+	visit:  proc(data: rawptr, elf: ^Elf, member: bool) -> Problem,
+}
+
+@(private = "file")
+visit_file :: proc(v: Visit, path: string, member: bool) -> Problem {
 	bytes, failed := virtual.map_file(path, {.Read})
 	if failed != nil do return fmt.aprintf("can't read %s", path)
-	push(&file.arena, &file.mapped, bytes)
+	push(&v.mapped.arena, &v.mapped.files, bytes)
 	problem: Problem
 	if !member && (strings.has_prefix(string(bytes), "!<arch>\n") || strings.has_prefix(string(bytes), "!<thin>\n")) {
-		problem = read_archive(file, string(bytes))
+		problem = visit_archive(v, string(bytes))
 	} else {
-		problem = read_object(file, bytes, member)
+		problem = visit_object(v, bytes, member)
 	}
 	if why, wrong := problem.?; wrong && !member do return fmt.aprintf("%s: %s", path, why)
 	return problem
+}
+
+@(private = "file")
+visit_object :: proc(v: Visit, bytes: []u8, member: bool) -> Problem {
+	elf := read_elf(bytes) or_return
+	return v.visit(v.data, &elf, member)
 }
 
 // What a file that's cut short or that isn't one gives.
@@ -103,9 +138,9 @@ part_of :: proc(bytes: []u8, at, size: u64) -> (part: []u8, problem: Problem) {
 	return bytes[at:][:size], nil
 }
 
-// An archive, as GNU's and LLVM's `ar` write one, and with the long names of BSD's. Only what its members refer to is of use, as they may not be linked at all.
+// An archive, as GNU's and LLVM's `ar` write one, and with the long names of BSD's.
 @(private = "file")
-read_archive :: proc(file: ^Linked_File, archive: string) -> Problem {
+visit_archive :: proc(v: Visit, archive: string) -> Problem {
 	HEADER :: 60
 	number :: proc(field: string) -> (n: u64, problem: Problem) {
 		read, fine := strconv.parse_u64_of_base(strings.trim_right_space(field), 10)
@@ -124,8 +159,8 @@ read_archive :: proc(file: ^Linked_File, archive: string) -> Problem {
 			from := number(strings.trim_prefix(name, "/")) or_return
 			if from > u64(len(names)) do return TOO_SHORT
 			path, _, _ := strings.partition(names[from:], "/\n")
-			if !filepath.is_abs(path) do path = fmt.aprintf("%s/%s", filepath.dir(file.path), path)
-			if why, wrong := read_linked_file(file, path, true).?; wrong do return fmt.aprintf("%s: %s", path, why)
+			if !filepath.is_abs(path) do path = fmt.aprintf("%s/%s", filepath.dir(v.path), path)
+			if why, wrong := visit_file(v, path, true).?; wrong do return fmt.aprintf("%s: %s", path, why)
 			continue
 		}
 		member := part_of(transmute([]u8)archive, at, size) or_return
@@ -138,7 +173,7 @@ read_archive :: proc(file: ^Linked_File, archive: string) -> Problem {
 			member = member[long:]
 		}
 		if strings.has_prefix(name, "__.SYMDEF") do continue
-		if why, wrong := read_object(file, member, true).?; wrong do return fmt.aprintf("%s: %s", strings.trim_suffix(name, "/"), why)
+		if why, wrong := visit_object(v, member, true).?; wrong do return fmt.aprintf("%s: %s", strings.trim_suffix(name, "/"), why)
 	}
 	return nil
 }
@@ -157,10 +192,11 @@ Elf_Header :: struct #packed {
 }
 
 Elf_Section :: struct #packed {
-	name, kind:                      u32,
-	flags, address, at, size:        u64,
-	link, info:                      u32,
-	align, entry_size:               u64,
+	name:                     u32,
+	kind:                     Elf_Section_Kind,
+	flags, address, at, size: u64,
+	link, info:               u32,
+	align, entry_size:        u64,
 }
 
 Elf_Symbol :: struct #packed {
@@ -180,14 +216,93 @@ Elf_Relocation :: struct #packed {
 
 @(private = "file")
 RELOCATABLE, SHARED :: 1, 3 // Elf_Header.kind
+
+Elf_Section_Kind :: enum u32 {
+	Program_Bits         = 1,
+	Symbols              = 2,
+	Strings              = 3,
+	Relocations_With_Add = 4,
+	Note                 = 7,
+	No_Bits              = 8, // all zeros, so none of it's in the file
+	Relocations          = 9,
+	Dynamic_Symbols      = 11,
+	Init                 = 14, // the addresses of what runs before `main`
+	Fini                 = 15, // after it
+	Before_Init          = 16, // and before the libraries' own
+	Short_Relocations    = 0x40000014,
+}
+
+ELF_WRITTEN, ELF_LOADED, ELF_COMPRESSED, ELF_RETAINED :: 1, 2, 0x800, 0x200000 // Elf_Section.flags
+
+Elf_Bind :: enum u8 { // Elf_Symbol.info >> 4
+	Local,
+	Global,
+	Weak,
+	Unique = 10,
+}
+
+ELF_COMMON :: 0xfff2 // the section of a symbol that has no value, which the linker makes room for
+
+elf_bind :: proc(s: Elf_Symbol) -> Elf_Bind {return Elf_Bind(s.info >> 4)}
+
 @(private = "file")
-PROGRAM_BITS, SYMBOLS, RELOCATIONS_WITH_ADD, RELOCATIONS, DYNAMIC_SYMBOLS, SHORT_RELOCATIONS :: 1, 2, 4, 9, 11, 0x40000014 // Elf_Section.kind
-@(private = "file")
-WRITTEN, LOADED, COMPRESSED :: 1, 2, 0x800 // Elf_Section.flags
-@(private = "file")
-LOCAL, GLOBAL :: 0, 1 // Elf_Symbol.info >> 4
-@(private = "file")
-OBJECT :: 1 // and & 15
+OBJECT :: 1 // Elf_Symbol.info & 15
+
+// An object's or a shared library's sections and symbols, as they are in the file. A shared library's are the ones the dynamic linker reads.
+Elf :: struct {
+	bytes:         []u8,
+	machine:       u16,
+	shared:        bool,
+	sections:      []Elf_Section,
+	section_names: []u8, // for `elf_name`, and so are the symbols'
+	symbols:       []Elf_Symbol,
+	names:         []u8,
+	symbols_in:    int, // the section, or -1 where there are none
+}
+
+read_elf :: proc(bytes: []u8) -> (elf: Elf, problem: Problem) {
+	NEITHER :: "it isn't an object or an archive"
+	elf.symbols_in = -1
+	if !strings.has_prefix(string(bytes), "\x7fELF") do return elf, NEITHER
+	header := &(elf_records(Elf_Header, bytes, 0, 1) or_return)[0]
+	if header.class != 2 || header.encoding != 1 || header.kind != RELOCATABLE && header.kind != SHARED do return elf, NEITHER
+	elf.bytes, elf.machine, elf.shared = bytes, header.machine, header.kind == SHARED
+	if header.sections == 0 do return elf, nil
+	if header.section_size != size_of(Elf_Section) do return elf, "its sections can't be read"
+	count, names_in := u64(header.section_count), u32(header.section_names)
+	if count == 0 || names_in == 0xffff {
+		// There are more than the header has room for, and the first section says how many.
+		zero := elf_records(Elf_Section, bytes, header.sections, 1) or_return
+		if count == 0 do count = zero[0].size
+		if names_in == 0xffff do names_in = zero[0].link
+	}
+	elf.sections = elf_records(Elf_Section, bytes, header.sections, count) or_return
+	strings_of :: proc(elf: ^Elf, i: u32) -> (texts: []u8, problem: Problem) {
+		if int(i) >= len(elf.sections) do return nil, TOO_SHORT
+		texts = part_of(elf.bytes, elf.sections[i].at, elf.sections[i].size) or_return
+		if len(texts) > 0 && texts[len(texts) - 1] != 0 do return nil, TOO_SHORT
+		return texts, nil
+	}
+	elf.section_names = strings_of(&elf, names_in) or_return
+	for &s, i in elf.sections {
+		if s.kind != (elf.shared ? .Dynamic_Symbols : .Symbols) do continue
+		elf.symbols = elf_records(Elf_Symbol, bytes, s.at, s.size / size_of(Elf_Symbol)) or_return
+		elf.names = strings_of(&elf, s.link) or_return
+		elf.symbols_in = i
+		break
+	}
+	return elf, nil
+}
+
+// So many records from there on, where they're all in the file.
+elf_records :: proc($T: typeid, bytes: []u8, at, count: u64) -> (records: []T, problem: Problem) {
+	if count > u64(len(bytes)) / size_of(T) do return nil, TOO_SHORT
+	return mem.slice_data_cast([]T, part_of(bytes, at, count * size_of(T)) or_return), nil
+}
+
+elf_name :: proc(names: []u8, at: u32) -> cstring {
+	return int(at) < len(names) ? cstring(raw_data(names[at:])) : ""
+}
 
 // A section whose data never changes.
 @(private = "file")
@@ -197,77 +312,39 @@ Constant :: struct {
 	addresses: [dynamic]Elf_Relocation, // in order
 }
 
-// An object, or a shared library that's given by its path, which can refer back to the program. Its data is of use where it's an object and no archive's member,
-// as the one that's linked can be another then.
+// What an object refers to, and a shared library that's given by its path, as it can refer back to the program. Its data is of use where it's an object and no
+// archive's member, as the one that's linked can be another then.
 @(private = "file")
-read_object :: proc(file: ^Linked_File, bytes: []u8, member: bool) -> Problem {
-	records :: proc($T: typeid, bytes: []u8, at, count: u64) -> (records: []T, problem: Problem) {
-		if count > u64(len(bytes)) / size_of(T) do return nil, TOO_SHORT
-		return mem.slice_data_cast([]T, part_of(bytes, at, count * size_of(T)) or_return), nil
-	}
-	NEITHER :: "it isn't an object or an archive"
-	if !strings.has_prefix(string(bytes), "\x7fELF") do return NEITHER
-	first := records(Elf_Header, bytes, 0, 1) or_return
-	header := &first[0]
-	if header.class != 2 || header.encoding != 1 || header.kind != RELOCATABLE && header.kind != SHARED do return NEITHER
-	if header.sections == 0 do return nil
-	if header.section_size != size_of(Elf_Section) do return "its sections can't be read"
-	count, names_in := u64(header.section_count), u32(header.section_names)
-	if count == 0 || names_in == 0xffff {
-		// There are more than the header has room for, and the first section says how many.
-		zero := records(Elf_Section, bytes, header.sections, 1) or_return
-		if count == 0 do count = zero[0].size
-		if names_in == 0xffff do names_in = zero[0].link
-	}
-	sections := records(Elf_Section, bytes, header.sections, count) or_return
-	strings_of :: proc(bytes: []u8, sections: []Elf_Section, i: u32) -> (texts: []u8, problem: Problem) {
-		if int(i) >= len(sections) do return nil, TOO_SHORT
-		texts = part_of(bytes, sections[i].at, sections[i].size) or_return
-		if len(texts) > 0 && texts[len(texts) - 1] != 0 do return nil, TOO_SHORT
-		return texts, nil
-	}
-	text_at :: proc(texts: []u8, at: u32) -> cstring {
-		return int(at) < len(texts) ? cstring(raw_data(texts[at:])) : ""
-	}
-	symbols: []Elf_Symbol
-	names: []u8
-	table := -1
-	for &s, i in sections {
-		if s.kind != (header.kind == SHARED ? DYNAMIC_SYMBOLS : SYMBOLS) do continue
-		symbols = records(Elf_Symbol, bytes, s.at, s.size / size_of(Elf_Symbol)) or_return
-		names = strings_of(bytes, sections, s.link) or_return
-		table = i
-		break
-	}
-	for s in symbols do if s.section == 0 && s.info >> 4 != LOCAL && s.name != 0 do push(&file.arena, &file.needed, string(text_at(names, s.name)))
-	if member || header.kind == SHARED do return nil
+read_object :: proc(file: ^Linked_File, elf: ^Elf, member: bool) -> Problem {
+	bytes, sections, symbols, names, table := elf.bytes, elf.sections, elf.symbols, elf.names, elf.symbols_in
+	for s in symbols do if s.section == 0 && elf_bind(s) != .Local && s.name != 0 do push(&file.arena, &file.needed, string(elf_name(names, s.name)))
+	if member || elf.shared do return nil
 
 	constants := make([]Constant, len(sections))
-	section_names := strings_of(bytes, sections, names_in) or_return
 	for &s, i in sections {
-		if s.kind != PROGRAM_BITS || s.flags & (LOADED | COMPRESSED) != LOADED do continue
-		name := string(text_at(section_names, s.name))
-		if !strings.has_prefix(name, ".data.rel.ro") && !(strings.has_prefix(name, ".rodata") && s.flags & WRITTEN == 0) do continue
+		if s.kind != .Program_Bits || s.flags & (ELF_LOADED | ELF_COMPRESSED) != ELF_LOADED do continue
+		name := string(elf_name(elf.section_names, s.name))
+		if !strings.has_prefix(name, ".data.rel.ro") && !(strings.has_prefix(name, ".rodata") && s.flags & ELF_WRITTEN == 0) do continue
 		constants[i] = {bytes = part_of(bytes, s.at, s.size) or_return, known = true}
 	}
 	for &s in sections {
-		if s.kind != RELOCATIONS_WITH_ADD && s.kind != RELOCATIONS && s.kind != SHORT_RELOCATIONS || int(s.info) >= len(sections) do continue
+		if s.kind != .Relocations_With_Add && s.kind != .Relocations && s.kind != .Short_Relocations || int(s.info) >= len(sections) do continue
 		to := &constants[s.info]
 		if !to.known do continue
-		if s.kind != RELOCATIONS_WITH_ADD || int(s.link) != table {
+		if s.kind != .Relocations_With_Add || int(s.link) != table {
 			to.known = false
 			continue
 		}
-		append(&to.addresses, ..records(Elf_Relocation, bytes, s.at, s.size / size_of(Elf_Relocation)) or_return)
+		append(&to.addresses, ..elf_records(Elf_Relocation, bytes, s.at, s.size / size_of(Elf_Relocation)) or_return)
 	}
 	// Nothing in ELF says that they're in order.
 	in_order :: proc(a, b: Elf_Relocation) -> bool {return a.at < b.at}
 	for &c in constants do if !slice.is_sorted_by(c.addresses[:], in_order) do slice.stable_sort_by(c.addresses[:], in_order)
 
-	absolute: u32 = header.machine == 183 ? 257 : 1 // R_AARCH64_ABS64, and R_X86_64_64
+	absolute: u32 = elf.machine == 183 ? 257 : 1 // R_AARCH64_ABS64, and R_X86_64_64
 	for s in symbols {
-		if s.info >> 4 != GLOBAL || s.section == 0 || int(s.section) >= len(sections) || !constants[s.section].known do continue
-		here, name := &constants[s.section], text_at(names, s.name)
+		if elf_bind(s) != .Global || s.section == 0 || int(s.section) >= len(sections) || !constants[s.section].known do continue
+		here, name := &constants[s.section], elf_name(names, s.name)
 		if strings.has_prefix(string(name), "lab_str_") {
 			if text, is := literal_at(constants, symbols, s.section, s.value, absolute); is {
 				push(&file.arena, &file.data, Linked_Datum{string(name), {literal = true, text = text}})
@@ -280,8 +357,8 @@ read_object :: proc(file: ^Linked_File, bytes: []u8, member: bool) -> Problem {
 		fine, next := true, s.value
 		for r, i in in_it {
 			to := int(r.symbol) < len(symbols) ? symbols[r.symbol] : {}
-			fine &&= r.kind == absolute && r.at >= next && r.at + 8 <= s.value + s.size && to.info >> 4 == GLOBAL && to.name != 0
-			list[i], next = {r.at - s.value, text_at(names, to.name), r.add}, r.at + 8
+			fine &&= r.kind == absolute && r.at >= next && r.at + 8 <= s.value + s.size && elf_bind(to) == .Global && to.name != 0
+			list[i], next = {r.at - s.value, elf_name(names, to.name), r.add}, r.at + 8
 		}
 		if fine do push(&file.arena, &file.data, Linked_Datum{string(name), {bytes = here.bytes[s.value:][:s.size], addresses = list}})
 	}
