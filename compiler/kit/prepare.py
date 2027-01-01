@@ -726,8 +726,6 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
         extras.append(f"{stem}_tls")
         inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
                       for path in (f"{stem}_tls.c", "ktls.h" if name == "http" else "tls_client.h"))
-    if name == "gzip":
-        inputs.append(hashlib.sha256((lib / "sl_crc32.h").read_bytes()).hexdigest())
     if name == "dynamicsql":
         # The PostgreSQL part has the same shared inputs and its own stamp.
         (work / "dynamicsql-postgres.id").write_text(":".join([*digests, *inputs, *(
@@ -749,8 +747,6 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
     prefixes = (f"sl_{name}_",)
     if name == "http":
         prefixes += ("sl_ws_",)
-    if name == "gzip":
-        prefixes += ("sl_inflate_",)
     subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
     exported = functions(work / f"{name}.o")
     for unit in extras:
@@ -831,9 +827,9 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             obj = f"{unit}.o"
             subprocess.run([clang, *flags, "-c", lib / f"{unit}.c", "-o", obj], cwd=work, check=True)
             prepared.append(obj)
-        on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql", "dbus"}
+        on_tasks = {"process", "watch", "http", "fetch", "net", "dynamicsql", "dbus"}
         for name in ("process", "watch", "http", "fetch", "log",
-                     "net", "gzip", "archive", "mail", "pgparse", "dynamicsql", "dbus"):
+                     "net", "archive", "mail", "pgparse", "dynamicsql", "dbus"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
                 if name == "pgparse" and lacks_libs():

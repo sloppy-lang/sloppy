@@ -3,7 +3,6 @@ package sloppy
 // The lowering's state, `g`, and each thread's `gf`, with what reads, keeps and starts them again, and the options a build gives it.
 
 import "base:runtime"
-import "core:slice"
 import "core:thread"
 
 // What the last program generated has to be linked with for its `$embed`s: see embedded.odin.
@@ -102,13 +101,9 @@ lines_in_libraries: bool
 // `lab_ir_program`.
 marks_known: map[string]bool
 
-// Whether the program has a library's C: only if something it reaches calls it, or calls another library whose C does. So importing a library
-// for a type or a function that's all Sloppy costs a program nothing it's built from or linked with.
+// Whether the program has a library's C: only if something it reaches calls it. So importing a library for a type or a function that's all Sloppy
+// costs a program nothing it's built from or linked with.
 program_reaches_library :: proc(lib: ^Library) -> bool {
 	if lib.on_tasks && !g.tasks do return false
-	if lib.c_name == "" || g.libraries_reached[lib.name] do return true
-	for name in g.libraries_reached {
-		if other := find_library(name); other != nil && slice.contains(other.c_needs, lib.name) do return true
-	}
-	return false
+	return lib.c_name == "" || g.libraries_reached[lib.name]
 }

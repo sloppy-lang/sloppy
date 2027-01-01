@@ -28,7 +28,7 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	// checked handles. Keep
 	// blocking calls on the ordinary task path.
 	if f.library == "net" || f.library == "archive" ||
-	   f.library == "brotli" || f.library == "gzip" || f.library == "zstd" || f.library == "watch" {
+	   f.library == "brotli" || f.library == "zstd" || f.library == "watch" {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
 	if f.library == "dynamicsql" || f.library == "notify" {
@@ -89,7 +89,7 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	// Only what a test holds: a program that shows windows has none.
 	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
 	switch lib {
-	case "fetch", "http", "net", "archive", "brotli", "gzip", "zstd", "watch":
+	case "fetch", "http", "net", "archive", "brotli", "zstd", "watch":
 		return true
 	}
 	return false

@@ -307,10 +307,10 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 			if c.sqlite_decimal do append(&links, "sqlite-extension")
 			continue
 		}
+		// A page has no other library's C, which is said where the program's text calls it.
 		known := false
 		for lib in LIBRARIES do known ||= lib.name == key
 		if !known do return "", lab_ll_not_here(key, "")
-		append(&links, key)
 	}
 	slice.sort(links[:])
 	// What the runtime calls through its address, with C's types: see ll_wordy.
@@ -431,8 +431,8 @@ lab_ll_c_type :: proc(canon: string) -> string {
 	return "i64"
 }
 
-// What a package of std's declares of C, by C's own names for it, and which headers that is, for one whose C the page hasn't got, or has made by name
-// (site/objects.sh). What it hasn't got is said once something reaches it.
+// What a package of std's declares of C, by C's own names for it, and which headers that is, for one whose C the page hasn't got. That it hasn't is said once
+// something reaches it.
 lab_ll_std_named :: proc(pkg: ^Package, names: ^map[^Fn_Decl]string) -> (covered: map[string]int) {
 	covered = make(map[string]int, context.temp_allocator)
 	for h in pkg.ast.includes do covered[h] = 0

@@ -36,14 +36,14 @@ if ! ./build_wasm.sh >"$work/build.log" 2>&1; then
 fi
 pass "build_wasm.sh: build/sloppy.wasm is $(($(wc -c <build/sloppy.wasm) / 1024)) KiB"
 
-# What the runtime's functions take on wasm32, as the page has it, with the libraries site/objects.sh builds for it: what `emit-ll` reads. With
+# What the runtime's functions take on wasm32, and the libraries' that the page has: what `emit-ll` reads. With
 # SQLite's header beside it, the SQLite driver's too: the amalgamation's, where sql/deps.sh left it, or this machine's.
 for header in build/sqlite-amalgamation-*/sqlite3.h /usr/include/sqlite3.h; do
     [ -f "$header" ] && cp "$header" "$work/sqlite3.h" && break
 done
 clang=$PWD/build/wasi-sdk/bin/clang
 if { ../site/runtime.sh "$clang" "$work" &&
-    ../site/c-sigs.sh "$clang" "$work/c-sigs.ll" "$work/runtime.ll" sl_gzip std/binary std/crypto std/regex std/system std/time; } >"$work/c-sigs.log" 2>&1; then
+    ../site/c-sigs.sh "$clang" "$work/c-sigs.ll" "$work/runtime.ll"; } >"$work/c-sigs.log" 2>&1; then
     pass "c-sigs.sh: what the runtime's functions take on wasm32"
 else
     fail "c-sigs.sh: $(tail -3 "$work/c-sigs.log")"

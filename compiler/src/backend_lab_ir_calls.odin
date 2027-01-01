@@ -708,7 +708,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "process", "watch", "gzip", "archive", "net", "mail", "pgparse", "zstd", "brotli", "gooey", "dbus":
+	case "process", "watch", "archive", "net", "mail", "pgparse", "zstd", "brotli", "gooey", "dbus":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -776,7 +776,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			case "dynamicsql": return "DynamicHandle *"
 			case "fetch": if t.info.drops.name == "sl_fetch_free" do return "FetchCall *"
 			case "net": if t.info.drops.name == "sl_net_free" || t.info.drops.name == "sl_net_half_free" do return "SlNet *"
-			case "gzip": if t.info.drops.name == "sl_inflate_free" do return "SlInflater *"
 			case "zstd":
 				if t.info.drops.name == "sl_zstd_enc_stream_free" do return "SlZstdStream *"
 				if t.info.drops.name == "sl_unzstd_free" do return "SlUnzstd *"
@@ -821,10 +820,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	if key == "log" do signatures["sl_log_finish"] = "void(void)"
 	if key == "pgparse" do signatures["sl_pgparse_finish"] = "void(void)"
 	g.ir_only.bundles[key] = signatures
-	if key == "brotli" && "gzip" not_in g.ir_only.bundles {
-		// The brotli decoder's C inflates its dictionary with gzip's inflater.
-		g.ir_only.bundles["gzip"] = make(map[string]string)
-	}
 	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core" || key == "http"
 	return true
 }

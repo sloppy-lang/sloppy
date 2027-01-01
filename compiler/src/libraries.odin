@@ -41,9 +41,6 @@ Library :: struct {
 	// in `sloppy doc`, which documents it there. For what two libraries share that can't be in either, as one imports the other. Only other
 	// libraries import one of these: to a program it isn't a library, and nothing lists it. See `importable`.
 	shown_as: string,
-	// Libraries whose C this one's C calls. A library's C is only built into a program that calls it, so this is what says another's has to
-	// be there too, when nothing in the program calls that one.
-	c_needs: []string,
 }
 
 With :: struct {
@@ -155,14 +152,7 @@ LIBRARIES := []Library {
 	{name = "cli", slop = #load("../lib/cli.slop", string)},
 	{name = "term", slop = #load("../lib/term.slop", string)},
 	{name = "container", slop = #load("../lib/container.slop", string), beside_postgres = #load("../lib/container_postgres.slop", string)},
-	{
-		name = "gzip",
-		slop = #load("../lib/gzip.slop", string),
-		c_name = "sl_gzip",
-		c = #load("../lib/sl_gzip.c", string),
-		h = #load("../lib/sl_gzip.h", string),
-		on_tasks = true,
-	},
+	{name = "gzip", slop = #load("../lib/gzip.slop", string)},
 	{
 		name = "zstd",
 		slop = #load("../lib/zstd.slop", string),
@@ -178,7 +168,6 @@ LIBRARIES := []Library {
 		c = #load("../lib/sl_brotli.c", string),
 		h = #load("../lib/sl_brotli.h", string),
 		on_tasks = true,
-		c_needs = {"gzip"},
 	},
 	{
 		name = "watch",
@@ -416,8 +405,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/fetch.h", "fnv64a"),
 	#load_hash("../lib/sl_process.c", "fnv64a"),
 	#load_hash("../lib/sl_process.h", "fnv64a"),
-	#load_hash("../lib/sl_gzip.c", "fnv64a"),
-	#load_hash("../lib/sl_gzip.h", "fnv64a"),
 	#load_hash("../lib/sl_zstd.c", "fnv64a"),
 	#load_hash("../lib/sl_zstd.h", "fnv64a"),
 	#load_hash("../lib/sl_zstd_enc.c", "fnv64a"),
@@ -447,7 +434,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/websocket.h", "fnv64a"),
 	#load_hash("../lib/sl_dial.h", "fnv64a"),
 	#load_hash("../lib/sl_sha1.h", "fnv64a"),
-	#load_hash("../lib/sl_crc32.h", "fnv64a"),
 	#load_hash("../lib/clay.h", "fnv64a"),
 	#load_hash("../lib/nanosvg.h", "fnv64a"),
 	#load_hash("../lib/nanosvgrast.h", "fnv64a"),
@@ -514,9 +500,6 @@ DIAL_H :: #load("../lib/sl_dial.h", string)
 
 // SHA-1, which the WebSocket handshake and `crypto` both need. Each includes it as a header, so neither links the other.
 SHA1_H :: #load("../lib/sl_sha1.h", string)
-
-// CRC-32 and CRC-32C, which `gzip` and `binary` both need. Each includes it as a header, so neither links the other.
-CRC32_H :: #load("../lib/sl_crc32.h", string)
 
 // libpg_query, as `sql/deps.sh` built it for the compiler, without debugging information. It's named by its contents, since the cache's own name doesn't
 // take in something this size. A compiler built for another machine holds that machine's, which `release.sh` names.

@@ -214,6 +214,8 @@ lab_ir_called :: proc(p: ^Lab_IR_Program, entries: []Lab_Function) -> map[string
 		for call in fn.calls do called[call.symbol] = true
 		for op in fn.code do if op.op == .Symbol do called[fn.records[op.a]] = true
 	}
+	// The kit's brotli.o inflates its dictionary with std/gzip's inflater.
+	if "brotli" in p.bundles do called["sl_inflate_new"] = true
 	return called
 }
 

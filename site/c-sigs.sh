@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# c-sigs.sh CLANG OUT RUNTIME [LIBRARY...]: what the runtime's and the libraries' functions take and give on wasm32, for `sloppy emit-ll --c-sigs OUT`
+# c-sigs.sh CLANG OUT RUNTIME: what the runtime's functions take and give on wasm32, and the libraries', for `sloppy emit-ll --c-sigs OUT`
 # (compiler/src/backend_lab_ll_build.odin): LLVM's own `define` and `declare` lines for them, clang's struct types, and what data narrower than a word is
 # (`@sl_where = global ptr`). RUNTIME is LLVM's text of the runtime, which runtime.sh makes.
 # CLANG is wasi-sdk's. toolchain.sh runs it; so can a test with wasi-sdk. The SQLite driver's functions are in it only where SQLite's
@@ -10,8 +10,8 @@
 # compiler/build/sloppy) with CLANG, so that `emit-ll` checks a program's own `extern`s against them and lowers their calls, as no C compiler is
 # there to read the header. The functions they declare that wasi-libc defines are declared above with the rest.
 #
-# A LIBRARY is a C file of compiler/lib by its name, as `sl_gzip`, or a package that links its own, as `std/time`. The native compiler prepares a package's
-# like a system header's facts. What it says of them is in OUT too, as `;std/sl_time.c/facts.txt\tLINE`, and the objects are beside OUT, in std/sl_time.c.
+# The libraries' C is prepared by the native compiler too, as it prepares any package's. What it says of that is in OUT, as
+# `;std/sl_time.c/facts.txt\tLINE`, and the objects are beside OUT, in std/sl_time.c.
 set -euo pipefail
 cd "$(dirname "$0")"
 compiler=$PWD/../compiler
@@ -19,16 +19,14 @@ sloppy=${SLOPPY:-$compiler/build/sloppy}
 clang=$1
 out=$2
 runtime=$3
-shift 3
-libraries=() packages=()
-for library in "$@"; do
-  case $library in std/*) packages+=("$library") ;; *) libraries+=("$library") ;; esac
-done
 work=$(mktemp -d "${TMPDIR:-/tmp}/c-sigs.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 # A program in the page can declare from these. Any other system header, emit-ll says the page hasn't prepared.
 headers="assert.h ctype.h errno.h fenv.h inttypes.h locale.h math.h stdio.h stdlib.h string.h strings.h time.h uchar.h wchar.h wctype.h
   dirent.h fcntl.h fnmatch.h libgen.h unistd.h sys/stat.h sys/time.h"
+# The libraries with C that builds for WASI. The others need sockets, signals, processes or a library that isn't here, and a program that imports one is
+# told that it isn't available.
+libraries="std/binary std/crypto std/gzip std/regex std/system std/time"
 # As a kit for another target has it (compiler/src/page_facts.odin): the flags the page compiles C with, and what its C library defines.
 mkdir -p "$work/target/runtime"
 printf '%s\n' --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj -D_GNU_SOURCE >"$work/target/runtime/cflags.txt"
@@ -38,7 +36,7 @@ printf '%s\n' --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable
 sysroot=$(cd "$(dirname "$clang")/../share/wasi-sysroot/include/wasm32-wasip1" && pwd -P)
 resources=$(cd "$("$clang" -print-resource-dir)/include" && pwd -P)
 # shellcheck disable=SC2086
-SLOPPY_CC=$clang TMPDIR=$work "$sloppy" __page-facts "$work/target" $headers "${packages[@]}" |
+SLOPPY_CC=$clang TMPDIR=$work "$sloppy" __page-facts "$work/target" $headers $libraries |
   sed -E "s#\t${sysroot}/#\t#g; s#\t${resources}/#\tclang/#g" >"$work/facts"
 [ ! -d "$work/target/std" ] || cp -r "$work/target/std" "$(dirname "$out")/"
 {
@@ -72,12 +70,6 @@ void *sl_c_sigs_structs[] = {${structs// /, }};" >"$work/structs.c"
     "${cc[@]}" "-I$(dirname "$out")" -DSL_SQLITE_DECIMAL -o - "$work/sqlite.c"
     "${cc[@]}" "-I$(dirname "$out")" -DSL_SQLITE_DECIMAL -fstack-clash-protection -DSLOPPY_USES_TASKS -DSL_CLOSURE_WORDS -DSLOPPY_USES_NOTIFY -o - "$work/sqlite.c"
   fi
-  # As objects.sh compiles them: a library that runs tasks of its own, with the scheduler's flag.
-  for library in "${libraries[@]}"; do
-    flags=()
-    [ "$library" = sl_gzip ] && flags=(-DSLOPPY_USES_TASKS)
-    "${cc[@]}" "${flags[@]}" -o - "$compiler/lib/$library.c"
-  done
   "${cc[@]}" -o - "$work/libc.c"
   "${cc[@]}" -D_WASI_EMULATED_GETPID -o - "$work/headers.c"
 } | grep -E '^(define |declare |%(struct|union)\.[A-Za-z0-9_.]* = type |@[A-Za-z_][A-Za-z0-9_]* = [a-z_ ()]*global (ptr|i32|i16|i8) )' |

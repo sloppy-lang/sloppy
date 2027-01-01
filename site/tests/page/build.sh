@@ -11,8 +11,7 @@ linked=("$objects/runtime.o")
 for name in $(sed -n '1s/^; sloppy-link://p' "$source"); do
   case $name in
   sqlite-extension) linked+=("$objects/sl_sqlite_decimal.o") ;;
-  sqlite* | std/*) linked+=("$objects/$name.o") ;;
-  *) linked+=("$objects/sl_$name.o") ;;
+  *) linked+=("$objects/$name.o") ;;
   esac
 done
 exec "$sdk/bin/clang" --target=wasm32-wasip1 -w -O0 "$source" "${linked[@]}" "${link[@]}"

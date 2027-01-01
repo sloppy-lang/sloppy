@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# objects.sh SDK OUT SQLITE_DIR: the runtime and the libraries with C of their own, compiled for a page to link a program against, into OUT,
-# with the headers the libraries' C reads and c-sigs.ll, the table `sloppy emit-ll` narrows its calls into C by.
+# objects.sh SDK OUT SQLITE_DIR: the runtime, SQLite and the libraries' C, compiled for a page to link a program against, into OUT, with the
+# headers that SQLite's driver reads and c-sigs.ll, the table `sloppy emit-ll` narrows its calls into C by.
 # SDK is a wasi-sdk (compiler/sql/deps.sh wasm fetches one into compiler/build/wasi-sdk). SQLITE_DIR has SQLite's sqlite3.h and either
 # its amalgamation's sqlite3.c, which is compiled as the page has it, or a sqlite3.o already built for WASI (compiler/sql/lib/wasm's), which
 # is copied.
@@ -14,14 +14,7 @@ out=$2
 sqlite=$3
 mkdir -p "$out"
 
-# The libraries with C that builds for WASI. The others need sockets, signals, processes or a library that isn't here, and a program
-# that imports one is told that it isn't available. One whose package links its C is named as a program imports it, and c-sigs.sh has the compiler prepare
-# that, into OUT/std. The rest are compiled here, by the C file's name.
-libraries="sl_gzip"
-packages="std/binary std/crypto std/regex std/system std/time"
-on_tasks="sl_gzip"
 cp "$compiler"/runtime/{sloppy.h,tasks.h,sloppy_sqlite.h,sloppy_db.h} "$out/"
-for library in $libraries; do cp "$compiler/lib/$library.h" "$out/"; done
 
 cc=("$sdk/bin/clang" --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj
   -std=gnu11 -w -g0 -O2 -D_GNU_SOURCE "-I$out" -ffunction-sections -fdata-sections)
@@ -51,10 +44,6 @@ for name in sqlite sqlite-tasks; do
   done
 done
 rm -f "$driver"
-for library in $libraries; do
-  flags=()
-  case " $on_tasks " in *" $library "*) flags=("${tasks[@]}") ;; esac
-  "${cc[@]}" "${flags[@]}" -c "$compiler/lib/$library.c" -o "$out/$library.o"
-done
-./c-sigs.sh "$sdk/bin/clang" "$out/c-sigs.ll" "$out/runtime.ll" $libraries $packages
+# The libraries' C too, which the compiler prepares, into OUT/std.
+./c-sigs.sh "$sdk/bin/clang" "$out/c-sigs.ll" "$out/runtime.ll"
 rm "$out/runtime.ll"

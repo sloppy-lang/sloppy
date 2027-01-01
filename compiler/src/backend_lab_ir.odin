@@ -696,7 +696,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 						header := key == "http" ? KTLS_H : TLS_CLIENT_H
 						wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)tls), sha256_hex(transmute([]u8)header))
 					}
-					if key == "gzip" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)CRC32_H))
 					if key == "zstd" do wanted = aprintf("%s:%s", wanted, zstd_sources_digest())
 					if key == "brotli" do wanted = aprintf("%s:%s", wanted, brotli_sources_digest())
 					if key == "gooey" do wanted = aprintf("%s:%s", wanted, lab_gooey_sources_digest())

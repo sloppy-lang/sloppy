@@ -126,8 +126,8 @@ function commands(module: WebAssembly.Module, files: Map<string, Inode>, args: s
 function buildText(module: WebAssembly.Module, root: Map<string, Inode>, ll: string) {
   const named: Record<string, string> = { "sqlite-extension": "sl_sqlite_decimal.o" };
   const links = (/^; sloppy-link:(.*)$/m.exec(ll)?.[1] ?? "").split(" ").filter(name => name !== "");
-  // SQLite, its driver (sqlite3, sqlite-tasks-decimal...) and what's prepared of a package's C (std/sl_time.c/object) by their own names, and a library by its C's.
-  const objects = ["/sloppy/runtime.o", ...links.map(name => `/sloppy/${named[name] ?? (/^sqlite|^std\//.test(name) ? `${name}.o` : `sl_${name}.o`)}`)];
+  // SQLite and its driver (sqlite3, sqlite-tasks-decimal...), and what's prepared of a package's C (std/sl_time.c/object).
+  const objects = ["/sloppy/runtime.o", ...links.map(name => `/sloppy/${named[name] ?? `${name}.o`}`)];
   const work = new Map<string, Inode>([["main.ll", new File(new TextEncoder().encode(ll))]]);
   const files = new Map<string, Inode>([...root, ["work", new Directory(work)], ["tmp", new Directory(new Map())]]);
   const args = ["--target=wasm32-wasip1", "-w", "-O0", "/work/main.ll", ...objects];

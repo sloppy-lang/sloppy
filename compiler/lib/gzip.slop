@@ -7,6 +7,9 @@
 // let original = try gzip.decompress(try fs.readBytes("notes.gz"), maxBytes: 1 << 30).context("notes.gz")
 // ```
 
+link "sl_gzip.c"
+link "pthread"
+
 extern "sl_gzip.h" checked {
   fn sl_gzip_decompress(data: Bytes, maxBytes: int): Bytes?
   fn sl_gzip_too_large(): bool
