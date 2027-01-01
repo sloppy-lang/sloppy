@@ -637,6 +637,11 @@ struct Object {
                 if (ins.op == OP_CAS) { text.push_back('\x0f'); text.push_back(width == 1 ? '\xb0' : '\xb1'); text.push_back('\x0b'); }
                 else if (ins.value) { text.push_back('\x0f'); text.push_back(width == 1 ? '\xc0' : '\xc1'); text.push_back('\x03'); }
                 else { text.push_back(width == 1 ? '\x86' : '\x87'); text.push_back('\x03'); }
+                // What it gives is zero-extended. Of 4 bytes an xchg and an xadd see to that, but a cmpxchg that succeeds leaves %rax alone, with
+                // whatever was above the value it looked for.
+                if (width == 1) bytes("\x0f\xb6\xc0"); // movzbl %al,%eax
+                else if (width == 2) bytes("\x0f\xb7\xc0"); // movzwl %ax,%eax
+                else if (width == 4 && ins.op == OP_CAS) bytes("\x89\xc0"); // mov %eax,%eax
                 break;
             }
             case OP_TRAP:

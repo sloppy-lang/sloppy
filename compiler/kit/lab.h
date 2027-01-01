@@ -75,8 +75,8 @@ typedef struct {
 // CONVERT:  value 0: a, a signed integer, as a few[1]-byte float. 1: the few[0]-byte float a as a signed
 //           integer of few[1] bytes, 4 or 8, zero-extended. 2: the few[0]-byte float a as a few[1]-byte one.
 // TRAP:     stops the program.
-// SWAP:     atomically, the few[0] bytes at a, which become b, or with value 1 have b added to them.
-// CAS:      atomically, the few[0] bytes at a, which become b if they were the value few[1].
+// SWAP:     atomically, the few[0] bytes at a, zero-extended, which become b, or with value 1 have b added to them.
+// CAS:      atomically, the few[0] bytes at a, zero-extended, which become b if they were the value few[1].
 //           A READ is atomic too if few[2] is 1. All are sequentially consistent.
 typedef struct {
     uint8_t op, kind; // GUARD is void even though lab_unwound returns bool
