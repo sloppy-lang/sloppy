@@ -18,8 +18,7 @@ lab_extern_own :: proc(f: ^Fn_Info) -> bool {
 lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	if f.library != "" && lab_extern_own(f) do return true
 	if f.library == "http" || f.library == "fetch" do return true
-	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") ||
-	   f.library == "process" && strings.has_prefix(f.name, "sl_process_") {
+	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
 	// These libraries lend runtime strings and counted buffers, or use
@@ -73,7 +72,6 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	if lab_extern_own(t.info.drops) do return true
 	lib := t.info.drops.library
 	if lib == "prelude" do return t.info.name == "$FsJob" && t.info.drops.name == "sl_fs_job_free"
-	if lib == "process" do return t.info.name == "Proc" && t.info.drops.name == "sl_process_free"
 	if lib == "dynamicsql" do return t.info.name == "DynamicHandle" && t.info.drops.name == "sl_dyn_free"
 	// Only what a test holds: a program that shows windows has none.
 	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
@@ -323,7 +321,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		kind = .Str
 	} else if (adapted || sig.runtime) && lab_ref_option(ret) &&
 	          (types_equal(ret.args[0], t_string) || adapted && lab_extern_handle(ret.args[0]) ||
-	           adapted && (lab_bytes(ret.args[0]) || f.library == "process" && lab_mut_bytes(ret.args[0])) ||
+	           adapted && lab_bytes(ret.args[0]) ||
 	           sig.runtime && (lab_bytes(ret.args[0]) || lab_mut_bytes(ret.args[0]))) {
 		kind = .Obj
 	} else if ret.kind == .Void || lab_float_type(ret) || lab_f32_prim(ret) || adapted && (lab_narrow_int(ret) || lab_u64_type(ret) || lab_i64_type(ret)) || adapted && lab_raw_pointer(ret) {

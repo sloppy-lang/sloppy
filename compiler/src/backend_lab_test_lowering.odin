@@ -132,17 +132,13 @@ lab_test_case_show :: proc(l: ^Lab_Lowering, builder: int, cases: ^Lab_Test_Case
 }
 
 // `x?` in a test's own body: an error is said, `file:line: test failed with an error: ...`, and the test fails.
-lab_test_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (result: int, success: bool) {
+lab_test_try :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	t := lab_body_type(l, e)
 	if !lab_result_type(t) do return 0, false
 	err_t := lab_canon(t.args[1])
 	seen := make(map[^Type]bool, context.temp_allocator)
 	if !lab_ir_show(l.gen, err_t, &seen, true) do return 0, false
-	box: int
-	if same_frame_start {
-		op := lab_call(l, e, false) or_return
-		box = lab_invoke(l, op)
-	} else do box = lab_result_expr(l, e) or_return
+	box := lab_result_expr(l, e) or_return
 	ok := lab_result_part(l, e, .Is_Ok, box)
 	pass := lab_add(l, {op = .When, a = ok})
 	base := len(l.temps)

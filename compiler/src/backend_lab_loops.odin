@@ -541,11 +541,6 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			id: int
 			if binding != nil && lab_interface(target) {
 				id = lab_maybe_interface(l, v.value, target) or_return
-			} else if attempt, ok := v.value.v.(Try_Expr); ok && pending == 0 && len(l.defers) > 0 &&
-			   !v.is_var && binding != nil && !binding.boxed && lab_process_start(attempt.value) {
-				// Only this frame has defers. A successful start becomes a
-				// local here, released after those defers on either exit.
-				id = lab_result_try(l, attempt.value, same_frame_start = true) or_return
 			} else if lab_tag_box(t) && !lab_field_box(t) {
 				if binding == nil || binding.boxed || v.is_var || !types_equal(t, target) do return false, false
 				id = lab_tag_call(l, v.value) or_return

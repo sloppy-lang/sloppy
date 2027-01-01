@@ -17,6 +17,8 @@ import std/collections { Map }
 import std/tasks { Atom }
 import std/io { stdout }
 
+link "sl_process.c"
+
 extern "sl_process.h" checked {
   type Proc = "SlProcess *" drops sl_process_free
   fn sl_process_new(): Proc

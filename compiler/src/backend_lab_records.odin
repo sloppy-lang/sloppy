@@ -49,17 +49,11 @@ lab_db_owner :: proc(t: ^Type) -> bool {
 	return lab_db_handle(t) || lab_stream_type(t)
 }
 
-lab_process_child :: proc(t: ^Type) -> bool {
-	t := prune(t)
-	return t != nil && t.kind == .Named && t.info.name == "Child" && t.info.pkg != nil &&
-	       t.info.pkg.lib != nil && t.info.pkg.lib.name == "process"
-}
-
 // A handle, or a record that holds one, which its last release closes. So where it moves and how long it's lent for are kept exactly, even
 // inside a conditional or a nested argument: a local has it until its last use.
 lab_movable_owner :: proc(t: ^Type) -> bool {
 	t := prune(t)
-	if lab_db_owner(t) || lab_process_child(t) || lab_extern_handle(t) do return true
+	if lab_db_owner(t) || lab_extern_handle(t) do return true
 	return t != nil && lab_heap_record(t) && lab_handle_owner(t)
 }
 
@@ -131,12 +125,6 @@ lab_move_handle_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> (at, id: int) {
 	case Res_Variant_Call:
 		if res.info != result_info || len(res.slots) != 1 || res.slots[0] == nil do return -1, 0
 		arg = res.slots[0]
-		// process.start moves its sole Proc straight into Ok(Child { proc }).
-		if record, ok := arg.v.(Record_Lit); ok && len(record.fields) == 1 &&
-		   gf.emitting.f.library == "process" && lab_process_child(lab_body_type(l, arg)) {
-			proc_value := record.fields[0].value
-			if proc_value != nil && lab_moves(l, proc_value) do return lab_move_local(l, proc_value)
-		}
 		if call, ok := arg.res.(Res_Call); ok && lab_last_fs_job(call) do return lab_move_local(l, call.slots[0])
 	case Res_Call:
 		if len(res.slots) == 0 do return -1, 0
@@ -173,7 +161,7 @@ lab_move_handle_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> (at, id: int) {
 	if arg == nil || !lab_moves(l, arg) do return -1, 0
 	if lab_db_local(l, arg) do return -1, 0
 	t := lab_body_type(l, arg)
-	if lab_db_handle(t) || lab_process_child(t) {
+	if lab_db_handle(t) {
 		if !gf.fc.lab_db_moves[arg] || lab_db_local(l, arg) do return -1, 0
 	} else if lab_kind(t) != .Obj || !lab_handle_owner(t) do return -1, 0
 	return lab_move_local(l, arg)

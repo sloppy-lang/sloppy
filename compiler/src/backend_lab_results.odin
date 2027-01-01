@@ -785,25 +785,16 @@ lab_result_failure :: proc(l: ^Lab_Lowering, e: ^Expr, box: int, reuse := false)
 	lab_add(l, {op = .Return, a = failure})
 }
 
-lab_process_start :: proc(e: ^Expr) -> bool {
-	res, ok := e.res.(Res_Call)
-	return ok && res.f.library == "process" && res.f.owner == nil && (res.f.name == "start" || res.f.name == "started")
-}
-
-lab_result_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start := false) -> (result: int, success: bool) {
+lab_result_try :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	ret, t := prune(gf.fc.ret), lab_body_type(l, e)
-	if gf.fc.in_test && !lab_result_type(ret) do return lab_test_try(l, e, same_frame_start)
+	if gf.fc.in_test && !lab_result_type(ret) do return lab_test_try(l, e)
 	// A fixture's `try` says what failed as `${error}` does, into an `Error`: passing an `Error` on is the same.
-	if gf.fc.in_fixture && (!lab_result_type(t) || !lab_error_type(t.args[1])) do return lab_fixture_try(l, e, same_frame_start)
+	if gf.fc.in_fixture && (!lab_result_type(t) || !lab_error_type(t.args[1])) do return lab_fixture_try(l, e)
 	if !lab_result_type(ret) && !lab_json_decoder(gf.emitting) || !lab_result_type(t) || !lab_error_fits(t.args[1], ret.args[1]) {
 		return 0, false
 	}
 	first := len(l.fn.code)
-	box: int
-	if same_frame_start {
-		op := lab_call(l, e, false) or_return
-		box = lab_invoke(l, op)
-	} else do box = lab_result_expr(l, e) or_return
+	box := lab_result_expr(l, e) or_return
 	reuse := lab_fresh_result(l, first, box)
 	ok := lab_result_part(l, e, .Is_Ok, box)
 	pass := lab_add(l, {op = .When, a = ok})
@@ -850,7 +841,7 @@ lab_result_default :: proc(l: ^Lab_Lowering, v: Binary, kind: Lab_Kind) -> (resu
 
 // A fixture's `try` of any other error: what failed is said as `${error}` says it, into an `Error` of the fixture's
 // own Result, which fails the test that asked.
-lab_fixture_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (result: int, success: bool) {
+lab_fixture_try :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	ret, t := prune(gf.fc.ret), lab_body_type(l, e)
 	if !lab_result_type(t) || !lab_result_type(ret) || !lab_error_type(ret.args[1]) do return 0, false
 	err_t := lab_canon(t.args[1])
@@ -864,11 +855,7 @@ lab_fixture_try :: proc(l: ^Lab_Lowering, e: ^Expr, same_frame_start: bool) -> (
 		seen := make(map[^Type]bool, context.temp_allocator)
 		if !lab_ir_show(l.gen, err_t, &seen, false) do return 0, false
 	}
-	box: int
-	if same_frame_start {
-		op := lab_call(l, e, false) or_return
-		box = lab_invoke(l, op)
-	} else do box = lab_result_expr(l, e) or_return
+	box := lab_result_expr(l, e) or_return
 	ok := lab_result_part(l, e, .Is_Ok, box)
 	pass := lab_add(l, {op = .When, a = ok})
 	saved := slice.clone(l.temps[:])
