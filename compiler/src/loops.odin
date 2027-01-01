@@ -157,7 +157,8 @@ report_loops :: proc(ir_text: string) -> int {
 		}
 	}
 	remarks := read_remarks()
-	if len(remarks) == 0 {
+	// Of a program without loops LLVM has nothing to say. Of a loop it always says something, so then what it said got lost.
+	if len(remarks) == 0 && slice.any_of_proc(st.loops[:], proc(l: Loop) -> bool {return l.in_program}) {
 		fmt.eprintln("sloppy: LLVM said nothing about any loop, so there's nothing to report.")
 		return 1
 	}

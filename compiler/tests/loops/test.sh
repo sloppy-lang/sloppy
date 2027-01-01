@@ -101,6 +101,12 @@ check "a loop of the prelude's is there" awk -F'\t' '$1 == "loop" && $8 == "std"
 loops --machine tests/loops/std.slop
 check "and isn't without --std" sh -c "! grep -q '	std	' '$work/out'"
 
+# LLVM says nothing at all of this one, as the runtime's part of it has no loops either.
+printf 'fn main() {\n  print("hello")\n}\n' >"$work/hello.slop"
+loops "$work/hello.slop"
+is "a program without loops isn't a mistake" 0 "$code"
+check "it says that there are none" grep -qx "no loops in this program's own code that LLVM compiled" "$work/out"
+
 build/sloppy build --std tests/loops/std.slop >"$work/out" 2>&1
 is "--std is only for loops" 2 "$?"
 check "nothing is left behind" sh -c "! ls -d '$XDG_CACHE_HOME'/sloppy/loops-* 2>/dev/null"
