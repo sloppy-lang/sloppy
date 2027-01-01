@@ -31,7 +31,7 @@ headers="assert.h ctype.h errno.h fenv.h inttypes.h locale.h math.h stdio.h stdl
   dirent.h fcntl.h fnmatch.h libgen.h unistd.h sys/stat.h sys/time.h"
 # As a kit for another target has it (compiler/src/page_facts.odin): the flags the page compiles C with, and what its C library defines.
 mkdir -p "$work/target/runtime"
-printf '%s\n' --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -D_GNU_SOURCE >"$work/target/runtime/cflags.txt"
+printf '%s\n' --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj -D_GNU_SOURCE >"$work/target/runtime/cflags.txt"
 "$(dirname "$clang")/llvm-nm" --defined-only --extern-only --format=just-symbols --quiet "$("$clang" --target=wasm32-wasip1 -print-file-name=libc.a)" |
   grep -v ':$' | grep . | LC_ALL=C sort -u >"$work/target/runtime/libc.names"
 # Where a header is, as a place in the facts says it, is from the sysroot's or clang's include directory, and not this machine's.

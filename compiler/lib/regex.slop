@@ -20,6 +20,8 @@
 import std/collections { Map }
 import std/shape { nameOf }
 
+link "sl_regex.c"
+
 extern "sl_regex.h" checked {
   fn sl_regex_compile(pattern: string): Bytes?
   fn sl_regex_error(): string
