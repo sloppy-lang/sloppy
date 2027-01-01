@@ -205,14 +205,18 @@ what_waits_goes_through_the_hook :: proc(t: ^testing.T) {
 	testing.expect_value(t, unread, NOBODY_READS)
 	sl_fd_io_hook = proc "c" (fd: i32, bytes: rawptr, len: uint, write: bool) -> i64 {
 		if bytes == nil do return 0
-		ready := libc.pollfd{libc.FD(fd), {.OUT} if write else {.IN}, {}}
-		libc.poll(&ready, 1, -1)
-		if len == 0 do return 0
-		some, text := min(len, 5), ([^]u8)(bytes) // as less than what's asked is an answer too
-		return i64(libc.write(libc.FD(fd), text, some) if write else libc.read(libc.FD(fd), text, some))
+		for {
+			ready := libc.pollfd{libc.FD(fd), {.OUT} if write else {.IN}, {}}
+			libc.poll(&ready, 1, -1)
+			if len == 0 do return 0
+			some, text := min(len, 5), ([^]u8)(bytes) // as less than what's asked is an answer too
+			n := libc.write(libc.FD(fd), text, some) if write else libc.read(libc.FD(fd), text, some)
+			// Linux can say that a FIFO has hung up while its writer is still opening it, and then there's nothing to read yet.
+			if n >= 0 || libc.errno() != .EAGAIN do return i64(n)
+		}
 	}
 	other_end := thread.create_and_start_with_poly_data(fifo, proc(fifo: cstring) {
-		fd := libc.open(fifo, {.RDWR})
+		fd := libc.open(fifo, {.WRONLY}) // which waits for the reader: what's written before there's one goes when this closes it
 		libc.write(fd, raw_data(string("from the other end")), 18)
 		libc.close(fd)
 	})
