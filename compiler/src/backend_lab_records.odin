@@ -55,19 +55,18 @@ lab_process_child :: proc(t: ^Type) -> bool {
 	       t.info.pkg.lib != nil && t.info.pkg.lib.name == "process"
 }
 
-// A counted wrapper's last release can close its handle, too. Preserve
-// the exact move and post-call loan sites, even inside a
-// conditional or a nested argument.
+// A handle, or a record that holds one, which its last release closes. So where it moves and how long it's lent for are kept exactly, even
+// inside a conditional or a nested argument: a local has it until its last use.
 lab_movable_owner :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if lab_db_owner(t) || lab_process_child(t) || lab_extern_handle(t) do return true
-	if t == nil || !lab_heap_record(t) || t.info.pkg == nil || t.info.pkg.lib == nil do return false
-	lib := t.info.pkg.lib.name
-	switch lib {
-	case "http", "fetch", "net", "archive", "brotli", "zstd", "watch", "dynamicsql":
-		return lab_handle_owner(t)
-	}
-	return false
+	return t != nil && lab_heap_record(t) && lab_handle_owner(t)
+}
+
+// One of those that's never in two places, as a connection to a database: it moves from one owner to the next. The others are objects like
+// any other, which a `var` or a field that can be set is read from by holding what it has.
+lab_one_owner :: proc(t: ^Type) -> bool {
+	return lab_movable_owner(t) && !lab_program_handle(t) && !lab_heap_record(prune(t))
 }
 
 // An immutable local can move on one branch and stay live on another.

@@ -29,7 +29,7 @@ lab_local_read :: proc(l: ^Lab_Lowering, slot: int, kind: Lab_Kind) -> int {
 
 lab_local_ref :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr) -> bool {
 	t := lab_binding_type(l, b)
-	if b.boxed || lab_movable_owner(t) && !lab_program_handle(t) do return false
+	if b.boxed || lab_one_owner(t) do return false
 	actual := lab_body_type(l, e)
 	if lab_closure_type(t) do return lab_closure_type(actual)
 	if lab_result_type(t) {

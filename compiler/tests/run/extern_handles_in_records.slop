@@ -1,0 +1,153 @@
+// A record that holds a handle is let go of right after the last call it's lent to, as the handle by itself is, and not at the end of the block. C says
+// when. One that's read in another way after that, as for a field of it or in a `defer`, is there until the block ends.
+import std/collections { MutMap }
+
+link "extern_handles/pens.c"
+
+extern "extern_handles/pens.h" checked {
+  type Pen = "pen *" drops pen_free
+  fn pen_new(ink: cint): Pen
+  fn pen_ink(p: Pen): cint
+  fn pen_free(p: Pen)
+}
+
+mutable interface Writes { fn write(self): int }
+mutable type Desk: Writes = { pen: Pen, var lines: int }
+mutable type Room = { var desk: Desk, var spare: Desk? }
+
+type Box<T> = { held: T, n: int }
+fn Box.get(self): T { return self.held }
+fn box<T>(held: T): Box<T> { return Box { held: held, n: 1 } }
+
+fn desk(ink: int): Desk { return Desk { pen: pen_new(ink), lines: 0 } }
+fn Desk.write(self): int {
+  self.lines += 1
+  return int(pen_ink(self.pen))
+}
+
+fn found(ink: int): Result<Desk, string> { return if ink > 90 { Err("no ${ink}") } else { Ok(desk(ink)) } }
+fn maybe(ink: int): Desk? { return if ink > 90 { None } else { Some(desk(ink)) } }
+fn keep(d: Desk): Desk { return d }
+fn asked(w: Writes): int { return w.write() }
+fn both(a: Desk, b: Desk): int { return a.write() * 100 + b.write() }
+
+fn calls() {
+  let a = desk(1)
+  print("a ${a.write()}")
+  print("after a")
+  let b = desk(2)
+  print("b ${b.write()} and ${b.lines}")
+  let c = desk(3)
+  print("${both(c, c)}")
+  let d = desk(4)
+  let e = if d.write() > 3 { keep(d) } else { desk(5) }
+  print("e ${e.write()}")
+  let f = desk(6)
+  print("f ${asked(f)}")
+  let g = box(desk(7))
+  print("g ${g.get().write()}")
+  print("the end")
+}
+// expect: frees 1
+// expect: a 1
+// expect: after a
+// expect: b 2 and 1
+// expect: frees 3
+// expect: 303
+// expect: frees 4
+// expect: e 4
+// expect: f 6
+// expect: frees 6
+// expect: g 7
+// expect: frees 7
+// expect: the end
+// expect: frees 2
+
+fn places() {
+  var v = desk(10)
+  print("${v.write()}")
+  v = desk(11)
+  print("${v.write()}")
+  let room = Room { desk: desk(12), spare: None }
+  room.desk = desk(13)
+  room.spare = Some(desk(14))
+  print("${room.desk.write()}")
+  if let Some(s) = room.spare { print("${s.write()}") }
+  room.spare = None
+  for ink in 20..23 {
+    let each = desk(ink)
+    if ink == 21 { continue }
+    print("${each.write()}")
+  }
+  let desks = [desk(30), desk(31)]
+  for each in desks { print("${each.write()}") }
+  let named: MutMap<string, Desk> = MutMap.empty()
+  named.put("a", desk(32))
+  if let Some(a) = named.get("a") { print("${a.write()}") }
+  print("the end")
+}
+// expect: frees 10
+// expect: 10
+// expect: frees 11
+// expect: 11
+// expect: frees 12
+// expect: 13
+// expect: 14
+// expect: frees 14
+// expect: frees 20
+// expect: 20
+// expect: frees 21
+// expect: frees 22
+// expect: 22
+// expect: 30
+// expect: 31
+// expect: 32
+// expect: the end
+// expect: frees 32
+// expect: frees 31
+// expect: frees 30
+// expect: frees 13
+
+fn steps(): Result<int, string> {
+  let first = try found(40)
+  print("first ${first.write()}")
+  let (second, n) = (desk(41), 2)
+  print("second ${second.write()} ${n}")
+  if let Some(third) = maybe(42) { print("third ${third.write()}") }
+  let last = try found(91)
+  return Ok(last.write())
+}
+// expect: frees 40
+// expect: first 40
+// expect: frees 41
+// expect: second 41 2
+// expect: frees 42
+// expect: third 42
+// expect: Err("no 91")
+
+fn later() {
+  let a = desk(50)
+  defer print("a ${a.write()}")
+  let b = desk(51)
+  let write = () => b.write()
+  print("b ${write()} ${write()}")
+  var c = desk(52)
+  defer { print("c ${c.write()} and ${c.lines}") }
+  c = desk(53)
+  print("the end")
+}
+// expect: b 51 51
+// expect: frees 52
+// expect: the end
+// expect: c 53 and 1
+// expect: a 50
+// expect: frees 53
+// expect: frees 51
+// expect: frees 50
+
+fn main() {
+  calls()
+  places()
+  print(debug(steps()))
+  later()
+}

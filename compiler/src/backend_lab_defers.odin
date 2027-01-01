@@ -36,7 +36,7 @@ lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool
 // connection and the like moves from one owner to the next and is never in two places.
 lab_deferred_ref :: proc(t: ^Type) -> bool {
 	if lab_program_handle(t) do return true
-	if lab_db_handle(t) || lab_movable_owner(t) do return false
+	if lab_one_owner(t) do return false
 	return lab_kind(t) == .Obj || lab_result_inner(t) || lab_interface_option(t)
 }
 

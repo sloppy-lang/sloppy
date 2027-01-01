@@ -150,7 +150,7 @@ Two linked files can't define the same name, even in a program that calls neithe
 
 ## Closing what C returns
 
-`type Tally drops tally_close` calls `tally_close` when the last reference to a `Tally` is dropped. `lent` never closes its tally, and none is open afterwards. Calling `tally_close` by hand closes it at once, and only once.
+`type Tally drops tally_close` calls `tally_close` when the last reference to a `Tally` is dropped, which can be right after its last use. `lent` never closes its tally, and none is open afterwards. Calling `tally_close` by hand closes it at once, and only once.
 
 When the last reference is dropped, `tally_close` runs to its end, even in a cancelled task. If it panics there, the program ends, and [`catchPanic`](/library/tasks#catchPanic) can't stop that.
 
