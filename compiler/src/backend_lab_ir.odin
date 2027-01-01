@@ -686,13 +686,13 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
 					if key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)SHA1_H))
 					if key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)WEBSOCKET_H))
-					if key == "fetch" || key == "net" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)DIAL_H))
+					if key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)DIAL_H))
 					if key == "http" || key == "fetch" {
 						endpoint := key == "http" ? HTTP_H2_LIB.c : FETCH_H2_C
 						for part in ([]string{H2_C, H2_H, HPACK_C, HPACK_H, endpoint}) do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)part))
 					}
-					if key == "http" || key == "fetch" || key == "net" {
-						tls := key == "http" ? TLS_LIB.c : key == "fetch" ? FETCH_TLS_LIB.c : NET_TLS_LIB.c
+					if key == "http" || key == "fetch" {
+						tls := key == "http" ? TLS_LIB.c : FETCH_TLS_LIB.c
 						header := key == "http" ? KTLS_H : TLS_CLIENT_H
 						wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)tls), sha256_hex(transmute([]u8)header))
 					}
@@ -868,7 +868,6 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	server := p.bundles["http"]
 	server_tls := TLS_ENTRY in server || "sl_http_tls_error" in server
 	client_tls := FETCH_TLS_ENTRY in p.bundles["fetch"]
-	net_tls := NET_TLS_ENTRY in p.bundles["net"]
 	server_h2 := false
 	for symbol in server {
 		if strings.has_prefix(symbol, "sl_http_h2_") && symbol != "sl_http_h2_offer" do server_h2 = true
@@ -879,8 +878,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	if server_h2 || client_h2 do append(objects, aprintf("%s/h2.o", runtime), aprintf("%s/hpack.o", runtime))
 	if server_tls do append(objects, aprintf("%s/http_tls.o", runtime))
 	if client_tls do append(objects, aprintf("%s/fetch_tls.o", runtime))
-	if net_tls do append(objects, aprintf("%s/sl_net_tls.o", runtime))
-	tls := server_tls || client_tls || net_tls
+	tls := server_tls || client_tls
 	// A target's kit has no OpenSSL, which is this machine's.
 	if lab_target.triple != "" && tls && "libssl.a" not_in artifacts do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
 	if tls do append(objects, "-lssl", "-lcrypto")

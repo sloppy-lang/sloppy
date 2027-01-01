@@ -156,14 +156,7 @@ LIBRARIES := []Library {
 		on_tasks = true,
 	},
 	{name = "watch", slop = #load("../lib/watch.slop", string)},
-	{
-		name = "net",
-		slop = #load("../lib/net.slop", string),
-		c_name = "sl_net",
-		c = #load("../lib/sl_net.c", string),
-		h = #load("../lib/sl_net.h", string),
-		on_tasks = true,
-	},
+	{name = "net", slop = #load("../lib/net.slop", string)},
 	{
 		name = "mail",
 		slop = #load("../lib/mail.slop", string),
@@ -223,16 +216,7 @@ FETCH_TLS_LIB := Library {
 }
 FETCH_TLS_ENTRY :: "sl_fetch_tls_config"
 
-// The same for `import std/net`, reached by `net.systemCerts` and `net.caFile`. It and `fetch`'s each build their own copy of `tls_client.h`, so neither links the other.
-NET_TLS_LIB := Library {
-	name = "net",
-	c_name = "sl_net_tls",
-	c = #load("../lib/sl_net_tls.c", string),
-	on_tasks = true,
-}
-NET_TLS_ENTRY :: "sl_net_tls_config"
-
-// What a TLS client does with OpenSSL, for `fetch` and `net`.
+// What a TLS client does with OpenSSL, for `fetch` and `net`. Each builds its own copy of it, so neither links the other.
 TLS_CLIENT_H :: #load("../lib/tls_client.h", string)
 
 // The kernel encrypting what a TLS server sends, which the server's BIO answers OpenSSL about.
@@ -374,11 +358,8 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/sl_zstd_enc.c", "fnv64a"),
 	#load_hash("../lib/sl_brotli.c", "fnv64a"),
 	#load_hash("../lib/sl_brotli.h", "fnv64a"),
-	#load_hash("../lib/sl_net.c", "fnv64a"),
-	#load_hash("../lib/sl_net.h", "fnv64a"),
 	#load_hash("../lib/http_tls.c", "fnv64a"),
 	#load_hash("../lib/fetch_tls.c", "fnv64a"),
-	#load_hash("../lib/sl_net_tls.c", "fnv64a"),
 	#load_hash("../lib/tls_client.h", "fnv64a"),
 	#load_hash("../lib/ktls.h", "fnv64a"),
 	#load_hash("../lib/fetch_h2.c", "fnv64a"),

@@ -715,14 +715,14 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
         inputs.append(hashlib.sha256((lib / "sl_sha1.h").read_bytes()).hexdigest())
     if name in ("http", "fetch"):
         inputs.append(hashlib.sha256((lib / "websocket.h").read_bytes()).hexdigest())
-    if name in ("fetch", "net"):
+    if name == "fetch":
         inputs.append(hashlib.sha256((lib / "sl_dial.h").read_bytes()).hexdigest())
     extras = []
     if name in ("http", "fetch"):
         extras.append(f"{stem}_h2")
         inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
                       for path in ("h2.c", "h2.h", "hpack.c", "hpack.h", f"{stem}_h2.c"))
-    if name in ("http", "fetch", "net"):
+    if name in ("http", "fetch"):
         extras.append(f"{stem}_tls")
         inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
                       for path in (f"{stem}_tls.c", "ktls.h" if name == "http" else "tls_client.h"))
@@ -827,8 +827,8 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             obj = f"{unit}.o"
             subprocess.run([clang, *flags, "-c", lib / f"{unit}.c", "-o", obj], cwd=work, check=True)
             prepared.append(obj)
-        on_tasks = {"http", "fetch", "net", "dynamicsql"}
-        for name in ("http", "fetch", "net", "pgparse", "dynamicsql"):
+        on_tasks = {"http", "fetch", "dynamicsql"}
+        for name in ("http", "fetch", "pgparse", "dynamicsql"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
                 if name == "pgparse" and lacks_libs():

@@ -32,7 +32,7 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
 	append(&written, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, TASKS_H)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
-	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
+	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
 	append(&written, WEBSOCKET_H, SHA1_H, DIAL_H, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)
 	for font in GOOEY_FONTS do append(&written, font[1])
 	append(&written, ZSTD_ENC_LIB.c, SQLITE_DECIMAL_C)
@@ -118,15 +118,10 @@ calls_around_sl_io :: proc(c: string, allocator := context.allocator) -> []strin
 @(test)
 the_network_libraries_only_reach_a_socket_through_sl_io :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	network: [dynamic][2]string
-	append(&network, [2]string{"http_tls.c", TLS_LIB.c}, {"h2.c", H2_C}, {"fetch_tls.c", FETCH_TLS_LIB.c}, {"fetch_h2.c", FETCH_H2_C}, {"http_h2.c", HTTP_H2_LIB.c}, {"sl_net_tls.c", NET_TLS_LIB.c}, {"tls_client.h", TLS_CLIENT_H}, {"sl_dial.h", DIAL_H})
-	for lib in LIBRARIES {
-		if lib.name == "http" || lib.name == "fetch" || lib.name == "net" do append(&network, [2]string{fmt.tprintf("%s.c", lib.c_name), lib.c})
-	}
-	testing.expect_value(t, len(network), 11)
-	for each in network {
-		testing.expect(t, len(each[1]) > 0)
-		for line in calls_around_sl_io(each[1]) do testing.expectf(t, false, "lib/%s:%s goes to the system, and wants the sl_io call of the same name", each[0], line)
+	for name in ([]string{"http.c", "http_h2.c", "http_tls.c", "fetch.c", "fetch_h2.c", "fetch_tls.c", "h2.c", "sl_net.c", "sl_net_tls.c", "tls_client.h", "sl_dial.h"}) {
+		text, there := std_file(name)
+		testing.expectf(t, there, "std has no lib/%s", name)
+		for line in calls_around_sl_io(text) do testing.expectf(t, false, "lib/%s:%s goes to the system, and wants the sl_io call of the same name", name, line)
 	}
 
 	// And that it finds one.

@@ -704,7 +704,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "net", "pgparse", "zstd", "brotli", "gooey":
+	case "pgparse", "zstd", "brotli", "gooey":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -770,7 +770,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			switch lib {
 			case "dynamicsql": return "DynamicHandle *"
 			case "fetch": if t.info.drops.name == "sl_fetch_free" do return "FetchCall *"
-			case "net": if t.info.drops.name == "sl_net_free" || t.info.drops.name == "sl_net_half_free" do return "SlNet *"
 			case "zstd":
 				if t.info.drops.name == "sl_zstd_enc_stream_free" do return "SlZstdStream *"
 				if t.info.drops.name == "sl_unzstd_free" do return "SlUnzstd *"

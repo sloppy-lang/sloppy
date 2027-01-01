@@ -46,6 +46,11 @@ import std/env
 import std/fs
 import std/time
 
+link "sl_net.c"
+link "sl_net_tls.c"
+link "ssl"
+link "crypto"
+
 extern "sl_net.h" checked {
   type Socket = "SlNet *" drops sl_net_free
   fn sl_net_free(s: Socket)
