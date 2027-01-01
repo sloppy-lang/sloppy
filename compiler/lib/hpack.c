@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -75,7 +76,7 @@ static const struct {
 
 /*
  * RFC 7541, appendix B, as the number of bits in each byte's code, with the end-of-string symbol last. The code is canonical: codes of one length are in symbol order, and each
- * length starts where the one before left off. So the lengths are enough: the codes and the tree to decode them are worked out from these before `main`.
+ * length starts where the one before left off. So the lengths are enough: the codes and the tree to decode them are worked out from these, once.
  */
 #define SYMBOLS 257
 #define END_OF_STRING 256
@@ -105,8 +106,17 @@ static uint32_t huffman_code[SYMBOLS];
 static int16_t huffman_tree[SYMBOLS - 1][2];
 static bool huffman_built;
 
-__attribute__((constructor)) static void huffman_build(void) {
-    if (!hpack_huffman_complete()) return;
+static bool huffman_complete(void) {
+    uint64_t total = 0;
+    for (int symbol = 0; symbol < SYMBOLS; symbol++) {
+        if (HUFFMAN_BITS[symbol] < 5 || HUFFMAN_BITS[symbol] > LONGEST_CODE) return false;
+        total += 1ull << (LONGEST_CODE - HUFFMAN_BITS[symbol]);
+    }
+    return total == 1ull << LONGEST_CODE;
+}
+
+static void huffman_build(void) {
+    if (!huffman_complete()) return;
     uint32_t code = 0;
     int nodes = 1;
     for (int bits = 1; bits <= LONGEST_CODE; bits++) {
@@ -130,13 +140,10 @@ __attribute__((constructor)) static void huffman_build(void) {
     huffman_built = true;
 }
 
-bool hpack_huffman_complete(void) {
-    uint64_t total = 0;
-    for (int symbol = 0; symbol < SYMBOLS; symbol++) {
-        if (HUFFMAN_BITS[symbol] < 5 || HUFFMAN_BITS[symbol] > LONGEST_CODE) return false;
-        total += 1ull << (LONGEST_CODE - HUFFMAN_BITS[symbol]);
-    }
-    return total == 1ull << LONGEST_CODE;
+bool hpack_huffman_ready(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, huffman_build);
+    return huffman_built;
 }
 
 uint32_t hpack_huffman_code(int symbol, int *bits) {
@@ -237,6 +244,7 @@ static bool table_add(HpackTable *t, char *text, size_t name_len, size_t value_l
 static const HpackEntry *table_at(const HpackTable *t, uint32_t index) { return &t->entries[(t->first + t->count - index) % t->cap]; }
 
 void hpack_decoder_init(HpackDecoder *d, size_t table_size) {
+    (void)hpack_huffman_ready();
     memset(d, 0, sizeof *d);
     table_init(&d->table, table_size);
 }
@@ -363,6 +371,7 @@ const char *hpack_decode(HpackDecoder *d, const uint8_t *block, size_t len, Hpac
 }
 
 void hpack_encoder_init(HpackEncoder *e, size_t table_size) {
+    (void)hpack_huffman_ready();
     memset(e, 0, sizeof *e);
     table_init(&e->table, table_size);
 }

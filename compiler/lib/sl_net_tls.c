@@ -6,6 +6,8 @@
 
 #include "sl_net.h"
 
+#include <pthread.h>
+
 static bool trust_ready(int64_t config, uint64_t deadline, char *why, size_t room, SlFdWait *waited) {
     return tls_trust_ready(config, "net.caFile", deadline, why, room, waited);
 }
@@ -32,7 +34,11 @@ static void session_close(void *session) { tls_close(session); }
 
 static const SlNetTlsOps OPS = {trust_ready, session_open, session_handshake, session_read, session_write, session_finish, session_close};
 
-/* Only a program that can use TLS links this. Set before `main`, as every thread reads it. */
-__attribute__((constructor)) static void tls_can_be_used(void) { sl_net_tls_ops = &OPS; }
+static void tls_can_be_used(void) { sl_net_tls_ops = &OPS; }
 
-int64_t sl_net_tls_config(const SlString *ca_file) { return tls_trust_config(ca_file->bytes, (size_t)ca_file->len); }
+/* `startTls` asks for its trust set's number first, so whoever reads the table has been here, or had a connection from someone who has. */
+int64_t sl_net_tls_config(const SlString *ca_file) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, tls_can_be_used);
+    return tls_trust_config(ca_file->bytes, (size_t)ca_file->len);
+}

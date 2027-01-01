@@ -9,6 +9,7 @@
  * A request whose body goes alongside its answer has two tasks on its stream, one sending and one reading, each waiting at a `FetchWaiter` of its own.
  */
 #include <errno.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2064,8 +2065,15 @@ void fetch_h2_unlimited(FetchCall *c) {
     if (!s->done) hand_out(s->conn);
 }
 
-/* Set before `main`, as every thread reads it. */
-__attribute__((constructor)) static void h2_can_be_used(void) { fetch_h2_ops = &OPS; }
+static void h2_can_be_used(void) { fetch_h2_ops = &OPS; }
 
-/* What `fetch.http2()` calls, so that only a program that makes one links this file without TLS. It does nothing but be reached. */
-int64_t sl_fetch_h2_plain(void) { return 2; }
+void fetch_h2_use(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, h2_can_be_used);
+}
+
+/* What `fetch.http2()` calls, so that only a program that makes one links this file without TLS. */
+int64_t sl_fetch_h2_plain(void) {
+    fetch_h2_use();
+    return 2;
+}

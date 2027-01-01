@@ -60,7 +60,7 @@ SlString *sl_net_address_bytes(const SlString *text); /* an IPv4 address as 4 by
 SlString *sl_net_address_text(const SlString *bytes); /* 4 or 16 bytes written as an address, or "" */
 
 /* TLS. sl_net_tls.c is the only file that knows about OpenSSL, and a program links it, and libssl, only if it reaches sl_net_tls_config, which is how `net.systemCerts`
- * and `net.caFile` name what to trust. So this file and sl_net.c only see this table, which that file fills in before `main`. Only `ready` parks: each of the others says
+ * and `net.caFile` name what to trust. So this file and sl_net.c only see this table, which that call fills in. Only `ready` parks: each of the others says
  * what it would have to wait for, and sl_net.c waits. Their answers are tls_client.h's. */
 enum { SL_NET_TLS_DONE, SL_NET_TLS_WANT_READ, SL_NET_TLS_WANT_WRITE, SL_NET_TLS_EOF, SL_NET_TLS_CUT_SHORT, SL_NET_TLS_FAILED };
 typedef struct SlNetTlsOps {

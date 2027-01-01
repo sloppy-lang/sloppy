@@ -379,6 +379,9 @@ check "and so does the guard, within 5 s" guard_gone
 # Without /bin/sh there's no guard, and until the child has been waited for, `terminate` still reaches its group. A namespace of this user's own hides the
 # shell by mounting /dev/null over it, which no other process sees.
 "$sloppy" build -o "$work/noguard" "$fixtures/noguard.slop" || exit 1
+# Some programs start others with SIGCHLD ignored, which stays so through exec, and then a child's exit code is thrown away as it ends.
+env --ignore-signal=CHLD "$work/noguard" >"$work/noguard.out" 2>&1
+check "started with SIGCHLD ignored: a child's exit code is still known" grep -qx "terminated: 143" "$work/noguard.out"
 if unshare -rm true 2>/dev/null; then
     timeout 20 unshare -rm sh -c 'mount --bind /dev/null "$(readlink -f /bin/sh)" && exec "$@"' sh "$work/noguard" >"$work/noguard.out" 2>&1
     group=$(sed -n 's/^group //p' "$work/noguard.out")

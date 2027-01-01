@@ -1,0 +1,32 @@
+// What a library sets up at its first use, with every core getting there at once: TLS for fetch and net, HTTP/2 with and without it, the log's thread and a
+// program's first child. Nothing listens on port 1, so each connection fails, which is after all of that.
+import std/fetch
+import std/log
+import std/net
+import std/process
+
+let logger = log.Logger("first")
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main(args: List<string>): Result<void> {
+  let cert = args[0]
+  let uses: List<fn(): bool> = [
+    () => fetch.client(tls: fetch.caFile(cert)).get("https://127.0.0.1:1/").isErr(),
+    () => fetch.client(plain: fetch.http2()).get("http://127.0.0.1:1/").isErr(),
+    () => fetch.client().get("http://127.0.0.1:1/").isErr(),
+    () => net.connectTls("127.0.0.1", 1, net.caFile(cert)).isErr(),
+    () => process.run(["true"]).isOk(),
+    () => {
+      logger.info("here")
+      true
+    },
+  ]
+  let worked = numbers(120).parallelMap(n => if uses[n % uses.length]() { 1 } else { 0 })
+  print("worked ${worked.fold(0, (a, b) => a + b)}")
+  return Ok()
+}

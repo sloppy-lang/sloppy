@@ -71,7 +71,12 @@ note_mentions :: proc(m: ^C_Mentions, file, name, text: string, static: bool) {
 	} else do m.home[name] = file
 	if key not_in m.of do m.of[key] = make(map[string]bool)
 	into := &m.of[key]
-	for word in c_words(text) do into[word] = true
+	words := c_words(text)
+	for word, i in words {
+		// What's handed to these is called when the program ends, and not by whoever hands it over.
+		if i > 0 && (words[i - 1] == "atexit" || words[i - 1] == "sl_before_quick_exit") do continue
+		into[word] = true
+	}
 	close, _ := strings.remove_all(text, " ")
 	close, _ = strings.remove_all(close, "\t")
 	close, _ = strings.remove_all(close, "\n")

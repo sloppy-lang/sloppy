@@ -61,8 +61,11 @@ struct SlProcess {
     bool stopped; /* as `sl_process_stopped` last heard */
 };
 
-/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for. */
-__attribute__((constructor)) static void children_can_be_waited_for(void) { signal(SIGCHLD, SIG_DFL); }
+/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for. What the program itself has set since stays. */
+static void children_can_be_waited_for(void) {
+    struct sigaction now;
+    if (sigaction(SIGCHLD, NULL, &now) == 0 && now.sa_handler == SIG_IGN) signal(SIGCHLD, SIG_DFL);
+}
 
 static char *c_text(const SlString *s) {
     char *text = malloc((size_t)s->len + 1);
@@ -238,6 +241,8 @@ static void fail(SlProcess *p, const char *what, const char *name, int code) {
 }
 
 void sl_process_start(SlProcess *p, int64_t in, int64_t out, int64_t err) {
+    static pthread_once_t first = PTHREAD_ONCE_INIT;
+    pthread_once(&first, children_can_be_waited_for);
     /* The program it runs, as a negative length, where it's named with a slash and so isn't looked for on PATH, else NULL. A started
      * process isn't followed, so what's told can only say it's a program that was run. */
     if (sl_test_reads) {

@@ -283,8 +283,11 @@ void *sl_log_config(void) {
     return config;
 }
 
+static void hear_about_the_end(void);
+
 void sl_log_install(void *config, void *flush) {
     const bool locked = log_lock_take();
+    if (config) hear_about_the_end();
     SlObj *old_config = held_config;
     SlClosure *old_flush = held_flush;
     held_config = config;
@@ -544,6 +547,7 @@ static void wake_writer(Writer *w) {
 
 /* Into the ring, or lost and counted. It never waits. A line that can't fit whole isn't cut into a partial one. */
 static void put(Writer *w, const SlString *line) {
+    hear_about_the_end();
     if (!w->ring) {
         w->ring = malloc(RING_BYTES);
         if (!w->ring) {
@@ -627,9 +631,21 @@ void sl_log_finish(void) {
     sl_log_install(NULL, NULL);
 }
 
-__attribute__((constructor)) static void hear_about_the_end(void) {
+static void (*quick_exit_before)(void);
+
+static void the_quick_end(void) {
+    the_end();
+    if (quick_exit_before) quick_exit_before();
+}
+
+/* Called, with the lock, by whatever first leaves the end something to do: a line for a writer, or what `setup` made, whose own sinks may hold some. */
+static void hear_about_the_end(void) {
+    static bool heard;
+    if (heard) return;
+    heard = true;
     atexit(the_end);
-    sl_before_quick_exit = the_end;
+    /* In one step, as `import std/term` can put its own there on another thread. */
+    quick_exit_before = __atomic_exchange_n(&sl_before_quick_exit, the_quick_end, __ATOMIC_ACQ_REL);
     pthread_atfork(NULL, NULL, after_fork);
     const char *hold = getenv("SLOPPY_LOG_HOLD_MS");
     if (hold) hold_ms = atoi(hold);

@@ -73,6 +73,9 @@ if build/sloppy build --tsan -o "$work/map_tsan" tests/run/parallel_map.slop 2>"
         build/sloppy build --tsan -o "$work/tls_tsan" tests/parallel/tls_both_ends.slop || exit 1
         check "no races with TLS at both ends on every core" no_races "$work/tls_tsan" "$work/cert.pem" "$work/key.pem"
         check "and it all came back" grep -q "^480$" "$work/tsan.out"
+        build/sloppy build --tsan -o "$work/first_tsan" tests/parallel/first_uses.slop || exit 1
+        check "no races between first uses of TLS, HTTP/2, the log and a child" no_races "$work/first_tsan" "$work/cert.pem"
+        check "and each did what it should" grep -q "^worked 120$" "$work/tsan.out"
     fi
 else
     echo "SKIPPED ThreadSanitizer isn't available here: $(head -1 "$work/build.err")"

@@ -60,8 +60,9 @@ size_t hpack_encode(HpackEncoder *e, uint8_t *out, const char *name, size_t name
 size_t hpack_huffman_length(const char *text, size_t len);
 size_t hpack_huffman_encode(uint8_t *out, const char *text, size_t len);
 int64_t hpack_huffman_decode(const uint8_t *from, size_t len, char *out);
-/* Whether the code's lengths come to exactly one, which they have to for every string of bits to mean something. */
-bool hpack_huffman_complete(void);
+/* Builds the code from its lengths the first time, which each `init` above does and the other parts need. Whether the lengths come to exactly one, which they have to
+ * for every string of bits to mean something. */
+bool hpack_huffman_ready(void);
 /* The code for a byte, or for 256, which is the end of a string, and how many bits it has. */
 uint32_t hpack_huffman_code(int symbol, int *bits);
 

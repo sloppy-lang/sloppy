@@ -12,6 +12,7 @@
  * answering, as an event stream or a client's address does, finds it there and asks this file for anything that has to be sent.
  */
 #include <errno.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1172,9 +1173,12 @@ int64_t sl_http_h2_next(int64_t conn) {
     }
 }
 
+static void serve_h2(void);
+
 int64_t sl_http_h2_start(int64_t max_streams, int64_t max_buffered) {
     HttpConn *c = sl_task_answering(sl_current_task());
     if (!c) return 0;
+    serve_h2();
     H2Conn *h = calloc(1, sizeof *h);
     char *in = h ? malloc(READ_BUFFER) : NULL;
     if (!in) {
@@ -1692,5 +1696,10 @@ static int64_t stream_reserve(HttpConn *c, int64_t want, int64_t had) {
 
 static const HttpH2Ops OPS = {stream_open, stream_write, stream_wait, stream_hang_up, stream_end, stream_fill, stream_window, stream_reserve};
 
-/* Set before `main`, as every thread reads it, and only a program that serves HTTP/2 has this file. */
-__attribute__((constructor)) static void h2_can_be_served(void) { http_h2_ops = &OPS; }
+static void h2_can_be_served(void) { http_h2_ops = &OPS; }
+
+/* By each connection as it starts, so whoever has a stream of one sees the table. */
+static void serve_h2(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, h2_can_be_served);
+}

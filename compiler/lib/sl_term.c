@@ -150,8 +150,7 @@ int64_t sl_term_mode(int64_t to) {
         if (!hooked) {
             hooked = true;
             atexit(put_back);
-            quick_exit_before = sl_before_quick_exit;
-            sl_before_quick_exit = put_back_quickly;
+            quick_exit_before = __atomic_exchange_n(&sl_before_quick_exit, put_back_quickly, __ATOMIC_ACQ_REL); /* in one step: see sl_log.c */
             sl_signal_passer = pass;
             sl_terminal_lend = lend;
         }

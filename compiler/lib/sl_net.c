@@ -527,7 +527,7 @@ bool sl_net_start_tls(SlNet *s, int64_t config, const SlString *host) {
         fail(s, "this connection has TLS already");
         return false;
     }
-    if (!sl_net_tls_ops || config <= 0) {
+    if (config <= 0) {
         fail(s, "this program has no TLS: `net.systemCerts()` or `net.caFile(path)` gives it some");
         return false;
     }

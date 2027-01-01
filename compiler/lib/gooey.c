@@ -7582,8 +7582,12 @@ const char *gooey_test_compare(GooeyTest *t, const char *name, const char *golde
 /* A pipe holds 64 KiB, but a command can make its own bigger, as GNU cat does, up to Linux's limit for anyone but root. */
 enum { STREAM_QUEUE_LIMIT = 1 << 20, STREAM_LINE_LIMIT = 1 << 16, STREAM_PIPE_SIZE = 1 << 20, STREAM_FRAME_LINES = 1000, STREAM_GRACE_MS = 200, STREAM_KILL_WAIT_MS = 1000 };
 
-/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for, so no exit code can be known. */
-__attribute__((constructor)) static void children_can_be_waited_for(void) { signal(SIGCHLD, SIG_DFL); }
+/* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for, so no exit code can be known. What the program
+   itself has set since stays. */
+static void children_can_be_waited_for(void) {
+    struct sigaction now;
+    if (sigaction(SIGCHLD, NULL, &now) == 0 && now.sa_handler == SIG_IGN) signal(SIGCHLD, SIG_DFL);
+}
 
 static void stream_wake(void) {
     atomic_store(&G.stream_pending, true);
@@ -7681,7 +7685,10 @@ static void stream_exec(Stream *s, int output, int input, pid_t parent) {
 /* Nothing is written to it, so all it ever does is end, which shows this program has gone, however it went: nothing else has the write end. */
 static int program_alive[2] = {-1, -1};
 
-__attribute__((constructor)) static void make_program_alive(void) { pipe_closed_on_exec(program_alive); }
+static void before_the_first_child(void) {
+    children_can_be_waited_for();
+    pipe_closed_on_exec(program_alive);
+}
 
 /*
  * The parent-death signal only reaches the command, so this waits in its group to stop everything else there too, the same way a stream is stopped. Being in
@@ -7715,6 +7722,8 @@ static pid_t stream_guard(pid_t group) {
 }
 
 static int stream_spawn(Stream *s, pid_t *pid, int *input) {
+    static pthread_once_t first = PTHREAD_ONCE_INIT;
+    pthread_once(&first, before_the_first_child); /* each stream has a thread */
     int fds[2], stdin_fds[2] = {-1, -1};
     if (pipe_closed_on_exec(fds) < 0) return -1;
     if (s->input && pipe_closed_on_exec(stdin_fds) < 0) {

@@ -158,7 +158,7 @@ typedef struct FetchTlsOps {
     void (*close)(void *session);
 } FetchTlsOps;
 extern const FetchTlsOps *fetch_tls_ops;
-int64_t sl_fetch_tls_config(SlString *ca_file); /* a trust set's number, for sl_fetch_run. An empty name means the system's certificates. It doesn't park, and reads nothing yet */
+int64_t sl_fetch_tls_config(SlString *ca_file); /* a trust set's number, for sl_fetch_run. An empty name means the system's certificates. It fills in `fetch_tls_ops`, doesn't park, and reads nothing yet */
 
 /* A connection. For HTTP/1.1 it carries one request at a time, and is kept in a list between them. */
 typedef struct FetchConn FetchConn;
@@ -303,8 +303,9 @@ void fetch_conn_destroy(FetchConn *conn); /* says goodbye, closes it and frees i
 SlString *fetch_empty(void);
 
 /*
- * HTTP/2. fetch_h2.c is linked along with fetch_tls.c, or by `sl_fetch_h2_plain` for prior knowledge without TLS, and fills this in before `main`, so a program with
- * neither has none of it. A connection that speaks it has `h2` set, and is in the idle list only while it has no streams.
+ * HTTP/2. fetch_h2.c is linked along with fetch_tls.c, or by `sl_fetch_h2_plain` for prior knowledge without TLS, so a program with neither has none of it. Both
+ * have `fetch_h2_use` fill this in, and it's read only for a request that has one of the two. A connection that speaks it has `h2` set, and is in the idle list
+ * only while it has no streams.
  */
 typedef struct FetchH2Ops {
     /* Whether `c` would have HTTP/2, once `max_idle` is set: over TLS, offered to a server that may choose it, and without TLS, by prior knowledge. `chosen` is
@@ -336,6 +337,7 @@ typedef struct FetchH2Ops {
     void (*release)(FetchConn *conn, bool goodbye); /* the idle list is done with it. Without `goodbye` nothing's written and nothing's closed, which is for after a fork */
 } FetchH2Ops;
 extern const FetchH2Ops *fetch_h2_ops;
+void fetch_h2_use(void);
 
 /* For a body going alongside its answer, `close` is two: `sent` is the sending task's, which sees the end of the body out, or resets the stream if sending
  * failed, and waits for nothing of the answer, and `answer` is the reading task's, which waits for the answer's head. `stop` resets the stream if it's still

@@ -116,7 +116,7 @@ static const struct {
 };
 
 static void hpack_units(void) {
-    check("the Huffman code's lengths come to exactly one", hpack_huffman_complete());
+    check("the Huffman code's lengths come to exactly one", hpack_huffman_ready());
     int different = 0, first = -1;
     for (int byte = 0; byte < 256; byte++) {
         int bits = 0;

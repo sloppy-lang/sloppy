@@ -6,6 +6,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -308,8 +309,11 @@ static int choose_protocol(SSL *ssl, const unsigned char **chosen, unsigned char
 
 static void offer_h2(int64_t config) { SSL_CTX_set_alpn_select_cb((SSL_CTX *)config, choose_protocol, (void *)1); }
 
+static void tls_can_be_used(void) { http_tls_ops = &OPS; }
+
 int64_t sl_http_tls_load(SlString *cert, SlString *key) {
-    http_tls_ops = &OPS;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, tls_can_be_used);
     if (memchr(cert->bytes, 0, (size_t)cert->len) || memchr(key->bytes, 0, (size_t)key->len)) {
         snprintf(why, sizeof why, "a certificate or key's path can't have a NUL in it");
         return 0;

@@ -1689,7 +1689,7 @@ static bool set_out(FetchCall *c, int64_t tls_config, int64_t connect_ms, int64_
     }
     *config = c->parsed.https ? tls_config : 0;
     c->connect_ms = connect_ms;
-    c->h2_ok = fetch_h2_ops && fetch_h2_ops->wanted(c, *config);
+    c->h2_ok = (*config || c->h2_plain) && fetch_h2_ops->wanted(c, *config);
     return true;
 }
 
