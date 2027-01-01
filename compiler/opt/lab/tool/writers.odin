@@ -16,10 +16,17 @@ open :: proc(named: string, release: bool, target: string) -> lab.Writer {
 	return writer
 }
 
-// Goes to where the compiler was when it called the writer, as the line tables have that in them.
+// Only the debug information needs the compilation directory. A release
+// can be replayed after the source tree has gone away.
 @(private = "file")
-go_to :: proc(folder: string) {
-	if folder != "" && os.set_working_directory(folder) != nil do fail("the build was in %s, and its line tables say so. It has to be there, or an empty folder in its place", folder)
+go_to_build :: proc(file: ^opt.Module_File) {
+	folder := file.called.folder
+	if folder == "" do return
+	for &f in file.module.functions {
+		if f.file == nil || f.lines == nil && f.name == nil do continue
+		if os.set_working_directory(folder) != nil do fail("the build was in %s, and its line tables say so. It has to be there, or an empty folder in its place", folder)
+		return
+	}
 }
 
 // From the root, also where there's nothing yet.
@@ -45,7 +52,7 @@ write :: proc(args: []string) {
 	file: opt.Module_File
 	read_module(given[0], &file)
 	writer, out := open(given[1], release, target.? or_else file.called.target), absolute(given[2])
-	if len(file.module.functions) > 0 && file.module.functions[0].lines != nil do go_to(file.called.folder)
+	go_to_build(&file)
 	if why, wrong := lab.write_module(writer, release ? "lab_emit_release" : "lab_emit", &file.module, {out}).?; wrong do fail("%s", why)
 }
 
@@ -72,8 +79,11 @@ again :: proc(args: []string) {
 	for other, i in called.others do others[i] = strings.clone_to_cstring(beside(module, other))
 	release := lab.Release{others = raw_data(others), other_count = uintptr(len(others))}
 	if called.runtime != "" do release.runtime = strings.clone_to_cstring(beside(module, called.runtime))
+	if narrow, optimized := called.narrow.?; optimized {
+		release.optimized, release.narrow, release.narrow_count = true, raw_data(narrow), uintptr(len(narrow))
+	}
 
-	go_to(called.folder)
+	go_to_build(&file)
 	if why, wrong := lab.write_module(writer, called.entry, &file.module, paths, release).?; wrong do fail("%s", why)
 
 	same := 0

@@ -6,7 +6,6 @@ import "core:mem"
 import "core:mem/virtual"
 import "core:path/filepath"
 import "core:slice"
-import "core:strconv"
 import "core:strings"
 
 // The other objects and archives that a program is linked with: which functions they refer to, which have to stay where the program has them, and the data in
@@ -17,15 +16,16 @@ import "core:strings"
 Linked :: struct {
 	arena:  Arena,
 	files:  []Linked_File,
-	needed: map[string]struct{}, // what they refer to and another of them may define
+	needed: map[string]struct{}, // names that can resolve to functions of the program
 	data:   map[string]Datum,
 }
 
-// Reads them, on this many threads. `linked_clear` gives it back.
-read_linked :: proc(paths: []string, threads: int) -> (linked: ^Linked, problem: Problem) {
+// Reads them, on this many threads. A writer can require the ELF machine
+// it's writing for. `linked_clear` gives the mappings and names back.
+read_linked :: proc(paths: []string, threads: int, machine: u16 = 0) -> (linked: ^Linked, problem: Problem) {
 	linked = new(Linked, heap())
 	linked.files = arena_make(&linked.arena, Linked_File, len(paths))
-	for path, i in paths do linked.files[i].path = path
+	for path, i in paths do linked.files[i] = {path = path, machine = machine}
 	problem = each(len(paths), threads, linked, proc(linked: ^Linked, i, thread: int) -> Problem {
 		file := &linked.files[i]
 		return each_object(&file.mapped, file.path, file, read_object)
@@ -40,7 +40,18 @@ read_linked :: proc(paths: []string, threads: int) -> (linked: ^Linked, problem:
 	linked.data = make(map[string]Datum, data, arena_allocator(&linked.arena))
 	for &file in linked.files {
 		for name in file.needed.items do linked.needed[name] = {}
-		for d in file.data.items do if d.name not_in linked.data do linked.data[d.name] = d.is // where two have it, a linker that allows it takes the first
+		for d in file.data.items do linked.data[d.name] = d.is
+	}
+	// Of two definitions, even where one is weak, mutable or in an
+	// archive, don't predict which the linker will choose.
+	seen := make(map[string]struct{}, data)
+	defer delete(seen)
+	for &file in linked.files {
+		for name in file.defined.items {
+			if name not_in linked.data do continue
+			if name in seen do delete_key(&linked.data, name)
+			else do seen[name] = {}
+		}
 	}
 	return linked, nil
 }
@@ -64,11 +75,13 @@ linked_data :: proc(linked: ^Linked) -> Data_At {
 }
 
 Linked_File :: struct {
-	path:   string,
-	arena:  Arena,
-	mapped: Mapped,
-	needed: List(string),
-	data:   List(Linked_Datum),
+	path:    string,
+	machine: u16,
+	arena:   Arena,
+	mapped:  Mapped,
+	needed:  List(string),
+	defined: List(string),
+	data:    List(Linked_Datum),
 }
 
 @(private = "file")
@@ -143,8 +156,15 @@ part_of :: proc(bytes: []u8, at, size: u64) -> (part: []u8, problem: Problem) {
 visit_archive :: proc(v: Visit, archive: string) -> Problem {
 	HEADER :: 60
 	number :: proc(field: string) -> (n: u64, problem: Problem) {
-		read, fine := strconv.parse_u64_of_base(strings.trim_right_space(field), 10)
-		return read, fine ? nil : "it has a number that can't be read"
+		// At most 16 bytes, so even all nines fit.
+		BAD :: "it has a number that can't be read"
+		digits := strings.trim_right(field, " ")
+		if digits == "" do return 0, BAD
+		for c in digits {
+			if c < '0' || c > '9' do return 0, BAD
+			n = 10*n + u64(c - '0')
+		}
+		return
 	}
 	thin := strings.has_prefix(archive, "!<thin>")
 	names: string
@@ -156,15 +176,18 @@ visit_archive :: proc(v: Visit, archive: string) -> Problem {
 		index := name == "/" || name == "/SYM64/"
 		if thin && !index && name != "//" {
 			// It has only the member's path, from where the archive is.
-			from := number(strings.trim_prefix(name, "/")) or_return
-			if from > u64(len(names)) do return TOO_SHORT
-			path, _, _ := strings.partition(names[from:], "/\n")
-			if !filepath.is_abs(path) do path = fmt.aprintf("%s/%s", filepath.dir(v.path), path)
+			if !strings.has_prefix(name, "/") do return "invalid thin archive header"
+			from := number(name[1:]) or_return
+			if from >= u64(len(names)) || from != 0 && (from < 2 || names[from-2:from] != "/\n") do return "invalid thin archive offset"
+			path, end, _ := strings.partition(names[from:], "/\n")
+			if end == "" || path == "" || strings.contains(path, "\x00") do return "invalid thin archive name"
+			if dir := filepath.dir(v.path); dir != "" && !filepath.is_abs(path) do path = fmt.aprintf("%s/%s", dir, path)
 			if why, wrong := visit_file(v, path, true).?; wrong do return fmt.aprintf("%s: %s", path, why)
 			continue
 		}
 		member := part_of(transmute([]u8)archive, at, size) or_return
 		at += size + size % 2
+		if at > u64(len(archive)) do return TOO_SHORT
 		if name == "//" do names = string(member)
 		if index || name == "//" do continue
 		if strings.has_prefix(name, "#1/") { // as long as this, and the member starts with it
@@ -172,7 +195,7 @@ visit_archive :: proc(v: Visit, archive: string) -> Problem {
 			name = strings.trim_right_null(string(part_of(member, 0, long) or_return))
 			member = member[long:]
 		}
-		if strings.has_prefix(name, "__.SYMDEF") do continue
+		if name == "__.SYMDEF" || name == "__.SYMDEF SORTED" || name == "__.SYMDEF_64" || name == "__.SYMDEF_64 SORTED" do continue
 		if why, wrong := visit_object(v, member, true).?; wrong do return fmt.aprintf("%s: %s", strings.trim_suffix(name, "/"), why)
 	}
 	return nil
@@ -267,8 +290,7 @@ read_elf :: proc(bytes: []u8) -> (elf: Elf, problem: Problem) {
 	header := &(elf_records(Elf_Header, bytes, 0, 1) or_return)[0]
 	if header.class != 2 || header.encoding != 1 || header.kind != RELOCATABLE && header.kind != SHARED do return elf, NEITHER
 	elf.bytes, elf.machine, elf.shared = bytes, header.machine, header.kind == SHARED
-	if header.sections == 0 do return elf, nil
-	if header.section_size != size_of(Elf_Section) do return elf, "its sections can't be read"
+	if header.sections == 0 || header.section_size != size_of(Elf_Section) do return elf, "its sections can't be read"
 	count, names_in := u64(header.section_count), u32(header.section_names)
 	if count == 0 || names_in == 0xffff {
 		// There are more than the header has room for, and the first section says how many.
@@ -276,21 +298,26 @@ read_elf :: proc(bytes: []u8) -> (elf: Elf, problem: Problem) {
 		if count == 0 do count = zero[0].size
 		if names_in == 0xffff do names_in = zero[0].link
 	}
+	if count == 0 || count > u64(max(u32)) do return elf, "invalid ELF section count"
 	elf.sections = elf_records(Elf_Section, bytes, header.sections, count) or_return
 	strings_of :: proc(elf: ^Elf, i: u32) -> (texts: []u8, problem: Problem) {
 		if int(i) >= len(elf.sections) do return nil, TOO_SHORT
+		if elf.sections[i].kind != .Strings do return nil, "invalid ELF string table"
 		texts = part_of(elf.bytes, elf.sections[i].at, elf.sections[i].size) or_return
 		if len(texts) > 0 && texts[len(texts) - 1] != 0 do return nil, TOO_SHORT
 		return texts, nil
 	}
-	elf.section_names = strings_of(&elf, names_in) or_return
+	if names_in != 0 do elf.section_names = strings_of(&elf, names_in) or_return
 	for &s, i in elf.sections {
+		if i == 0 || s.kind == .No_Bits do continue
+		if s.at > u64(len(bytes)) || s.size > u64(len(bytes)) - s.at do return elf, TOO_SHORT
 		if s.kind != (elf.shared ? .Dynamic_Symbols : .Symbols) do continue
+		if elf.symbols_in != -1 || s.entry_size != size_of(Elf_Symbol) || s.size % size_of(Elf_Symbol) != 0 do return elf, "invalid ELF symbol table"
 		elf.symbols = elf_records(Elf_Symbol, bytes, s.at, s.size / size_of(Elf_Symbol)) or_return
 		elf.names = strings_of(&elf, s.link) or_return
 		elf.symbols_in = i
-		break
 	}
+	if elf.shared && elf.symbols_in == -1 do return elf, "missing ELF dynamic symbol table"
 	return elf, nil
 }
 
@@ -317,47 +344,76 @@ Constant :: struct {
 @(private = "file")
 read_object :: proc(file: ^Linked_File, elf: ^Elf, member: bool) -> Problem {
 	bytes, sections, symbols, names, table := elf.bytes, elf.sections, elf.symbols, elf.names, elf.symbols_in
-	for s in symbols do if s.section == 0 && elf_bind(s) != .Local && s.name != 0 do push(&file.arena, &file.needed, string(elf_name(names, s.name)))
-	if member || elf.shared do return nil
+	if file.machine != 0 && file.machine != elf.machine do return "object for a different machine"
+	for s in symbols {
+		if elf_bind(s) == .Local || s.name == 0 do continue
+		if int(s.name) >= len(names) do return "invalid ELF symbol name"
+		name := string(elf_name(names, s.name))
+		// A call can reach the program's function even from a file that defines it weakly, or a shared library that exports it.
+		if s.section == 0 || elf_bind(s) == .Weak || elf.shared do push(&file.arena, &file.needed, name)
+		if s.section != 0 do push(&file.arena, &file.defined, name)
+	}
+	if member || elf.shared || table == -1 || len(elf.section_names) == 0 do return nil
 
+	EXECUTABLE, GROUP, TLS :: 4, 0x200, 0x400
 	constants := make([]Constant, len(sections))
 	for &s, i in sections {
-		if s.kind != .Program_Bits || s.flags & (ELF_LOADED | ELF_COMPRESSED) != ELF_LOADED do continue
+		if s.kind != .Program_Bits || s.flags & (ELF_LOADED | EXECUTABLE | TLS | GROUP | ELF_COMPRESSED) != ELF_LOADED do continue
+		if int(s.name) >= len(elf.section_names) do return "invalid ELF section name"
 		name := string(elf_name(elf.section_names, s.name))
-		if !strings.has_prefix(name, ".data.rel.ro") && !(strings.has_prefix(name, ".rodata") && s.flags & ELF_WRITTEN == 0) do continue
+		rodata := name == ".rodata" || strings.has_prefix(name, ".rodata.")
+		relro := name == ".data.rel.ro" || strings.has_prefix(name, ".data.rel.ro.")
+		if !relro && !(rodata && s.flags & ELF_WRITTEN == 0) do continue
 		constants[i] = {bytes = part_of(bytes, s.at, s.size) or_return, known = true}
 	}
+	// Bound the space for relocations even where sections overlap or
+	// several symbols describe the same range of bytes.
+	remaining := u64(len(bytes))
+	absolute: u32 = elf.machine == 183 ? 257 : 1 // R_AARCH64_ABS64, and R_X86_64_64
 	for &s in sections {
-		if s.kind != .Relocations_With_Add && s.kind != .Relocations && s.kind != .Short_Relocations || int(s.info) >= len(sections) do continue
+		if s.kind != .Relocations_With_Add && s.kind != .Relocations && s.kind != .Short_Relocations do continue
+		if int(s.info) >= len(sections) || int(s.link) != table do return "invalid ELF relocation section"
 		to := &constants[s.info]
 		if !to.known do continue
-		if s.kind != .Relocations_With_Add || int(s.link) != table {
+		if s.kind != .Relocations_With_Add {
 			to.known = false
 			continue
 		}
-		append(&to.addresses, ..elf_records(Elf_Relocation, bytes, s.at, s.size / size_of(Elf_Relocation)) or_return)
+		if s.entry_size != size_of(Elf_Relocation) || s.size % size_of(Elf_Relocation) != 0 || s.size > remaining do return "invalid ELF relocations"
+		remaining -= s.size
+		refs := elf_records(Elf_Relocation, bytes, s.at, s.size / size_of(Elf_Relocation)) or_return
+		for r in refs {
+			if r.kind != absolute {
+				to.known = false
+				break
+			}
+			if r.at > u64(len(to.bytes)) || u64(len(to.bytes))-r.at < 8 || int(r.symbol) >= len(symbols) do return "invalid ELF relocation"
+		}
+		if to.known do append(&to.addresses, ..refs)
 	}
 	// Nothing in ELF says that they're in order.
 	in_order :: proc(a, b: Elf_Relocation) -> bool {return a.at < b.at}
 	for &c in constants do if !slice.is_sorted_by(c.addresses[:], in_order) do slice.stable_sort_by(c.addresses[:], in_order)
 
-	absolute: u32 = elf.machine == 183 ? 257 : 1 // R_AARCH64_ABS64, and R_X86_64_64
+	left := len(bytes) / size_of(Elf_Relocation)
 	for s in symbols {
-		if elf_bind(s) != .Global || s.section == 0 || int(s.section) >= len(sections) || !constants[s.section].known do continue
+		if elf_bind(s) != .Global || s.name == 0 || names[s.name] == 0 || s.section == 0 || s.section >= 0xff00 || int(s.section) >= len(sections) || !constants[s.section].known do continue
 		here, name := &constants[s.section], elf_name(names, s.name)
 		if strings.has_prefix(string(name), "lab_str_") {
-			if text, is := literal_at(constants, symbols, s.section, s.value, absolute); is {
+			if text, is := literal_at(constants, symbols, s.section, s.value); is {
 				push(&file.arena, &file.data, Linked_Datum{string(name), {literal = true, text = text}})
 				continue
 			}
 		}
 		if s.info & 15 != OBJECT || s.size == 0 || s.value > u64(len(here.bytes)) || s.size > u64(len(here.bytes)) - s.value do continue
 		in_it := addresses_from(here, s.value, s.size)
+		if len(in_it) > left do continue
+		left -= len(in_it)
 		list := arena_make(&file.arena, Datum_Address, len(in_it))
 		fine, next := true, s.value
 		for r, i in in_it {
-			to := int(r.symbol) < len(symbols) ? symbols[r.symbol] : {}
-			fine &&= r.kind == absolute && r.at >= next && r.at + 8 <= s.value + s.size && elf_bind(to) == .Global && to.name != 0
+			to := symbols[r.symbol]
+			fine &&= r.at >= next && r.at + 8 <= s.value + s.size && elf_bind(to) == .Global && to.name != 0 && names[to.name] != 0
 			list[i], next = {r.at - s.value, elf_name(names, to.name), r.add}, r.at + 8
 		}
 		if fine do push(&file.arena, &file.data, Linked_Datum{string(name), {bytes = here.bytes[s.value:][:s.size], addresses = list}})
@@ -377,23 +433,23 @@ addresses_from :: proc(c: ^Constant, at, size: u64) -> []Elf_Relocation {
 // The text of the literal that's there, as lab_adapter_object in src/backend_lab_small_elf.odin writes one: the address of its string, which comes right after
 // it, and in there is how long the text is and where.
 @(private = "file")
-literal_at :: proc(constants: []Constant, symbols: []Elf_Symbol, section: u16, at: u64, absolute: u32) -> (text: string, is: bool) {
-	LENGTH_AT, BYTES_AT, SIZE :: 24, 32, 40 // of SlString in runtime/sloppy.h, after the address
-	// Where in which section an address is.
-	place :: proc(constants: []Constant, symbols: []Elf_Symbol, section: u16, at: u64, absolute: u32) -> (to: u16, offset: u64, is: bool) {
-		found := addresses_from(&constants[section], at, 8)
-		if len(found) != 1 || found[0].at != at || found[0].kind != absolute || int(found[0].symbol) >= len(symbols) do return
-		symbol := symbols[found[0].symbol]
-		if symbol.section == 0 || int(symbol.section) >= len(constants) || !constants[symbol.section].known do return
-		return symbol.section, symbol.value + u64(found[0].add), true
+literal_at :: proc(constants: []Constant, symbols: []Elf_Symbol, section: u16, at: u64) -> (text: string, is: bool) {
+	// The two addresses have to be of local sections. A symbol that's
+	// visible elsewhere might refer to a different definition at link time.
+	section_of :: proc(s: Elf_Symbol) -> u16 {
+		return s.info == 3 && s.value == 0 ? s.section : 0 // STB_LOCAL | STT_SECTION
 	}
-	here := constants[section].bytes
-	if at > u64(len(here)) || u64(len(here)) - at < SIZE do return
-	to, offset := place(constants, symbols, section, at, absolute) or_return
-	if to != section || offset != at + 8 do return
-	to, offset = place(constants, symbols, section, at + BYTES_AT, absolute) or_return
-	length := (^u64le)(raw_data(here[at + LENGTH_AT:]))^
+	Literal :: struct #packed {pointer, header, drop, length, bytes: u64}
+	here := &constants[section]
+	if at > u64(len(here.bytes)) || u64(len(here.bytes))-at < size_of(Literal) do return
+	found := addresses_from(here, at, size_of(Literal))
+	if len(found) != 2 || found[0].at != at || found[1].at != at+32 do return
+	if section_of(symbols[found[0].symbol]) != section || u64(found[0].add) != at+8 do return
+	value := (^Literal)(raw_data(here.bytes[at:]))
+	if value.header != 1 | (2 << 32) || value.drop != 0 do return // immortal SlString
+	to, offset := section_of(symbols[found[1].symbol]), u64(found[1].add)
+	if to == 0 || int(to) >= len(constants) || !constants[to].known || len(constants[to].addresses) != 0 do return
 	from := constants[to].bytes
-	if offset > u64(len(from)) || u64(length) > u64(len(from)) - offset do return
-	return string(from[offset:][:length]), true
+	if offset >= u64(len(from)) || value.length >= u64(len(from))-offset || from[offset+value.length] != 0 do return
+	return string(from[offset:][:value.length]), true
 }

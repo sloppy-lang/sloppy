@@ -52,7 +52,7 @@ some_module :: proc(a: ^Arena) -> (module: Lab_Module, called: Called) {
 	objects[0] = {"part-1.o", 1 << 40, 0x0123456789abcdef}
 	others := arena_make(a, string, 2)
 	others[0], others[1] = "files/runtime.o", "/usr/lib/libz.a"
-	called = {"lab_emit_release_parts_with", "aarch64-linux-musl", "/home", objects, true, "files/runtime.bc", others}
+	called = {"lab_emit_release_parts_with", "aarch64-linux-musl", "/home", objects, true, "files/runtime.bc", others, nil}
 	return
 }
 
@@ -79,6 +79,17 @@ a_module_comes_back_as_it_was :: proc(t: ^testing.T) {
 	testing.expect_value(t, file.module.types[1].members[0], Lab_Member{"id", 1, 16})
 	testing.expect_value(t, file.called.objects[0], called.objects[0])
 	testing.expect_value(t, file.called.others[1], "/usr/lib/libz.a")
+	testing.expect(t, file.called.narrow == nil)
+	// A writer treats a known empty set differently from no information.
+	for names in ([][]cstring{nil, {"read_byte", "add_32"}}) {
+		called.narrow = names
+		packed := pack_module(&module, called)
+		testing.expect_value(t, unpack_module(packed, &file), nil)
+		got, optimized := file.called.narrow.?
+		testing.expect(t, optimized && slice.equal(got, names))
+		testing.expect(t, slice.equal(pack_module(&file.module, file.called), packed))
+		damage(t, packed, 200)
+	}
 }
 
 // One that's cut short or has a byte changed isn't loaded. With the size and hash made to fit what's left, so that nothing stops it before the reading, it's

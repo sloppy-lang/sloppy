@@ -16,6 +16,7 @@ Called :: struct {
 	linked:  bool, // whether it was told what else goes in the link, which the two below are
 	runtime: string, // paths, from the module's file or from the root
 	others:  []string,
+	narrow:  Maybe([]cstring), // Lab_Release: which functions had narrow operations before optimization, even if none
 }
 
 // An object the writer made, so whoever calls a writer again can say whether it made the same.
@@ -61,6 +62,10 @@ Header :: struct {
 MAGIC :: [8]u8{'l', 'a', 'b', 'm', 'o', 'd', '\r', '\n'}
 @(private = "file")
 VERSION :: 1
+// Only calls that pass the optimizer's list of names need a newer file.
+// Ordinary captures and the lab's own modules keep their original bytes.
+@(private = "file")
+WITH_NARROW :: 2
 
 // Which fields of an instruction come after its op and kind. The others are 0.
 @(private = "file")
@@ -89,6 +94,7 @@ pack_module :: proc(module: ^Lab_Module, called: Called) -> []u8 {
 
 	rest := all[size_of(Header):]
 	header := Header{magic = MAGIC, version = VERSION, abi = module.version, inst = module.inst_size, size = u64(len(rest))}
+	if called.narrow != nil do header.version = WITH_NARROW
 	header.hash = whole_hash(&header, rest)
 	copy(all[:], mem.ptr_to_bytes(&header))
 	return all[:]
@@ -98,7 +104,7 @@ unpack_module :: proc(bytes: []u8, out: ^Module_File) -> Problem {
 	header: Header
 	if copy(mem.ptr_to_bytes(&header), bytes) < size_of(Header) || header.magic != MAGIC do return "it isn't a lab module"
 	rest := bytes[size_of(Header):]
-	if header.version != VERSION do return fmt.aprintf("it's version %d of a lab module's file, and this reads %d", header.version, VERSION)
+	if header.version != VERSION && header.version != WITH_NARROW do return fmt.aprintf("it's version %d of a lab module's file, and this reads %d and %d", header.version, VERSION, WITH_NARROW)
 	if header.inst != size_of(Lab_Inst) do return fmt.aprintf("its instructions are %d bytes, and a Lab_Inst is %d", header.inst, size_of(Lab_Inst))
 	if header.size != u64(len(rest)) do return "it's cut short, or has more than it should"
 	if header.hash != whole_hash(&header, rest) do return "it's damaged"
@@ -110,7 +116,7 @@ unpack_module :: proc(bytes: []u8, out: ^Module_File) -> Problem {
 	for &f in out.module.functions do get_function(&l, &f)
 	out.module.types = arena_make(l.arena, Lab_Type, get_count(&l))
 	for &type in out.module.types do get_type(&l, &type)
-	out.called = get_called(&l)
+	out.called = get_called(&l, header.version == WITH_NARROW)
 	if len(l.left) > 0 do wrong(&l, "more than it should have")
 	return l.problem
 }
@@ -303,6 +309,10 @@ put_called :: proc(out: ^[dynamic]u8, called: Called) {
 	put_text(out, called.runtime)
 	put_number(out, len(called.others))
 	for other in called.others do put_text(out, other)
+	if names, optimized := called.narrow.?; optimized {
+		put_number(out, len(names))
+		for name in names do put_text(out, string(name))
+	}
 }
 
 // Reading. After the first thing that can't be right it gives zeros, and says so in `problem`.
@@ -505,7 +515,7 @@ get_type :: proc(l: ^Loader, made: ^Lab_Type) {
 }
 
 @(private = "file")
-get_called :: proc(l: ^Loader) -> (made: Called) {
+get_called :: proc(l: ^Loader, optimized: bool) -> (made: Called) {
 	made.entry = string(get_text(l))
 	made.target = string(get_text(l))
 	made.folder = string(get_text(l))
@@ -521,5 +531,10 @@ get_called :: proc(l: ^Loader) -> (made: Called) {
 	made.runtime = string(get_text(l))
 	made.others = arena_make(l.arena, string, get_count(l))
 	for &other in made.others do other = string(get_text(l))
+	if optimized {
+		names := arena_make(l.arena, cstring, get_count(l))
+		for &name in names do name = get_text(l)
+		made.narrow = names
+	}
 	return
 }

@@ -15,6 +15,7 @@ Lab_ABI_Name :: opt.Lab_Name
 Lab_ABI_Type :: opt.Lab_Type
 Lab_ABI_Member :: opt.Lab_Member
 Lab_ABI_Module :: opt.Lab_Module
+Lab_ABI_Release :: opt.Lab_Release
 
 // Only while packing: lab_expand writes these as the operations above.
 LAB_NOTHING :: Lab_ABI_Opcode(len(Lab_ABI_Opcode))

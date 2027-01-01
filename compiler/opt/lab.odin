@@ -95,7 +95,19 @@ Lab_Module :: struct {
 	types:              []Lab_Type,
 }
 
+// For lab_emit_release_parts_with. Writers that run their own passes
+// take the original module and need only the link inputs.
+Lab_Release :: struct {
+	runtime:      cstring,
+	others:       [^]cstring,
+	other_count:  uintptr,
+	optimized:    b32,
+	narrow:       [^]cstring,
+	narrow_count: uintptr,
+}
+
 when size_of(rawptr) == 8 {
 	#assert(size_of(Lab_Sig) == 48 && size_of(Lab_Inst) == 72 && size_of(Lab_Fn) == 104)
 	#assert(size_of(Lab_Name) == 48 && size_of(Lab_Type) == 32 && size_of(Lab_Member) == 16 && size_of(Lab_Module) == 40)
+	#assert(size_of(Lab_Release) == 48)
 }

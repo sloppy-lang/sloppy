@@ -369,3 +369,54 @@ functions_that_a_pass_adds_come_after_the_modules :: proc(t: ^testing.T) {
 	defer optimized_clear(&without)
 	testing.expect_value(t, names_of(without.module), "small large again")
 }
+
+@(test)
+a_writer_can_take_the_program_before_its_packed :: proc(t: ^testing.T) {
+	memory, arena: Arena
+	defer arena_clear(&memory)
+	defer arena_clear(&arena)
+	context.allocator = arena_allocator(&memory)
+	module := module_of(must(parse_lab(`
+		make(obj) obj
+		  0  arg 0: obj
+		  1  const 40: i64
+		  2  call sl_alloc(%1, %0) obj: obj
+		  3  return %2
+		unused() void
+		  0  return
+	`, &arena)))
+	how := Optimize{passes = must(passes_named("inline,lower")), runtime = true, threads = 2, checked = true}
+	how.needed = proc(_: rawptr, name: cstring) -> bool {return name == "make"}
+	packed: Optimized
+	must(optimize(&module, how, &packed))
+	defer optimized_clear(&packed)
+	Output :: struct {
+		t:      ^testing.T,
+		wanted: ^Lab_Module,
+		visits: int,
+	}
+	out := Output{t = t, wanted = &packed.module}
+	must(optimize_for(&module, how, &out, proc(out: ^Output, p: ^Program) -> Problem {
+		out.visits += 1
+		testing.expect(out.t, len(p.functions) > 2 && p.functions[1] == nil)
+		// Repack here while all the function arenas are still live.
+		made: [dynamic]Lab_Fn
+		for f in p.functions do if f != nil do append(&made, write(f, f.arena) or_return)
+		module := module_of(made[:])
+		testing.expect(out.t, are_same(&module, out.wanted))
+		return nil
+	}))
+	testing.expect_value(t, out.visits, 1)
+	// An error can borrow from the program's temporary memory or any
+	// function arena. In either case it must outlive the program.
+	stop :: proc(out: ^Output, p: ^Program) -> Problem {
+		out.visits += 1
+		if out.visits == 3 do return string(arena_text(p.functions[0].arena, "couldn't write its body"))
+		return fmt.aprintf("couldn't write %s", p.functions[0].sig.name)
+	}
+	testing.expect_value(t, optimize_for(&module, how, &out, stop), "couldn't write make")
+	testing.expect_value(t, optimize_for(&module, how, &out, stop), "couldn't write its body")
+	module.functions[0].file = "make.slop"
+	testing.expect(t, optimize_for(&module, how, &out, stop) != nil)
+	testing.expect_value(t, out.visits, 3)
+}

@@ -51,6 +51,23 @@ passes_named :: proc(names: string) -> (passes: []^Pass, problem: Problem) {
 // What the passes make of a module, which has nothing for a debugger: what there is of that says which instruction is meant, and they're others after this.
 // The text of a problem is in `context.allocator`, and then there's nothing in `made`.
 optimize :: proc(module: ^Lab_Module, how: Optimize, made: ^Optimized) -> Problem {
+	return run_passes(module, how, made, nil, nil)
+}
+
+// A writer that takes SSA can use the program as it stands, without
+// converting its block arguments to slots and packing another Lab_Module.
+// All workers using it must have finished when `emit` returns.
+optimize_for :: proc(module: ^Lab_Module, how: Optimize, data: ^$T, emit: proc(data: ^T, program: ^Program) -> Problem) -> Problem {
+	made: Optimized
+	defer optimized_clear(&made)
+	return run_passes(module, how, &made, data, transmute(Emit_Program)emit)
+}
+
+@(private = "file")
+Emit_Program :: proc(data: rawptr, program: ^Program) -> Problem
+
+@(private = "file")
+run_passes :: proc(module: ^Lab_Module, how: Optimize, made: ^Optimized, data: rawptr, emit: Emit_Program) -> Problem {
 	made^ = {}
 	code := 0
 	for &f in module.functions {
@@ -66,12 +83,12 @@ optimize :: proc(module: ^Lab_Module, how: Optimize, made: ^Optimized) -> Proble
 	{
 		context.allocator = arena_allocator(&memory)
 		context.temp_allocator = context.allocator
-		whole := how.done != nil
+		whole := emit != nil || how.done != nil
 		for pass in how.passes do whole ||= pass.program != nil
-		problem = whole ? together(&r) : apart(&r)
+		problem = whole ? together(&r, data, emit) : apart(&r)
 	}
 	if why, wrong := problem.?; wrong {
-		optimized_clear(made)
+		defer optimized_clear(made) // the writer's message can be in a function arena
 		return clone_text(why, context.allocator)
 	}
 	made.module.functions = r.made
@@ -106,7 +123,7 @@ apart :: proc(r: ^Run) -> Problem {
 }
 
 @(private = "file")
-together :: proc(r: ^Run) -> Problem {
+together :: proc(r: ^Run, data: rawptr, emit: Emit_Program) -> Problem {
 	given, threads, program := len(r.module.functions), len(r.arenas), &r.program
 	// Its lists are in the memory of the whole run, as a pass adds to them.
 	program^ = {from = r.module, arm64 = r.how.arm64, runtime = r.how.runtime, arenas = r.arenas}
@@ -124,7 +141,7 @@ together :: proc(r: ^Run) -> Problem {
 	done(r, "find the calls")
 	for pass in r.how.passes {
 		r.pass = pass
-		if pass.program != nil { // on a thread too, for its memory and its stack
+		if pass.program != nil { // with scratch memory of its own
 			each(1, 1, r, proc(r: ^Run, i, thread: int) -> Problem {
 				return told(r.pass.program(&r.program), r.pass.name, "")
 			}) or_return
@@ -141,6 +158,7 @@ together :: proc(r: ^Run) -> Problem {
 			}) or_return
 		}
 	}
+	if emit != nil do return emit(data, program)
 	all := len(program.functions) // with those that passes added, after the module's own
 	r.made = arena_make(&r.arenas[0], Lab_Fn, all)
 	each(all, threads, r, proc(r: ^Run, i, thread: int) -> Problem {
@@ -181,7 +199,6 @@ read_one :: proc(r: ^Run, i, thread: int) -> (f: ^Function, problem: Problem) {
 run_on :: proc(r: ^Run, f: ^Function, pass: ^Pass, thread: int) -> Problem {
 	f.arena = &r.arenas[thread] // which another thread may have read it into
 	problem := pass.function(f)
-	if problem == nil do problem = tidy(f)
 	if problem == nil && r.how.checked do problem = check(f)
 	return told(problem, pass.name, string(f.sig.name))
 }

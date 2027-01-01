@@ -4,9 +4,11 @@ package sloppy
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:sys/posix"
 import "../opt"
 
-// Our own optimizer (opt/) goes over a packed module before a writer does, and the writer is given what it made. For now that's only where the lab asks for it.
+// The lab can run the optimizer before a writer that takes packed modules.
+// Native release runs its own passes and takes SSA directly.
 
 // What the lab asks for, by these variables:
 //
@@ -20,10 +22,15 @@ Lab_Optimize :: struct {
 	drop_lines: bool,
 }
 
-lab_optimize_asked :: proc() -> Lab_Optimize {
+lab_optimize_asked :: proc(release_writer: posix.Symbol_Table = nil) -> Lab_Optimize {
+	passes := os.get_env("LAB_OPT", context.temp_allocator)
+	if passes == "" do return {}
+	when LAB_HOST {
+		if release_writer != nil && posix.dlsym(release_writer, "lab_release_passes") != nil do return {}
+	}
 	checked := os.get_env("LAB_OPT_CHECK", context.temp_allocator)
 	return {
-		passes     = os.get_env("LAB_OPT", context.temp_allocator),
+		passes     = passes,
 		checked    = checked != "" && checked != "0",
 		drop_lines = os.get_env("LAB_OPT_LINES", context.temp_allocator) == "drop",
 	}
@@ -56,7 +63,7 @@ lab_optimize :: proc(o: ^Lab_Optimized, asked: Lab_Optimize, module: ^Lab_ABI_Mo
 	}
 	how := opt.Optimize{passes = passes, checked = asked.checked, arm64 = lab_arm(), runtime = runtime, threads = threads}
 	if others != nil {
-		linked, unread := opt.read_linked(others, threads)
+		linked, unread := opt.read_linked(others, threads, lab_arm() ? 183 : 62)
 		if why, wrong := unread.?; wrong do return lab_optimize_problem(why)
 		o.linked = linked
 		how.needed, how.needed_data, how.data = opt.linked_needs, linked, opt.linked_data(linked)

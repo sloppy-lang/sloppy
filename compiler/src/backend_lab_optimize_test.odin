@@ -1,6 +1,10 @@
 #+build !wasi
 package sloppy
 
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 import "../opt"
@@ -59,4 +63,50 @@ a_pass_that_there_is_not_is_told :: proc(t: ^testing.T) {
 	defer lab_optimize_end(&o)
 	said := lab_optimize(&o, {passes = "read,nonsense"}, &module, 4)
 	testing.expectf(t, strings.contains(said, "`nonsense`"), "it says %q", said)
+}
+
+// Two workers may save the same link input and ask for the same module
+// name. Each capture must still be usable without the original files.
+@(test)
+writers_can_save_the_same_program_together :: proc(t: ^testing.T) {
+	arena: opt.Arena
+	defer opt.arena_clear(&arena)
+	context.allocator = opt.arena_allocator(&arena)
+	dir, err := os.make_directory_temp("", "lab-save-*", context.allocator)
+	if !testing.expect_value(t, err, nil) do return
+	defer os.remove_all(dir)
+	Save :: struct {
+		dir, object, input: string,
+		view: Lab_ABI_Module,
+		optimized: Lab_Optimized,
+	}
+	s := Save{dir = dir, object = fmt.aprintf("%s/part.o", dir), input = fmt.aprintf("%s/other.o", dir), view = two_functions(t, &arena)}
+	defer lab_optimize_end(&s.optimized)
+	if !testing.expect_value(t, lab_optimize(&s.optimized, {passes = "inline,lower", checked = true}, &s.view, 1), "") do return
+	input := strings.repeat("shared\x00", 32768)
+	if !testing.expect_value(t, os.write_entire_file(s.input, input), nil) do return
+	if !testing.expect_value(t, os.write_entire_file(s.object, "made"), nil) do return
+	problem := opt.each(12, 4, &s, proc(s: ^Save, i, thread: int) -> opt.Problem {
+		return lab_save_in(s.dir, &s.view, "lab_emit_release_parts_with", {s.object}, true, "", {s.input}, &s.optimized)
+	})
+	if !testing.expect_value(t, problem, nil) do return
+	testing.expect_value(t, os.remove(s.input), nil)
+	testing.expect_value(t, os.remove(s.object), nil)
+	modules, _ := filepath.glob(fmt.aprintf("%s/*.lab", dir))
+	testing.expect_value(t, len(modules), 12)
+	files, _ := filepath.glob(fmt.aprintf("%s/files/*", dir))
+	if !testing.expect_value(t, len(files), 1) do return
+	bytes, failed := os.read_entire_file(files[0], context.allocator)
+	testing.expect_value(t, failed, nil)
+	testing.expect(t, string(bytes) == input)
+	for path in modules {
+		file: opt.Module_File
+		defer opt.arena_clear(&file.arena)
+		if !testing.expect_value(t, opt.load_module(path, &file), nil) do continue
+		names, optimized := file.called.narrow.?
+		testing.expect(t, optimized && len(names) == 0)
+		testing.expect_value(t, file.called.objects[0], opt.Written{"part.o", 4, opt.hash_of(transmute([]u8)string("made"))})
+		testing.expect_value(t, fmt.aprintf("%s/%s", dir, file.called.others[0]), files[0])
+		testing.expect(t, slice.equal(opt.pack_module(&file.module, file.called), opt.pack_module(&s.view, file.called)))
+	}
 }

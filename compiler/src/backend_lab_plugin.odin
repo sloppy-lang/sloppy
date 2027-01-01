@@ -113,14 +113,14 @@ Lab_Emit_Job :: struct {
 
 // Has a writer write a module as one object, once our optimizer has gone over it where the lab asks for that.
 @(private = "file")
-lab_emit_one :: proc(emit: Lab_Emit, module: ^Lab_ABI_Module, object: string, release := false, threads := 1) -> (problem: string) {
+lab_emit_one :: proc(emit: Lab_Emit, module: ^Lab_ABI_Module, object: string, release_writer: posix.Symbol_Table = nil, threads := 1) -> (problem: string) {
 	optimized: Lab_Optimized
 	defer lab_optimize_end(&optimized)
 	written := module^
-	if why := lab_optimize(&optimized, lab_optimize_asked(), &written, threads); why != "" do return why
+	if why := lab_optimize(&optimized, lab_optimize_asked(release_writer), &written, threads); why != "" do return why
 	message: [1024]u8
 	if emit(&written, strings.clone_to_cstring(object), raw_data(message[:]), len(message) - 1) != 0 do return strings.clone(string(cstring(raw_data(message[:]))))
-	return lab_save(module, release ? "lab_emit_release" : "lab_emit", {object})
+	return lab_save(&written, release_writer != nil ? "lab_emit_release" : "lab_emit", {object})
 }
 
 // Each part becomes an object of its own, so a thread can go on from packing
@@ -224,13 +224,13 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 		} else {
 			view := lab_pack(module, w.consume_code, ..cuts)
 			packed = time.tick_now()
-			if why := lab_emit_one(emit, &view, objects[0], w.release, os.get_processor_core_count()); why != "" do return fmt.aprintf("%s failed: %s", plugin, why)
+			if why := lab_emit_one(emit, &view, objects[0], w.release ? handle : nil, os.get_processor_core_count()); why != "" do return fmt.aprintf("%s failed: %s", plugin, why)
 		}
 		done := time.tick_now()
 		if w.show_time {
-			fmt.eprintfln("backend lab: skipped=0 verify_ns=%d pack_ns=%d load_ns=%d emit_ns=%d",
+			fmt.eprintfln("backend lab: skipped=0 verify_ns=%d pack_ns=%d load_ns=%d emit_ns=%d writer=%s",
 				i64(time.tick_diff(start, verified)), i64(time.tick_diff(loaded, packed)),
-				i64(time.tick_diff(verified, loaded)), i64(time.tick_diff(packed, done)))
+				i64(time.tick_diff(verified, loaded)), i64(time.tick_diff(packed, done)), filepath.base(plugin))
 		}
 		return
 	} else {
@@ -271,14 +271,14 @@ lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, relea
 		emit := lab_writer_entry(handle, release)
 		if emit == nil do return strings.clone(string(posix.dlerror()))
 		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), packed, nil}
-		if why := lab_emit_one(emit, &view, object, release); why != "" do return fmt.aprintf("%s failed: %s", plugin, why)
+		if why := lab_emit_one(emit, &view, object, release ? handle : nil); why != "" do return fmt.aprintf("%s failed: %s", plugin, why)
 	}
 	return ""
 }
 
 // How many objects an optimized build writes. Which object a function
-// goes in depends only on its name and this, never on the machine. An edit
-// writes again the part its function is in, on one thread, so the smaller the
+// goes in depends only on its name and this, never on the machine. After an
+// edit LLVM rewrites the part its function is in, on one thread, so the smaller the
 // parts, the sooner it's done: 96 halves that against 48, and the parts still
 // take no more time altogether.
 LAB_RELEASE_PARTS :: 96
@@ -287,15 +287,6 @@ LAB_DEBUG_PARTS :: 48
 
 Lab_Emit_Parts :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, count: uintptr, cache: cstring, error: [^]u8, capacity: uintptr) -> i32
 
-// What else goes in the link, for a writer with lab_emit_release_parts_with, and what our own optimizer did: see lab.h.
-Lab_ABI_Release :: struct {
-	runtime: cstring,
-	others: [^]cstring,
-	other_count: uintptr,
-	optimized: b32,
-	narrow: [^]cstring,
-	narrow_count: uintptr,
-}
 Lab_Emit_Parts_With :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, count: uintptr, cache: cstring, release: ^Lab_ABI_Release, error: [^]u8, capacity: uintptr) -> i32
 
 // Whether the writer can make an optimized build in parts, or with `entry`
@@ -313,8 +304,8 @@ lab_release_parts_entry :: proc(plugin: string, entry: cstring = "lab_emit_relea
 
 // An optimized build of the program and the functions made from layouts
 // together, as the objects given, that the writer makes on threads, so
-// small functions can be inlined wherever they're called. With `cache`, the
-// writer keeps each object there under a hash of what it was made from.
+// small functions can be inlined wherever they're called. With `cache`, LLVM
+// keeps each object there under a hash of what it was made from.
 // `runtime` is "" or the prepared runtime's bitcode, which a writer whose
 // `entry` has a `_with` form may inline from, and `others` the rest of what's
 // linked.
@@ -368,7 +359,8 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 		optimized: Lab_Optimized
 		defer lab_optimize_end(&optimized)
 		written := view
-		if why := lab_optimize(&optimized, lab_optimize_asked(), &written, min(os.get_processor_core_count(), len(objects)), emit_with != nil ? others : nil, runtime != ""); why != "" do return why
+		asked := lab_optimize_asked(entry == "lab_emit_release_parts" ? handle : nil)
+		if why := lab_optimize(&optimized, asked, &written, min(os.get_processor_core_count(), len(objects)), emit_with != nil ? others : nil, runtime != ""); why != "" do return why
 		rewritten := time.tick_now()
 		paths := make([]cstring, len(objects))
 		for path, i in objects do paths[i] = strings.clone_to_cstring(path)
@@ -388,11 +380,11 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 		if failed != 0 {
 			return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
 		}
-		if why := lab_save(&view, emit_with != nil ? fmt.tprintf("%s_with", entry) : string(entry), objects, emit_with != nil, runtime, others); why != "" do return why
+		if why := lab_save(&written, emit_with != nil ? fmt.tprintf("%s_with", entry) : string(entry), objects, emit_with != nil, runtime, others, &optimized); why != "" do return why
 		if show_time {
 			if optimized.any do fmt.eprintfln("backend lab: optimize_ns=%d", i64(time.tick_diff(packed, rewritten)))
-			fmt.eprintfln("backend lab: %s parts=%d functions=%d verify_pack_ns=%d emit_ns=%d", entry == "lab_emit_release_parts" ? "release" : "debug", len(objects), len(all),
-				i64(time.tick_diff(start, packed)), i64(time.tick_diff(rewritten, time.tick_now())))
+			fmt.eprintfln("backend lab: %s parts=%d functions=%d verify_pack_ns=%d emit_ns=%d writer=%s", entry == "lab_emit_release_parts" ? "release" : "debug", len(objects), len(all),
+				i64(time.tick_diff(start, packed)), i64(time.tick_diff(rewritten, time.tick_now())), filepath.base(plugin))
 		}
 		return ""
 	} else {
