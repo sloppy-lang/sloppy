@@ -666,7 +666,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return false
 	}
 	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
-	if f.decl.is_blocking && f.library != "archive" && !(f.library == "log" && f.name == "sl_log_wait") do return false
+	if f.decl.is_blocking && !(f.library == "log" && f.name == "sl_log_wait") do return false
 	if is_sql_pkg(f.pkg) {
 		// The shared driver's dispatch is for the engines it was built
 		// with. Never give a PostgreSQL connection to a SQLite-only copy.
@@ -708,7 +708,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "process", "watch", "archive", "net", "pgparse", "zstd", "brotli", "gooey", "dbus":
+	case "process", "watch", "net", "pgparse", "zstd", "brotli", "gooey", "dbus":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -781,7 +781,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 				if t.info.drops.name == "sl_unzstd_free" do return "SlUnzstd *"
 			case "brotli":
 				if t.info.drops.name == "sl_unbrotli_free" do return "SlUnbrotli *"
-			case "archive": if t.info.drops.name == "sl_archive_free" do return "SlArchiveDir *"
 			case "http":
 				switch t.info.drops.name {
 				case "sl_http_close": return "HttpConn *"

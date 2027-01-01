@@ -29,6 +29,9 @@
 import std/collections { MutMap }
 import std/fs
 
+link "sl_archive.c"
+link "pthread"
+
 extern "sl_archive.h" checked {
   type Dir = "SlArchiveDir *" drops sl_archive_free
   fn sl_archive_dir(path: string): Dir
