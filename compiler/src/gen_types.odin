@@ -108,6 +108,7 @@ Gen :: struct {
 	lab_ids: map[string]int,
 	lab_dispatches: map[string]Lab_Dispatch,
 	lab_externs: map[string]Lab_Extern,
+	lab_closed_by_hand: map[^Fn_Info]bool, // the functions that close a handle which the program calls itself: see lab_ir_resolve
 	lab_handle_owners: map[^Type]bool,
 	lab_same_panics: map[string]string,
 	lab_lists: map[string]Lab_List,

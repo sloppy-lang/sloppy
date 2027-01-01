@@ -4018,6 +4018,28 @@ sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// What's closed when the program lets go of it can't be used after that. So only a program that closes a handle itself has the check that it isn't closed.
+@(test)
+a_handle_is_checked_only_where_the_program_closes_one :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("closed_by_hand")
+	dir := fmt.aprintf("%s/program", cache)
+	for closes in ([]bool{false, true}) {
+		write_program(t, dir, {
+			{"main.slop", strings.concatenate({"link \"k.c\"\n\nextern \"k.h\" {\n  type Key = \"Key *\" drops k_close\n  fn k_open(): Key\n  fn k_number(key: Key): i32\n  fn k_close(key: Key)\n}\n\nfn main() {\n  let key = k_open()\n  print(\"${k_number(key)}\")\n", closes ? "  k_close(key)\n" : "", "}\n"})},
+			{"k.h", "#include <stdint.h>\ntypedef struct Key Key;\nKey *k_open(void);\nint32_t k_number(Key *key);\nvoid k_close(Key *key);\n"},
+			{"k.c", "#include \"k.h\"\n#include <stdio.h>\n#include <stdlib.h>\nstruct Key { int32_t number; };\nKey *k_open(void) { Key *key = malloc(sizeof *key); key->number = 7; return key; }\nint32_t k_number(Key *key) { return key->number; }\nvoid k_close(Key *key) { puts(\"closed\"); free(key); }\n"},
+		})
+		code, output := sloppy_in_env(dir, env, "build", "-o", "out", "main.slop")
+		testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+		data, _ := os.read_entire_file(fmt.tprintf("%s/out", dir), context.allocator)
+		has := strings.contains(string(data), "was used after `k_close` closed it")
+		testing.expectf(t, has == closes, "the program closes it: %v, and has the check: %v", closes, has)
+		code, output = sloppy_in_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "7\nclosed\n", "exit %d:\n%s", code, output)
+	}
+	_ = os.remove_all(cache)
+}
+
 // C that asks `sl_cancelled` by a way the compiler can't read before it compiles, through `#include <...>` or a macro from an `extern` header, or by a
 // name it pastes together, or from an archive that's linked as it was built, is told in every kind of build, the first and the second time.
 @(test)

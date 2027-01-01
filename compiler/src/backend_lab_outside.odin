@@ -1576,9 +1576,9 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		case is_handle(t):
 			if !object do return nil
 			h := lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8)
-			if lab_extern_own(f) {
+			sql := is_sql_pkg(t.info.pkg)
+			if lab_extern_own(f) && (sql || g.lab_closed_by_hand[t.info.drops]) {
 				open := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, h, 0))
-				sql := is_sql_pkg(t.info.pkg)
 				fail(&c, s, aprintf("this `%s` was used after `%s` closed it", sql ? "Db" : type_name(t), sql ? "close" : t.info.drops.name))
 				lab_con_zero(&c)
 				lab_mem_land(&c.b, open)

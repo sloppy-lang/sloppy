@@ -346,6 +346,8 @@ lab_ir_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, entries: ^[dyna
 lab_ir_resolve :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function, writer: ^Lab_Writing = nil, object := "",
                        helpers: ^[dynamic][]Lab_Function = nil) -> string {
 	p.module.direct = &p.direct
+	// A handle is closed while something can still use it only where the program closes it itself, and not by letting go of it.
+	for _, site in p.gen.lab_externs do if closes_handle(site.f) do p.gen.lab_closed_by_hand[site.f] = true
 	late := lab_testing // whether the writer waits for all of resolution before it packs the bodies
 	bodies: map[string]^Lab_Function
 	made: map[string]bool
