@@ -290,17 +290,17 @@ int64_t fuzz_parser(int64_t seed, int64_t iterations) {
         size_t len = mutate(buffer, sizeof buffer);
         char *exact = malloc(len ? len : 1);
         memcpy(exact, buffer, len);
-        /* It's only meant to be given what http_scan_head found, but it shouldn't depend on that to stay in bounds. */
+        /* It's only meant to be given what sl_http_scan_head found, but it shouldn't depend on that to stay in bounds. */
         HttpHead raw;
-        (void)http_parse_head(exact, len, &raw);
+        (void)sl_http_parse_head(exact, len, &raw);
         size_t from = 0;
         /* In two steps sometimes, as if it arrived in two reads. */
         size_t first = next_random() % (len + 1);
-        int64_t found = http_scan_head(exact, first, &from);
-        if (found == 0) found = http_scan_head(exact, len, &from);
+        int64_t found = sl_http_scan_head(exact, first, &from);
+        if (found == 0) found = sl_http_scan_head(exact, len, &from);
         if (found > 2) {
             HttpHead head;
-            int status = http_parse_head(exact, (size_t)found, &head);
+            int status = sl_http_parse_head(exact, (size_t)found, &head);
             if (status == 0) {
                 accepted++;
                 /* What it found has to be inside what it was given. */
@@ -339,7 +339,7 @@ static int dechunked(const char *data, size_t len, const size_t *cuts, int cut_c
         have += until - fed;
         fed = until;
         size_t in = body, at = body;
-        status = http_dechunk(&s, buf, have, &in, &at, 1000, 64);
+        status = sl_http_dechunk(&s, buf, have, &in, &at, 1000, 64);
         if (at > in || in > have || at < body) (*bad)++;
         memmove(buf + at, buf + in, have - in);
         have = at + (have - in);

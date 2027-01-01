@@ -140,24 +140,24 @@ static void huffman_build(void) {
     huffman_built = true;
 }
 
-bool hpack_huffman_ready(void) {
+bool sl_hpack_huffman_ready(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, huffman_build);
     return huffman_built;
 }
 
-uint32_t hpack_huffman_code(int symbol, int *bits) {
+uint32_t sl_hpack_huffman_code(int symbol, int *bits) {
     *bits = HUFFMAN_BITS[symbol];
     return huffman_code[symbol];
 }
 
-size_t hpack_huffman_length(const char *text, size_t len) {
+size_t sl_hpack_huffman_length(const char *text, size_t len) {
     size_t bits = 0;
     for (size_t i = 0; i < len; i++) bits += HUFFMAN_BITS[(uint8_t)text[i]];
     return (bits + 7) / 8;
 }
 
-size_t hpack_huffman_encode(uint8_t *out, const char *text, size_t len) {
+size_t sl_hpack_huffman_encode(uint8_t *out, const char *text, size_t len) {
     uint64_t held = 0;
     int have = 0;
     size_t n = 0;
@@ -175,7 +175,7 @@ size_t hpack_huffman_encode(uint8_t *out, const char *text, size_t len) {
     return n;
 }
 
-int64_t hpack_huffman_decode(const uint8_t *from, size_t len, char *out) {
+int64_t sl_hpack_huffman_decode(const uint8_t *from, size_t len, char *out) {
     if (!huffman_built) return -1;
     int at = 0, depth = 0;
     bool ones = true;
@@ -243,13 +243,13 @@ static bool table_add(HpackTable *t, char *text, size_t name_len, size_t value_l
 /* From 1, which is the newest. */
 static const HpackEntry *table_at(const HpackTable *t, uint32_t index) { return &t->entries[(t->first + t->count - index) % t->cap]; }
 
-void hpack_decoder_init(HpackDecoder *d, size_t table_size) {
-    (void)hpack_huffman_ready();
+void sl_hpack_decoder_init(HpackDecoder *d, size_t table_size) {
+    (void)sl_hpack_huffman_ready();
     memset(d, 0, sizeof *d);
     table_init(&d->table, table_size);
 }
 
-void hpack_decoder_free(HpackDecoder *d) {
+void sl_hpack_decoder_free(HpackDecoder *d) {
     table_free(&d->table);
     free(d->name);
     free(d->value);
@@ -295,7 +295,7 @@ static const char *read_string(const uint8_t **at, const uint8_t *end, char **sc
         *scratch = grown;
         *cap = need;
     }
-    const int64_t decoded = hpack_huffman_decode(from, len, *scratch);
+    const int64_t decoded = sl_hpack_huffman_decode(from, len, *scratch);
     if (decoded < 0) return "a header block has a string that isn't Huffman-coded as it says";
     *text = *scratch;
     *text_len = (size_t)decoded;
@@ -321,7 +321,7 @@ static bool lookup(const HpackTable *t, uint32_t index, const char **name, size_
     return true;
 }
 
-const char *hpack_decode(HpackDecoder *d, const uint8_t *block, size_t len, HpackField field, void *arg) {
+const char *sl_hpack_decode(HpackDecoder *d, const uint8_t *block, size_t len, HpackField field, void *arg) {
     /* A block of nothing can come as NULL, and NULL + 0 is undefined before C23, which clang 18's UBSan says. */
     const uint8_t *at = block, *end = len ? block + len : block;
     bool any = false;
@@ -370,15 +370,15 @@ const char *hpack_decode(HpackDecoder *d, const uint8_t *block, size_t len, Hpac
     return NULL;
 }
 
-void hpack_encoder_init(HpackEncoder *e, size_t table_size) {
-    (void)hpack_huffman_ready();
+void sl_hpack_encoder_init(HpackEncoder *e, size_t table_size) {
+    (void)sl_hpack_huffman_ready();
     memset(e, 0, sizeof *e);
     table_init(&e->table, table_size);
 }
 
-void hpack_encoder_free(HpackEncoder *e) { table_free(&e->table); }
+void sl_hpack_encoder_free(HpackEncoder *e) { table_free(&e->table); }
 
-void hpack_encoder_limit(HpackEncoder *e, size_t peer_allows) {
+void sl_hpack_encoder_limit(HpackEncoder *e, size_t peer_allows) {
     const size_t size = peer_allows < e->table.allowed ? peer_allows : e->table.allowed;
     if (size == e->table.max_size) return;
     if (!e->resized || size < e->smallest) e->smallest = size;
@@ -406,10 +406,10 @@ static size_t write_number(uint8_t *out, uint8_t pattern, int prefix, uint32_t v
 
 /* Whichever way is shorter. */
 static size_t write_string(uint8_t *out, const char *text, size_t len) {
-    const size_t coded = hpack_huffman_length(text, len);
+    const size_t coded = sl_hpack_huffman_length(text, len);
     if (coded < len) {
         const size_t n = write_number(out, 0x80, 7, (uint32_t)coded);
-        return n + hpack_huffman_encode(out + n, text, len);
+        return n + sl_hpack_huffman_encode(out + n, text, len);
     }
     const size_t n = write_number(out, 0, 7, (uint32_t)len);
     memcpy(out + n, text, len);
@@ -440,7 +440,7 @@ static uint32_t find(const HpackTable *t, const char *name, size_t name_len, con
     return named;
 }
 
-size_t hpack_encode(HpackEncoder *e, uint8_t *out, const char *name, size_t name_len, const char *value, size_t value_len, HpackHow how) {
+size_t sl_hpack_encode(HpackEncoder *e, uint8_t *out, const char *name, size_t name_len, const char *value, size_t value_len, HpackHow how) {
     size_t n = 0;
     if (e->resized) {
         if (e->smallest < e->table.max_size) n += write_number(out, 0x20, 5, (uint32_t)e->smallest);

@@ -60,12 +60,12 @@ typedef struct FetchChunks {
 #define FETCH_MAX_HEADERS 256
 
 /* These only look at what they're given. Each returns NULL when all's well, or what's wrong in words that quote nothing from the server. */
-const char *fetch_parse_url(const char *url, size_t len, FetchUrl *out);
+const char *sl_fetch_parse_url(const char *url, size_t len, FetchUrl *out);
 /* How long the head at `data` is, through its blank line. 0 if it's not all here yet, and -1 if a line doesn't end in CRLF. `*from` is where to resume. */
-int64_t fetch_scan_head(const char *data, size_t len, size_t *from);
-const char *fetch_parse_head(const char *data, size_t len, FetchHead *out);
+int64_t sl_fetch_scan_head(const char *data, size_t len, size_t *from);
+const char *sl_fetch_parse_head(const char *data, size_t len, FetchHead *out);
 /* Takes what it can of `data`, and sets `*used` to how much. If that ended in a run of the body, `*body` and `*body_len` are that run. */
-const char *fetch_chunks(FetchChunks *s, const char *data, size_t len, size_t max_trailers, size_t *used, const char **body, size_t *body_len);
+const char *sl_fetch_chunks(FetchChunks *s, const char *data, size_t len, size_t max_trailers, size_t *used, const char **body, size_t *body_len);
 
 /* One request, owned by one task. Making one doesn't park and running it does, so a `defer` can be in place in case it's cancelled. */
 FetchCall *sl_fetch_new(SlString *method, SlString *url);
@@ -157,8 +157,8 @@ typedef struct FetchTlsOps {
     void (*finish)(void *session); /* says it's over, if that can be said without waiting */
     void (*close)(void *session);
 } FetchTlsOps;
-extern const FetchTlsOps *fetch_tls_ops;
-int64_t sl_fetch_tls_config(SlString *ca_file); /* a trust set's number, for sl_fetch_run. An empty name means the system's certificates. It fills in `fetch_tls_ops`, doesn't park, and reads nothing yet */
+extern const FetchTlsOps *sl_fetch_tls_ops;
+int64_t sl_fetch_tls_config(SlString *ca_file); /* a trust set's number, for sl_fetch_run. An empty name means the system's certificates. It fills in `sl_fetch_tls_ops`, doesn't park, and reads nothing yet */
 
 /* A connection. For HTTP/1.1 it carries one request at a time, and is kept in a list between them. */
 typedef struct FetchConn FetchConn;
@@ -291,20 +291,20 @@ typedef struct FetchFileOps {
     Moved (*send)(FetchCall *c, FetchConn *conn, SlString *body); /* the request and all of its body, over HTTP/1.1 */
     void (*done)(FetchCall *c);
 } FetchFileOps;
-extern const FetchFileOps *fetch_file_ops;
+extern const FetchFileOps *sl_fetch_file_ops;
 /* How much of a body is read from a file, and sent, at a time. */
 #define FETCH_FILE_PIECE 65536
 
 /* What fetch.c has that fetch_h2.c uses. */
-void fetch_say(FetchCall *c, int64_t kind, const char *why);
-bool fetch_body_room(FetchCall *c, size_t want); /* room for that much more of a body, or false having said it's too large */
-void fetch_idle_put(FetchConn *conn, const FetchCall *c); /* kept for later, or closed if there are enough */
-void fetch_conn_destroy(FetchConn *conn); /* says goodbye, closes it and frees it */
-SlString *fetch_empty(void);
+void sl_fetch_say(FetchCall *c, int64_t kind, const char *why);
+bool sl_fetch_body_room(FetchCall *c, size_t want); /* room for that much more of a body, or false having said it's too large */
+void sl_fetch_idle_put(FetchConn *conn, const FetchCall *c); /* kept for later, or closed if there are enough */
+void sl_fetch_conn_destroy(FetchConn *conn); /* says goodbye, closes it and frees it */
+SlString *sl_fetch_empty(void);
 
 /*
  * HTTP/2. fetch_h2.c is linked along with fetch_tls.c, or by `sl_fetch_h2_plain` for prior knowledge without TLS, so a program with neither has none of it. Both
- * have `fetch_h2_use` fill this in, and it's read only for a request that has one of the two. A connection that speaks it has `h2` set, and is in the idle list
+ * have `sl_fetch_h2_use` fill this in, and it's read only for a request that has one of the two. A connection that speaks it has `h2` set, and is in the idle list
  * only while it has no streams.
  */
 typedef struct FetchH2Ops {
@@ -336,21 +336,21 @@ typedef struct FetchH2Ops {
     bool (*usable)(FetchConn *conn); /* for one that's been idle: reads what's arrived since, without waiting */
     void (*release)(FetchConn *conn, bool goodbye); /* the idle list is done with it. Without `goodbye` nothing's written and nothing's closed, which is for after a fork */
 } FetchH2Ops;
-extern const FetchH2Ops *fetch_h2_ops;
-void fetch_h2_use(void);
+extern const FetchH2Ops *sl_fetch_h2_ops;
+void sl_fetch_h2_use(void);
 
 /* For a body going alongside its answer, `close` is two: `sent` is the sending task's, which sees the end of the body out, or resets the stream if sending
  * failed, and waits for nothing of the answer, and `answer` is the reading task's, which waits for the answer's head. `stop` resets the stream if it's still
- * open, and keeps it. They're apart from `fetch_h2_ops`, and only what sends a body alongside names them, so a program that never does has none of them.
+ * open, and keeps it. They're apart from `sl_fetch_h2_ops`, and only what sends a body alongside names them, so a program that never does has none of them.
  * It's weak, as a program without fetch_h2.c has none, and then never has a body alongside its answer either. */
 typedef struct FetchH2Alongside {
     void (*sent)(FetchCall *c, Moved moved);
     Exchanged (*answer)(FetchCall *c);
     void (*stop)(FetchCall *c);
 } FetchH2Alongside;
-extern const FetchH2Alongside fetch_h2_alongside __attribute__((weak));
+extern const FetchH2Alongside sl_fetch_h2_alongside __attribute__((weak));
 /* A request on a stream has lost its limit on its time, which can leave its connection no longer worth waiting on. Weak, as only fetch_h2.c makes a stream. */
-void fetch_h2_unlimited(FetchCall *c) __attribute__((weak));
+void sl_fetch_h2_unlimited(FetchCall *c) __attribute__((weak));
 
 /* A WebSocket's client end. `open` runs the handshake on a call made like any other, and `take` returns what it opened as a number that can cross into a task. */
 void sl_fetch_ws_open(FetchCall *c, int64_t tls_config, SlString *protocols, int64_t connect_ms, int64_t total_ms, int64_t max_head, int64_t max_message);

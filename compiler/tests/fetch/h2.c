@@ -75,7 +75,7 @@ static void decodes_to(HpackDecoder *d, const char *what, const char *hex, const
     uint8_t *exact = malloc(len);
     memcpy(exact, block, len);
     Seen seen = {0};
-    const char *wrong = hpack_decode(d, exact, len, see, &seen);
+    const char *wrong = sl_hpack_decode(d, exact, len, see, &seen);
     free(exact);
     char said[256];
     snprintf(said, sizeof said, "%s decodes", what);
@@ -93,7 +93,7 @@ static void encodes_to(HpackEncoder *e, const char *what, const Field *fields, i
     uint8_t want[512], got[512];
     const size_t want_len = unhex(hex, want);
     size_t n = 0;
-    for (int i = 0; i < count; i++) n += hpack_encode(e, got + n, fields[i].name, strlen(fields[i].name), fields[i].value, strlen(fields[i].value), HPACK_INDEXED);
+    for (int i = 0; i < count; i++) n += sl_hpack_encode(e, got + n, fields[i].name, strlen(fields[i].name), fields[i].value, strlen(fields[i].value), HPACK_INDEXED);
     char said[256];
     snprintf(said, sizeof said, "%s encodes to what the RFC has", what);
     check(said, n == want_len && memcmp(got, want, n) == 0);
@@ -116,11 +116,11 @@ static const struct {
 };
 
 static void hpack_units(void) {
-    check("the Huffman code's lengths come to exactly one", hpack_huffman_ready());
+    check("the Huffman code's lengths come to exactly one", sl_hpack_huffman_ready());
     int different = 0, first = -1;
     for (int byte = 0; byte < 256; byte++) {
         int bits = 0;
-        const uint32_t code = hpack_huffman_code(byte, &bits);
+        const uint32_t code = sl_hpack_huffman_code(byte, &bits);
         if (code == HUFFMAN_EXPECTED[byte].code && bits == HUFFMAN_EXPECTED[byte].bits) continue;
         if (first < 0) first = byte;
         different++;
@@ -128,7 +128,7 @@ static void hpack_units(void) {
     check("each of the 256 bytes has the code RFC 7541 gives it", different == 0);
     if (different) printf("  %d are different, the first of them byte %d\n", different, first);
     int end_bits = 0;
-    check("and the end of a string is thirty ones", hpack_huffman_code(256, &end_bits) == 0x3fffffff && end_bits == 30);
+    check("and the end of a string is thirty ones", sl_hpack_huffman_code(256, &end_bits) == 0x3fffffff && end_bits == 30);
 
     /* RFC 7541, C.4: requests, Huffman-coded, on one connection. */
     static const char *const REQUESTS[] = {
@@ -145,8 +145,8 @@ static void hpack_units(void) {
     static const size_t ASKED_TABLE[] = {57, 110, 164};
     HpackDecoder d;
     HpackEncoder e;
-    hpack_decoder_init(&d, 4096);
-    hpack_encoder_init(&e, 4096);
+    sl_hpack_decoder_init(&d, 4096);
+    sl_hpack_encoder_init(&e, 4096);
     for (int i = 0; i < 3; i++) {
         char want[1024] = "", what[64];
         for (int f = 0; f < ASKED_COUNT[i]; f++) snprintf(want + strlen(want), sizeof want - strlen(want), "%s: %s\n", ASKED[i][f].name, ASKED[i][f].value);
@@ -154,8 +154,8 @@ static void hpack_units(void) {
         decodes_to(&d, what, REQUESTS[i], want, ASKED_TABLE[i]);
         encodes_to(&e, what, ASKED[i], ASKED_COUNT[i], REQUESTS[i]);
     }
-    hpack_decoder_free(&d);
-    hpack_encoder_free(&e);
+    sl_hpack_decoder_free(&d);
+    sl_hpack_encoder_free(&e);
 
     /* C.6: responses, with a table of 256 bytes, so that entries are pushed out. */
     static const char *const RESPONSES[] = {
@@ -170,8 +170,8 @@ static void hpack_units(void) {
     };
     static const int ANSWERED_COUNT[] = {4, 4, 6};
     static const size_t ANSWERED_TABLE[] = {222, 222, 215};
-    hpack_decoder_init(&d, 256);
-    hpack_encoder_init(&e, 256);
+    sl_hpack_decoder_init(&d, 256);
+    sl_hpack_encoder_init(&e, 256);
     for (int i = 0; i < 3; i++) {
         char want[1024] = "", what[64];
         for (int f = 0; f < ANSWERED_COUNT[i]; f++) snprintf(want + strlen(want), sizeof want - strlen(want), "%s: %s\n", ANSWERED[i][f].name, ANSWERED[i][f].value);
@@ -180,11 +180,11 @@ static void hpack_units(void) {
         /* The RFC's own writes `307` with Huffman, which takes the three bytes it does without, and this writes whichever's shorter, or plain if neither is. */
         encodes_to(&e, what, ANSWERED[i], ANSWERED_COUNT[i], i == 1 ? "4803 3330 37c1 c0bf" : RESPONSES[i]);
     }
-    hpack_decoder_free(&d);
-    hpack_encoder_free(&e);
+    sl_hpack_decoder_free(&d);
+    sl_hpack_encoder_free(&e);
 
     /* C.2: literals without Huffman, in each of the three ways one can be written. */
-    hpack_decoder_init(&d, 4096);
+    sl_hpack_decoder_init(&d, 4096);
     decodes_to(&d, "a literal that's remembered", "400a 6375 7374 6f6d 2d6b 6579 0d63 7573 746f 6d2d 6865 6164 6572", "custom-key: custom-header\n", 55);
     decodes_to(&d, "a literal that isn't", "040c 2f73 616d 706c 652f 7061 7468", ":path: /sample/path\n", 55);
     decodes_to(&d, "a literal that never is", "1008 7061 7373 776f 7264 0673 6563 7265 74", "password: secret\n", 55);
@@ -217,52 +217,52 @@ static void hpack_units(void) {
         Seen seen = {0};
         char what[96];
         snprintf(what, sizeof what, "the block `%s` is refused", BROKEN[i]);
-        check(what, hpack_decode(&d, exact, len, see, &seen) != NULL);
+        check(what, sl_hpack_decode(&d, exact, len, see, &seen) != NULL);
         free(exact);
     }
-    hpack_decoder_free(&d);
+    sl_hpack_decoder_free(&d);
 
     /* A field bigger than the table empties it, and is still handed over. */
-    hpack_decoder_init(&d, 64);
+    sl_hpack_decoder_init(&d, 64);
     decodes_to(&d, "a small entry", "4001 6101 62", "a: b\n", 34);
     uint8_t big[128] = {0x40, 0x01, 'k', 60};
     memset(big + 4, 'v', 60);
     Seen seen = {0};
-    check("an entry bigger than its table decodes", hpack_decode(&d, big, 64, see, &seen) == NULL && seen.len == 64);
+    check("an entry bigger than its table decodes", sl_hpack_decode(&d, big, 64, see, &seen) == NULL && seen.len == 64);
     check("and leaves the table empty", d.table.size == 0 && d.table.count == 0);
-    hpack_decoder_free(&d);
+    sl_hpack_decoder_free(&d);
 
     /* What the encoder is told not to remember, it doesn't, and says so in a way an intermediary has to keep to. */
-    hpack_encoder_init(&e, 4096);
+    sl_hpack_encoder_init(&e, 4096);
     uint8_t out[128];
-    size_t n = hpack_encode(&e, out, "authorization", 13, "Bearer abc", 10, HPACK_NEVER);
+    size_t n = sl_hpack_encode(&e, out, "authorization", 13, "Bearer abc", 10, HPACK_NEVER);
     check("a secret is written as never to be indexed", n > 0 && out[0] == 0x1f && e.table.count == 0);
-    n = hpack_encode(&e, out, ":path", 5, "/one", 4, HPACK_PLAIN);
+    n = sl_hpack_encode(&e, out, ":path", 5, "/one", 4, HPACK_PLAIN);
     check("what changes each time isn't remembered", n > 0 && out[0] == 0x04 && e.table.count == 0);
-    n = hpack_encode(&e, out, "x-kept", 6, "yes", 3, HPACK_INDEXED);
+    n = sl_hpack_encode(&e, out, "x-kept", 6, "yes", 3, HPACK_INDEXED);
     check("what's worth remembering is", (out[0] & 0xc0) == 0x40 && e.table.count == 1);
-    n = hpack_encode(&e, out, "x-kept", 6, "yes", 3, HPACK_INDEXED);
+    n = sl_hpack_encode(&e, out, "x-kept", 6, "yes", 3, HPACK_INDEXED);
     check("and is one byte the next time", n == 1 && out[0] == 0xbe);
-    hpack_encoder_limit(&e, 0);
-    n = hpack_encode(&e, out, "x-kept", 6, "yes", 3, HPACK_INDEXED);
+    sl_hpack_encoder_limit(&e, 0);
+    n = sl_hpack_encode(&e, out, "x-kept", 6, "yes", 3, HPACK_INDEXED);
     check("a table the other side won't keep is given up, and said to be", out[0] == 0x20 && (out[1] & 0xf0) == 0x00 && e.table.count == 0);
-    hpack_decoder_init(&d, 4096);
+    sl_hpack_decoder_init(&d, 4096);
     seen = (Seen){0};
-    check("which a decoder takes", hpack_decode(&d, out, n, see, &seen) == NULL && strcmp(seen.text, "x-kept: yes\n") == 0 && d.table.max_size == 0);
-    hpack_decoder_free(&d);
-    hpack_encoder_free(&e);
+    check("which a decoder takes", sl_hpack_decode(&d, out, n, see, &seen) == NULL && strcmp(seen.text, "x-kept: yes\n") == 0 && d.table.max_size == 0);
+    sl_hpack_decoder_free(&d);
+    sl_hpack_encoder_free(&e);
 
     /* Every byte there is, through Huffman and back. */
     char all[256], back[256 * 8 / 5 + 8];
     uint8_t coded[1024];
     for (int i = 0; i < 256; i++) all[i] = (char)i;
-    const size_t coded_len = hpack_huffman_encode(coded, all, 256);
-    check("every byte's code is as long as it says", coded_len == hpack_huffman_length(all, 256));
-    check("every byte comes back through Huffman", hpack_huffman_decode(coded, coded_len, back) == 256 && memcmp(all, back, 256) == 0);
+    const size_t coded_len = sl_hpack_huffman_encode(coded, all, 256);
+    check("every byte's code is as long as it says", coded_len == sl_hpack_huffman_length(all, 256));
+    check("every byte comes back through Huffman", sl_hpack_huffman_decode(coded, coded_len, back) == 256 && memcmp(all, back, 256) == 0);
 }
 
 static size_t frame(uint8_t *out, uint32_t length, uint8_t type, uint8_t flags, uint32_t stream, const void *payload) {
-    h2_write_head(out, length, type, flags, stream);
+    sl_h2_write_head(out, length, type, flags, stream);
     if (payload) memcpy(out + H2_FRAME_HEAD, payload, length);
     return H2_FRAME_HEAD + length;
 }
@@ -273,12 +273,12 @@ static void frame_units(void) {
     uint32_t code = 0;
     const char *why = NULL;
     size_t n = frame(wire, 8, H2_PING, H2_ACK, 0, "12345678");
-    check("a frame's head comes back as it was written", h2_next_frame(wire, n, 16384, &f, &code, &why) == 17 && f.length == 8 && f.type == H2_PING && f.flags == H2_ACK && f.stream == 0);
+    check("a frame's head comes back as it was written", sl_h2_next_frame(wire, n, 16384, &f, &code, &why) == 17 && f.length == 8 && f.type == H2_PING && f.flags == H2_ACK && f.stream == 0);
     for (size_t have = 0; have < n; have++) {
-        if (h2_next_frame(wire, have, 16384, &f, &code, &why) != 0) check("a frame that isn't all there yet waits", false);
+        if (sl_h2_next_frame(wire, have, 16384, &f, &code, &why) != 0) check("a frame that isn't all there yet waits", false);
     }
     wire[5] |= 0x80;
-    check("the reserved bit of a stream's number is ignored", h2_next_frame(wire, n, 16384, &f, &code, &why) == 17 && f.stream == 0);
+    check("the reserved bit of a stream's number is ignored", sl_h2_next_frame(wire, n, 16384, &f, &code, &why) == 17 && f.stream == 0);
 
     static const struct {
         const char *what;
@@ -305,72 +305,72 @@ static void frame_units(void) {
     };
     for (size_t i = 0; i < sizeof BAD / sizeof *BAD; i++) {
         uint8_t head[H2_FRAME_HEAD];
-        h2_write_head(head, BAD[i].length, BAD[i].type, BAD[i].flags, BAD[i].stream);
+        sl_h2_write_head(head, BAD[i].length, BAD[i].type, BAD[i].flags, BAD[i].stream);
         code = 99;
         char what[96];
-        snprintf(what, sizeof what, "%s is refused from its head alone, as %s", BAD[i].what, h2_error_name(BAD[i].code));
-        check(what, h2_next_frame(head, sizeof head, 16384, &f, &code, &why) == -1 && code == BAD[i].code);
+        snprintf(what, sizeof what, "%s is refused from its head alone, as %s", BAD[i].what, sl_h2_error_name(BAD[i].code));
+        check(what, sl_h2_next_frame(head, sizeof head, 16384, &f, &code, &why) == -1 && code == BAD[i].code);
     }
     uint8_t unknown[H2_FRAME_HEAD];
-    h2_write_head(unknown, 0, 0x42, 0xff, 7);
-    check("a kind of frame nobody knows is one to skip", h2_next_frame(unknown, sizeof unknown, 16384, &f, &code, &why) == 9);
+    sl_h2_write_head(unknown, 0, 0x42, 0xff, 7);
+    check("a kind of frame nobody knows is one to skip", sl_h2_next_frame(unknown, sizeof unknown, 16384, &f, &code, &why) == 9);
 
     const uint8_t *content;
     size_t content_len;
     uint8_t padded[] = {3, 'h', 'i', 0, 0, 0};
     f = (H2Frame){sizeof padded, H2_DATA, H2_PADDED, 1};
-    check("padding is taken off", h2_frame_content(&f, padded, &content, &content_len, &why) && content_len == 2 && memcmp(content, "hi", 2) == 0);
+    check("padding is taken off", sl_h2_frame_content(&f, padded, &content, &content_len, &why) && content_len == 2 && memcmp(content, "hi", 2) == 0);
     padded[0] = 5;
-    check("padding that's all of the frame leaves nothing", h2_frame_content(&f, padded, &content, &content_len, &why) && content_len == 0);
+    check("padding that's all of the frame leaves nothing", sl_h2_frame_content(&f, padded, &content, &content_len, &why) && content_len == 0);
     padded[0] = 6;
-    check("padding longer than the frame is refused", !h2_frame_content(&f, padded, &content, &content_len, &why));
+    check("padding longer than the frame is refused", !sl_h2_frame_content(&f, padded, &content, &content_len, &why));
     f = (H2Frame){0, H2_DATA, H2_PADDED, 1};
-    check("a padded frame with nothing in it is refused", !h2_frame_content(&f, padded, &content, &content_len, &why));
+    check("a padded frame with nothing in it is refused", !sl_h2_frame_content(&f, padded, &content, &content_len, &why));
     uint8_t weighted[] = {1, 0, 0, 0, 0, 16, 0x82, 0};
     f = (H2Frame){sizeof weighted, H2_HEADERS, H2_PADDED | H2_HAS_PRIORITY, 1};
-    check("a priority in HEADERS is skipped", h2_frame_content(&f, weighted, &content, &content_len, &why) && content_len == 1 && content[0] == 0x82);
+    check("a priority in HEADERS is skipped", sl_h2_frame_content(&f, weighted, &content, &content_len, &why) && content_len == 1 && content[0] == 0x82);
     f = (H2Frame){4, H2_HEADERS, H2_HAS_PRIORITY, 1};
-    check("HEADERS too short for its priority is refused", !h2_frame_content(&f, weighted, &content, &content_len, &why));
+    check("HEADERS too short for its priority is refused", !sl_h2_frame_content(&f, weighted, &content, &content_len, &why));
 
     H2Settings s;
-    h2_settings_default(&s);
+    sl_h2_settings_default(&s);
     uint8_t settings[36];
-    n = h2_write_setting(settings, H2_SET_MAX_STREAMS, 7);
-    n += h2_write_setting(settings + n, H2_SET_WINDOW, 1 << 20);
-    n += h2_write_setting(settings + n, 0x99, 5);
-    n += h2_write_setting(settings + n, H2_SET_FRAME_SIZE, 32768);
-    check("SETTINGS are read, with one nobody knows skipped", h2_read_settings(settings, n, &s, &why) == 0 && s.max_streams == 7 && s.window == 1 << 20 && s.frame_size == 32768 && s.table_size == 4096);
-    h2_write_setting(settings, H2_SET_WINDOW, 0x80000000u);
-    check("a window past 2^31-1 is a flow control error", h2_read_settings(settings, 6, &s, &why) == H2_FLOW_CONTROL_ERROR);
-    h2_write_setting(settings, H2_SET_FRAME_SIZE, 16383);
-    check("a frame size under 16384 is refused", h2_read_settings(settings, 6, &s, &why) == H2_PROTOCOL_ERROR);
-    h2_write_setting(settings, H2_SET_FRAME_SIZE, 1 << 24);
-    check("a frame size past 2^24-1 is refused", h2_read_settings(settings, 6, &s, &why) == H2_PROTOCOL_ERROR);
-    h2_write_setting(settings, H2_SET_ENABLE_PUSH, 2);
-    check("ENABLE_PUSH of 2 is refused", h2_read_settings(settings, 6, &s, &why) == H2_PROTOCOL_ERROR);
+    n = sl_h2_write_setting(settings, H2_SET_MAX_STREAMS, 7);
+    n += sl_h2_write_setting(settings + n, H2_SET_WINDOW, 1 << 20);
+    n += sl_h2_write_setting(settings + n, 0x99, 5);
+    n += sl_h2_write_setting(settings + n, H2_SET_FRAME_SIZE, 32768);
+    check("SETTINGS are read, with one nobody knows skipped", sl_h2_read_settings(settings, n, &s, &why) == 0 && s.max_streams == 7 && s.window == 1 << 20 && s.frame_size == 32768 && s.table_size == 4096);
+    sl_h2_write_setting(settings, H2_SET_WINDOW, 0x80000000u);
+    check("a window past 2^31-1 is a flow control error", sl_h2_read_settings(settings, 6, &s, &why) == H2_FLOW_CONTROL_ERROR);
+    sl_h2_write_setting(settings, H2_SET_FRAME_SIZE, 16383);
+    check("a frame size under 16384 is refused", sl_h2_read_settings(settings, 6, &s, &why) == H2_PROTOCOL_ERROR);
+    sl_h2_write_setting(settings, H2_SET_FRAME_SIZE, 1 << 24);
+    check("a frame size past 2^24-1 is refused", sl_h2_read_settings(settings, 6, &s, &why) == H2_PROTOCOL_ERROR);
+    sl_h2_write_setting(settings, H2_SET_ENABLE_PUSH, 2);
+    check("ENABLE_PUSH of 2 is refused", sl_h2_read_settings(settings, 6, &s, &why) == H2_PROTOCOL_ERROR);
 
     H2Block block = {0};
     H2Frame headers = {2, H2_HEADERS, 0, 5}, more = {2, H2_CONTINUATION, 0, 5}, last = {1, H2_CONTINUATION, H2_END_HEADERS, 5};
     H2Frame other = {2, H2_CONTINUATION, 0, 7}, data = {2, H2_DATA, 0, 5};
-    check("a CONTINUATION with no block open isn't allowed", !h2_block_allows(&block, &more));
-    check("a block in pieces", h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 16) == H2_BLOCK_MORE);
-    check("nothing but its CONTINUATION can come next", h2_block_allows(&block, &more) && !h2_block_allows(&block, &other) && !h2_block_allows(&block, &data) && !h2_block_allows(&block, &headers));
-    check("and more", h2_block_add(&block, &more, (const uint8_t *)"cd", 2, 16) == H2_BLOCK_MORE);
-    check("and its end", h2_block_add(&block, &last, (const uint8_t *)"e", 1, 16) == H2_BLOCK_DONE && block.len == 5 && memcmp(block.bytes, "abcde", 5) == 0);
-    h2_block_reset(&block);
-    check("a block past its limit by a byte", h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 3) == H2_BLOCK_MORE && h2_block_add(&block, &more, (const uint8_t *)"cd", 2, 3) == H2_BLOCK_TOO_LONG);
-    h2_block_reset(&block);
-    check("a block of exactly its limit", h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 3) == H2_BLOCK_MORE && h2_block_add(&block, &last, (const uint8_t *)"c", 1, 3) == H2_BLOCK_DONE);
-    h2_block_reset(&block);
+    check("a CONTINUATION with no block open isn't allowed", !sl_h2_block_allows(&block, &more));
+    check("a block in pieces", sl_h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 16) == H2_BLOCK_MORE);
+    check("nothing but its CONTINUATION can come next", sl_h2_block_allows(&block, &more) && !sl_h2_block_allows(&block, &other) && !sl_h2_block_allows(&block, &data) && !sl_h2_block_allows(&block, &headers));
+    check("and more", sl_h2_block_add(&block, &more, (const uint8_t *)"cd", 2, 16) == H2_BLOCK_MORE);
+    check("and its end", sl_h2_block_add(&block, &last, (const uint8_t *)"e", 1, 16) == H2_BLOCK_DONE && block.len == 5 && memcmp(block.bytes, "abcde", 5) == 0);
+    sl_h2_block_reset(&block);
+    check("a block past its limit by a byte", sl_h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 3) == H2_BLOCK_MORE && sl_h2_block_add(&block, &more, (const uint8_t *)"cd", 2, 3) == H2_BLOCK_TOO_LONG);
+    sl_h2_block_reset(&block);
+    check("a block of exactly its limit", sl_h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 3) == H2_BLOCK_MORE && sl_h2_block_add(&block, &last, (const uint8_t *)"c", 1, 3) == H2_BLOCK_DONE);
+    sl_h2_block_reset(&block);
     H2Frame empty = {0, H2_CONTINUATION, 0, 5};
-    H2BlockStep step = h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 1 << 20);
+    H2BlockStep step = sl_h2_block_add(&block, &headers, (const uint8_t *)"ab", 2, 1 << 20);
     int taken = 0;
     while (step == H2_BLOCK_MORE && taken < 1000) {
-        step = h2_block_add(&block, &empty, NULL, 0, 1 << 20);
+        step = sl_h2_block_add(&block, &empty, NULL, 0, 1 << 20);
         taken++;
     }
     check("CONTINUATION frames with nothing in them are only taken a few times", step == H2_BLOCK_TOO_LONG && taken < 16);
-    h2_block_free(&block);
+    sl_h2_block_free(&block);
 
     static const struct {
         const char *name, *value;
@@ -404,10 +404,10 @@ static void frame_units(void) {
     for (size_t i = 0; i < sizeof FIELDS / sizeof *FIELDS; i++) {
         char what[96];
         snprintf(what, sizeof what, "the field `%s` with a value of %zu bytes is %s", FIELDS[i].name, strlen(FIELDS[i].value), FIELDS[i].good ? "taken" : "refused");
-        check(what, !h2_check_field(FIELDS[i].name, strlen(FIELDS[i].name), FIELDS[i].value, strlen(FIELDS[i].value)) == FIELDS[i].good);
+        check(what, !sl_h2_check_field(FIELDS[i].name, strlen(FIELDS[i].name), FIELDS[i].value, strlen(FIELDS[i].value)) == FIELDS[i].good);
     }
-    check("a NUL in a value is refused", h2_check_field("x", 1, "a\0b", 3) != NULL);
-    check("every code has a name", strcmp(h2_error_name(H2_REFUSED_STREAM), "REFUSED_STREAM") == 0 && strcmp(h2_error_name(H2_HTTP_1_1_REQUIRED), "HTTP_1_1_REQUIRED") == 0 && h2_error_name(999) != NULL);
+    check("a NUL in a value is refused", sl_h2_check_field("x", 1, "a\0b", 3) != NULL);
+    check("every code has a name", strcmp(sl_h2_error_name(H2_REFUSED_STREAM), "REFUSED_STREAM") == 0 && strcmp(sl_h2_error_name(H2_HTTP_1_1_REQUIRED), "HTTP_1_1_REQUIRED") == 0 && sl_h2_error_name(999) != NULL);
 }
 
 static uint8_t *exactly(const uint8_t *from, size_t len) {
@@ -446,14 +446,14 @@ static void fuzz_round_trip(HpackEncoder *e, HpackDecoder *d) {
     uint8_t out[4096];
     char want[4096] = "";
     size_t n = 0, want_len = 0;
-    if (next() % 50 == 0) hpack_encoder_limit(e, next() % 5000);
+    if (next() % 50 == 0) sl_hpack_encoder_limit(e, next() % 5000);
     const int count = (int)(next() % 8);
     for (int i = 0; i < count; i++) {
         const char *name = NAMES[next() % (sizeof NAMES / sizeof *NAMES)];
         char value[200];
         const size_t value_len = next() % 3 == 0 ? next() % sizeof value : next() % 12;
         for (size_t v = 0; v < value_len; v++) value[v] = next() % 4 == 0 ? (char)next() : (char)('a' + next() % 6);
-        n += hpack_encode(e, out + n, name, strlen(name), value, value_len, (HpackHow)(next() % 3));
+        n += sl_hpack_encode(e, out + n, name, strlen(name), value, value_len, (HpackHow)(next() % 3));
         memcpy(want + want_len, name, strlen(name));
         want_len += strlen(name);
         memcpy(want + want_len, ": ", 2);
@@ -464,7 +464,7 @@ static void fuzz_round_trip(HpackEncoder *e, HpackDecoder *d) {
     }
     uint8_t *exact = exactly(out, n);
     Seen seen = {0};
-    const char *wrong = hpack_decode(d, exact, n, see, &seen);
+    const char *wrong = sl_hpack_decode(d, exact, n, see, &seen);
     free(exact);
     if (wrong || seen.len != want_len || memcmp(seen.text, want, want_len) != 0) {
         fprintf(stderr, "FAILED h2 fuzz: what was encoded didn't decode to what it was: %s\n", wrong ? wrong : "it's different");
@@ -489,22 +489,22 @@ static void fuzz_block(void) {
     len = mutate(text, len, sizeof text);
     uint8_t *exact = exactly(text, len);
     HpackDecoder d;
-    hpack_decoder_init(&d, next() % 2 ? 4096 : 64);
+    sl_hpack_decoder_init(&d, next() % 2 ? 4096 : 64);
     Seen seen = {0};
     /* Twice, as the second time has whatever the first left in the table. */
-    (void)hpack_decode(&d, exact, len, see, &seen);
-    (void)hpack_decode(&d, exact, len, see, &seen);
+    (void)sl_hpack_decode(&d, exact, len, see, &seen);
+    (void)sl_hpack_decode(&d, exact, len, see, &seen);
     if (d.table.size > d.table.max_size || d.table.max_size > d.table.allowed) {
         fprintf(stderr, "FAILED h2 fuzz: a table got past its limit\n");
         exit(1);
     }
-    hpack_decoder_free(&d);
+    sl_hpack_decoder_free(&d);
     free(exact);
 
     /* Any bytes at all as a Huffman string. */
     char out[256 * 8 / 5 + 8];
     exact = exactly(text, len);
-    const int64_t decoded = hpack_huffman_decode(exact, len, out);
+    const int64_t decoded = sl_hpack_huffman_decode(exact, len, out);
     if (decoded > (int64_t)(len * 8 / 5 + 1)) {
         fprintf(stderr, "FAILED h2 fuzz: a Huffman string came to more than its bits could\n");
         exit(1);
@@ -512,7 +512,7 @@ static void fuzz_block(void) {
     /* What decodes has only one way of being written. */
     if (decoded >= 0) {
         uint8_t again[256 + 8];
-        if (hpack_huffman_encode(again, out, (size_t)decoded) != len || memcmp(again, exact, len) != 0) {
+        if (sl_hpack_huffman_encode(again, out, (size_t)decoded) != len || memcmp(again, exact, len) != 0) {
             fprintf(stderr, "FAILED h2 fuzz: a Huffman string decoded, and isn't what encoding that gives\n");
             exit(1);
         }
@@ -536,13 +536,13 @@ static void walk_start(Walk *w) {
     w->over = false;
     w->block = (H2Block){0};
     w->seen = (Seen){0};
-    hpack_decoder_init(&w->decoder, 4096);
-    h2_settings_default(&w->settings);
+    sl_hpack_decoder_init(&w->decoder, 4096);
+    sl_h2_settings_default(&w->settings);
 }
 
 static void walk_end(Walk *w) {
-    h2_block_free(&w->block);
-    hpack_decoder_free(&w->decoder);
+    sl_h2_block_free(&w->block);
+    sl_hpack_decoder_free(&w->decoder);
 }
 
 static void fold(Walk *w, uint64_t value) { w->seen.hash = (w->seen.hash ^ value) * 0x100000001b3ull; }
@@ -564,7 +564,7 @@ static void walk_feed(Walk *w, const uint8_t *piece, size_t len) {
         const char *why = NULL;
         /* In an allocation of what's there and no more. */
         uint8_t *exact = exactly(w->held + at, w->len - at);
-        const int64_t size = h2_next_frame(exact, w->len - at, 1024, &f, &code, &why);
+        const int64_t size = sl_h2_next_frame(exact, w->len - at, 1024, &f, &code, &why);
         if (size == 0) {
             free(exact);
             break;
@@ -577,20 +577,20 @@ static void walk_feed(Walk *w, const uint8_t *piece, size_t len) {
         const uint8_t *payload = exact + H2_FRAME_HEAD, *content = payload;
         size_t content_len = f.length;
         fold(w, (uint64_t)f.type << 40 | (uint64_t)f.flags << 32 | f.stream);
-        if (!h2_block_allows(&w->block, &f)) {
+        if (!sl_h2_block_allows(&w->block, &f)) {
             walk_stop(w, 100);
-        } else if ((f.type == H2_DATA || f.type == H2_HEADERS) && !h2_frame_content(&f, payload, &content, &content_len, &why)) {
+        } else if ((f.type == H2_DATA || f.type == H2_HEADERS) && !sl_h2_frame_content(&f, payload, &content, &content_len, &why)) {
             walk_stop(w, 101);
         } else if (f.type == H2_HEADERS || f.type == H2_CONTINUATION) {
-            const H2BlockStep step = h2_block_add(&w->block, &f, content, content_len, 512);
+            const H2BlockStep step = sl_h2_block_add(&w->block, &f, content, content_len, 512);
             if (step == H2_BLOCK_TOO_LONG) {
                 walk_stop(w, 102);
             } else if (step == H2_BLOCK_DONE) {
-                if (hpack_decode(&w->decoder, w->block.bytes, w->block.len, see, &w->seen)) walk_stop(w, 103);
-                h2_block_reset(&w->block);
+                if (sl_hpack_decode(&w->decoder, w->block.bytes, w->block.len, see, &w->seen)) walk_stop(w, 103);
+                sl_h2_block_reset(&w->block);
             }
         } else if (f.type == H2_SETTINGS && !(f.flags & H2_ACK)) {
-            const uint32_t wrong = h2_read_settings(payload, f.length, &w->settings, &why);
+            const uint32_t wrong = sl_h2_read_settings(payload, f.length, &w->settings, &why);
             if (wrong) walk_stop(w, 200 + wrong);
             fold(w, w->settings.window ^ (uint64_t)w->settings.max_streams << 32);
         } else if (f.type == H2_DATA) {
@@ -607,8 +607,8 @@ static void fuzz_frames(void) {
     uint8_t wire[2048];
     size_t n = 0;
     uint8_t settings[12];
-    h2_write_setting(settings, H2_SET_MAX_STREAMS, 100);
-    h2_write_setting(settings + 6, H2_SET_WINDOW, 65536);
+    sl_h2_write_setting(settings, H2_SET_MAX_STREAMS, 100);
+    sl_h2_write_setting(settings + 6, H2_SET_WINDOW, 65536);
     static const uint8_t BLOCK[] = {0x88, 0x40, 0x01, 'a', 0x01, 'b', 0x5f, 0x87, 0x49, 0x50, 0x95, 0x9c, 0x2a, 0x56, 0xff};
     static const uint8_t WEIGHTED[] = {2, 0, 0, 0, 0, 16, 0x88, 0xbe, 0, 0};
     static const uint8_t PADDED[] = {4, 'd', 'a', 't', 'a', 0, 0, 0, 0};
@@ -659,15 +659,15 @@ int main(int argc, char **argv) {
     }
     HpackEncoder e;
     HpackDecoder d;
-    hpack_encoder_init(&e, 4096);
-    hpack_decoder_init(&d, 4096);
+    sl_hpack_encoder_init(&e, 4096);
+    sl_hpack_decoder_init(&d, 4096);
     for (long i = 0; i < rounds; i++) {
         fuzz_round_trip(&e, &d);
         fuzz_block();
         fuzz_frames();
     }
-    hpack_encoder_free(&e);
-    hpack_decoder_free(&d);
+    sl_hpack_encoder_free(&e);
+    sl_hpack_decoder_free(&d);
     printf("%d checks of HPACK and frames, and %ld rounds of each fuzzed\n", passed, rounds);
     return 0;
 }

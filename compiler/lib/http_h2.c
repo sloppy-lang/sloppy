@@ -202,7 +202,7 @@ static char *out_room(H2Conn *h, size_t want) {
 
 static void queue_frame(H2Conn *h, uint8_t type, uint8_t flags, uint32_t stream, const void *payload, size_t len) {
     char *at = out_room(h, H2_FRAME_HEAD + len);
-    h2_write_head((uint8_t *)at, (uint32_t)len, type, flags, stream);
+    sl_h2_write_head((uint8_t *)at, (uint32_t)len, type, flags, stream);
     if (len) memcpy(at + H2_FRAME_HEAD, payload, len);
     h->out_len += H2_FRAME_HEAD + len;
     h->out_added += H2_FRAME_HEAD + len;
@@ -232,7 +232,7 @@ static bool write_out(H2Conn *h) {
         size_t piece = h->tls_retry ? h->tls_retry : h->out_len - h->out_pos;
         if (!h->tls_retry && piece > BURST_BYTES) piece = BURST_BYTES;
         if (c->tls) {
-            const HttpTlsIo wrote = http_tls_ops->write(c->tls, h->out + h->out_pos, piece);
+            const HttpTlsIo wrote = sl_http_tls_ops->write(c->tls, h->out + h->out_pos, piece);
             if (wrote == HTTP_TLS_WANT_READ || wrote == HTTP_TLS_WANT_WRITE) {
                 h->tls_retry = piece;
                 h->write_wants = wrote;
@@ -355,8 +355,8 @@ static void stream_free(H2Stream *s) {
     if (s->in.chan) sl_release(&s->in.chan->h);
     if (s->hang.chan) sl_release(&s->hang.chan->h);
     if (s->conn.stream_head) sl_release(s->conn.stream_head);
-    if (s->queue_len) http_held_more(&s->conn, -(int64_t)s->queue_len);
-    http_unhold(&s->conn);
+    if (s->queue_len) sl_http_held_more(&s->conn, -(int64_t)s->queue_len);
+    sl_http_unhold(&s->conn);
     free(s->conn.buf);
     free(s->queue);
     free(s);
@@ -384,7 +384,7 @@ static void unlist(H2Stream *s) {
 /* Over, for the stream: nothing more is read for it, its task hears so, and its request's `gone` is cancelled. */
 static void close_stream(H2Stream *s) {
     s->reset = true;
-    if (s->queue_len) http_held_more(&s->conn, -(int64_t)s->queue_len);
+    if (s->queue_len) sl_http_held_more(&s->conn, -(int64_t)s->queue_len);
     s->queue_len = 0;
     if (s->gone) sl_cancel_cancel((SlCancel *)(intptr_t)s->gone);
     notify(s);
@@ -481,7 +481,7 @@ static void on_data(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     const uint8_t *content;
     size_t len;
     const char *why;
-    if (!h2_frame_content(f, payload, &content, &len, &why)) {
+    if (!sl_h2_frame_content(f, payload, &content, &len, &why)) {
         die(h, H2_PROTOCOL_ERROR, why);
         return;
     }
@@ -523,7 +523,7 @@ static void on_data(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
         }
         memcpy(s->queue + s->queue_len, content, len);
         s->queue_len += len;
-        http_held_more(&s->conn, (int64_t)len);
+        sl_http_held_more(&s->conn, (int64_t)len);
     }
     /* Padding is nobody's to take, so it's given back now, and the rest as it's taken. */
     give_back(h, s, (int64_t)(f->length - len));
@@ -583,7 +583,7 @@ static void on_field(void *arg, const char *name, size_t name_len, const char *v
         fields->too_big = true;
         return;
     }
-    if ((fields->wrong = h2_check_field(name, name_len, value, value_len))) return;
+    if ((fields->wrong = sl_h2_check_field(name, name_len, value, value_len))) return;
     if (name[0] == ':') {
         if (fields->trailers) {
             fields->wrong = "its trailers have a pseudo-header in them";
@@ -687,7 +687,7 @@ static int make_request(H2Stream *s, Fields *f) {
     r->cap = cap;
     r->len = len;
     r->head_len = len;
-    const int status = http_parse_head(head, len, &r->head);
+    const int status = sl_http_parse_head(head, len, &r->head);
     if (status) return status;
     r->head.content_length = 0;
     r->head.keep_alive = false;
@@ -736,8 +736,8 @@ static void on_block(H2Conn *h) {
     H2Stream *s = stream_of(h, id);
     const bool fresh = !s && id > h->last_id;
     Fields fields = {.trailers = s != NULL, .limit = (size_t)h->c->max_head};
-    const char *broken = hpack_decode(&h->decoder, h->block.bytes, h->block.len, on_field, &fields);
-    h2_block_reset(&h->block);
+    const char *broken = sl_hpack_decode(&h->decoder, h->block.bytes, h->block.len, on_field, &fields);
+    sl_h2_block_reset(&h->block);
     if (broken) {
         fields_free(&fields);
         die(h, H2_COMPRESSION_ERROR, broken);
@@ -804,7 +804,7 @@ static void on_headers(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     const uint8_t *content = payload;
     size_t len = f->length;
     const char *why;
-    if (f->type == H2_HEADERS && !h2_frame_content(f, payload, &content, &len, &why)) {
+    if (f->type == H2_HEADERS && !sl_h2_frame_content(f, payload, &content, &len, &why)) {
         die(h, H2_PROTOCOL_ERROR, why);
         return;
     }
@@ -812,7 +812,7 @@ static void on_headers(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     /* The block before it's decompressed has a limit too, twice what it may come to, as a field that isn't compressed at all takes a few bytes more than it counts for. */
     const int64_t max_head = h->c->max_head;
     const size_t limit = max_head > (int64_t)(SIZE_MAX / 4) ? SIZE_MAX / 2 : (size_t)max_head * 2 + 1024;
-    const H2BlockStep step = h2_block_add(&h->block, f, content, len, limit);
+    const H2BlockStep step = sl_h2_block_add(&h->block, f, content, len, limit);
     if (step == H2_BLOCK_TOO_LONG) {
         die(h, H2_ENHANCE_YOUR_CALM, "it sent a header block too big to take in");
     } else if (step == H2_BLOCK_DONE) {
@@ -832,7 +832,7 @@ static void on_settings(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     }
     const int64_t before = h->peer.window;
     const char *why;
-    const uint32_t wrong = h2_read_settings(payload, f->length, &h->peer, &why);
+    const uint32_t wrong = sl_h2_read_settings(payload, f->length, &h->peer, &why);
     if (wrong) {
         die(h, wrong, why);
         return;
@@ -846,7 +846,7 @@ static void on_settings(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
         }
         if (change > 0) wake(&s->wake);
     }
-    hpack_encoder_limit(&h->encoder, h->peer.table_size);
+    sl_hpack_encoder_limit(&h->encoder, h->peer.table_size);
     queue_frame(h, H2_SETTINGS, H2_ACK, 0, NULL, 0);
     sent_reply(h, H2_FRAME_HEAD);
     if (h->peer_seen) nuisance(h);
@@ -906,7 +906,7 @@ static void final_goaway(H2Conn *h) {
 }
 
 static void on_frame(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
-    if (!h2_block_allows(&h->block, f)) {
+    if (!sl_h2_block_allows(&h->block, f)) {
         die(h, H2_PROTOCOL_ERROR, f->type == H2_CONTINUATION ? "it sent a CONTINUATION with no header block to carry on" : "it sent something else in the middle of a header block");
         return;
     }
@@ -964,7 +964,7 @@ static void take_frames(H2Conn *h) {
         uint32_t code = 0;
         const char *why = NULL;
         const uint8_t *at = (const uint8_t *)h->in + h->in_pos;
-        const int64_t size = h2_next_frame(at, h->in_len - h->in_pos, H2_DEFAULT_FRAME, &f, &code, &why);
+        const int64_t size = sl_h2_next_frame(at, h->in_len - h->in_pos, H2_DEFAULT_FRAME, &f, &code, &why);
         if (size == 0) break;
         if (size < 0) {
             die(h, code, why);
@@ -1009,7 +1009,7 @@ static int read_in(H2Conn *h) {
     if (c->tls) {
         size_t got = 0;
         bool empty = false;
-        switch (http_tls_ops->read(c->tls, h->in + h->in_len, room, &got, &empty)) {
+        switch (sl_http_tls_ops->read(c->tls, h->in + h->in_len, room, &got, &empty)) {
         case HTTP_TLS_OK:
             h->read_wants_write = false;
             h->in_len += got;
@@ -1046,9 +1046,9 @@ static uint64_t sooner(uint64_t a, uint64_t b) { return !a ? b : !b ? a : a < b 
  * what it hasn't read yet. */
 static void linger(H2Conn *h) {
     HttpConn *c = h->c;
-    if (c->tls) http_tls_ops->finish(c->tls);
+    if (c->tls) sl_http_tls_ops->finish(c->tls);
     sl_io_shutdown(c->fd, SHUT_WR);
-    http_discard_reads(c->fd, sl_deadline_ms(LINGER_MS));
+    sl_http_discard_reads(c->fd, sl_deadline_ms(LINGER_MS));
 }
 
 int64_t sl_http_h2_next(int64_t conn) {
@@ -1081,7 +1081,7 @@ int64_t sl_http_h2_next(int64_t conn) {
         const uint64_t now = sl_now_ns();
         /* A stop of the server: a GOAWAY that still takes streams, and a PING, whose answer says the client has seen it, and then another that says which streams
          * are the last. Those go on, and the connection ends with them, and event streams end now, as they would over HTTP/1.1. */
-        if (!h->goaway_sent && http_stopping(c->id)) {
+        if (!h->goaway_sent && sl_http_stopping(c->id)) {
             h->goaway_sent = true;
             queue_goaway(h, 0x7fffffff, H2_NO_ERROR, NULL);
             queue_frame(h, H2_PING, 0, 0, GOAWAY_PING, 8);
@@ -1154,7 +1154,7 @@ int64_t sl_http_h2_next(int64_t conn) {
         const int got = read_in(h);
         if (got < 0) {
             /* The client's gone, or a stop shut what it reads. On a stop, what's going gets to finish, and the connection ends with it. */
-            if (http_stopping(c->id)) {
+            if (sl_http_stopping(c->id)) {
                 h->eof = true;
                 h->peer_goaway = true;
                 final_goaway(h);
@@ -1201,7 +1201,7 @@ int64_t sl_http_h2_start(int64_t max_streams, int64_t max_buffered) {
     h->must_wait = c->must_wait;
     h->max_streams = max_streams < 1 ? 1 : max_streams > 0x7fffffff ? 0x7fffffff : (uint32_t)max_streams;
     h->max_held = max_buffered;
-    h2_settings_default(&h->peer);
+    sl_h2_settings_default(&h->peer);
     h->send_window = H2_DEFAULT_WINDOW;
     h->recv_window = CONN_WINDOW;
     h->ack_by = sl_deadline_ms(c->read_timeout_ms);
@@ -1209,13 +1209,13 @@ int64_t sl_http_h2_start(int64_t max_streams, int64_t max_buffered) {
     h->idle_by = sl_deadline_ms(c->read_timeout_ms);
     h->stop_look = sl_now_ns();
     c->idle = true;
-    hpack_decoder_init(&h->decoder, TABLE_SIZE);
-    hpack_encoder_init(&h->encoder, TABLE_SIZE);
+    sl_hpack_decoder_init(&h->decoder, TABLE_SIZE);
+    sl_hpack_encoder_init(&h->encoder, TABLE_SIZE);
     uint8_t settings[24];
-    size_t n = h2_write_setting(settings, H2_SET_MAX_STREAMS, h->max_streams);
-    n += h2_write_setting(settings + n, H2_SET_WINDOW, STREAM_WINDOW);
-    n += h2_write_setting(settings + n, H2_SET_HEADER_LIST, (uint32_t)(c->max_head > 0x7fffffff ? 0x7fffffff : c->max_head));
-    n += h2_write_setting(settings + n, H2_SET_ENABLE_PUSH, 0);
+    size_t n = sl_h2_write_setting(settings, H2_SET_MAX_STREAMS, h->max_streams);
+    n += sl_h2_write_setting(settings + n, H2_SET_WINDOW, STREAM_WINDOW);
+    n += sl_h2_write_setting(settings + n, H2_SET_HEADER_LIST, (uint32_t)(c->max_head > 0x7fffffff ? 0x7fffffff : c->max_head));
+    n += sl_h2_write_setting(settings + n, H2_SET_ENABLE_PUSH, 0);
     queue_frame(h, H2_SETTINGS, 0, 0, settings, n);
     queue_u32(h, H2_WINDOW_UPDATE, 0, CONN_WINDOW - H2_DEFAULT_WINDOW);
     return (int64_t)(intptr_t)h;
@@ -1231,9 +1231,9 @@ void sl_http_h2_end(int64_t conn) {
         if (!s->listed) stream_free(s);
     }
     if (h->self.chan) sl_release(&h->self.chan->h);
-    hpack_decoder_free(&h->decoder);
-    hpack_encoder_free(&h->encoder);
-    h2_block_free(&h->block);
+    sl_hpack_decoder_free(&h->decoder);
+    sl_hpack_encoder_free(&h->encoder);
+    sl_h2_block_free(&h->block);
     free(h->in);
     free(h->out);
     h->c->idle = false;
@@ -1246,7 +1246,7 @@ bool sl_http_h2_preface(HttpConn *c) {
     static const char HEAD[] = "PRI * HTTP/2.0\r\n\r\n";
     if (!c->h2_ok || c->len - c->pos < sizeof HEAD - 1 || memcmp(c->buf + c->pos, HEAD, sizeof HEAD - 1) != 0) return false;
     /* `sl_http_next` counted it as a refusal, which it wasn't. */
-    http_count_refused(505, -1);
+    sl_http_count_refused(505, -1);
     return true;
 }
 
@@ -1271,7 +1271,7 @@ static void release(H2Stream *s) {
     }
     h->held -= s->held;
     s->held = 0;
-    http_unhold(&s->conn);
+    sl_http_unhold(&s->conn);
     s->task_done = true;
     h->running--;
     if (!s->listed) stream_free(s);
@@ -1303,7 +1303,7 @@ static void take(H2Stream *s) {
     s->taken += (int64_t)s->queue_len;
     /* Read whole, it's the request's from here on. Read as it comes, it's the reader's, which counts what it holds itself. */
     if (s->large) {
-        http_held_more(r, -(int64_t)s->queue_len);
+        sl_http_held_more(r, -(int64_t)s->queue_len);
     } else {
         r->held += (int64_t)s->queue_len;
     }
@@ -1319,13 +1319,13 @@ int64_t sl_http_h2_body(int64_t stream, int64_t large) {
     sl_task_set_answering(r->task, r);
     if (s->reset) return 0;
     if (s->refusal) {
-        http_count_refused(s->refusal, 1);
+        sl_http_count_refused(s->refusal, 1);
         return s->refusal;
     }
     /* A body over `max_body`, or of no stated length, for a route that reads it for itself, is left for that route to take as it arrives, as over HTTP/1.1. */
-    if (large && http_large_taker && !(s->ended && s->received <= r->max_body) && (!s->has_length || s->length > r->max_body)) {
+    if (large && sl_http_large_taker && !(s->ended && s->received <= r->max_body) && (!s->has_length || s->length > r->max_body)) {
         r->head.content_length = s->has_length ? s->length : 0;
-        if (http_large_taker(r, large)) {
+        if (sl_http_large_taker(r, large)) {
             if (!s->has_length) r->large = INT64_MAX;
             s->large = true;
             return 1;
@@ -1333,15 +1333,15 @@ int64_t sl_http_h2_body(int64_t stream, int64_t large) {
         r->head.content_length = 0;
     }
     if (s->has_length && s->length > r->max_body) {
-        http_count_refused(413, 1);
+        sl_http_count_refused(413, 1);
         return 413;
     }
     for (;;) {
         /* All of a connection's streams hold their bodies within `max_held` together, until their tasks are done. One alone can always have `max_body`, so
          * it's what others hold that turns one away. */
         const int64_t more = (int64_t)s->queue_len;
-        if (more > 0 && ((h->held > s->held && h->held + more > h->max_held) || http_over_budget(r, r->held + more))) {
-            http_count_refused(503, 1);
+        if (more > 0 && ((h->held > s->held && h->held + more > h->max_held) || sl_http_over_budget(r, r->held + more))) {
+            sl_http_count_refused(503, 1);
             return 503;
         }
         take(s);
@@ -1351,14 +1351,14 @@ int64_t sl_http_h2_body(int64_t stream, int64_t large) {
         if (!h->flushing && h->out_len > h->out_pos && !write_out(h)) poke(h);
         if (s->reset) return 0;
         if (s->taken > r->max_body) {
-            http_count_refused(413, 1);
+            sl_http_count_refused(413, 1);
             return 413;
         }
         if (s->ended) break;
         if (!park(&s->in, s->deadline)) {
             if (sl_unwinding) return 0;
             if (sl_now_ns() >= s->deadline) {
-                http_count_refused(408, 1);
+                sl_http_count_refused(408, 1);
                 return 408;
             }
         }
@@ -1409,13 +1409,13 @@ static void send_block(H2Stream *s, int status, SlString *lines, const char *ext
     if (status) {
         char digits[24];
         int len = snprintf(digits, sizeof digits, "%d", status);
-        n += hpack_encode(&h->encoder, block + n, ":status", 7, digits, (size_t)len, HPACK_INDEXED);
-        SlString *date = http_date_now();
-        n += hpack_encode(&h->encoder, block + n, "date", 4, date->bytes, (size_t)date->len, HPACK_PLAIN);
+        n += sl_hpack_encode(&h->encoder, block + n, ":status", 7, digits, (size_t)len, HPACK_INDEXED);
+        SlString *date = sl_http_date_now();
+        n += sl_hpack_encode(&h->encoder, block + n, "date", 4, date->bytes, (size_t)date->len, HPACK_PLAIN);
         sl_release(date);
         if (length >= 0) {
             len = snprintf(digits, sizeof digits, "%lld", (long long)length);
-            n += hpack_encode(&h->encoder, block + n, "content-length", 14, digits, (size_t)len, HPACK_PLAIN);
+            n += sl_hpack_encode(&h->encoder, block + n, "content-length", 14, digits, (size_t)len, HPACK_PLAIN);
         }
     }
     for (int part = 0; part < 2; part++) {
@@ -1436,7 +1436,7 @@ static void send_block(H2Stream *s, int status, SlString *lines, const char *ext
             while (value_len > 0 && (value[0] == ' ' || value[0] == '\t')) value++, value_len--;
             while (value_len > 0 && (value[value_len - 1] == ' ' || value[value_len - 1] == '\t' || value[value_len - 1] == '\r')) value_len--;
             if (name_len > 0 && !hop_by_hop(lower, name_len) && !(status && name_len == 14 && memcmp(lower, "content-length", 14) == 0)) {
-                n += hpack_encode(&h->encoder, block + n, lower, name_len, value, value_len, secret(lower, name_len) ? HPACK_NEVER : HPACK_INDEXED);
+                n += sl_hpack_encode(&h->encoder, block + n, lower, name_len, value, value_len, secret(lower, name_len) ? HPACK_NEVER : HPACK_INDEXED);
             }
             at = next;
         }
@@ -1544,7 +1544,7 @@ static void respond_gone(H2Stream *s) {
 static void respond_with_file(H2Stream *s, int status, SlString *headers, SlString *spec, const char *trailers, size_t trailers_len) {
     int64_t size = 0;
     SlString *head = headers;
-    const int file = http_open_file(spec, &head, &size);
+    const int file = sl_http_open_file(spec, &head, &size);
     if (file < 0) {
         if (!sl_unwinding) respond_gone(s);
         return;
@@ -1570,7 +1570,7 @@ void sl_http_h2_respond(int64_t stream, int64_t status, SlString *headers, SlStr
     if (s->headed || s->reset || h->dead) return;
     SlString rest;
     size_t trailers_len = 0;
-    const char *trailers = file->len ? http_trailers(file, &trailers_len, &rest) : NULL;
+    const char *trailers = file->len ? sl_http_trailers(file, &trailers_len, &rest) : NULL;
     if (!trailers) rest = (SlString){.len = file->len, .bytes = file->bytes};
     const bool none = status == 204 || status == 304, empty = status == 205; /* a 205 has no body either, and says a length of 0 */
     if (rest.len > 0 && body->len == 0 && !none && !empty) {
@@ -1696,7 +1696,7 @@ static int64_t stream_reserve(HttpConn *c, int64_t want, int64_t had) {
 
 static const HttpH2Ops OPS = {stream_open, stream_write, stream_wait, stream_hang_up, stream_end, stream_fill, stream_window, stream_reserve};
 
-static void h2_can_be_served(void) { http_h2_ops = &OPS; }
+static void h2_can_be_served(void) { sl_http_h2_ops = &OPS; }
 
 /* By each connection as it starts, so whoever has a stream of one sees the table. */
 static void serve_h2(void) {

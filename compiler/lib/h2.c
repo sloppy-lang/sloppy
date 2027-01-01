@@ -3,7 +3,7 @@
 
 #include "h2.h"
 
-const char *h2_error_name(uint32_t code) {
+const char *sl_h2_error_name(uint32_t code) {
     static const char *const NAMES[] = {
         "NO_ERROR", "PROTOCOL_ERROR", "INTERNAL_ERROR", "FLOW_CONTROL_ERROR", "SETTINGS_TIMEOUT", "STREAM_CLOSED", "FRAME_SIZE_ERROR",
         "REFUSED_STREAM", "CANCEL", "COMPRESSION_ERROR", "CONNECT_ERROR", "ENHANCE_YOUR_CALM", "INADEQUATE_SECURITY", "HTTP_1_1_REQUIRED",
@@ -13,7 +13,7 @@ const char *h2_error_name(uint32_t code) {
 
 static uint32_t read_u32(const uint8_t *at) { return (uint32_t)at[0] << 24 | (uint32_t)at[1] << 16 | (uint32_t)at[2] << 8 | at[3]; }
 
-void h2_write_head(uint8_t *out, uint32_t length, uint8_t type, uint8_t flags, uint32_t stream) {
+void sl_h2_write_head(uint8_t *out, uint32_t length, uint8_t type, uint8_t flags, uint32_t stream) {
     out[0] = (uint8_t)(length >> 16);
     out[1] = (uint8_t)(length >> 8);
     out[2] = (uint8_t)length;
@@ -25,7 +25,7 @@ void h2_write_head(uint8_t *out, uint32_t length, uint8_t type, uint8_t flags, u
     out[8] = (uint8_t)stream;
 }
 
-int64_t h2_next_frame(const uint8_t *data, size_t len, uint32_t max_frame, H2Frame *f, uint32_t *code, const char **why) {
+int64_t sl_h2_next_frame(const uint8_t *data, size_t len, uint32_t max_frame, H2Frame *f, uint32_t *code, const char **why) {
     if (len < H2_FRAME_HEAD) return 0;
     f->length = (uint32_t)data[0] << 16 | (uint32_t)data[1] << 8 | data[2];
     f->type = data[3];
@@ -82,7 +82,7 @@ int64_t h2_next_frame(const uint8_t *data, size_t len, uint32_t max_frame, H2Fra
     return len < H2_FRAME_HEAD + (size_t)f->length ? 0 : H2_FRAME_HEAD + (int64_t)f->length;
 }
 
-bool h2_frame_content(const H2Frame *f, const uint8_t *payload, const uint8_t **content, size_t *content_len, const char **why) {
+bool sl_h2_frame_content(const H2Frame *f, const uint8_t *payload, const uint8_t **content, size_t *content_len, const char **why) {
     size_t at = 0, end = f->length;
     if (f->flags & H2_PADDED) {
         if (end < 1) {
@@ -109,9 +109,9 @@ bool h2_frame_content(const H2Frame *f, const uint8_t *payload, const uint8_t **
     return true;
 }
 
-void h2_settings_default(H2Settings *s) { *s = (H2Settings){4096, 1, H2_UNLIMITED, H2_DEFAULT_WINDOW, H2_DEFAULT_FRAME, H2_UNLIMITED}; }
+void sl_h2_settings_default(H2Settings *s) { *s = (H2Settings){4096, 1, H2_UNLIMITED, H2_DEFAULT_WINDOW, H2_DEFAULT_FRAME, H2_UNLIMITED}; }
 
-uint32_t h2_read_settings(const uint8_t *payload, size_t len, H2Settings *s, const char **why) {
+uint32_t sl_h2_read_settings(const uint8_t *payload, size_t len, H2Settings *s, const char **why) {
     for (size_t at = 0; at + 6 <= len; at += 6) {
         const uint32_t id = (uint32_t)payload[at] << 8 | payload[at + 1], value = read_u32(payload + at + 2);
         switch (id) {
@@ -145,7 +145,7 @@ uint32_t h2_read_settings(const uint8_t *payload, size_t len, H2Settings *s, con
     return 0;
 }
 
-size_t h2_write_setting(uint8_t *out, uint16_t id, uint32_t value) {
+size_t sl_h2_write_setting(uint8_t *out, uint16_t id, uint32_t value) {
     out[0] = (uint8_t)(id >> 8);
     out[1] = (uint8_t)id;
     out[2] = (uint8_t)(value >> 24);
@@ -155,7 +155,7 @@ size_t h2_write_setting(uint8_t *out, uint16_t id, uint32_t value) {
     return 6;
 }
 
-bool h2_block_allows(const H2Block *b, const H2Frame *f) {
+bool sl_h2_block_allows(const H2Block *b, const H2Frame *f) {
     if (b->stream) return f->type == H2_CONTINUATION && f->stream == b->stream;
     return f->type != H2_CONTINUATION;
 }
@@ -163,7 +163,7 @@ bool h2_block_allows(const H2Block *b, const H2Frame *f) {
 /* A sender with something to say fills its frames, so a few empty ones are all anyone needs. */
 #define EMPTY_FRAMES 8
 
-H2BlockStep h2_block_add(H2Block *b, const H2Frame *f, const uint8_t *fragment, size_t len, size_t max_len) {
+H2BlockStep sl_h2_block_add(H2Block *b, const H2Frame *f, const uint8_t *fragment, size_t len, size_t max_len) {
     if (f->type == H2_HEADERS) {
         b->stream = f->stream;
         b->len = 0;
@@ -185,13 +185,13 @@ H2BlockStep h2_block_add(H2Block *b, const H2Frame *f, const uint8_t *fragment, 
     return f->flags & H2_END_HEADERS ? H2_BLOCK_DONE : H2_BLOCK_MORE;
 }
 
-void h2_block_reset(H2Block *b) {
+void sl_h2_block_reset(H2Block *b) {
     b->stream = 0;
     b->len = 0;
     b->frames = 0;
 }
 
-void h2_block_free(H2Block *b) {
+void sl_h2_block_free(H2Block *b) {
     free(b->bytes);
     memset(b, 0, sizeof *b);
 }
@@ -204,7 +204,7 @@ static const unsigned char NAME_CHAR[256] = {
 
 static bool is(const char *name, size_t len, const char *want) { return strlen(want) == len && memcmp(name, want, len) == 0; }
 
-const char *h2_check_field(const char *name, size_t name_len, const char *value, size_t value_len) {
+const char *sl_h2_check_field(const char *name, size_t name_len, const char *value, size_t value_len) {
     const size_t from = name_len > 0 && name[0] == ':' ? 1 : 0;
     if (name_len == from) return "it has a header with no name";
     for (size_t i = from; i < name_len; i++) {

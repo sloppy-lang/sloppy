@@ -24,9 +24,9 @@ typedef struct HttpHead {
 
 /* How long the head at `data` is, through its blank line. 0 if it's not all here yet, and -400 if a line doesn't end in CRLF.
  * `*from` is where to resume, so a request arriving byte by byte is only looked at once. */
-int64_t http_scan_head(const char *data, size_t len, size_t *from);
-/* Parses a head http_scan_head found. 0, or the status to reject it with. */
-int http_parse_head(const char *data, size_t len, HttpHead *out);
+int64_t sl_http_scan_head(const char *data, size_t len, size_t *from);
+/* Parses a head sl_http_scan_head found. 0, or the status to reject it with. */
+int sl_http_parse_head(const char *data, size_t len, HttpHead *out);
 
 /* Where a chunked body's decoding is, between reads. All zeros to start. */
 typedef struct HttpChunks {
@@ -40,7 +40,7 @@ typedef struct HttpChunks {
 /* Decodes the chunked body at data[*in, len) in place: what its chunks hold goes to data[*out ...], which is never after *in, and both move on. 0 if it needs
  * more, 1 at its end, with *in where what follows it starts, or the status to refuse it with: 400 for framing that isn't RFC 9112's, 413 once its chunks
  * would hold more than `most`, and 431 for trailers longer than `most_trailers`. */
-int http_dechunk(HttpChunks *s, char *data, size_t len, size_t *in, size_t *out, uint64_t most, size_t most_trailers);
+int sl_http_dechunk(HttpChunks *s, char *data, size_t len, size_t *in, size_t *out, uint64_t most, size_t most_trailers);
 
 /* The listening side. A bound socket is a plain number, so it can cross into a task, and that number is never reused. */
 int64_t sl_http_listen(SlString *host, int64_t port, int64_t workers); /* its number, or -errno */
@@ -75,7 +75,7 @@ typedef struct HttpTlsOps {
     void (*finish_sent)(void *session, int64_t wait_ms);
     void (*offer_h2)(int64_t config); /* ALPN offers `h2` first from now on, for a server that speaks it */
 } HttpTlsOps;
-extern const HttpTlsOps *http_tls_ops;
+extern const HttpTlsOps *sl_http_tls_ops;
 int64_t sl_http_tls_load(SlString *cert, SlString *key); /* something for sl_http_use_tls, or 0 with sl_http_tls_error saying why */
 SlString *sl_http_tls_error(void);
 void sl_http_use_tls(int64_t id, int64_t config);
@@ -299,7 +299,7 @@ struct HttpConn {
     int fd;
     int64_t id;
     HttpConn *prev, *next; /* the ones on this listener, for stopping it */
-    void *tls; /* its side of http_tls_ops, if this listener has TLS */
+    void *tls; /* its side of sl_http_tls_ops, if this listener has TLS */
     bool tls_ready; /* the handshake is over */
     bool idle; /* waiting for a request that hasn't started */
     bool must_wait; /* the last read drained the socket, so reading again before an edge would only say EAGAIN */
@@ -351,25 +351,25 @@ typedef struct HttpH2Ops {
     int64_t (*window)(HttpConn *c);
     int64_t (*reserve)(HttpConn *c, int64_t want, int64_t had);
 } HttpH2Ops;
-extern const HttpH2Ops *http_h2_ops;
+extern const HttpH2Ops *sl_http_h2_ops;
 
 /* http.c's, for http_h2.c. */
-extern bool (*http_large_taker)(HttpConn *c, int64_t routes);
-bool http_stopping(int64_t id);
+extern bool (*sl_http_large_taker)(HttpConn *c, int64_t routes);
+bool sl_http_stopping(int64_t id);
 /* The server's budget for request bodies, as `hold` in http.c has it, for a stream's: `more` bytes held, or given back when it's negative, whether what's held is
  * past the budget with some of it not the stream's own `mine`, and its request's `held` given back. */
-void http_held_more(HttpConn *c, int64_t more);
-bool http_over_budget(HttpConn *c, int64_t mine);
-void http_unhold(HttpConn *c);
-void http_count_refused(int status, int64_t by);
-SlString *http_date_now(void); /* as a response's `Date` says it */
+void sl_http_held_more(HttpConn *c, int64_t more);
+bool sl_http_over_budget(HttpConn *c, int64_t mine);
+void sl_http_unhold(HttpConn *c);
+void sl_http_count_refused(int status, int64_t by);
+SlString *sl_http_date_now(void); /* as a response's `Date` says it */
 /* Reads what the client sends and throws it away, until it's gone, the deadline (0 for none), or the task is cancelled, giving others a turn after each read
  * that got something. Parks */
-void http_discard_reads(int fd, uint64_t deadline);
+void sl_http_discard_reads(int fd, uint64_t deadline);
 /* The file a response names, opened, with its size, and its head made again if the file changed since: see `respond_file`. -1 if it's gone. */
-int http_open_file(SlString *spec, SlString **headers, int64_t *size);
+int sl_http_open_file(SlString *spec, SlString **headers, int64_t *size);
 /* The trailers a spec names, and the rest of it after them, which may name a file. */
-const char *http_trailers(SlString *spec, size_t *len, SlString *rest);
+const char *sl_http_trailers(SlString *spec, size_t *len, SlString *rest);
 #endif
 
 #endif

@@ -1,7 +1,7 @@
 /*
  * HTTP/2 for `import std/fetch`: connections shared by many requests, each as a stream. It's linked along with fetch_tls.c, and spoken over TLS to a server that chose it by
  * ALPN. Without TLS it's spoken by prior knowledge, only to a client given `plain: fetch.http2()`, which links this file alone. fetch.c knows it only through
- * `fetch_h2_ops`. h2.c and hpack.c do the frames and the header blocks, and know nothing of this.
+ * `sl_fetch_h2_ops`. h2.c and hpack.c do the frames and the header blocks, and know nothing of this.
  *
  * A connection has no task of its own. Of the tasks waiting on one, one reads, handing what it finds to the right streams and waking their tasks, until its own has what it was
  * waiting for; then it wakes another to take over. Writes go into one buffer, a frame at a time, and whoever added something sees it out. Everything's on one thread, as a
@@ -360,20 +360,20 @@ static void unref(H2Conn *h) {
     if (--h->refs > 0) return;
     FetchConn *base = h->base;
     const bool forked = h->forked;
-    hpack_decoder_free(&h->decoder);
-    hpack_encoder_free(&h->encoder);
-    h2_block_free(&h->block);
+    sl_hpack_decoder_free(&h->decoder);
+    sl_hpack_encoder_free(&h->encoder);
+    sl_h2_block_free(&h->block);
     free(h->out);
     free(h);
     base->h2 = NULL;
     if (forked) {
         /* The descriptor is the parent's, and so is saying the session's over. */
-        if (base->tls) fetch_tls_ops->close(base->tls);
+        if (base->tls) sl_fetch_tls_ops->close(base->tls);
         free(base->host);
         free(base->buf);
         free(base);
     } else {
-        fetch_conn_destroy(base);
+        sl_fetch_conn_destroy(base);
     }
 }
 
@@ -399,7 +399,7 @@ static char *out_room(H2Conn *h, size_t want) {
 
 static void queue_frame(H2Conn *h, uint8_t type, uint8_t flags, uint32_t stream, const void *payload, size_t len) {
     char *at = out_room(h, H2_FRAME_HEAD + len);
-    h2_write_head((uint8_t *)at, (uint32_t)len, type, flags, stream);
+    sl_h2_write_head((uint8_t *)at, (uint32_t)len, type, flags, stream);
     if (len) memcpy(at + H2_FRAME_HEAD, payload, len);
     h->out_len += H2_FRAME_HEAD + len;
     h->out_added += H2_FRAME_HEAD + len;
@@ -446,7 +446,7 @@ static bool write_out(H2Conn *h) {
         size_t piece = h->tls_retry ? h->tls_retry : h->out_len - h->out_pos;
         if (!h->tls_retry && piece > BURST_BYTES) piece = BURST_BYTES;
         char why[sizeof h->dead_why];
-        const FetchTlsIo wrote = h->base->tls ? fetch_tls_ops->write(h->base->tls, h->out + h->out_pos, piece, why, sizeof why) : plain_write(h->base->fd, h->out + h->out_pos, &piece);
+        const FetchTlsIo wrote = h->base->tls ? sl_fetch_tls_ops->write(h->base->tls, h->out + h->out_pos, piece, why, sizeof why) : plain_write(h->base->fd, h->out + h->out_pos, &piece);
         if (wrote == FETCH_TLS_DONE) {
             h->out_pos += piece;
             h->out_sent += piece;
@@ -514,7 +514,7 @@ static void reset_stream(H2Stream *s, uint32_t code) {
 /* One stream's own failure, which the connection carries on past. */
 static void fail_stream(H2Stream *s, int64_t kind, const char *why, uint32_t code) {
     if (s->done) return;
-    fetch_say(s->call, kind, why);
+    sl_fetch_say(s->call, kind, why);
     H2Conn *h = s->conn;
     reset_stream(s, code);
     sent_reply(h, H2_FRAME_HEAD + 4);
@@ -537,7 +537,7 @@ static void die(H2Conn *h, int64_t kind, const char *why, uint32_t code) {
             finish(s, DONE_STALE);
             continue;
         }
-        fetch_say(s->call, kind, kind == FETCH_CLOSED ? "the connection closed in the middle of the response" : why);
+        sl_fetch_say(s->call, kind, kind == FETCH_CLOSED ? "the connection closed in the middle of the response" : why);
         finish(s, DONE_FAILED);
     }
     /* What waited for a stream here was never sent, so it goes elsewhere. */
@@ -610,7 +610,7 @@ static void on_data(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     const uint8_t *content;
     size_t len;
     const char *why;
-    if (!h2_frame_content(f, payload, &content, &len, &why)) {
+    if (!sl_h2_frame_content(f, payload, &content, &len, &why)) {
         die(h, FETCH_BROKEN, why, H2_PROTOCOL_ERROR);
         return;
     }
@@ -675,7 +675,7 @@ static void on_data(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
         if (!ends) give_back(h, s, (int64_t)(f->length - len));
     } else {
         if (len > 0) {
-            if (!fetch_body_room(c, len)) {
+            if (!sl_fetch_body_room(c, len)) {
                 reset_stream(s, H2_CANCEL);
                 sent_reply(h, H2_FRAME_HEAD + 4);
                 return;
@@ -688,7 +688,7 @@ static void on_data(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     if (ends && !h->dead && !s->done) end_stream(s);
 }
 
-/* A header block's fields, as the lines of a head that fetch.c already knows how to look through, and what `h2_check_field` and the rules for a response make of them. */
+/* A header block's fields, as the lines of a head that fetch.c already knows how to look through, and what `sl_h2_check_field` and the rules for a response make of them. */
 typedef struct Fields {
     bool wanted, trailers, too_big, any_plain, has_length;
     const char *wrong;
@@ -708,7 +708,7 @@ static void on_field(void *arg, const char *name, size_t name_len, const char *v
         fields->too_big = true;
         return;
     }
-    if ((fields->wrong = h2_check_field(name, name_len, value, value_len))) return;
+    if ((fields->wrong = sl_h2_check_field(name, name_len, value, value_len))) return;
     if (name[0] == ':') {
         if (fields->trailers) {
             fields->wrong = "its trailers have a pseudo-header in them";
@@ -768,8 +768,8 @@ static void on_block(H2Conn *h) {
     H2Stream *s = stream_of(h, h->block.stream);
     const bool ends = h->block.ends_stream;
     Fields fields = {.wanted = s != NULL, .trailers = s && s->headed, .limit = s ? (size_t)s->call->max_head : 0};
-    const char *broken = hpack_decode(&h->decoder, h->block.bytes, h->block.len, on_field, &fields);
-    h2_block_reset(&h->block);
+    const char *broken = sl_hpack_decode(&h->decoder, h->block.bytes, h->block.len, on_field, &fields);
+    sl_h2_block_reset(&h->block);
     if (broken) {
         free(fields.lines);
         die(h, FETCH_BROKEN, broken, H2_COMPRESSION_ERROR);
@@ -839,7 +839,7 @@ static void on_headers(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     const uint8_t *content = payload;
     size_t len = f->length;
     const char *why;
-    if (f->type == H2_HEADERS && !h2_frame_content(f, payload, &content, &len, &why)) {
+    if (f->type == H2_HEADERS && !sl_h2_frame_content(f, payload, &content, &len, &why)) {
         die(h, FETCH_BROKEN, why, H2_PROTOCOL_ERROR);
         return;
     }
@@ -848,7 +848,7 @@ static void on_headers(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
      * than it is and takes a few more on the wire at most. Past that there's no knowing what the table should hold. */
     const int64_t max_head = s ? s->call->max_head : h->max_head;
     const size_t limit = max_head > (int64_t)(SIZE_MAX / 4) ? SIZE_MAX / 2 : (size_t)max_head * 2 + 1024;
-    const H2BlockStep step = h2_block_add(&h->block, f, content, len, limit);
+    const H2BlockStep step = sl_h2_block_add(&h->block, f, content, len, limit);
     if (step == H2_BLOCK_TOO_LONG) {
         if (s) fail_stream(s, FETCH_TOO_LARGE_HEAD, "", H2_CANCEL);
         die(h, FETCH_BROKEN, "it sent a header block too big to take in, for another request on the same connection", H2_ENHANCE_YOUR_CALM);
@@ -871,7 +871,7 @@ static void on_settings(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
     /* Only a client can turn pushing on, so a server that says it does is refused, as RFC 9113 6.5.2 has it. h2.c reads SETTINGS for either end, so it's
      * looked at here. */
     h->peer.enable_push = 0;
-    const uint32_t wrong = h2_read_settings(payload, f->length, &h->peer, &why);
+    const uint32_t wrong = sl_h2_read_settings(payload, f->length, &h->peer, &why);
     if (wrong) {
         die(h, FETCH_BROKEN, why, wrong);
         return;
@@ -890,7 +890,7 @@ static void on_settings(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
         }
         if (change > 0 && s->wants_window) notify(s);
     }
-    hpack_encoder_limit(&h->encoder, h->peer.table_size);
+    sl_hpack_encoder_limit(&h->encoder, h->peer.table_size);
     queue_frame(h, H2_SETTINGS, H2_ACK, 0, NULL, 0);
     sent_reply(h, H2_FRAME_HEAD);
     if (h->peer_seen) nuisance(h);
@@ -915,8 +915,8 @@ static void on_goaway(H2Conn *h, const uint8_t *payload) {
         if (s->id <= last) continue;
         if (s->heard) {
             char why[96];
-            snprintf(why, sizeof why, "the server said goodbye in the middle of the response, with %s", h2_error_name(code));
-            fetch_say(s->call, FETCH_CLOSED, why);
+            snprintf(why, sizeof why, "the server said goodbye in the middle of the response, with %s", sl_h2_error_name(code));
+            sl_fetch_say(s->call, FETCH_CLOSED, why);
             finish(s, DONE_FAILED);
         } else {
             finish(s, DONE_AGAIN);
@@ -944,8 +944,8 @@ static void on_reset(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
         return;
     }
     char why[96];
-    snprintf(why, sizeof why, "the server reset the stream, with %s", h2_error_name(code));
-    fetch_say(s->call, FETCH_CLOSED, why);
+    snprintf(why, sizeof why, "the server reset the stream, with %s", sl_h2_error_name(code));
+    sl_fetch_say(s->call, FETCH_CLOSED, why);
     finish(s, DONE_FAILED);
 }
 
@@ -993,7 +993,7 @@ static void on_window(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
 }
 
 static void on_frame(H2Conn *h, const H2Frame *f, const uint8_t *payload) {
-    if (!h2_block_allows(&h->block, f)) {
+    if (!sl_h2_block_allows(&h->block, f)) {
         die(h, FETCH_BROKEN, f->type == H2_CONTINUATION ? "it sent a CONTINUATION with no header block to carry on" : "it sent something else in the middle of a header block", H2_PROTOCOL_ERROR);
         return;
     }
@@ -1050,7 +1050,7 @@ static Moved pump(H2Conn *h, uint64_t deadline, bool may_park) {
                 die(h, FETCH_BROKEN, "it answered HTTP/2's preface in HTTP/1.1, so it doesn't speak HTTP/2 without TLS: a client without `plain: fetch.http2()` asks in HTTP/1.1", H2_NO_ERROR);
                 break;
             }
-            const int64_t size = h2_next_frame(at, base->len - base->pos, H2_DEFAULT_FRAME, &f, &code, &why);
+            const int64_t size = sl_h2_next_frame(at, base->len - base->pos, H2_DEFAULT_FRAME, &f, &code, &why);
             if (size == 0) break;
             if (size < 0) {
                 die(h, FETCH_BROKEN, why, code);
@@ -1097,7 +1097,7 @@ static Moved pump(H2Conn *h, uint64_t deadline, bool may_park) {
         size_t got = 0;
         bool empty = false;
         char why[sizeof h->dead_why];
-        switch (base->tls ? fetch_tls_ops->read(base->tls, base->buf + base->len, base->cap - base->len, &got, &empty, why, sizeof why) : plain_read(base->fd, base->buf + base->len, base->cap - base->len, &got, &empty)) {
+        switch (base->tls ? sl_fetch_tls_ops->read(base->tls, base->buf + base->len, base->cap - base->len, &got, &empty, why, sizeof why) : plain_read(base->fd, base->buf + base->len, base->cap - base->len, &got, &empty)) {
         case FETCH_TLS_DONE:
             base->len += got;
             base->must_wait = empty;
@@ -1252,7 +1252,7 @@ static void settle(H2Conn *h, const FetchCall *c) {
         return;
     }
     h->idle = true;
-    fetch_idle_put(h->base, c);
+    sl_fetch_idle_put(h->base, c);
 }
 
 static bool same_place(const FetchConn *base, const FetchCall *c, int64_t config) {
@@ -1265,7 +1265,7 @@ static void expire_unread(H2Conn *h) {
     for (H2Stream *s = h->streams, *after; s; s = after) {
         after = s->next;
         if (s->call->streaming && s->headed && !s->call->waiter.parked && h->reader != &s->call->waiter && now >= s->call->finish_by) {
-            fetch_say(s->call, FETCH_TIMEOUT_REQUEST, "");
+            sl_fetch_say(s->call, FETCH_TIMEOUT_REQUEST, "");
             reset_stream(s, H2_CANCEL);
         }
     }
@@ -1503,7 +1503,7 @@ static bool wait_for_stream(FetchCall *c, H2Conn *h) {
         }
         c->queued_on = NULL;
     }
-    if (moved == MOVED_TIMEOUT) fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
+    if (moved == MOVED_TIMEOUT) sl_fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
     settle(h, c);
     unref(h);
     return false;
@@ -1587,7 +1587,7 @@ static bool h2_start(FetchCall *c, FetchConn *base) {
     h->base = base;
     h->refs = 1;
     h->next_id = 1;
-    h2_settings_default(&h->peer);
+    sl_h2_settings_default(&h->peer);
     h->send_window = H2_DEFAULT_WINDOW;
     h->recv_window = CONN_WINDOW;
     h->max_head = c->max_head;
@@ -1595,16 +1595,16 @@ static bool h2_start(FetchCall *c, FetchConn *base) {
     /* A request asked again, after the server turned it away, can still have what the end of its last stream said: that's nothing to do with this one. */
     c->waiter.changed = c->sender.changed = false;
     h->heard_at = sl_now_ns();
-    hpack_decoder_init(&h->decoder, TABLE_SIZE);
-    hpack_encoder_init(&h->encoder, TABLE_SIZE);
+    sl_hpack_decoder_init(&h->decoder, TABLE_SIZE);
+    sl_hpack_encoder_init(&h->encoder, TABLE_SIZE);
 
     memcpy(out_room(h, H2_PREFACE_LEN), H2_PREFACE, H2_PREFACE_LEN);
     h->out_len += H2_PREFACE_LEN;
     h->out_added += H2_PREFACE_LEN;
     uint8_t settings[18];
-    size_t n = h2_write_setting(settings, H2_SET_ENABLE_PUSH, 0);
-    n += h2_write_setting(settings + n, H2_SET_WINDOW, STREAM_WINDOW);
-    n += h2_write_setting(settings + n, H2_SET_HEADER_LIST, (uint32_t)(c->max_head > 0x7fffffff ? 0x7fffffff : c->max_head));
+    size_t n = sl_h2_write_setting(settings, H2_SET_ENABLE_PUSH, 0);
+    n += sl_h2_write_setting(settings + n, H2_SET_WINDOW, STREAM_WINDOW);
+    n += sl_h2_write_setting(settings + n, H2_SET_HEADER_LIST, (uint32_t)(c->max_head > 0x7fffffff ? 0x7fffffff : c->max_head));
     queue_frame(h, H2_SETTINGS, 0, 0, settings, n);
     queue_u32(h, H2_WINDOW_UPDATE, 0, CONN_WINDOW - H2_DEFAULT_WINDOW);
 
@@ -1617,11 +1617,11 @@ static bool h2_start(FetchCall *c, FetchConn *base) {
         c->kind = h->dead_kind;
         snprintf(c->why, sizeof c->why, "%s", h->dead_kind == FETCH_CLOSED ? "the connection closed before HTTP/2 had begun" : h->dead_why);
     } else if (moved == MOVED_TIMEOUT) {
-        fetch_say(c, FETCH_TIMEOUT_CONNECT, "");
+        sl_fetch_say(c, FETCH_TIMEOUT_CONNECT, "");
     }
     if (!h->dead && moved == MOVED_DATA && stream_limit(h) == 0) {
         /* Sending one anyway would only be to have it turned away. */
-        fetch_say(c, FETCH_CLOSED, "the server takes no requests on this connection: it allows no streams at all");
+        sl_fetch_say(c, FETCH_CLOSED, "the server takes no requests on this connection: it allows no streams at all");
         die(h, FETCH_CLOSED, "the connection closed", H2_NO_ERROR);
     }
     if (h->dead || moved != MOVED_DATA) {
@@ -1667,8 +1667,8 @@ static void send_head(H2Conn *h, H2Stream *s, int64_t length) {
     uint8_t *block = malloc(room);
     char *lower = malloc(c->lines_len + u->target_len + 2);
     if (!block || !lower) abort();
-    size_t n = hpack_encode(&h->encoder, block, ":method", 7, c->method, c->method_len, HPACK_INDEXED);
-    n += hpack_encode(&h->encoder, block + n, ":scheme", 7, h->base->tls ? "https" : "http", h->base->tls ? 5 : 4, HPACK_INDEXED);
+    size_t n = sl_hpack_encode(&h->encoder, block, ":method", 7, c->method, c->method_len, HPACK_INDEXED);
+    n += sl_hpack_encode(&h->encoder, block + n, ":scheme", 7, h->base->tls ? "https" : "http", h->base->tls ? 5 : 4, HPACK_INDEXED);
 
     /* A `Host` of the caller's is where the request says it's for, as it is over HTTP/1.1. */
     const char *authority = c->url + u->authority_at;
@@ -1683,12 +1683,12 @@ static void send_head(H2Conn *h, H2Stream *s, int64_t length) {
         }
         at = line_end + 2;
     }
-    n += hpack_encode(&h->encoder, block + n, ":authority", 10, authority, authority_len, HPACK_INDEXED);
+    n += sl_hpack_encode(&h->encoder, block + n, ":authority", 10, authority, authority_len, HPACK_INDEXED);
     size_t path_len = 0;
     if (u->target_needs_slash) lower[path_len++] = '/';
     memcpy(lower + path_len, c->url + u->target_at, u->target_len);
     path_len += u->target_len;
-    n += hpack_encode(&h->encoder, block + n, ":path", 5, lower, path_len, HPACK_PLAIN);
+    n += sl_hpack_encode(&h->encoder, block + n, ":path", 5, lower, path_len, HPACK_PLAIN);
 
     at = c->lines;
     while (at < end) {
@@ -1703,14 +1703,14 @@ static void send_head(H2Conn *h, H2Stream *s, int64_t length) {
         while (value_len > 0 && (value[value_len - 1] == ' ' || value[value_len - 1] == '\t')) value_len--;
         if (!(name_len == 4 && memcmp(lower, "host", 4) == 0)) {
             const HpackHow how = is_secret(lower, name_len) ? HPACK_NEVER : changes_each_time(lower, name_len) ? HPACK_PLAIN : HPACK_INDEXED;
-            n += hpack_encode(&h->encoder, block + n, lower, name_len, value, value_len, how);
+            n += sl_hpack_encode(&h->encoder, block + n, lower, name_len, value, value_len, how);
         }
         at = line_end + 2;
     }
     if (length > 0 || (length == 0 && c->wants_length)) {
         char digits[24];
         const int len = snprintf(digits, sizeof digits, "%lld", (long long)length);
-        n += hpack_encode(&h->encoder, block + n, "content-length", 14, digits, (size_t)len, HPACK_PLAIN);
+        n += sl_hpack_encode(&h->encoder, block + n, "content-length", 14, digits, (size_t)len, HPACK_PLAIN);
     }
     free(lower);
 
@@ -1897,7 +1897,7 @@ static Exchanged h2_close(FetchCall *c, Moved moved) {
     while (moved == MOVED_DATA && !s->done && !(c->streaming && s->headed)) moved = await(h, s, &c->waiter, c->finish_by);
 
     if (!s->done && moved == MOVED_TIMEOUT) {
-        fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
+        sl_fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
         /* A connection that said nothing at all for as long as this waited isn't one to give anyone else. */
         if (h->heard_at < s->opened) h->draining = true;
     }
@@ -1938,7 +1938,7 @@ static void h2_sent(FetchCall *c, Moved moved) {
     if (moved == MOVED_DATA && !s->done) moved = flush_wait(h, &c->sender, s, h->out_added, c->finish_by);
     if (s->done || moved == MOVED_DATA) return;
     /* The reading task has to hear that the body stopped, or the end of its stream would look like the end of the answer. */
-    if (!c->kind) fetch_say(c, moved == MOVED_TIMEOUT ? FETCH_TIMEOUT_REQUEST : FETCH_BAD_REQUEST, moved == MOVED_TIMEOUT ? "" : "its body was stopped before it ended");
+    if (!c->kind) sl_fetch_say(c, moved == MOVED_TIMEOUT ? FETCH_TIMEOUT_REQUEST : FETCH_BAD_REQUEST, moved == MOVED_TIMEOUT ? "" : "its body was stopped before it ended");
     reset_stream(s, H2_CANCEL);
     if (!h->flusher && !h->dead) (void)write_out(h);
 }
@@ -1951,7 +1951,7 @@ static Exchanged h2_answer(FetchCall *c) {
     Moved moved = MOVED_DATA;
     while (moved == MOVED_DATA && !s->done && !s->headed && !c->kind) moved = await(h, s, &c->waiter, c->finish_by);
     if (!s->done && !s->headed && moved == MOVED_TIMEOUT) {
-        fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
+        sl_fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
         if (h->heard_at < s->opened) h->draining = true;
     }
     if (!s->done && (c->kind || (!s->headed && moved != MOVED_DATA))) {
@@ -1981,7 +1981,7 @@ static SlString *h2_next(FetchCall *c) {
     H2Stream *s = c->stream;
     H2Conn *h = s->conn;
     for (;;) {
-        if (c->kind) return fetch_empty();
+        if (c->kind) return sl_fetch_empty();
         if (s->queue_pos < s->queue_len) {
             const size_t taken = s->queue_len - s->queue_pos;
             SlString *piece = sl_string_copy(s->queue + s->queue_pos, (int64_t)taken);
@@ -1994,16 +1994,16 @@ static SlString *h2_next(FetchCall *c) {
         }
         if (s->done) {
             settle(h, c);
-            return fetch_empty();
+            return sl_fetch_empty();
         }
         const Moved moved = await(h, s, &c->waiter, c->finish_by);
         if (moved == MOVED_DATA) continue;
         if (!s->done) {
-            if (moved == MOVED_TIMEOUT) fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
+            if (moved == MOVED_TIMEOUT) sl_fetch_say(c, FETCH_TIMEOUT_REQUEST, "");
             reset_stream(s, H2_CANCEL);
             if (!h->flusher && !h->dead) (void)write_out(h);
             settle(h, c);
-            return fetch_empty();
+            return sl_fetch_empty();
         }
     }
 }
@@ -2054,26 +2054,26 @@ static void h2_release(FetchConn *base, bool goodbye) {
 /* Not for a connection that's only for one request, which has nothing to share, unless it was asked for by prior knowledge. */
 static bool h2_wanted(const FetchCall *c, int64_t config) { return !c->http1_only && (config ? c->max_idle > 0 : c->h2_plain) && h2_knows(c, config) != FETCH_PLACE_HTTP1_REQUIRED; }
 
-static bool h2_chosen(FetchConn *conn) { return !conn->tls || fetch_tls_ops->spoke_h2(conn->tls); }
+static bool h2_chosen(FetchConn *conn) { return !conn->tls || sl_fetch_tls_ops->spoke_h2(conn->tls); }
 
 static const FetchH2Ops OPS = {h2_wanted, h2_chosen, h2_find, h2_wait_for_dial, h2_dialing, h2_knows, h2_learned, h2_start, h2_open, h2_data, h2_close, h2_next, h2_abandon, h2_usable, h2_release};
 
-const FetchH2Alongside fetch_h2_alongside = {h2_sent, h2_answer, h2_stop};
+const FetchH2Alongside sl_fetch_h2_alongside = {h2_sent, h2_answer, h2_stop};
 
-void fetch_h2_unlimited(FetchCall *c) {
+void sl_fetch_h2_unlimited(FetchCall *c) {
     const H2Stream *s = c->stream;
     if (!s->done) hand_out(s->conn);
 }
 
-static void h2_can_be_used(void) { fetch_h2_ops = &OPS; }
+static void h2_can_be_used(void) { sl_fetch_h2_ops = &OPS; }
 
-void fetch_h2_use(void) {
+void sl_fetch_h2_use(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
     pthread_once(&once, h2_can_be_used);
 }
 
 /* What `fetch.http2()` calls, so that only a program that makes one links this file without TLS. */
 int64_t sl_fetch_h2_plain(void) {
-    fetch_h2_use();
+    sl_fetch_h2_use();
     return 2;
 }

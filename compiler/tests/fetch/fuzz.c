@@ -78,23 +78,23 @@ static void fuzz_head(void) {
     size_t len;
     char *text = mutated(HEADS[next() % (sizeof HEADS / sizeof *HEADS)], &len);
     size_t from = 0;
-    const int64_t all_at_once = fetch_scan_head(text, len, &from);
+    const int64_t all_at_once = sl_fetch_scan_head(text, len, &from);
     /* In pieces, the same answer. */
     from = 0;
     int64_t in_pieces = 0;
     for (size_t have = 1; have <= len; have += 1 + next() % 4) {
-        in_pieces = fetch_scan_head(text, have, &from);
+        in_pieces = sl_fetch_scan_head(text, have, &from);
         if (in_pieces != 0) break;
     }
-    if (in_pieces == 0) in_pieces = fetch_scan_head(text, len, &from);
+    if (in_pieces == 0) in_pieces = sl_fetch_scan_head(text, len, &from);
     if (in_pieces != all_at_once) {
         fprintf(stderr, "FAILED fuzz: a head scanned in pieces came to %lld, and all at once to %lld\n", (long long)in_pieces, (long long)all_at_once);
         exit(1);
     }
     FetchHead head;
     /* What the scanner lets through, and what it wouldn't, since the parser has to be safe on its own. */
-    (void)fetch_parse_head(text, all_at_once > 0 ? (size_t)all_at_once : len, &head);
-    if (all_at_once > 0 && !fetch_parse_head(text, (size_t)all_at_once, &head) && (head.status < 100 || head.status > 999)) {
+    (void)sl_fetch_parse_head(text, all_at_once > 0 ? (size_t)all_at_once : len, &head);
+    if (all_at_once > 0 && !sl_fetch_parse_head(text, (size_t)all_at_once, &head) && (head.status < 100 || head.status > 999)) {
         fprintf(stderr, "FAILED fuzz: status %d got through\n", head.status);
         exit(1);
     }
@@ -116,7 +116,7 @@ static bool run_chunks(const char *text, size_t len, bool cut, char *out, size_t
         while (off < piece && !chunks.done) {
             size_t used = 0, run = 0;
             const char *from = NULL;
-            *wrong = fetch_chunks(&chunks, exact + off, piece - off, 4096, &used, &from, &run);
+            *wrong = sl_fetch_chunks(&chunks, exact + off, piece - off, 4096, &used, &from, &run);
             if (*wrong) {
                 free(exact);
                 return false;
@@ -173,7 +173,7 @@ static void exact_trailers(void) {
     }
 }
 
-/* What http.c's `http_dechunk` takes and refuses, whole and cut into pieces: an extension's syntax, a size's digits, and framing out of all proportion to the
+/* What http.c's `sl_http_dechunk` takes and refuses, whole and cut into pieces: an extension's syntax, a size's digits, and framing out of all proportion to the
  * data, which is 16 bytes a chunk and two for each byte past what extensions can add, up to 16 KiB. */
 static void known_chunks(void) {
     static char ext_4000[4100], ext_after_data[60000], ext_too_much[30000];
@@ -245,7 +245,7 @@ static void most_headers(void) {
         for (int i = 0; i < lines; i++) n += snprintf(head + n, sizeof head - n, "X-%d: %d\r\n", i, i);
         n += snprintf(head + n, sizeof head - n, "\r\n");
         FetchHead parsed;
-        const char *wrong = fetch_parse_head(head, (size_t)n, &parsed);
+        const char *wrong = sl_fetch_parse_head(head, (size_t)n, &parsed);
         if (!wrong != (lines == FETCH_MAX_HEADERS)) {
             fprintf(stderr, "FAILED headers: %d of them were %s\n", lines, wrong ? wrong : "taken");
             exit(1);
@@ -274,7 +274,7 @@ static void fuzz_url(void) {
     size_t len;
     char *text = mutated(URLS[next() % (sizeof URLS / sizeof *URLS)], &len);
     FetchUrl url;
-    if (!fetch_parse_url(text, len, &url)) {
+    if (!sl_fetch_parse_url(text, len, &url)) {
         /* What gets through can't have anything in it that would split a request's line. */
         for (size_t i = url.target_at; i < url.target_at + url.target_len; i++) {
             if ((unsigned char)text[i] <= 0x20 || (unsigned char)text[i] >= 0x7f) {

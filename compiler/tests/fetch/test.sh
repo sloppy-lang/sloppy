@@ -195,8 +195,8 @@ linked() {
     linked_to_ssl() { ldd "$1" | grep -q libssl; }
     build/sloppy build -o "$work/plain" tests/image/fetch_plain.slop || exit 1
     if linked_to_ssl "$work/plain"; then fail "an http:// client links OpenSSL"; else pass "an http:// client doesn't link OpenSSL"; fi
-    if nm "$work/plain" 2>/dev/null | grep -q -E 'hpack_|h2_next_frame'; then fail "an http:// client has HTTP/2 in it"; else pass "nor does it have HTTP/2, or HPACK"; fi
-    if nm "$work/client" 2>/dev/null | grep -q hpack_decode; then pass "a program that says what it trusts has HTTP/2"; else fail "a program that says what it trusts has HTTP/2"; fi
+    if nm "$work/plain" 2>/dev/null | grep -q -E 'hpack_|sl_h2_next_frame'; then fail "an http:// client has HTTP/2 in it"; else pass "nor does it have HTTP/2, or HPACK"; fi
+    if nm "$work/client" 2>/dev/null | grep -q sl_hpack_decode; then pass "a program that says what it trusts has HTTP/2"; else fail "a program that says what it trusts has HTTP/2"; fi
     local carries=$work/fetch_plain.carries
     carried build/sloppy tests/image/fetch_plain.slop "$carries" || fail "an http:// client doesn't build in --release -g: $(head -3 "$carries.err")"
     if [ -s "$carries" ] && ! grep -q sl_fetch_tls_config "$carries"; then pass "an http:// client has nothing of certificates"; else fail "an http:// client has something of certificates"; fi

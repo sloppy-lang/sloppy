@@ -38,7 +38,7 @@ enum {
 enum { H2_SET_TABLE_SIZE = 1, H2_SET_ENABLE_PUSH, H2_SET_MAX_STREAMS, H2_SET_WINDOW, H2_SET_FRAME_SIZE, H2_SET_HEADER_LIST };
 
 /* A code's name from RFC 9113, for saying why something ended without repeating anything a peer sent. */
-const char *h2_error_name(uint32_t code);
+const char *sl_h2_error_name(uint32_t code);
 
 typedef struct H2Frame {
     uint32_t length;
@@ -46,27 +46,27 @@ typedef struct H2Frame {
     uint32_t stream;
 } H2Frame;
 
-void h2_write_head(uint8_t *out, uint32_t length, uint8_t type, uint8_t flags, uint32_t stream);
+void sl_h2_write_head(uint8_t *out, uint32_t length, uint8_t type, uint8_t flags, uint32_t stream);
 
 /*
  * The frame at the start of `data`. Returns its whole length, head included, once it's all there; 0 if more has to come first; and -1 with `*code` and `*why` if it can't be a
  * frame: longer than `max_frame` (what this end advertised), or the wrong size or kind of stream for its type. That's known from its head before the rest is waited for, so a frame
  * that says it's huge is never taken in.
  */
-int64_t h2_next_frame(const uint8_t *data, size_t len, uint32_t max_frame, H2Frame *frame, uint32_t *code, const char **why);
+int64_t sl_h2_next_frame(const uint8_t *data, size_t len, uint32_t max_frame, H2Frame *frame, uint32_t *code, const char **why);
 
 /* What a DATA or HEADERS frame carries, past its padding and any priority, which is skipped. False, with `*why`, if the padding is longer than the frame. */
-bool h2_frame_content(const H2Frame *frame, const uint8_t *payload, const uint8_t **content, size_t *content_len, const char **why);
+bool sl_h2_frame_content(const H2Frame *frame, const uint8_t *payload, const uint8_t **content, size_t *content_len, const char **why);
 
-/* The limits one side has announced. A field not announced has its RFC 9113 6.5.2 default, which `h2_settings_default` gives. */
+/* The limits one side has announced. A field not announced has its RFC 9113 6.5.2 default, which `sl_h2_settings_default` gives. */
 typedef struct H2Settings {
     uint32_t table_size, enable_push, max_streams, window, frame_size, header_list;
 } H2Settings;
 #define H2_UNLIMITED 0xffffffffu
-void h2_settings_default(H2Settings *s);
+void sl_h2_settings_default(H2Settings *s);
 /* Applies a SETTINGS payload on top of `*s`. Returns 0, or the code for a bad value with `*why`. Unknown settings are skipped, as RFC 9113 requires. */
-uint32_t h2_read_settings(const uint8_t *payload, size_t len, H2Settings *s, const char **why);
-size_t h2_write_setting(uint8_t *out, uint16_t id, uint32_t value); /* six bytes */
+uint32_t sl_h2_read_settings(const uint8_t *payload, size_t len, H2Settings *s, const char **why);
+size_t sl_h2_write_setting(uint8_t *out, uint16_t id, uint32_t value); /* six bytes */
 
 /* A header block as it arrives: a HEADERS frame, then any number of CONTINUATION frames, with nothing else between them on any stream. */
 typedef struct H2Block {
@@ -78,14 +78,14 @@ typedef struct H2Block {
 } H2Block;
 typedef enum H2BlockStep { H2_BLOCK_MORE, H2_BLOCK_DONE, H2_BLOCK_TOO_LONG } H2BlockStep;
 /* Whether this frame can come now: while a block's open, only its CONTINUATION can, and a CONTINUATION can't come otherwise. */
-bool h2_block_allows(const H2Block *b, const H2Frame *frame);
+bool sl_h2_block_allows(const H2Block *b, const H2Frame *frame);
 /* Adds a HEADERS frame's content or a CONTINUATION's payload. TOO_LONG means past `max_len` in all, or more empty frames than anyone needs; then nothing more is kept. */
-H2BlockStep h2_block_add(H2Block *b, const H2Frame *frame, const uint8_t *fragment, size_t len, size_t max_len);
-void h2_block_reset(H2Block *b); /* ready for the next, keeping its buffer */
-void h2_block_free(H2Block *b);
+H2BlockStep sl_h2_block_add(H2Block *b, const H2Frame *frame, const uint8_t *fragment, size_t len, size_t max_len);
+void sl_h2_block_reset(H2Block *b); /* ready for the next, keeping its buffer */
+void sl_h2_block_free(H2Block *b);
 
 /* What a field must be for either end to accept it (RFC 9113 8.2): a lower-case name, starting with `:` if it's a pseudo-header; a value with no NUL, CR or LF and no space at
  * either end; and none of the HTTP/1.1 connection headers. NULL, or what's wrong. */
-const char *h2_check_field(const char *name, size_t name_len, const char *value, size_t value_len);
+const char *sl_h2_check_field(const char *name, size_t name_len, const char *value, size_t value_len);
 
 #endif

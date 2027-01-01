@@ -201,7 +201,7 @@ static void release(Conn *c) {
     pthread_mutex_unlock(&counts);
     SSL_free(c->ssl);
     close(c->fd);
-    hpack_decoder_free(&c->decoder);
+    sl_hpack_decoder_free(&c->decoder);
     free(c);
 }
 
@@ -230,7 +230,7 @@ static bool put(Conn *c, const void *data, size_t n) {
 
 static bool frame(Conn *c, uint32_t length, int type, int flags, uint32_t stream, const void *payload, size_t given) {
     uint8_t *all = malloc(H2_FRAME_HEAD + given + 1);
-    h2_write_head(all, length, (uint8_t)type, (uint8_t)flags, stream);
+    sl_h2_write_head(all, length, (uint8_t)type, (uint8_t)flags, stream);
     if (given) memcpy(all + H2_FRAME_HEAD, payload, given);
     const bool sent = put(c, all, H2_FRAME_HEAD + given);
     free(all);
@@ -419,17 +419,17 @@ static void fuzz_answer(Conn *c, uint32_t stream, uint64_t n) {
     field(b, ":status", "200");
     field(b, "content-length", "5");
     field(b, "x-a", "b");
-    h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS, stream);
+    sl_h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS, stream);
     memcpy(wire + 9, b->bytes, b->len);
     len = 9 + b->len;
     free(b);
     if (n % 3 == 0) {
-        h2_write_head(wire + len, 8, H2_PING, 0, 0);
+        sl_h2_write_head(wire + len, 8, H2_PING, 0, 0);
         memcpy(wire + len + 9, "12345678", 8);
         len += 17;
     }
     ended(c, stream);
-    h2_write_head(wire + len, 5, H2_DATA, H2_END_STREAM, stream);
+    sl_h2_write_head(wire + len, 5, H2_DATA, H2_END_STREAM, stream);
     memcpy(wire + len + 9, "hello", 5);
     len += 14;
     const int changes = (int)(n % 5) + 1;
@@ -550,7 +550,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         bool came = wait_as(when, since);
         limit_coming(c, limit);
         uint8_t setting[6];
-        h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
+        sl_h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         came = wait_as(later[0] ? later : "400", since) && came;
         uncount(c, stream);
@@ -570,7 +570,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         /* A limit of `limit` at once, and then the end of this stream and the connection closed, which come together. */
         limit_coming(c, limit);
         uint8_t setting[6];
-        h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
+        sl_h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         const bool came = wait_as(when, since);
         uncount(c, stream);
@@ -583,10 +583,10 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         limit_coming(c, limit);
         limit_coming(c, then);
         uint8_t both[30];
-        h2_write_head(both, 6, H2_SETTINGS, 0, 0);
-        h2_write_setting(both + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
-        h2_write_head(both + 15, 6, H2_SETTINGS, 0, 0);
-        h2_write_setting(both + 15 + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)then);
+        sl_h2_write_head(both, 6, H2_SETTINGS, 0, 0);
+        sl_h2_write_setting(both + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
+        sl_h2_write_head(both + 15, 6, H2_SETTINGS, 0, 0);
+        sl_h2_write_setting(both + 15 + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)then);
         put(c, both, sizeof both);
         came = wait_as(later[0] ? later : "400", since) && came;
         uncount(c, stream);
@@ -599,10 +599,10 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             ended(c, stream);
             limit_coming(c, limit);
             uint8_t wire[64];
-            h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
+            sl_h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
             memcpy(wire + H2_FRAME_HEAD, came ? "done" : "late", 4);
-            h2_write_head(wire + 13, 6, H2_SETTINGS, 0, 0);
-            h2_write_setting(wire + 13 + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
+            sl_h2_write_head(wire + 13, 6, H2_SETTINGS, 0, 0);
+            sl_h2_write_setting(wire + 13 + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
             put(c, wire, 28);
         }
     } else if (sscanf(path, "/head-then-end/%15[^/]", when) == 1) {
@@ -628,7 +628,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         if (headers(c, stream, b, false) && data(c, stream, "data: hi\n\n", 10, false)) {
             limit_coming(c, 0);
             uint8_t setting[6];
-            h2_write_setting(setting, H2_SET_MAX_STREAMS, 0);
+            sl_h2_write_setting(setting, H2_SET_MAX_STREAMS, 0);
             frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
             wait_as(when, since);
             uncount(c, stream);
@@ -652,7 +652,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             const int now = step == 0 ? 0 : limit;
             limit_coming(c, now);
             uint8_t setting[6];
-            h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)now);
+            sl_h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)now);
             frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         }
         came = wait_as(last[0] ? last : "100", since) && came;
@@ -667,11 +667,11 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         field(b, ":status", came ? "200" : "504");
         field(b, "content-length", "0");
         uint8_t wire[256];
-        h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, stream);
+        sl_h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, stream);
         memcpy(wire + H2_FRAME_HEAD, b->bytes, b->len);
         size_t len = H2_FRAME_HEAD + b->len;
-        h2_write_head(wire + len, 6, H2_SETTINGS, 0, 0);
-        h2_write_setting(wire + len + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
+        sl_h2_write_head(wire + len, 6, H2_SETTINGS, 0, 0);
+        sl_h2_write_setting(wire + len + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
         put(c, wire, len + H2_FRAME_HEAD + 6);
     } else if (sscanf(path, "/length-n/%lld", &n) == 1) {
         snprintf(text, sizeof text, "%lld", n);
@@ -725,7 +725,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         size_t len = 0;
         const size_t cut[] = {0, 3, 3, 11, b->len};
         for (int i = 0; i < 4; i++) {
-            h2_write_head(all + len, (uint32_t)(cut[i + 1] - cut[i]), i == 0 ? H2_HEADERS : H2_CONTINUATION, i == 3 ? H2_END_HEADERS : 0, stream);
+            sl_h2_write_head(all + len, (uint32_t)(cut[i + 1] - cut[i]), i == 0 ? H2_HEADERS : H2_CONTINUATION, i == 3 ? H2_END_HEADERS : 0, stream);
             memcpy(all + len + 9, b->bytes + cut[i], cut[i + 1] - cut[i]);
             len += 9 + cut[i + 1] - cut[i];
         }
@@ -780,7 +780,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         size_t len = 0, at = 0;
         while (at < b->len) {
             const size_t piece = b->len - at < 16384 ? b->len - at : 16384;
-            h2_write_head(all + len, (uint32_t)piece, at == 0 ? H2_HEADERS : H2_CONTINUATION, (at + piece == b->len ? H2_END_HEADERS : 0) | (at == 0 ? H2_END_STREAM : 0), stream);
+            sl_h2_write_head(all + len, (uint32_t)piece, at == 0 ? H2_HEADERS : H2_CONTINUATION, (at + piece == b->len ? H2_END_HEADERS : 0) | (at == 0 ? H2_END_STREAM : 0), stream);
             memcpy(all + len + 9, b->bytes + at, piece);
             len += 9 + piece;
             at += piece;
@@ -952,7 +952,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             wait_as(when, since);
             ended(c, stream);
             uint8_t wire[H2_FRAME_HEAD + 4];
-            h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
+            sl_h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
             memcpy(wire + H2_FRAME_HEAD, "done", 4);
             if (later[0]) {
                 c->mute = true;
@@ -984,7 +984,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         const bool came = wait_as("g0", since);
         limit_coming(c, limit);
         uint8_t setting[6];
-        h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
+        sl_h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         for (int waited = 0; waited < 1000; waited++) {
             pthread_mutex_lock(&c->state);
@@ -1056,7 +1056,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         hold(c);
     } else if (strcmp(path, "/settings-window-overflow") == 0) {
         uint8_t setting[6];
-        h2_write_setting(setting, H2_SET_WINDOW, 0x80000000u);
+        sl_h2_write_setting(setting, H2_SET_WINDOW, 0x80000000u);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         hold(c);
     } else if (strcmp(path, "/settings-bad-size") == 0) {
@@ -1065,7 +1065,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
     } else if (strcmp(path, "/settings-push") == 0) {
         /* Which only a client can turn on. */
         uint8_t setting[6];
-        h2_write_setting(setting, H2_SET_ENABLE_PUSH, 1);
+        sl_h2_write_setting(setting, H2_SET_ENABLE_PUSH, 1);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         hold(c);
     } else if (strcmp(path, "/pings-apart") == 0) {
@@ -1199,7 +1199,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         uint8_t *many = malloc(ROOM);
         size_t at = 0;
         for (long long i = 0; going && i < n; i++) {
-            h2_write_head(many + at, 1, H2_DATA, 0, ids[i % count]);
+            sl_h2_write_head(many + at, 1, H2_DATA, 0, ids[i % count]);
             many[at + H2_FRAME_HEAD] = 'f';
             at += H2_FRAME_HEAD + 1;
             if (at + H2_FRAME_HEAD + 1 > ROOM || i == n - 1) {
@@ -1237,10 +1237,10 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         uint8_t wire[64];
         field(b, ":status", "200");
         ended(c, stream);
-        h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, stream);
+        sl_h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, stream);
         memcpy(wire + 9, b->bytes, b->len);
         uint8_t ping[17];
-        h2_write_head(ping, 8, H2_PING, 0, 0);
+        sl_h2_write_head(ping, 8, H2_PING, 0, 0);
         memcpy(ping + 9, "in parts", 8);
         memcpy(wire + 9 + b->len, ping, 5);
         put(c, wire, 9 + b->len + 5);
@@ -1447,14 +1447,14 @@ static void *serve(void *arg) {
         uint8_t settings[18];
         size_t n = 0;
         if (c->mode == MODE_FEW) {
-            n += h2_write_setting(settings + n, H2_SET_MAX_STREAMS, (uint32_t)c->limit);
-            n += h2_write_setting(settings + n, H2_SET_TABLE_SIZE, 0);
-            n += h2_write_setting(settings + n, H2_SET_WINDOW, 1000);
+            n += sl_h2_write_setting(settings + n, H2_SET_MAX_STREAMS, (uint32_t)c->limit);
+            n += sl_h2_write_setting(settings + n, H2_SET_TABLE_SIZE, 0);
+            n += sl_h2_write_setting(settings + n, H2_SET_WINDOW, 1000);
         }
-        if (c->mode == MODE_NONE) n += h2_write_setting(settings + n, H2_SET_MAX_STREAMS, 0);
-        if (c->mode == MODE_WIDE) n += h2_write_setting(settings + n, H2_SET_WINDOW, H2_MAX_WINDOW);
+        if (c->mode == MODE_NONE) n += sl_h2_write_setting(settings + n, H2_SET_MAX_STREAMS, 0);
+        if (c->mode == MODE_WIDE) n += sl_h2_write_setting(settings + n, H2_SET_WINDOW, H2_MAX_WINDOW);
         /* As many streams at once as there are slots for, where the mode says nothing else. */
-        if (c->mode != MODE_FEW && c->mode != MODE_NONE) n += h2_write_setting(settings + n, H2_SET_MAX_STREAMS, SLOTS);
+        if (c->mode != MODE_FEW && c->mode != MODE_NONE) n += sl_h2_write_setting(settings + n, H2_SET_MAX_STREAMS, SLOTS);
         frame(c, (uint32_t)n, H2_SETTINGS, 0, 0, settings, n);
         /* Windows that are never the reason a client stops sending, so that what stops it is the socket. */
         if (c->mode == MODE_WIDE) frame_u32(c, H2_WINDOW_UPDATE, 0, H2_MAX_WINDOW - H2_DEFAULT_WINDOW);
@@ -1490,7 +1490,7 @@ static void *serve(void *arg) {
             H2Frame f;
             uint32_t code;
             const char *why;
-            const int64_t size = h2_next_frame(buf + at, len - at, 1 << 17, &f, &code, &why);
+            const int64_t size = sl_h2_next_frame(buf + at, len - at, 1 << 17, &f, &code, &why);
             if (size <= 0) {
                 if (size < 0) usable = false;
                 break;
@@ -1508,9 +1508,9 @@ static void *serve(void *arg) {
                 if (changed) happened(EV_ACKED);
             } else if (f.type == H2_SETTINGS) {
                 H2Settings theirs;
-                h2_settings_default(&theirs);
+                sl_h2_settings_default(&theirs);
                 theirs.window = (uint32_t)c->first_window;
-                h2_read_settings(payload, f.length, &theirs, &why);
+                sl_h2_read_settings(payload, f.length, &theirs, &why);
                 pthread_mutex_lock(&c->state);
                 for (int i = 0; i < SLOTS; i++) c->slots[i].window += (int64_t)theirs.window - c->first_window;
                 c->first_window = theirs.window;
@@ -1551,8 +1551,8 @@ static void *serve(void *arg) {
             } else if (f.type == H2_HEADERS || f.type == H2_CONTINUATION) {
                 const uint8_t *content = payload;
                 size_t content_len = f.length;
-                if (f.type == H2_HEADERS && !h2_frame_content(&f, payload, &content, &content_len, &why)) break;
-                if (h2_block_add(&block, &f, content, content_len, 1 << 17) != H2_BLOCK_DONE) continue;
+                if (f.type == H2_HEADERS && !sl_h2_frame_content(&f, payload, &content, &content_len, &why)) break;
+                if (sl_h2_block_add(&block, &f, content, content_len, 1 << 17) != H2_BLOCK_DONE) continue;
                 pthread_mutex_lock(&c->state);
                 Slot *s = slot_of(c, 0);
                 const bool over = c->open >= c->limit;
@@ -1571,10 +1571,10 @@ static void *serve(void *arg) {
                 pthread_mutex_unlock(&counts);
                 /* Decoded even when it's turned away, as the table it changes is the connection's. */
                 Slot scratch = {0};
-                const bool broken = hpack_decode(&c->decoder, block.bytes, block.len, on_field, s ? s : &scratch) != NULL;
+                const bool broken = sl_hpack_decode(&c->decoder, block.bytes, block.len, on_field, s ? s : &scratch) != NULL;
                 const bool ends = block.ends_stream;
                 const uint32_t id = block.stream;
-                h2_block_reset(&block);
+                sl_h2_block_reset(&block);
                 if (broken) {
                     pthread_mutex_unlock(&c->state);
                     usable = false;
@@ -1658,7 +1658,7 @@ static void *serve(void *arg) {
     pthread_mutex_lock(&c->state);
     pthread_cond_broadcast(&c->changed);
     pthread_mutex_unlock(&c->state);
-    h2_block_free(&block);
+    sl_h2_block_free(&block);
     free(buf);
     release(c);
     return NULL;
@@ -1796,7 +1796,7 @@ int main(int argc, char **argv) {
             pthread_mutex_init(&c->write_turn, NULL);
             pthread_mutex_init(&c->state, NULL);
             pthread_cond_init(&c->changed, NULL);
-            hpack_decoder_init(&c->decoder, 4096);
+            sl_hpack_decoder_init(&c->decoder, 4096);
             c->ssl = SSL_new(tls);
             SSL_set_fd(c->ssl, fd);
             SSL_set_app_data(c->ssl, c);

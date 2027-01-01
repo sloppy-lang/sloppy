@@ -9,7 +9,7 @@ pieces_a_byte_over_their_length_go	compiler/lib/fetch.c	if (len > (uint64_t)c->p
 pieces_a_byte_short_of_their_length_pass	compiler/lib/fetch.c	if (c->push_length >= 0 && c->pushed < (uint64_t)c->push_length) {	if (c->push_length >= 0 && c->pushed + 1 < (uint64_t)c->push_length) {
 the_piece_that_ends_a_body_goes_before_its_end_is_known	compiler/lib/fetch.c	if (c->pushed == (uint64_t)c->push_length) {	if (c->pushed == (uint64_t)c->push_length + 1) {
 a_failure_of_this_ends_own_waits_for_an_answer	compiler/lib/fetch.c	const Exchanged done = c->kind ? EXCHANGE_FAILED : answered(c, conn, (Moved)c->up_moved, &reusable);	const Exchanged done = answered(c, conn, (Moved)c->up_moved, &reusable);
-a_failure_of_this_ends_own_leaves_its_stream_open	compiler/lib/fetch.c	fetch_h2_ops->close(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved))	fetch_h2_ops->close(c, (Moved)c->up_moved))
+a_failure_of_this_ends_own_leaves_its_stream_open	compiler/lib/fetch.c	sl_fetch_h2_ops->close(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved))	sl_fetch_h2_ops->close(c, (Moved)c->up_moved))
 a_chunks_size_in_decimal	compiler/lib/fetch.c	snprintf(size, sizeof size, "%zx\r\n", len)	snprintf(size, sizeof size, "%zu\r\n", len)
 a_chunk_too_big_for_where_its_joined	compiler/lib/fetch.c	if (len + 32 <= FILE_PIECE) {	if (len + 32 <= FILE_PIECE + 64) {
 a_body_of_no_known_length_says_one	compiler/lib/fetch.c	c->push_length = length < 0 ? -1 : length;	c->push_length = length < 0 ? 0 : length;

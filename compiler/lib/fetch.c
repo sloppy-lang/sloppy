@@ -77,7 +77,7 @@ static bool url_char(unsigned char ch) {
  * - any character a request line can't have.
  * Nothing is encoded for the caller either, since that's how a line break gets through.
  */
-const char *fetch_parse_url(const char *u, size_t n, FetchUrl *o) {
+const char *sl_fetch_parse_url(const char *u, size_t n, FetchUrl *o) {
     memset(o, 0, sizeof *o);
     for (size_t i = 0; i < n; i++) {
         if ((unsigned char)u[i] <= 0x20 || (unsigned char)u[i] >= 0x7f) return "a URL can't have spaces, line breaks or control characters in it, and anything else that isn't ASCII has to be percent-encoded";
@@ -167,7 +167,7 @@ const char *fetch_parse_url(const char *u, size_t n, FetchUrl *o) {
     return NULL;
 }
 
-int64_t fetch_scan_head(const char *data, size_t len, size_t *from) {
+int64_t sl_fetch_scan_head(const char *data, size_t len, size_t *from) {
     size_t i = *from;
     for (;;) {
         const char *newline = i < len ? memchr(data + i, '\n', len - i) : NULL;
@@ -194,7 +194,7 @@ static size_t line_end_at(const char *d, size_t at, size_t len) {
     }
 }
 
-const char *fetch_parse_head(const char *d, size_t len, FetchHead *h) {
+const char *sl_fetch_parse_head(const char *d, size_t len, FetchHead *h) {
     memset(h, 0, sizeof *h);
     const size_t line_end = line_end_at(d, 0, len);
     if (line_end + 1 >= len) return "its head has no end";
@@ -308,7 +308,7 @@ static bool extension_step(FetchChunks *s, unsigned char ch) {
     }
 }
 
-const char *fetch_chunks(FetchChunks *s, const char *d, size_t len, size_t max_trailers, size_t *used, const char **body, size_t *body_len) {
+const char *sl_fetch_chunks(FetchChunks *s, const char *d, size_t len, size_t max_trailers, size_t *used, const char **body, size_t *body_len) {
     *body = NULL;
     *body_len = 0;
     s->tail = NULL;
@@ -466,16 +466,16 @@ SlString *sl_fetch_header_value(SlString *head, int64_t index) {
     return sl_string_copy(value, (int64_t)value_len);
 }
 
-const FetchTlsOps *fetch_tls_ops;
-const FetchH2Ops *fetch_h2_ops;
+const FetchTlsOps *sl_fetch_tls_ops;
+const FetchH2Ops *sl_fetch_h2_ops;
 
 enum { STREAM_NONE, STREAM_LENGTH, STREAM_CHUNKS, STREAM_CLOSE };
 
-void fetch_say(FetchCall *c, int64_t kind, const char *why) {
+void sl_fetch_say(FetchCall *c, int64_t kind, const char *why) {
     c->kind = kind;
     snprintf(c->why, sizeof c->why, "%s", why);
 }
-#define say fetch_say
+#define say sl_fetch_say
 
 FetchCall *sl_fetch_new(SlString *method, SlString *url) {
     FetchCall *c = calloc(1, sizeof *c);
@@ -490,7 +490,7 @@ FetchCall *sl_fetch_new(SlString *method, SlString *url) {
     memcpy(c->method, method->bytes, (size_t)method->len);
     c->method[method->len] = 0;
     c->method_len = (size_t)method->len;
-    const char *wrong = fetch_parse_url(c->url, c->url_len, &c->parsed);
+    const char *wrong = sl_fetch_parse_url(c->url, c->url_len, &c->parsed);
     if (wrong) say(c, FETCH_BAD_REQUEST, wrong);
 
     /* CONNECT has an answer of another kind altogether. */
@@ -506,7 +506,7 @@ FetchCall *sl_fetch_new(SlString *method, SlString *url) {
 
 static void conn_close(FetchConn *conn);
 
-const FetchFileOps *fetch_file_ops;
+const FetchFileOps *sl_fetch_file_ops;
 
 /* Inline, so a program that never sends a body alongside its answer has it once, in `sl_fetch_free`, as it did before. */
 static inline __attribute__((always_inline)) void call_free(FetchCall *c);
@@ -516,7 +516,7 @@ static inline __attribute__((always_inline)) void call_free(FetchCall *c);
 static void orphaned(FetchCall *c) {
     c->orphaned = true;
     if (!c->kind) say(c, FETCH_CLOSED, "nothing is reading the answer any more");
-    if (c->stream) fetch_h2_alongside.stop(c);
+    if (c->stream) sl_fetch_h2_alongside.stop(c);
     if (c->stop_sending) sl_cancel_cancel(c->stop_sending);
 }
 
@@ -549,9 +549,9 @@ void sl_fetch_stop_sending_with(FetchCall *c, int64_t held_cancel) {
 }
 
 static inline __attribute__((always_inline)) void call_free(FetchCall *c) {
-    if (c->files) fetch_file_ops->done(c);
+    if (c->files) sl_fetch_file_ops->done(c);
     sl_fetch_ws_free((int64_t)(intptr_t)c->socket);
-    if (c->stream) fetch_h2_ops->abandon(c);
+    if (c->stream) sl_fetch_h2_ops->abandon(c);
     sl_release((SlObj *)c->waiter.wake);
     sl_release((SlObj *)c->sender.wake);
     sl_release((SlObj *)c->stop_sending);
@@ -668,10 +668,10 @@ static void conn_free(FetchConn *conn) {
     free(conn);
 }
 
-void fetch_conn_destroy(FetchConn *conn) {
+void sl_fetch_conn_destroy(FetchConn *conn) {
     if (conn->tls) {
-        fetch_tls_ops->finish(conn->tls);
-        fetch_tls_ops->close(conn->tls);
+        sl_fetch_tls_ops->finish(conn->tls);
+        sl_fetch_tls_ops->close(conn->tls);
     }
     sl_fd_forget(conn->fd);
     sl_io_close(conn->fd);
@@ -681,9 +681,9 @@ void fetch_conn_destroy(FetchConn *conn) {
 /* An HTTP/2 connection can still have streams their requests haven't released, so the HTTP/2 side says when it's really over. */
 static void conn_close(FetchConn *conn) {
     if (conn->h2) {
-        fetch_h2_ops->release(conn, true);
+        sl_fetch_h2_ops->release(conn, true);
     } else {
-        fetch_conn_destroy(conn);
+        sl_fetch_conn_destroy(conn);
     }
 }
 
@@ -719,10 +719,10 @@ static void idle_after_fork(void) {
     for (FetchConn *conn = idle.first, *next; conn; conn = next) {
         next = conn->next;
         if (conn->h2) {
-            fetch_h2_ops->release(conn, false);
+            sl_fetch_h2_ops->release(conn, false);
             continue;
         }
-        if (conn->tls) fetch_tls_ops->close(conn->tls);
+        if (conn->tls) sl_fetch_tls_ops->close(conn->tls);
         conn_free(conn);
     }
     idle.first = idle.last = NULL;
@@ -735,8 +735,8 @@ static bool same_place(const FetchConn *conn, const char *host, int port, int64_
 
 /* Whether a connection that's been waiting has heard nothing since. It may have been told it's over, or be saying something nobody asked for; either way it's no use. */
 static bool still_quiet(FetchConn *conn) {
-    if (conn->h2) return fetch_h2_ops->usable(conn);
-    if (conn->tls) return fetch_tls_ops->idle(conn->tls) == FETCH_IDLE_QUIET;
+    if (conn->h2) return sl_fetch_h2_ops->usable(conn);
+    if (conn->tls) return sl_fetch_tls_ops->idle(conn->tls) == FETCH_IDLE_QUIET;
     char one;
     const ssize_t got = sl_io_peek(conn->fd, &one, 1);
     return got < 0 && errno == EAGAIN;
@@ -779,7 +779,7 @@ static FetchConn *idle_take(const FetchCall *c, int64_t tls_config) {
     return NULL;
 }
 
-void fetch_idle_put(FetchConn *conn, const FetchCall *c) {
+void sl_fetch_idle_put(FetchConn *conn, const FetchCall *c) {
     int same = 0;
     for (FetchConn *other = idle.first; other; other = other->next) same += same_place(other, conn->host, conn->port, conn->tls_config);
     if (same >= c->max_idle) {
@@ -860,7 +860,7 @@ static int connect_any(FetchCall *c) {
 /* All of a handshake counts as connecting, since nothing has been asked yet. */
 static bool tls_handshake(FetchCall *c, FetchConn *conn) {
     for (;;) {
-        const FetchTlsIo done = fetch_tls_ops->handshake(conn->tls, c->why, sizeof c->why);
+        const FetchTlsIo done = sl_fetch_tls_ops->handshake(conn->tls, c->why, sizeof c->why);
         if (done == FETCH_TLS_DONE) return true;
         if (done != FETCH_TLS_WANT_READ && done != FETCH_TLS_WANT_WRITE) {
             c->kind = FETCH_TLS;
@@ -875,7 +875,7 @@ static bool tls_handshake(FetchCall *c, FetchConn *conn) {
 static FetchConn *open_connection(FetchCall *c, int64_t tls_config, bool offer_h2) {
     if (tls_config) {
         SlFdWait waited = SL_FD_READY;
-        if (!fetch_tls_ops->ready(tls_config, c->connect_by, c->why, sizeof c->why, &waited)) {
+        if (!sl_fetch_tls_ops->ready(tls_config, c->connect_by, c->why, sizeof c->why, &waited)) {
             if (waited == SL_FD_TIMEOUT) {
                 say(c, FETCH_TIMEOUT_CONNECT, "");
             } else if (waited == SL_FD_READY) {
@@ -898,7 +898,7 @@ static FetchConn *open_connection(FetchCall *c, int64_t tls_config, bool offer_h
     conn->cap = INITIAL_BUFFER;
     conn->must_wait = true;
     if (tls_config) {
-        conn->tls = fetch_tls_ops->open(tls_config, fd, c->parsed.host, c->parsed.host_is_ip, offer_h2, c->why, sizeof c->why);
+        conn->tls = sl_fetch_tls_ops->open(tls_config, fd, c->parsed.host, c->parsed.host_is_ip, offer_h2, c->why, sizeof c->why);
         if (!conn->tls) c->kind = FETCH_TLS;
         if (!conn->tls || !tls_handshake(c, conn)) {
             conn_close(conn);
@@ -932,7 +932,7 @@ static Moved read_some(FetchCall *c, FetchConn *conn, char *into, size_t room, s
         }
         if (conn->tls) {
             bool empty = false;
-            switch (fetch_tls_ops->read(conn->tls, into, room, got, &empty, c->why, sizeof c->why)) {
+            switch (sl_fetch_tls_ops->read(conn->tls, into, room, got, &empty, c->why, sizeof c->why)) {
             case FETCH_TLS_DONE:
                 conn->must_wait = empty;
                 return take_turns(c, *got) ? MOVED_DATA : MOVED_CANCELLED;
@@ -997,7 +997,7 @@ static Moved fill(FetchCall *c, FetchConn *conn) {
 static bool write_tls(FetchCall *c, FetchConn *conn, const char *from, size_t len, Moved *moved) {
     while (len > 0) {
         const size_t piece = len < BURST_BYTES ? len : BURST_BYTES;
-        const FetchTlsIo wrote = fetch_tls_ops->write(conn->tls, from, piece, c->why, sizeof c->why);
+        const FetchTlsIo wrote = sl_fetch_tls_ops->write(conn->tls, from, piece, c->why, sizeof c->why);
         if (wrote == FETCH_TLS_DONE) {
             from += piece;
             len -= piece;
@@ -1020,7 +1020,7 @@ static bool write_tls(FetchCall *c, FetchConn *conn, const char *from, size_t le
 }
 
 static Moved write_request(FetchCall *c, FetchConn *conn, SlString *body) {
-    if (c->files) return fetch_file_ops->send(c, conn, body);
+    if (c->files) return sl_fetch_file_ops->send(c, conn, body);
     const size_t body_len = (size_t)body->len;
     if (conn->tls) {
         Moved moved = MOVED_DATA;
@@ -1066,7 +1066,7 @@ static Moved write_request(FetchCall *c, FetchConn *conn, SlString *body) {
 
 /*
  * A body that isn't all in memory: files read as they're sent, which `sl_fetch_add_file` sets up, and pieces the program gives as it goes, through
- * `sl_fetch_begin`. Both go through `send_watching` over HTTP/1.1 and `fetch_h2_ops->data` over HTTP/2, a run at a time, and a program with neither has none of
+ * `sl_fetch_begin`. Both go through `send_watching` over HTTP/1.1 and `sl_fetch_h2_ops->data` over HTTP/2, a run at a time, and a program with neither has none of
  * this in it.
  *
  * Such a body can take a long time to send, and a server can answer before it has all of it: that it's too large, or that it isn't allowed. So while one goes up
@@ -1094,7 +1094,7 @@ static Moved look_early(FetchCall *c, FetchConn *conn) {
     size_t got = 0;
     if (conn->tls) {
         bool empty = false;
-        const FetchTlsIo io = fetch_tls_ops->read(conn->tls, into, room, &got, &empty, c->why, sizeof c->why);
+        const FetchTlsIo io = sl_fetch_tls_ops->read(conn->tls, into, room, &got, &empty, c->why, sizeof c->why);
         if (io == FETCH_TLS_WANT_READ) conn->must_wait = true;
         if (io == FETCH_TLS_WANT_READ || io == FETCH_TLS_WANT_WRITE) return MOVED_DATA;
         if (io == FETCH_TLS_FAILED) return MOVED_TLS; /* and `c->why` has what failed */
@@ -1116,11 +1116,11 @@ static Moved look_early(FetchCall *c, FetchConn *conn) {
     for (int interim = 0;; interim++) {
         if (interim > MAX_INTERIM) return MOVED_EOF;
         size_t scanned = 0;
-        const int64_t found = fetch_scan_head(at, left, &scanned);
+        const int64_t found = sl_fetch_scan_head(at, left, &scanned);
         if (found < 0) return MOVED_EOF;
         if (found == 0) return (int64_t)(conn->len - conn->pos) >= c->max_head ? MOVED_EOF : MOVED_DATA;
         FetchHead head;
-        if (fetch_parse_head(at, (size_t)found, &head)) return MOVED_EOF;
+        if (sl_fetch_parse_head(at, (size_t)found, &head)) return MOVED_EOF;
         if (head.status >= 300 || head.status == 101) return MOVED_EOF;
         if (head.status >= 200) {
             c->head_waiting = true;
@@ -1151,7 +1151,7 @@ static Moved send_run(FetchCall *c, FetchConn *conn, const char *from, size_t le
         if (conn->tls) {
             /* OpenSSL encrypts all it's given before it comes back, so it's handed pieces, and has to be handed the same piece again if it couldn't finish. */
             const size_t piece = len < BURST_BYTES ? len : BURST_BYTES;
-            const FetchTlsIo io = fetch_tls_ops->write(conn->tls, from, piece, c->why, sizeof c->why);
+            const FetchTlsIo io = sl_fetch_tls_ops->write(conn->tls, from, piece, c->why, sizeof c->why);
             if (io == FETCH_TLS_WANT_READ || io == FETCH_TLS_WANT_WRITE) {
                 const Moved waited = wait_looking(c, conn, io == FETCH_TLS_WANT_WRITE);
                 if (waited != MOVED_DATA) return waited;
@@ -1321,7 +1321,7 @@ void sl_fetch_add_file(FetchCall *c, int64_t at, SlString *path, int64_t offset,
     static const char NOT_A_FILE[] = "what's there isn't a file";
     static const char TOO_SHORT[] = "a file for the body is %lld bytes, and it was to send %lld from byte %lld";
     if (c->kind) return;
-    fetch_file_ops = &OPS;
+    sl_fetch_file_ops = &OPS;
     if (offset < 0 || length < -1) {
         say(c, FETCH_BAD_REQUEST, "a file's `offset` and `length` can't be negative");
         return;
@@ -1365,8 +1365,8 @@ static Exchanged moved_badly(FetchCall *c, Moved moved, const char *cut_short) {
     return EXCHANGE_FAILED;
 }
 
-#define body_room fetch_body_room
-bool fetch_body_room(FetchCall *c, size_t want) {
+#define body_room sl_fetch_body_room
+bool sl_fetch_body_room(FetchCall *c, size_t want) {
     const size_t total = c->body_len + want;
     if (total > (size_t)c->max_body) {
         say(c, FETCH_TOO_LARGE_BODY, "");
@@ -1456,7 +1456,7 @@ static Exchanged read_chunks(FetchCall *c, FetchConn *conn) {
         while (conn->pos < conn->len && !chunks.done) {
             size_t used = 0, run = 0;
             const char *from = NULL;
-            const char *wrong = fetch_chunks(&chunks, conn->buf + conn->pos, conn->len - conn->pos, (size_t)c->max_head, &used, &from, &run);
+            const char *wrong = sl_fetch_chunks(&chunks, conn->buf + conn->pos, conn->len - conn->pos, (size_t)c->max_head, &used, &from, &run);
             if (wrong) {
                 chunks_wrong(c, wrong);
                 return EXCHANGE_FAILED;
@@ -1486,7 +1486,7 @@ static Exchanged read_chunks(FetchCall *c, FetchConn *conn) {
         while (at < got && !chunks.done) {
             size_t used = 0, run = 0;
             const char *from = NULL;
-            const char *wrong = fetch_chunks(&chunks, raw + at, got - at, (size_t)c->max_head, &used, &from, &run);
+            const char *wrong = sl_fetch_chunks(&chunks, raw + at, got - at, (size_t)c->max_head, &used, &from, &run);
             if (wrong) {
                 chunks_wrong(c, wrong);
                 return EXCHANGE_FAILED;
@@ -1546,7 +1546,7 @@ static Exchanged read_head(FetchCall *c, FetchConn *conn) {
         size_t scanned = 0;
         int64_t found;
         for (;;) {
-            found = fetch_scan_head(conn->buf + conn->pos, conn->len - conn->pos, &scanned);
+            found = sl_fetch_scan_head(conn->buf + conn->pos, conn->len - conn->pos, &scanned);
             if (found != 0) break;
             if ((int64_t)(conn->len - conn->pos) >= c->max_head) {
                 say(c, FETCH_TOO_LARGE_HEAD, "");
@@ -1568,7 +1568,7 @@ static Exchanged read_head(FetchCall *c, FetchConn *conn) {
             say(c, FETCH_TOO_LARGE_HEAD, "");
             return EXCHANGE_FAILED;
         }
-        const char *wrong = fetch_parse_head(conn->buf + conn->pos, (size_t)found, &c->head);
+        const char *wrong = sl_fetch_parse_head(conn->buf + conn->pos, (size_t)found, &c->head);
         if (wrong) {
             say(c, FETCH_BROKEN, wrong);
             return EXCHANGE_FAILED;
@@ -1653,24 +1653,24 @@ static Exchanged exchange(FetchCall *c, FetchConn *conn, SlString *body, bool *r
  * that reading a file, which parks, never comes between HTTP/2's look at its windows and what it takes from them. */
 static Exchanged exchange_h2(FetchCall *c, FetchConn *conn, SlString *body) {
     const uint64_t total = (uint64_t)body->len + c->files_len;
-    fetch_h2_ops->open(c, conn, (int64_t)total);
+    sl_fetch_h2_ops->open(c, conn, (int64_t)total);
     Moved moved = MOVED_DATA;
     if (!c->files) {
-        if (total > 0) moved = fetch_h2_ops->data(c, body->bytes, (size_t)total, true);
+        if (total > 0) moved = sl_fetch_h2_ops->data(c, body->bytes, (size_t)total, true);
     } else {
         for (uint64_t at = 0; moved == MOVED_DATA && at < total;) {
             const char *from;
-            const size_t len = fetch_file_ops->piece(c, body, at, FETCH_FILE_PIECE, &from);
+            const size_t len = sl_fetch_file_ops->piece(c, body, at, FETCH_FILE_PIECE, &from);
             /* Not getting a run has said why, and stops as a cancelled request does. */
             if (len == 0) {
                 moved = MOVED_CANCELLED;
                 break;
             }
             at += len;
-            moved = fetch_h2_ops->data(c, from, len, at == total);
+            moved = sl_fetch_h2_ops->data(c, from, len, at == total);
         }
     }
-    return fetch_h2_ops->close(c, moved);
+    return sl_fetch_h2_ops->close(c, moved);
 }
 
 /* What `sl_fetch_run` and `sl_fetch_begin` are given, kept, and whether the request can go at all: false, having said why. `*config` is which trust it goes
@@ -1689,7 +1689,7 @@ static bool set_out(FetchCall *c, int64_t tls_config, int64_t connect_ms, int64_
     }
     *config = c->parsed.https ? tls_config : 0;
     c->connect_ms = connect_ms;
-    c->h2_ok = (*config || c->h2_plain) && fetch_h2_ops->wanted(c, *config);
+    c->h2_ok = (*config || c->h2_plain) && sl_fetch_h2_ops->wanted(c, *config);
     return true;
 }
 
@@ -1697,7 +1697,7 @@ static bool set_out(FetchCall *c, int64_t tls_config, int64_t connect_ms, int64_
  * is being cancelled. */
 __attribute__((always_inline)) static inline FetchConn *acquire(FetchCall *c, int64_t config) {
     for (;;) {
-        FetchConn *conn = c->h2_ok ? fetch_h2_ops->find(c, config) : NULL;
+        FetchConn *conn = c->h2_ok ? sl_fetch_h2_ops->find(c, config) : NULL;
         if (!conn && !c->retried) conn = idle_take(c, config);
         c->reused = conn != NULL;
         if (conn) return conn;
@@ -1705,15 +1705,15 @@ __attribute__((always_inline)) static inline FetchConn *acquire(FetchCall *c, in
         /* A connection there is full, or someone else is already connecting there, and what they get may be for sharing. Not to a server that's known to choose
          * HTTP/1.1, where each has always made its own connection, and waiting for someone else's would only be a wait. A request whose time ran out while it
          * waited for a stream has said so. */
-        const bool shares = fetch_h2_ops->knows(c, config) == FETCH_PLACE_UNKNOWN;
-        if (shares && fetch_h2_ops->wait_for_dial(c, config)) continue;
+        const bool shares = sl_fetch_h2_ops->knows(c, config) == FETCH_PLACE_UNKNOWN;
+        if (shares && sl_fetch_h2_ops->wait_for_dial(c, config)) continue;
         if (sl_unwinding || c->kind) return NULL;
-        if (shares) fetch_h2_ops->dialing(c, config, true);
+        if (shares) sl_fetch_h2_ops->dialing(c, config, true);
         conn = open_connection(c, config, true);
-        const bool spoke = conn && fetch_h2_ops->chosen(conn);
-        if (conn) fetch_h2_ops->learned(c, config, spoke ? FETCH_PLACE_UNKNOWN : FETCH_PLACE_HTTP1);
-        if (spoke && !fetch_h2_ops->start(c, conn)) conn = NULL;
-        if (shares) fetch_h2_ops->dialing(c, config, false);
+        const bool spoke = conn && sl_fetch_h2_ops->chosen(conn);
+        if (conn) sl_fetch_h2_ops->learned(c, config, spoke ? FETCH_PLACE_UNKNOWN : FETCH_PLACE_HTTP1);
+        if (spoke && !sl_fetch_h2_ops->start(c, conn)) conn = NULL;
+        if (shares) sl_fetch_h2_ops->dialing(c, config, false);
         return conn;
     }
 }
@@ -1740,7 +1740,7 @@ void sl_fetch_run(FetchCall *c, int64_t tls_config, SlString *body, int64_t conn
             /* The server says this must be asked over HTTP/1.1, which also means it did nothing with it. That's remembered, as a server that wants that once tends to
              * want it every time. */
             if (done == EXCHANGE_HTTP1 && !sl_unwinding) {
-                fetch_h2_ops->learned(c, config, FETCH_PLACE_HTTP1_REQUIRED);
+                sl_fetch_h2_ops->learned(c, config, FETCH_PLACE_HTTP1_REQUIRED);
                 c->h2_ok = false;
                 c->resent++;
                 continue;
@@ -1760,7 +1760,7 @@ void sl_fetch_run(FetchCall *c, int64_t tls_config, SlString *body, int64_t conn
             break;
         }
         if (done == EXCHANGED && reusable) {
-            fetch_idle_put(conn, c);
+            sl_fetch_idle_put(conn, c);
             break;
         }
         conn_close(conn);
@@ -1795,7 +1795,7 @@ void sl_fetch_versions(FetchCall *c, int64_t which) {
 int64_t sl_fetch_protocol(FetchCall *c) { return c->head.status == 0 ? 0 : c->was_h2 ? 20 : c->head.http10 ? 10 : 11; }
 
 static SlString EMPTY = SL_LITERAL("");
-SlString *fetch_empty(void) { return &EMPTY; }
+SlString *sl_fetch_empty(void) { return &EMPTY; }
 
 SlString *sl_fetch_head(FetchCall *c) {
     SlString *head = c->head_text;
@@ -1839,7 +1839,7 @@ static Moved push_now(FetchCall *c, const char *from, size_t len, bool ends) {
         say(c, FETCH_TIMEOUT_REQUEST, "");
         return MOVED_TIMEOUT;
     }
-    if (c->stream) return fetch_h2_ops->data(c, from, len, ends);
+    if (c->stream) return sl_fetch_h2_ops->data(c, from, len, ends);
     if (c->push_length >= 0) return len ? send_watching(c, c->up, from, len) : MOVED_DATA;
     /* A chunk: its size in hex, the bytes, and CRLF, and at the end a chunk of nothing with no trailers after it. One that fits goes as one write, so it's one
      * packet, or one TLS record, and not three. */
@@ -1877,7 +1877,7 @@ void sl_fetch_begin(FetchCall *c, int64_t tls_config, int64_t length, int64_t co
     FetchConn *conn = acquire(c, c->up_config);
     if (!conn) return;
     if (conn->h2) {
-        fetch_h2_ops->open(c, conn, c->push_length);
+        sl_fetch_h2_ops->open(c, conn, c->push_length);
         return;
     }
     c->up = conn;
@@ -1904,7 +1904,7 @@ static const char NOT_KEPT[] = "a connection kept from before closed with no ans
 
 /* What a server saying it never looked at a request, or wanting it over HTTP/1.1, or the connection closing first, comes to for a body made in pieces. */
 static void not_again(FetchCall *c, Exchanged done) {
-    if (done == EXCHANGE_HTTP1) fetch_h2_ops->learned(c, c->up_config, FETCH_PLACE_HTTP1_REQUIRED);
+    if (done == EXCHANGE_HTTP1) sl_fetch_h2_ops->learned(c, c->up_config, FETCH_PLACE_HTTP1_REQUIRED);
     if (done == EXCHANGE_AGAIN || done == EXCHANGE_HTTP1) say(c, FETCH_CLOSED, NOT_AGAIN);
     if (done == EXCHANGE_STALE) say(c, FETCH_CLOSED, c->reused ? NOT_KEPT : STALE_NEW);
 }
@@ -1928,7 +1928,7 @@ void sl_fetch_panicked(int64_t sending, SlString *why) {
 
 void sl_fetch_answer(FetchCall *c) {
     if (c->alongside && !c->responded && !c->kind) {
-        not_again(c, fetch_h2_alongside.answer(c));
+        not_again(c, sl_fetch_h2_alongside.answer(c));
         c->took_ms = (int64_t)((sl_now_ns() - c->started) / 1000000ull);
     }
     panic_again(c);
@@ -2004,12 +2004,12 @@ void sl_fetch_end(int64_t sending) {
     }
     if (c->alongside) {
         /* The answer is the reading task's, which also says how long it all took. */
-        fetch_h2_alongside.sent(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved);
+        sl_fetch_h2_alongside.sent(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved);
         return;
     }
     if (c->stream) {
         /* A failure of this end's own, which has been said, resets the stream as a cancelled request does. */
-        not_again(c, fetch_h2_ops->close(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved));
+        not_again(c, sl_fetch_h2_ops->close(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved));
     } else {
         FetchConn *conn = c->up;
         c->up = NULL;
@@ -2021,7 +2021,7 @@ void sl_fetch_end(int64_t sending) {
             /* A library's stream that can go on for ever has `timeout` until its head is in, as over HTTP/2. */
             if (c->open_ended) c->finish_by = UINT64_MAX;
         } else if (done == EXCHANGED && reusable) {
-            fetch_idle_put(conn, c);
+            sl_fetch_idle_put(conn, c);
         } else {
             conn_close(conn);
         }
@@ -2036,7 +2036,7 @@ void sl_fetch_stream(FetchCall *c) { c->streaming = true; }
 void sl_fetch_unlimit(FetchCall *c) {
     c->finish_by = UINT64_MAX;
     /* Over HTTP/2, which can leave the connection with nothing on it that frees a place for what waits. Only fetch_h2.c makes a stream. */
-    if (c->stream) fetch_h2_unlimited(c);
+    if (c->stream) sl_fetch_h2_unlimited(c);
 }
 
 /* For an event stream's waits after attempts that fail: from `ms / 2` to `ms`, each as likely as the next. The pick is from the system's random bytes, a system
@@ -2070,7 +2070,7 @@ static void stream_ended(FetchCall *c) {
     FetchConn *conn = c->open;
     c->open = NULL;
     if (c->stream_keeps && nothing_more(conn)) {
-        fetch_idle_put(conn, c);
+        sl_fetch_idle_put(conn, c);
     } else {
         conn_close(conn);
     }
@@ -2094,7 +2094,7 @@ static char *read_piece(FetchCall *c, FetchConn *conn, size_t most, size_t *got,
     while (conn->tls && *got < most && !conn->must_wait) {
         size_t more = 0;
         bool empty = false;
-        const FetchTlsIo io = fetch_tls_ops->read(conn->tls, piece + *got, most - *got, &more, &empty, c->why, sizeof c->why);
+        const FetchTlsIo io = sl_fetch_tls_ops->read(conn->tls, piece + *got, most - *got, &more, &empty, c->why, sizeof c->why);
         /* Anything but more is for the next read_some to find again and say. */
         if (io == FETCH_TLS_WANT_READ) conn->must_wait = true;
         if (io != FETCH_TLS_DONE) break;
@@ -2114,7 +2114,7 @@ static char *read_piece(FetchCall *c, FetchConn *conn, size_t most, size_t *got,
  * `maxBody` and the request's time as a whole body would be. */
 SlString *sl_fetch_next(FetchCall *c) {
     if (c->stream) {
-        SlString *piece = fetch_h2_ops->next(c);
+        SlString *piece = sl_fetch_h2_ops->next(c);
         if (!c->panicked) return piece;
         sl_release(piece);
         panic_again(c);
@@ -2140,7 +2140,7 @@ SlString *sl_fetch_next(FetchCall *c) {
         case STREAM_CHUNKS:
             while (conn->pos < conn->len && !c->chunks.done && !run) {
                 size_t used = 0;
-                const char *wrong = fetch_chunks(&c->chunks, conn->buf + conn->pos, conn->len - conn->pos, (size_t)c->max_head, &used, &from, &run);
+                const char *wrong = sl_fetch_chunks(&c->chunks, conn->buf + conn->pos, conn->len - conn->pos, (size_t)c->max_head, &used, &from, &run);
                 if (wrong) {
                     chunks_wrong(c, wrong);
                     return stream_over(c);
@@ -2181,7 +2181,7 @@ SlString *sl_fetch_next(FetchCall *c) {
             while (at < got && !c->chunks.done) {
                 size_t used = 0, data_len = 0;
                 const char *data = NULL;
-                const char *wrong = fetch_chunks(&c->chunks, piece + at, got - at, (size_t)c->max_head, &used, &data, &data_len);
+                const char *wrong = sl_fetch_chunks(&c->chunks, piece + at, got - at, (size_t)c->max_head, &used, &data, &data_len);
                 if (wrong) {
                     free(piece);
                     chunks_wrong(c, wrong);
@@ -2433,7 +2433,7 @@ static bool ws_send_all(FetchSocket *s, const char *from, size_t len, uint64_t *
     while (len > 0) {
         if (conn->tls) {
             char why[256];
-            const FetchTlsIo wrote = fetch_tls_ops->write(conn->tls, from, len, why, sizeof why);
+            const FetchTlsIo wrote = sl_fetch_tls_ops->write(conn->tls, from, len, why, sizeof why);
             if (wrote == FETCH_TLS_DONE) {
                 *deadline = sl_deadline_ms(s->frame_ms);
                 return true;
@@ -2538,7 +2538,7 @@ static WsFilled ws_client_fill(FetchSocket *s, uint64_t deadline) {
             char why[256];
             size_t got = 0;
             bool empty = false;
-            switch (fetch_tls_ops->read(conn->tls, into, room, &got, &empty, why, sizeof why)) {
+            switch (sl_fetch_tls_ops->read(conn->tls, into, room, &got, &empty, why, sizeof why)) {
             case FETCH_TLS_DONE:
                 conn->len += got;
                 conn->must_wait = empty;
@@ -2579,7 +2579,7 @@ static void ws_client_fail(FetchSocket *s, int code, size_t used, size_t need) {
         s->skip = need;
     } else if (used == 0) {
         s->garbled = true;
-        if (s->conn->tls) fetch_tls_ops->finish(s->conn->tls);
+        if (s->conn->tls) sl_fetch_tls_ops->finish(s->conn->tls);
         sl_io_shutdown(s->conn->fd, SHUT_WR);
     }
 }

@@ -80,11 +80,11 @@ static size_t h1_answer(const Conn *c) {
 
 static void h2_request(Conn *c) {
     uint8_t block[256], frame[H2_FRAME_HEAD + 256];
-    size_t n = hpack_encode(&c->encoder, block, ":method", 7, "GET", 3, HPACK_INDEXED);
-    n += hpack_encode(&c->encoder, block + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
-    n += hpack_encode(&c->encoder, block + n, ":authority", 10, "localhost", 9, HPACK_INDEXED);
-    n += hpack_encode(&c->encoder, block + n, ":path", 5, "/", 1, HPACK_INDEXED);
-    h2_write_head(frame, (uint32_t)n, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, c->next_id);
+    size_t n = sl_hpack_encode(&c->encoder, block, ":method", 7, "GET", 3, HPACK_INDEXED);
+    n += sl_hpack_encode(&c->encoder, block + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
+    n += sl_hpack_encode(&c->encoder, block + n, ":authority", 10, "localhost", 9, HPACK_INDEXED);
+    n += sl_hpack_encode(&c->encoder, block + n, ":path", 5, "/", 1, HPACK_INDEXED);
+    sl_h2_write_head(frame, (uint32_t)n, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, c->next_id);
     memcpy(frame + H2_FRAME_HEAD, block, n);
     send_all(c->fd, frame, H2_FRAME_HEAD + n);
     c->next_id += 2;
@@ -100,23 +100,23 @@ static void h2_frames(Conn *c) {
         H2Frame f;
         uint32_t code;
         const char *why;
-        const int64_t size = h2_next_frame((uint8_t *)c->in + at, c->len - at, 1 << 20, &f, &code, &why);
+        const int64_t size = sl_h2_next_frame((uint8_t *)c->in + at, c->len - at, 1 << 20, &f, &code, &why);
         if (size <= 0) break;
         const uint8_t *p = (uint8_t *)c->in + at + H2_FRAME_HEAD;
         if (f.type == H2_SETTINGS && !(f.flags & H2_ACK)) {
             uint8_t ack[H2_FRAME_HEAD];
-            h2_write_head(ack, 0, H2_SETTINGS, H2_ACK, 0);
+            sl_h2_write_head(ack, 0, H2_SETTINGS, H2_ACK, 0);
             send_all(c->fd, ack, sizeof ack);
         } else if (f.type == H2_HEADERS) {
             const uint8_t *content;
             size_t len;
-            if (h2_frame_content(&f, p, &content, &len, &why)) (void)hpack_decode(&c->decoder, content, len, ignore, NULL);
+            if (sl_h2_frame_content(&f, p, &content, &len, &why)) (void)sl_hpack_decode(&c->decoder, content, len, ignore, NULL);
         } else if (f.type == H2_DATA && f.length > 0) {
             /* Window back for what came, so nothing ever waits for it. */
             uint8_t up[2 * (H2_FRAME_HEAD + 4)];
             const uint32_t n = f.length;
             for (int i = 0; i < 2; i++) {
-                h2_write_head(up + i * 13, 4, H2_WINDOW_UPDATE, 0, i == 0 ? 0 : f.stream);
+                sl_h2_write_head(up + i * 13, 4, H2_WINDOW_UPDATE, 0, i == 0 ? 0 : f.stream);
                 up[i * 13 + 9] = (uint8_t)(n >> 24), up[i * 13 + 10] = (uint8_t)(n >> 16), up[i * 13 + 11] = (uint8_t)(n >> 8), up[i * 13 + 12] = (uint8_t)n;
             }
             send_all(c->fd, up, sizeof up);
@@ -152,12 +152,12 @@ int main(int argc, char **argv) {
         c->fd = dial(port);
         polls[i] = (struct pollfd){c->fd, POLLIN, 0};
         if (h2) {
-            hpack_encoder_init(&c->encoder, 4096);
-            hpack_decoder_init(&c->decoder, 4096);
+            sl_hpack_encoder_init(&c->encoder, 4096);
+            sl_hpack_decoder_init(&c->decoder, 4096);
             c->next_id = 1;
             uint8_t settings[H2_FRAME_HEAD + 6];
-            h2_write_head(settings, 6, H2_SETTINGS, 0, 0);
-            h2_write_setting(settings + H2_FRAME_HEAD, H2_SET_WINDOW, 1 << 30);
+            sl_h2_write_head(settings, 6, H2_SETTINGS, 0, 0);
+            sl_h2_write_setting(settings + H2_FRAME_HEAD, H2_SET_WINDOW, 1 << 30);
             send_all(c->fd, H2_PREFACE, H2_PREFACE_LEN);
             send_all(c->fd, settings, sizeof settings);
             for (int k = 0; k < depth; k++) h2_request(c);

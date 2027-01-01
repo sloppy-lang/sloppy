@@ -65,7 +65,7 @@ done
 carried build/sloppy tests/image/plain.slop "$work/plain.carries"
 if [ -s "$work/plain.carries" ] && ! grep -q -E 'sl_http_h2|serveStreams' "$work/plain.carries"; then pass "a plain server has nothing of HTTP/2"; else fail "a plain server has something of HTTP/2"; fi
 if LC_ALL=C grep -qaP 'Date: %s\r\nTransfer-Encoding' "$work/plain"; then fail "a plain server has trailers in it"; else pass "nor does it have trailers"; fi
-if nm "$work/server" 2>/dev/null | grep -q hpack_decode; then pass "a server that asks for HTTP/2 has it"; else fail "a server that asks for HTTP/2 has it"; fi
+if nm "$work/server" 2>/dev/null | grep -q sl_hpack_decode; then pass "a server that asks for HTTP/2 has it"; else fail "a server that asks for HTTP/2 has it"; fi
 
 start() { # a name for its files, the server, then its environment as NAME=value. Sets `pid`, `port`, `tport` and `oport`.
     local name=$1 server=$2
@@ -279,7 +279,7 @@ part_fetch() {
 
 # fetch without TLS, by prior knowledge: against this server, and against node's, which is HTTP/2 by prior knowledge only.
 part_plain-fetch() {
-    if nm "$work/plain-client" 2>/dev/null | grep -q hpack_decode; then pass "a client with \`plain: fetch.http2()\` has HTTP/2"; else fail "a client with \`plain: fetch.http2()\` has HTTP/2"; fi
+    if nm "$work/plain-client" 2>/dev/null | grep -q sl_hpack_decode; then pass "a client with \`plain: fetch.http2()\` has HTTP/2"; else fail "a client with \`plain: fetch.http2()\` has HTTP/2"; fi
     if ldd "$work/plain-client" 2>/dev/null | grep -q libssl; then fail "a client with \`plain: fetch.http2()\` links OpenSSL"; else pass "and doesn't link OpenSSL for it"; fi
     start plain-fetch "$work/server"
     if "$work/plain-client" sloppy "$port" "$oport" >"$work/plain-fetch.log" 2>&1 && ! grep -q '^FAILED' "$work/plain-fetch.log"; then

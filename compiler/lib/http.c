@@ -70,7 +70,7 @@ static const unsigned char TCHAR[256] = {
     ['*'] = 1, ['+'] = 1, ['-'] = 1, ['.'] = 1, ['^'] = 1, ['_'] = 1, ['`'] = 1, ['|'] = 1, ['~'] = 1,
 };
 
-int64_t http_scan_head(const char *data, size_t len, size_t *from) {
+int64_t sl_http_scan_head(const char *data, size_t len, size_t *from) {
     size_t i = *from;
     for (;;) {
         const char *newline = i < len ? memchr(data + i, '\n', len - i) : NULL;
@@ -116,7 +116,7 @@ static size_t line_end_at(const char *d, size_t at, size_t len) {
     }
 }
 
-int http_parse_head(const char *d, size_t len, HttpHead *h) {
+int sl_http_parse_head(const char *d, size_t len, HttpHead *h) {
     memset(h, 0, sizeof *h);
     const size_t line_end = line_end_at(d, 0, len);
     if (line_end + 1 >= len) return 400;
@@ -305,7 +305,7 @@ static int hex_digit(unsigned char ch) {
 }
 
 /* Every server has this, as any can be sent a chunked body, so it's built for size: what it does for each byte of data is a memmove. */
-__attribute__((cold, minsize)) int http_dechunk(HttpChunks *s, char *d, size_t len, size_t *in_at, size_t *out_at, uint64_t most, size_t most_trailers) {
+__attribute__((cold, minsize)) int sl_http_dechunk(HttpChunks *s, char *d, size_t len, size_t *in_at, size_t *out_at, uint64_t most, size_t most_trailers) {
     size_t in = *in_at, out = *out_at;
     int status = 0;
     while (status == 0 && in < len) {
@@ -566,7 +566,7 @@ int64_t sl_http_listen(SlString *host, int64_t port, int64_t workers) {
     return bound_count++;
 }
 
-const HttpTlsOps *http_tls_ops;
+const HttpTlsOps *sl_http_tls_ops;
 
 void sl_http_use_tls(int64_t id, int64_t config) { bound[id].tls = config; }
 
@@ -902,7 +902,7 @@ int64_t sl_http_bodies_held(int64_t id) { return id >= 0 && id < atomic_load(&bo
 HttpConn *sl_http_open(int64_t id, int64_t fd, int64_t max_head, int64_t max_body, int64_t read_timeout_ms, int64_t idle_timeout_ms) {
     HttpConn *c = calloc(1, sizeof *c);
     char *buf = c ? malloc(INITIAL_BUFFER) : NULL;
-    if (buf && bound[id].tls) c->tls = http_tls_ops->open(bound[id].tls, (int)fd);
+    if (buf && bound[id].tls) c->tls = sl_http_tls_ops->open(bound[id].tls, (int)fd);
     if (!buf || (bound[id].tls && !c->tls)) {
         free(buf);
         free(c);
@@ -929,8 +929,8 @@ HttpConn *sl_http_open(int64_t id, int64_t fd, int64_t max_head, int64_t max_bod
 
 void sl_http_close(HttpConn *c) {
     if (c->tls) {
-        http_tls_ops->finish(c->tls);
-        http_tls_ops->close(c->tls);
+        sl_http_tls_ops->finish(c->tls);
+        sl_http_tls_ops->close(c->tls);
     }
     sl_fd_forget(c->fd);
     sl_io_close(c->fd);
@@ -1003,7 +1003,7 @@ static bool tls_handshake(HttpConn *c) {
     const uint64_t deadline = sl_deadline_ms(c->read_timeout_ms);
     c->idle = true;
     for (;;) {
-        const HttpTlsIo done = http_tls_ops->handshake(c->tls);
+        const HttpTlsIo done = sl_http_tls_ops->handshake(c->tls);
         if (done == HTTP_TLS_OK) break;
         if (done != HTTP_TLS_WANT_READ && done != HTTP_TLS_WANT_WRITE) return false;
         if (sl_fd_wait(c->fd, done == HTTP_TLS_WANT_WRITE, deadline) != SL_FD_READY) return false;
@@ -1026,7 +1026,7 @@ static Filled fill(HttpConn *c, uint64_t deadline) {
         if (c->tls) {
             size_t got = 0;
             bool empty = false;
-            switch (http_tls_ops->read(c->tls, c->buf + c->len, c->cap - c->len, &got, &empty)) {
+            switch (sl_http_tls_ops->read(c->tls, c->buf + c->len, c->cap - c->len, &got, &empty)) {
             case HTTP_TLS_OK:
                 c->len += got;
                 c->must_wait = empty;
@@ -1101,7 +1101,7 @@ static bool wait_to_send(HttpConn *c, bool write, uint64_t *deadline) {
 
 /* Whether what's written to the socket goes as it is: on a plain connection, and over TLS once the kernel has the keys, as kTLS has it, when it's encrypted on
  * its way out. Then a file goes with sendfile, a head before it with a write of its own, and the waiting and the deadline are the same either way. */
-static bool kernel_sends(HttpConn *c) { return !c->tls || http_tls_ops->kernel_sends(c->tls); }
+static bool kernel_sends(HttpConn *c) { return !c->tls || sl_http_tls_ops->kernel_sends(c->tls); }
 
 /*
  * Says this side is done with a connection: TLS's close_notify, then the FIN. Over kTLS, what's been written can still be in the kernel's tls layer, which
@@ -1114,9 +1114,9 @@ static bool kernel_sends(HttpConn *c) { return !c->tls || http_tls_ops->kernel_s
  */
 static void finish_sending(HttpConn *c) {
     if (c->tls && kernel_sends(c) && !sl_unwinding) {
-        http_tls_ops->finish_sent(c->tls, c->read_timeout_ms);
+        sl_http_tls_ops->finish_sent(c->tls, c->read_timeout_ms);
     } else if (c->tls) {
-        http_tls_ops->finish(c->tls);
+        sl_http_tls_ops->finish(c->tls);
     }
     sl_io_shutdown(c->fd, SHUT_WR);
 }
@@ -1128,7 +1128,7 @@ static void finish_sending(HttpConn *c) {
 static bool tls_send(HttpConn *c, const char *from, size_t len, uint64_t *deadline) {
     if (len == 0) return true;
     for (;;) {
-        const HttpTlsIo write = http_tls_ops->write(c->tls, from, len);
+        const HttpTlsIo write = sl_http_tls_ops->write(c->tls, from, len);
         if (write == HTTP_TLS_OK) return true;
         if (write != HTTP_TLS_WANT_READ && write != HTTP_TLS_WANT_WRITE) return false;
         if (!wait_to_send(c, write == HTTP_TLS_WANT_WRITE, deadline)) return false;
@@ -1233,11 +1233,11 @@ static const char *status_text(int64_t status) {
  * connection, and that can lose what it hasn't read yet. A client sending flat out doesn't make this stop other tasks, or take longer. */
 __attribute__((always_inline)) static inline void linger(HttpConn *c) {
     finish_sending(c);
-    http_discard_reads(c->fd, sl_now_ns() + LINGER_NS);
+    sl_http_discard_reads(c->fd, sl_now_ns() + LINGER_NS);
 }
 
 /* A small buffer, as an event stream's task waits in this for as long as its client stays, and what's read is thrown away. */
-void http_discard_reads(int fd, uint64_t deadline) {
+void sl_http_discard_reads(int fd, uint64_t deadline) {
     char discard[256];
     while (!deadline || sl_now_ns() < deadline) {
         const ssize_t got = sl_io_read(fd, discard, sizeof discard);
@@ -1261,7 +1261,7 @@ static int64_t reject(HttpConn *c, int status) {
 
 /* What leaves a body over `max_body` on its connection for its route to read, set by the first route that reads one, so a server with none has none of it. It isn't
  * `static`, as the compiler would then see the one function it's ever set to and call that. */
-bool (*http_large_taker)(HttpConn *c, int64_t routes);
+bool (*sl_http_large_taker)(HttpConn *c, int64_t routes);
 
 /* Tells a client that's waiting to be asked for its body to send it. HTTP/1.0 has no interim responses. */
 static bool say_continue(HttpConn *c) {
@@ -1277,7 +1277,7 @@ static int conn_dechunk(HttpConn *c, uint64_t most) {
     char *d = c->buf + c->pos;
     size_t in = c->body_end, out = c->body_end;
     const size_t end = c->len - c->pos;
-    const int got = http_dechunk(&c->chunks, d, end, &in, &out, most, (size_t)c->max_head);
+    const int got = sl_http_dechunk(&c->chunks, d, end, &in, &out, most, (size_t)c->max_head);
     memmove(d + out, d + in, end - in);
     c->len = c->pos + out + (end - in);
     c->body_end = out;
@@ -1401,7 +1401,7 @@ int64_t sl_http_next(HttpConn *c, int64_t large) {
     int64_t found;
     int64_t skipped = 0;
     for (;;) {
-        found = http_scan_head(c->buf + c->pos, c->len - c->pos, &c->scanned);
+        found = sl_http_scan_head(c->buf + c->pos, c->len - c->pos, &c->scanned);
         if (found == 2) { /* a stray CRLF before the request, which RFC 9112 says to ignore, but not forever */
             c->pos += 2;
             c->scanned = 0;
@@ -1427,7 +1427,7 @@ int64_t sl_http_next(HttpConn *c, int64_t large) {
         return reject(c, (int)-found);
     }
     if (found > c->max_head) return reject(c, 431);
-    int status = http_parse_head(c->buf + c->pos, (size_t)found, &c->head);
+    int status = sl_http_parse_head(c->buf + c->pos, (size_t)found, &c->head);
     if (status != 0) return reject(c, status);
     c->head_len = (size_t)found;
     if (c->head.chunked) {
@@ -1442,11 +1442,11 @@ int64_t sl_http_next(HttpConn *c, int64_t large) {
         /* How long it is isn't known until all of it has arrived, so one for an upload route is always left for that route, whatever its length. */
         memset(&c->chunks, 0, sizeof c->chunks);
         c->body_end = c->head_len;
-        if (large && http_large_taker(c, large)) return 1;
+        if (large && sl_http_large_taker(c, large)) return 1;
         return read_chunked(c, deadline);
     }
     if (c->head.content_length > c->max_body) {
-        if (!large || !http_large_taker(c, large)) return reject(c, 413);
+        if (!large || !sl_http_large_taker(c, large)) return reject(c, 413);
         return 1;
     }
 
@@ -1898,7 +1898,7 @@ static int open_named(SlString *named, int64_t *size, char *tag, size_t room, co
     *plain = false;
     SlString after_trailers;
     size_t trailers_len;
-    (void)http_trailers(named, &trailers_len, &after_trailers);
+    (void)sl_http_trailers(named, &trailers_len, &after_trailers);
     SlString *spec = &after_trailers;
     if (spec->len > 0 && spec->bytes[0] == 'p') {
         SlString *path = sl_string_copy(spec->bytes + 1, spec->len - 1);
@@ -2022,10 +2022,10 @@ static bool respond_file(HttpConn *c, int64_t status, SlString *headers, SlStrin
 /* Set by what makes a response with a file in it, so a server that never sends one has none of the above. It isn't `static`, as the compiler would then see the
  * one function it's ever set to and call that. Unset, there's no such response to send. Every worker sets it to the same thing, so it's atomic only so that
  * isn't a race. */
-_Atomic(bool (*)(HttpConn *, int64_t, SlString *, SlString *, SlString *)) http_file_responder;
+_Atomic(bool (*)(HttpConn *, int64_t, SlString *, SlString *, SlString *)) sl_http_file_responder;
 
 bool sl_http_respond_file(HttpConn *c, int64_t status, SlString *headers, SlString *body, SlString *file) {
-    bool (*respond)(HttpConn *, int64_t, SlString *, SlString *, SlString *) = atomic_load_explicit(&http_file_responder, memory_order_relaxed);
+    bool (*respond)(HttpConn *, int64_t, SlString *, SlString *, SlString *) = atomic_load_explicit(&sl_http_file_responder, memory_order_relaxed);
     return respond ? respond(c, status, headers, body, file) : sl_http_respond(c, status, headers, body);
 }
 
@@ -2038,14 +2038,14 @@ static bool respond_file_or_body(HttpConn *c, int64_t status, SlString *headers,
 /* Unless trailers came first, whose responder sends files too. */
 void sl_http_sends_files(void) {
     bool (*none)(HttpConn *, int64_t, SlString *, SlString *, SlString *) = NULL;
-    atomic_compare_exchange_strong(&http_file_responder, &none, respond_file_or_body);
+    atomic_compare_exchange_strong(&sl_http_file_responder, &none, respond_file_or_body);
 }
 
 /*
  * Trailers, which a response's spec holds in front of any file it names, as `t`, their length, `:` and the lines. Over HTTP/1.1 they need a chunked body, so a
  * body in memory goes as one chunk with them after it. A client of HTTP/1.0, a `HEAD`, a status with no body and a file all get the response without them.
  */
-const char *http_trailers(SlString *spec, size_t *len, SlString *rest) {
+const char *sl_http_trailers(SlString *spec, size_t *len, SlString *rest) {
     *rest = (SlString){.len = spec->len, .bytes = spec->bytes};
     if (spec->len < 3 || spec->bytes[0] != 't') return NULL;
     char *after;
@@ -2060,12 +2060,12 @@ const char *http_trailers(SlString *spec, size_t *len, SlString *rest) {
 static bool respond_trailed(HttpConn *c, int64_t status, SlString *headers, SlString *body, SlString *spec) {
     SlString rest;
     size_t len = 0;
-    const char *lines = http_trailers(spec, &len, &rest);
+    const char *lines = sl_http_trailers(spec, &len, &rest);
     const bool any = has_body(c, status) && !c->head.http10;
     if (rest.len > 0 && body->len == 0 && status != 204 && status != 205 && status != 304) return respond_file(c, status, headers, &rest);
     if (!lines || !any) return sl_http_respond(c, status, headers, body);
     const bool keep_alive = keeps_alive(c);
-    SlString *date = http_date_now();
+    SlString *date = sl_http_date_now();
     char start[160], size[24];
     /* Arrays, which a server without trailers doesn't have, where a literal stays with the rest. */
     static const char START[] = "HTTP/1.1 %d %s\r\nDate: %s\r\nTransfer-Encoding: chunked\r\n%s", SIZE[] = "%llx\r\n", LAST[] = "0\r\n";
@@ -2091,10 +2091,10 @@ static bool respond_trailed(HttpConn *c, int64_t status, SlString *headers, SlSt
 
 /* A spec with `line` added to its trailers, and responses sent with what trailers say from here on. */
 SlString *sl_http_trailed(SlString *spec, SlString *line) {
-    atomic_store_explicit(&http_file_responder, respond_trailed, memory_order_relaxed);
+    atomic_store_explicit(&sl_http_file_responder, respond_trailed, memory_order_relaxed);
     SlString rest;
     size_t len = 0;
-    const char *lines = http_trailers(spec, &len, &rest);
+    const char *lines = sl_http_trailers(spec, &len, &rest);
     SlBuilder b;
     sl_b_init(&b);
     char count[24];
@@ -2226,30 +2226,30 @@ SlString *sl_http_answering_protocol(int64_t serial) {
 }
 
 /* What only http_h2.c calls, so a server without it has none of it. */
-const HttpH2Ops *http_h2_ops;
+const HttpH2Ops *sl_http_h2_ops;
 
-bool http_stopping(int64_t id) { return atomic_load_explicit(&bound_first[id].stopping, memory_order_relaxed); }
+bool sl_http_stopping(int64_t id) { return atomic_load_explicit(&bound_first[id].stopping, memory_order_relaxed); }
 
-void http_held_more(HttpConn *c, int64_t more) { atomic_fetch_add_explicit(&bound_first[c->id].held, more, memory_order_relaxed); }
+void sl_http_held_more(HttpConn *c, int64_t more) { atomic_fetch_add_explicit(&bound_first[c->id].held, more, memory_order_relaxed); }
 
-bool http_over_budget(HttpConn *c, int64_t mine) {
+bool sl_http_over_budget(HttpConn *c, int64_t mine) {
     const int64_t all = atomic_load_explicit(&bound_first[c->id].held, memory_order_relaxed);
     return all > bound_first[c->id].max_held && all != mine && all - ahead_of(c->id) > bound_first[c->id].max_held;
 }
 
-void http_unhold(HttpConn *c) { unhold(c); }
+void sl_http_unhold(HttpConn *c) { unhold(c); }
 
-void http_count_refused(int status, int64_t by) {
+void sl_http_count_refused(int status, int64_t by) {
     if (status >= 400 && status < 600) atomic_fetch_add_explicit(&refused[status - 400], by, memory_order_relaxed);
 }
 
-SlString *http_date_now(void) {
+SlString *sl_http_date_now(void) {
     size_t len;
     const char *text = date_now(&len);
     return sl_string_copy(text, (int64_t)len);
 }
 
-int http_open_file(SlString *spec, SlString **headers, int64_t *size) {
+int sl_http_open_file(SlString *spec, SlString **headers, int64_t *size) {
     int64_t mtime_s = 0;
     char tag[64];
     const char *was;
@@ -2267,14 +2267,14 @@ int http_open_file(SlString *spec, SlString **headers, int64_t *size) {
 
 void sl_http_h2_offer(int64_t id) {
     Bound *b = bound_at(id);
-    if (b && b->tls && http_tls_ops->offer_h2) http_tls_ops->offer_h2(b->tls);
+    if (b && b->tls && sl_http_tls_ops->offer_h2) sl_http_tls_ops->offer_h2(b->tls);
 }
 
 /* A stream counts as having nothing to do, so a stop ends it at once. Nothing's sent yet: `headers` go with what's first written. */
 int64_t sl_http_stream_open(SlString *headers, int64_t serial) {
     HttpConn *c = answering(serial);
     if (!c) return 0;
-    if (c->h2s) return http_h2_ops->stream_open(c, headers);
+    if (c->h2s) return sl_http_h2_ops->stream_open(c, headers);
     stream_socket_options(c->fd);
     c->idle = true; /* a stream */
     if (bound[c->id].ending_idle) end_idle(c);
@@ -2312,7 +2312,7 @@ void sl_http_stream_last_chunk(int64_t stream) {
     if (!c->chunked) return;
     c->chunked = false;
     if (c->h2s) {
-        http_h2_ops->stream_end(c, true);
+        sl_http_h2_ops->stream_end(c, true);
         return;
     }
     SlString *const last = sl_string_copy("0\r\n\r\n", 5);
@@ -2379,7 +2379,7 @@ static void give_writing(HttpConn *c) {
 void sl_http_stream_write(int64_t stream, SlString *text) {
     HttpConn *c = (HttpConn *)(intptr_t)stream;
     if (c->h2s) {
-        http_h2_ops->stream_write(c, text);
+        sl_http_h2_ops->stream_write(c, text);
         return;
     }
     if (!take_writing(c)) return;
@@ -2415,16 +2415,16 @@ void sl_http_stream_write(int64_t stream, SlString *text) {
  * more requests that won't be answered. So TLS never hears of it, and has nothing to do to send: what's sending can't want to read, which would take this task's place at the descriptor. */
 void sl_http_stream_wait(int64_t stream) {
     if (((HttpConn *)(intptr_t)stream)->h2s) {
-        http_h2_ops->stream_wait((HttpConn *)(intptr_t)stream);
+        sl_http_h2_ops->stream_wait((HttpConn *)(intptr_t)stream);
         return;
     }
-    http_discard_reads(((HttpConn *)(intptr_t)stream)->fd, 0);
+    sl_http_discard_reads(((HttpConn *)(intptr_t)stream)->fd, 0);
 }
 
 void sl_http_stream_hang_up(int64_t stream) {
     HttpConn *c = (HttpConn *)(intptr_t)stream;
     if (c->h2s) {
-        http_h2_ops->stream_hang_up(c);
+        sl_http_h2_ops->stream_hang_up(c);
     } else {
         end_idle(c);
     }
@@ -2435,7 +2435,7 @@ void sl_http_stream_hang_up(int64_t stream) {
 void sl_http_stream_end(int64_t stream) {
     HttpConn *c = (HttpConn *)(intptr_t)stream;
     if (c->h2s) {
-        http_h2_ops->stream_end(c, !c->chunked);
+        sl_http_h2_ops->stream_end(c, !c->chunked);
         return;
     }
     if (c->stream_head) {
@@ -2645,7 +2645,7 @@ static Filled ws_fill(HttpConn *c, uint64_t deadline) {
         }
         size_t got = 0;
         bool empty = false;
-        switch (http_tls_ops->read(c->tls, c->buf + c->len, c->cap - c->len, &got, &empty)) {
+        switch (sl_http_tls_ops->read(c->tls, c->buf + c->len, c->cap - c->len, &got, &empty)) {
         case HTTP_TLS_OK:
             c->len += got;
             c->must_wait = empty;
@@ -2679,7 +2679,7 @@ static bool ws_send_all(HttpConn *c, struct iovec *iov, int count, uint64_t dead
         /* A piece at a time, as `tls_send_all` hands OpenSSL one, so the deadline moves on between pieces, and while it waits as the client takes some. */
         for (size_t at = 0; at < iov[i].iov_len;) {
             const size_t piece = iov[i].iov_len - at < TLS_PIECE ? iov[i].iov_len - at : TLS_PIECE;
-            const HttpTlsIo write = http_tls_ops->write(c->tls, (const char *)iov[i].iov_base + at, piece);
+            const HttpTlsIo write = sl_http_tls_ops->write(c->tls, (const char *)iov[i].iov_base + at, piece);
             if (write == HTTP_TLS_OK) {
                 at += piece;
                 deadline = sending_deadline(c);
@@ -3015,7 +3015,7 @@ int64_t sl_http_large_route(int64_t before, SlString *method, SlString *pattern)
     memcpy(r->text + r->method_len, pattern->bytes, r->pattern_len);
     r->made_before = atomic_load(&large_routes);
     while (!atomic_compare_exchange_weak(&large_routes, &r->made_before, r)) {}
-    http_large_taker = take_large;
+    sl_http_large_taker = take_large;
     return (int64_t)(intptr_t)r;
 }
 
@@ -3192,7 +3192,7 @@ static int mp_more(HttpMultipart *m) {
     /* Each piece has as long as a whole request does, and all of it has the reader's own limit. */
     uint64_t deadline = sl_deadline_ms(m->wait_ms ? m->wait_ms : c->read_timeout_ms);
     if (m->deadline < deadline) deadline = m->deadline;
-    switch (c->h2s ? http_h2_ops->fill(c, deadline, m->max_total) : fill(c, deadline)) {
+    switch (c->h2s ? sl_http_h2_ops->fill(c, deadline, m->max_total) : fill(c, deadline)) {
     case FILL_DATA:
         /* What's waiting to be read counts against the budget, and never turns this away, as it's never more than the window. */
         (void)hold(c, (int64_t)(c->len - c->pos - c->head_len));
@@ -3741,7 +3741,7 @@ static bool keep(HttpMultipart *m, int64_t now) {
             const int64_t room = first->max_held / 4 - (atomic_load_explicit(all_ahead, memory_order_relaxed) - m->ahead);
             if (ahead > room) ahead = room > m->ahead ? room : m->ahead;
         }
-        ahead = http_h2_ops->reserve(m->kept_c, ahead, m->ahead);
+        ahead = sl_http_h2_ops->reserve(m->kept_c, ahead, m->ahead);
         atomic_fetch_add_explicit(all_ahead, ahead - m->ahead, memory_order_relaxed);
         m->ahead = ahead;
         now = (now > m->given ? m->given : now) + ahead;
@@ -3759,7 +3759,7 @@ static bool keep(HttpMultipart *m, int64_t now) {
  * let a hundred prefixes of a few bytes each take the whole budget. */
 static int64_t counted(const HttpMultipart *m) {
     if (m->whole <= m->given) return m->given;
-    const int64_t can = m->kept_h2 ? http_h2_ops->window(m->kept_c) : 0;
+    const int64_t can = m->kept_h2 ? sl_http_h2_ops->window(m->kept_c) : 0;
     return m->whole - m->given < can ? m->whole : m->given + can;
 }
 

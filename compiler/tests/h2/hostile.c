@@ -38,10 +38,10 @@ static int dial(void) {
     }
     const int on = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
-    hpack_encoder_free(&encoder);
-    hpack_decoder_free(&decoder);
-    hpack_encoder_init(&encoder, 4096);
-    hpack_decoder_init(&decoder, 4096);
+    sl_hpack_encoder_free(&encoder);
+    sl_hpack_decoder_free(&decoder);
+    sl_hpack_encoder_init(&encoder, 4096);
+    sl_hpack_decoder_init(&decoder, 4096);
     return fd;
 }
 
@@ -60,7 +60,7 @@ static bool send_all(int fd, const void *data, size_t len) {
 
 static bool frame(int fd, uint8_t type, uint8_t flags, uint32_t stream, const void *payload, size_t len) {
     uint8_t head[H2_FRAME_HEAD];
-    h2_write_head(head, (uint32_t)len, type, flags, stream);
+    sl_h2_write_head(head, (uint32_t)len, type, flags, stream);
     return send_all(fd, head, sizeof head) && (len == 0 || send_all(fd, payload, len));
 }
 
@@ -71,21 +71,21 @@ static bool u32_frame(int fd, uint8_t type, uint32_t stream, uint32_t value) {
 
 static bool start(int fd, uint32_t window) {
     uint8_t settings[12];
-    size_t n = h2_write_setting(settings, H2_SET_ENABLE_PUSH, 0);
-    if (window != H2_DEFAULT_WINDOW) n += h2_write_setting(settings + n, H2_SET_WINDOW, window);
+    size_t n = sl_h2_write_setting(settings, H2_SET_ENABLE_PUSH, 0);
+    if (window != H2_DEFAULT_WINDOW) n += sl_h2_write_setting(settings + n, H2_SET_WINDOW, window);
     return send_all(fd, H2_PREFACE, H2_PREFACE_LEN) && frame(fd, H2_SETTINGS, 0, 0, settings, n);
 }
 
 /* A request's header block, with `extra` bytes of one more header to make it as big as wanted. */
 static size_t request_block(uint8_t *out, const char *method, const char *path, size_t extra) {
-    size_t n = hpack_encode(&encoder, out, ":method", 7, method, strlen(method), HPACK_INDEXED);
-    n += hpack_encode(&encoder, out + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
-    n += hpack_encode(&encoder, out + n, ":authority", 10, "localhost", 9, HPACK_INDEXED);
-    n += hpack_encode(&encoder, out + n, ":path", 5, path, strlen(path), HPACK_PLAIN);
+    size_t n = sl_hpack_encode(&encoder, out, ":method", 7, method, strlen(method), HPACK_INDEXED);
+    n += sl_hpack_encode(&encoder, out + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
+    n += sl_hpack_encode(&encoder, out + n, ":authority", 10, "localhost", 9, HPACK_INDEXED);
+    n += sl_hpack_encode(&encoder, out + n, ":path", 5, path, strlen(path), HPACK_PLAIN);
     if (extra) {
         char *value = malloc(extra);
         memset(value, 'v', extra);
-        n += hpack_encode(&encoder, out + n, "x-padding", 9, value, extra, HPACK_PLAIN);
+        n += sl_hpack_encode(&encoder, out + n, "x-padding", 9, value, extra, HPACK_PLAIN);
         free(value);
     }
     return n;
@@ -135,7 +135,7 @@ static Heard listen_for(int fd, int seconds, bool (*until)(const Heard *, void *
             H2Frame f;
             uint32_t code;
             const char *why;
-            const int64_t size = h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
+            const int64_t size = sl_h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
             if (size <= 0) break;
             const uint8_t *p = (uint8_t *)in + H2_FRAME_HEAD;
             if (f.type == H2_SETTINGS && !(f.flags & H2_ACK)) (void)frame(fd, H2_SETTINGS, H2_ACK, 0, NULL, 0);
@@ -152,7 +152,7 @@ static Heard listen_for(int fd, int seconds, bool (*until)(const Heard *, void *
                 const uint8_t *content;
                 size_t len;
                 status_of = -1;
-                if (h2_frame_content(&f, p, &content, &len, &why) && !hpack_decode(&decoder, content, len, on_field, NULL) && status_of > 0) {
+                if (sl_h2_frame_content(&f, p, &content, &len, &why) && !sl_hpack_decode(&decoder, content, len, on_field, NULL) && status_of > 0) {
                     h.status = status_of;
                     h.statuses++;
                 }
@@ -177,11 +177,11 @@ static Heard listen_for(int fd, int seconds, bool (*until)(const Heard *, void *
 
 static void say(const Heard *h) {
     if (h->goaway >= 0) {
-        printf("goaway %s (%s)\n", h2_error_name((uint32_t)h->goaway), h->why);
+        printf("goaway %s (%s)\n", sl_h2_error_name((uint32_t)h->goaway), h->why);
     } else if (h->status >= 0) {
         printf("status %d\n", h->status);
     } else if (h->reset >= 0) {
-        printf("reset %s\n", h2_error_name((uint32_t)h->reset));
+        printf("reset %s\n", sl_h2_error_name((uint32_t)h->reset));
     } else if (h->closed) {
         printf("closed\n");
     } else {
@@ -230,7 +230,7 @@ static void fuzz_one(void) {
         switch (i == 0 ? 0 : next() % 10) {
         case 0:
             type = H2_SETTINGS;
-            len = h2_write_setting(payload, (uint16_t)(1 + next() % 7), (uint32_t)(next() % 3 == 0 ? next() : next() % 70000));
+            len = sl_h2_write_setting(payload, (uint16_t)(1 + next() % 7), (uint32_t)(next() % 3 == 0 ? next() : next() % 70000));
             break;
         case 1:
         case 2:
@@ -287,7 +287,7 @@ static void fuzz_one(void) {
             memset(payload, 0, 5);
             break;
         }
-        h2_write_head(out + n, (uint32_t)len, type, flags, id);
+        sl_h2_write_head(out + n, (uint32_t)len, type, flags, id);
         memcpy(out + n + H2_FRAME_HEAD, payload, len);
         const size_t start = n;
         n += H2_FRAME_HEAD + len;
@@ -320,7 +320,7 @@ static void slow_reader(const char *path, size_t total) {
     const int fd = dial();
     start(fd, H2_DEFAULT_WINDOW);
     H2Settings peer;
-    h2_settings_default(&peer);
+    sl_h2_settings_default(&peer);
     int64_t conn_window = H2_DEFAULT_WINDOW, stream_window = H2_DEFAULT_WINDOW;
     bool seen = false, ended = false, updated = false;
     size_t sent = 0, held = 0, back = 0;
@@ -332,12 +332,12 @@ static void slow_reader(const char *path, size_t total) {
             H2Frame f;
             uint32_t code;
             const char *why;
-            const int64_t size = h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
+            const int64_t size = sl_h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
             if (size <= 0) break;
             const uint8_t *p = (uint8_t *)in + H2_FRAME_HEAD;
             if (f.type == H2_SETTINGS && !(f.flags & H2_ACK)) {
                 const uint32_t before = peer.window;
-                (void)h2_read_settings(p, f.length, &peer, &why);
+                (void)sl_h2_read_settings(p, f.length, &peer, &why);
                 stream_window += (int64_t)peer.window - before;
                 (void)frame(fd, H2_SETTINGS, H2_ACK, 0, NULL, 0);
                 if (!seen) {
@@ -361,7 +361,7 @@ static void slow_reader(const char *path, size_t total) {
                 const uint8_t *content;
                 size_t len;
                 status_of = -1;
-                if (h2_frame_content(&f, p, &content, &len, &why) && !hpack_decode(&decoder, content, len, on_field, NULL) && status_of > 0) status = status_of;
+                if (sl_h2_frame_content(&f, p, &content, &len, &why) && !sl_hpack_decode(&decoder, content, len, on_field, NULL) && status_of > 0) status = status_of;
                 if (f.flags & H2_END_STREAM) ended = true;
             } else if (f.type == H2_DATA) {
                 back += f.length;
@@ -371,7 +371,7 @@ static void slow_reader(const char *path, size_t total) {
                 }
                 if (f.flags & H2_END_STREAM) ended = true;
             } else if (f.type == H2_RST_STREAM || f.type == H2_GOAWAY) {
-                printf("%s %s\n", f.type == H2_GOAWAY ? "goaway" : "reset", h2_error_name((uint32_t)p[f.type == H2_GOAWAY ? 7 : 3]));
+                printf("%s %s\n", f.type == H2_GOAWAY ? "goaway" : "reset", sl_h2_error_name((uint32_t)p[f.type == H2_GOAWAY ? 7 : 3]));
                 return;
             }
             memmove(in, in + size, in_len - (size_t)size);
@@ -411,8 +411,8 @@ int main(int argc, char **argv) {
     }
     port = atoi(argv[1]);
     const char *what = argv[2];
-    hpack_encoder_init(&encoder, 4096);
-    hpack_decoder_init(&decoder, 4096);
+    sl_hpack_encoder_init(&encoder, 4096);
+    sl_hpack_decoder_init(&decoder, 4096);
     setvbuf(stdout, NULL, _IOLBF, 0);
 
     if (strcmp(what, "slow-reader") == 0) {
@@ -588,7 +588,7 @@ int main(int argc, char **argv) {
             H2Frame f;
             uint32_t code;
             const char *why;
-            const int64_t size = h2_next_frame((uint8_t *)all + at, have - at, 1 << 20, &f, &code, &why);
+            const int64_t size = sl_h2_next_frame((uint8_t *)all + at, have - at, 1 << 20, &f, &code, &why);
             if (size <= 0) break;
             if (f.type == H2_GOAWAY) h.goaway = (int)((uint8_t)all[at + 13] << 24 | (uint8_t)all[at + 14] << 16 | (uint8_t)all[at + 15] << 8 | (uint8_t)all[at + 16]);
             at += (size_t)size;
@@ -747,14 +747,14 @@ int main(int argc, char **argv) {
         /* A malformed request: a stream error, and the connection goes on. */
         start(fd, H2_DEFAULT_WINDOW);
         uint8_t block[256];
-        size_t n = hpack_encode(&encoder, block, ":scheme", 7, "http", 4, HPACK_INDEXED);
-        n += hpack_encode(&encoder, block + n, ":path", 5, "/", 1, HPACK_INDEXED);
+        size_t n = sl_hpack_encode(&encoder, block, ":scheme", 7, "http", 4, HPACK_INDEXED);
+        n += sl_hpack_encode(&encoder, block + n, ":path", 5, "/", 1, HPACK_INDEXED);
         frame(fd, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, 1, block, n);
         h = listen_for(fd, 15, has_status, NULL);
         const int reset = h.reset;
         request(fd, 3, "GET", "/", true);
         h = listen_for(fd, 15, has_status, NULL);
-        printf("reset %s then status %d\n", reset >= 0 ? h2_error_name((uint32_t)reset) : "none", h.status);
+        printf("reset %s then status %d\n", reset >= 0 ? sl_h2_error_name((uint32_t)reset) : "none", h.status);
         close(fd);
         return 0;
     } else if (strcmp(what, "host") == 0 || strcmp(what, "target") == 0) {
@@ -765,17 +765,17 @@ int main(int argc, char **argv) {
         const int from = target ? 4 : 3;
         start(fd, H2_DEFAULT_WINDOW);
         uint8_t block[1024];
-        size_t n = hpack_encode(&encoder, block, ":method", 7, "GET", 3, HPACK_INDEXED);
-        n += hpack_encode(&encoder, block + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
-        if (argc > from && strcmp(argv[from], "-") != 0) n += hpack_encode(&encoder, block + n, ":authority", 10, argv[from], strlen(argv[from]), HPACK_PLAIN);
-        n += hpack_encode(&encoder, block + n, ":path", 5, path, strlen(path), HPACK_PLAIN);
-        for (int i = from + 1; i < argc; i++) n += hpack_encode(&encoder, block + n, "host", 4, argv[i], strlen(argv[i]), HPACK_PLAIN);
+        size_t n = sl_hpack_encode(&encoder, block, ":method", 7, "GET", 3, HPACK_INDEXED);
+        n += sl_hpack_encode(&encoder, block + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
+        if (argc > from && strcmp(argv[from], "-") != 0) n += sl_hpack_encode(&encoder, block + n, ":authority", 10, argv[from], strlen(argv[from]), HPACK_PLAIN);
+        n += sl_hpack_encode(&encoder, block + n, ":path", 5, path, strlen(path), HPACK_PLAIN);
+        for (int i = from + 1; i < argc; i++) n += sl_hpack_encode(&encoder, block + n, "host", 4, argv[i], strlen(argv[i]), HPACK_PLAIN);
         frame(fd, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, 1, block, n);
         const Heard first = listen_for(fd, 15, has_status, NULL);
         request(fd, 3, "GET", "/", true);
         h = listen_for(fd, 15, has_status, NULL);
         if (first.reset >= 0) {
-            printf("reset %s then status %d\n", h2_error_name((uint32_t)first.reset), h.status);
+            printf("reset %s then status %d\n", sl_h2_error_name((uint32_t)first.reset), h.status);
         } else {
             printf("status %d then %d\n", first.status, h.status);
         }
@@ -801,7 +801,7 @@ int main(int argc, char **argv) {
             for (;;) {
                 H2Frame f;
                 const char *why;
-                const int64_t size = h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
+                const int64_t size = sl_h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
                 if (size <= 0) break;
                 const uint8_t *p = (uint8_t *)in + H2_FRAME_HEAD;
                 if (f.type == H2_SETTINGS && !(f.flags & H2_ACK)) (void)frame(fd, H2_SETTINGS, H2_ACK, 0, NULL, 0);
@@ -823,7 +823,7 @@ int main(int argc, char **argv) {
         if (ended && strcmp(ended, "ended") == 0) {
             printf("ended, %zu back in %ld ms\n", back, ms_since(&began));
         } else if (ended) {
-            printf("%s %s, with %zu back\n", ended, h2_error_name(code), back);
+            printf("%s %s, with %zu back\n", ended, sl_h2_error_name(code), back);
         } else {
             printf("quiet, with %zu back\n", back);
         }
@@ -841,7 +841,7 @@ int main(int argc, char **argv) {
                 H2Frame f;
                 uint32_t code;
                 const char *why;
-                const int64_t size = h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
+                const int64_t size = sl_h2_next_frame((uint8_t *)in, in_len, 1 << 20, &f, &code, &why);
                 if (size <= 0) break;
                 if (f.type == H2_SETTINGS && !(f.flags & H2_ACK)) (void)frame(fd, H2_SETTINGS, H2_ACK, 0, NULL, 0);
                 if (f.type == H2_DATA && dribbled) {
@@ -876,7 +876,7 @@ int main(int argc, char **argv) {
         frame(fd, H2_SETTINGS, H2_ACK, 0, NULL, 0); /* unread, but the server sends its SETTINGS first */
         u32_frame(fd, H2_WINDOW_UPDATE, 0, 0x7fffffff - H2_DEFAULT_WINDOW);
         uint8_t big_window[6];
-        h2_write_setting(big_window, H2_SET_WINDOW, 0x7fffffff);
+        sl_h2_write_setting(big_window, H2_SET_WINDOW, 0x7fffffff);
         frame(fd, H2_SETTINGS, 0, 0, big_window, 6);
         for (uint32_t id = 1; id < 40; id += 2) request(fd, id, "GET", "/big?n=4000000", true);
         sleep(8);

@@ -84,6 +84,6 @@ int after_quoted;
 	declared_in_c(#load("../lib/fetch.h", string), &headers)
 	declared_in_c(#load("../lib/http.h", string), &headers)
 	declared_in_c(RUNTIME_PG_H, &headers)
-	for name in ([]string{"fetch_h2_alongside", "sl_http_header_ok", "sl_pg_tokens_lock", "sl_pg_hook_once"}) do testing.expectf(t, name in headers, "`%s` is declared", name)
-	for name in ([]string{"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_ONCE_INIT", "http_large_taker", "http_stopping"}) do testing.expectf(t, !(name in headers), "`%s` isn't declared where a program sees it", name)
+	for name in ([]string{"sl_fetch_h2_alongside", "sl_http_header_ok", "sl_pg_tokens_lock", "sl_pg_hook_once"}) do testing.expectf(t, name in headers, "`%s` is declared", name)
+	for name in ([]string{"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_ONCE_INIT", "sl_http_large_taker", "sl_http_stopping"}) do testing.expectf(t, !(name in headers), "`%s` isn't declared where a program sees it", name)
 }

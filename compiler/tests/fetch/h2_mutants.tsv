@@ -35,7 +35,7 @@ every_stream_turns_over	compiler/lib/fetch_h2.c	        if (!endless(s) && !(tas
 a_limit_of_none_is_waited_on	compiler/lib/fetch_h2.c	    if (!takes_streams(h) || stream_limit(h) == 0) return false;	    if (!takes_streams(h)) return false;
 a_newcomer_waits_where_waiting_is_for_ever	compiler/lib/fetch_h2.c	if (same_place(h->base, c, config) && worth_waiting(h, sl_current_task())) return wait_for_stream(c, h);	if (same_place(h->base, c, config) && takes_streams(h)) return wait_for_stream(c, h);
 what_waits_stays_where_waiting_is_for_ever	compiler/lib/fetch_h2.c	        if (worth_waiting(h, c->task)) continue;	        if (takes_streams(h)) continue;
-losing_a_limit_on_time_wakes_nobody	compiler/lib/fetch.c	    if (c->stream) fetch_h2_unlimited(c);
+losing_a_limit_on_time_wakes_nobody	compiler/lib/fetch.c	    if (c->stream) sl_fetch_h2_unlimited(c);
 room_on_one_connection_serves_only_its_own_line	compiler/lib/fetch_h2.c	        if (o->queue && (!oldest || o->queue->ticket < oldest->ticket) && same_conn_place(o, h)) {	        if (o == h && o->queue && (!oldest || o->queue->ticket < oldest->ticket)) {
 one_whose_kept_place_was_taken_back_is_overtaken	compiler/lib/fetch_h2.c	w && (!c->ticket || w->ticket < c->ticket);	w && !c->ticket;
 waits_for_connections_made_wear_off	compiler/lib/fetch_h2.c	        if (d->made) waiter->dial_waits--;
