@@ -891,12 +891,15 @@ c_that_no_number_leads_to_isnt_in_a_release :: proc(t: ^testing.T) {
 		{"fn main() {\n  let f = pack.run\n  print(\"${f(1, 5)}\")\n}", "105\n", true},
 	}) {
 		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", dir), strings.concatenate({"import pack\n\n", one.main, "\n"})) == nil)
-		code, output := sloppy_in_env(dir, env, "build", "--release", "-o", "out", "main.slop")
-		if !testing.expectf(t, code == 0, "it doesn't build:\n%s\n%s", one.main, output) do continue
-		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, env = env})
-		testing.expectf(t, string(stdout) == one.says, "it prints %q:\n%s", string(stdout), one.main)
-		built, _ := os.read_entire_file(fmt.tprintf("%s/out", dir), context.allocator)
-		testing.expectf(t, strings.contains(string(built), "what only the high levels need") == one.high, "the C for the high levels is %s:\n%s", one.high ? "missing" : "there", one.main)
+		// Each writer has an optimizer of its own, and the native one is for x86-64.
+		for writer in ([]string{"llvm", "native"}) do if writer == "llvm" || ODIN_ARCH == .amd64 {
+			code, output := sloppy_in_env(dir, env, "build", "--backend", writer, "--release", "-o", "out", "main.slop")
+			if !testing.expectf(t, code == 0, "%s: it doesn't build:\n%s\n%s", writer, one.main, output) do continue
+			_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, env = env})
+			testing.expectf(t, string(stdout) == one.says, "%s: it prints %q:\n%s", writer, string(stdout), one.main)
+			built, _ := os.read_entire_file(fmt.tprintf("%s/out", dir), context.allocator)
+			testing.expectf(t, strings.contains(string(built), "what only the high levels need") == one.high, "%s: the C for the high levels is %s:\n%s", writer, one.high ? "missing" : "there", one.main)
+		}
 	}
 }
 

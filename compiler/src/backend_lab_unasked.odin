@@ -4,11 +4,11 @@ import "core:slice"
 
 // A parameter whose default is `[]` is the empty list whenever no call in the program gives it anything else. The function reads whether it's given from a word of the program's constant data, which is only
 // written once every body is lowered and its calls are known (`lab_ir_unasked_settle`), and takes an immortal empty list in its place when
-// it isn't. LLVM folds both, the word and the list's length, from the constant data (`fold_constants`), without having to inline anything,
+// it isn't. Both release writers can fold the word and the list's length (`fold_constants` and `never_changes`) without inlining anything,
 // so what the function does with a list that has something in it isn't in the program: a health route with no checks has nothing that
 // runs them. A call that passes on a parameter of its own that's folded, as it is, gives this one only if that one is given, so it holds
-// through a function that hands its parameter to another, as `Api.health` hands its checks to `healthHandler`. The native writer reads the
-// word at run time, and does what the function always did.
+// through a function that hands its parameter to another, as `Api.health` hands its checks to `healthHandler`. The native debug writer
+// reads the word at run time.
 //
 // A release also knows which way an `if` like `if level > 4 { ... }` goes that calls C, where `level` is an `int` parameter. It does where each
 // call in the program writes out what it gives, or leaves it to a default that's written out, and all of those numbers compare alike. LLVM

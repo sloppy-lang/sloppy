@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A program built with `-g`, in gdb, without anyone at it: a breakpoint on a line of a `.slop` file is hit, stepping goes by its lines and over what's generated, and a
+# A program in gdb, without anyone at it: a breakpoint on a line of a `.slop` file is hit, stepping goes by its lines and over what's generated, and a
 # backtrace says where in the source each frame is. Without gdb there's nothing to check, which is a skip here. tests/image/suite.sh leaves this out, as its image has no gdb.
 set -u
 guard_seconds=300
@@ -23,6 +23,14 @@ session() {
     for command in "$@"; do commands+=(-ex "$command"); done
     timeout -k 5 60 gdb -q -nx -batch -iex "add-auto-load-safe-path $work" -ex 'set debuginfod enabled off' -ex 'set style enabled off' -ex 'set confirm off' "${commands[@]}" "$program" >"$out" 2>&1 </dev/null
 }
+
+# The ordinary x86-64 writer has line tables even without -g.
+if [ "$(uname -m)" = x86_64 ]; then
+    "$sloppy" build --backend native -o "$work/native" tests/debug/shop.slop || { fail "shop.slop builds with the native writer"; finish_tests; }
+    session native-lines "$work/native" 'break shop.slop:14' 'run' 'backtrace'
+    check "a breakpoint in an ordinary native build" has "$work/native-lines.out" '^#0 .*total.* at .*shop.slop:14'
+    check "the caller's line in a native backtrace" has "$work/native-lines.out" '^#1 .*main.* at .*shop.slop:38'
+fi
 
 "$sloppy" build -g -o "$work/shop" tests/debug/shop.slop || { fail "shop.slop builds with -g"; finish_tests; }
 

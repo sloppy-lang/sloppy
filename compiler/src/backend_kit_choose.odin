@@ -43,9 +43,8 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 		if said != "" {
 			backend = backend_named(command, said, "SLOPPY_BACKEND")
 		} else if command != "check" && runtime^ == "" && builds_one(command, options) {
-			backend = options.release ? .LLVM : .Native
-			// The native writer writes x86-64 alone, so a debug build for AArch64, on it or as a target, is LLVM's, unoptimized, as `--backend llvm` writes one.
-			if kit_target_arch(cross_target) != .X86_64 do backend = .LLVM
+			// The writer must cover both the program and the evaluators that run here while it builds. An ARM64 kit has LLVM alone.
+			backend = !options.release && LAB_HOST_ARCH == .X86_64 && kit_target_arch(cross_target) == .X86_64 ? .Native : .LLVM
 			backend_implied = true
 		}
 	} else {
@@ -62,7 +61,7 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 	if backend == .Default do return
 	name := backend_said()
 	if command == "loops" && backend == .Native {
-		refuse("sloppy: `loops` reads what LLVM says as it optimizes a release build, which `--backend native` doesn't write. `--backend llvm` does.")
+		refuse("sloppy: `loops` reads LLVM's optimization remarks. Use `--backend llvm` for this command.")
 	}
 	when !LAB_HOST {
 		refuse("sloppy: this compiler builds programs on Linux only, x86-64 and ARM64, for now, and this is %v %v. Here it checks them: `check`, `lint`, `fmt` and an editor's questions work as they do there.", ODIN_OS, ODIN_ARCH)
@@ -83,14 +82,18 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 			refuse("sloppy: %s links `--static` as the kit's runtime/link-static.txt says, and the kit at %s has none. `compiler/kit/build.sh` prepares it where this machine's C library has libc.a. `--target x86_64-linux-musl` is static too, with musl, where the kit has a runtime for it.",
 			       name, kit)
 		}
-		if backend == .Native && kit_target_arch(cross_target) != .X86_64 {
+		if backend == .Native && cross_target != "" && kit_target_arch(cross_target) != .X86_64 {
 			refuse("sloppy: `--backend native` writes x86-64, and not %s. `--backend llvm` writes it, unoptimized without `--release`.", cross_target)
 		}
 	}
-	when LAB_HOST_ARCH != .X86_64 do if backend == .Native && cross_target == "" {
-		refuse("sloppy: `--backend native` writes x86-64, and this machine is %v. `--backend llvm` writes it, unoptimized without `--release`.", ODIN_ARCH)
+	when LAB_HOST_ARCH != .X86_64 do if backend == .Native {
+		refuse("sloppy: the kit on ARM64 has only `--backend llvm`, even when building for x86-64. Leave out `--backend native` here.")
 	}
-	if backend == .Native && options.release do refuse("sloppy: `--backend native` writes debug builds. An optimized one is `--backend llvm --release`.")
+	needs_debug := options.symbols || command == "debug" || options.sanitize || options.tsan
+	if backend == .Native && options.release && needs_debug {
+		mode := command == "debug" ? "debug" : options.tsan ? "--tsan" : options.sanitize ? "--sanitize" : "-g"
+		refuse("sloppy: `--backend native --release` can't write the debug information `%s` needs. Use `--backend llvm --release`.", mode)
+	}
 	ir_only_build = true
 	// `--bench` measures an optimized build, which LLVM writes whichever backend was named.
 	writer := backend == .Native && !test_bench ? "native.so" : "llvm.so"
@@ -123,7 +126,11 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 		refuse("sloppy: the kit at %s has no runtime, or one that isn't finished. `compiler/kit/build.sh` prepares it.", kit_dir)
 	}
 	if !path_exists(plugin^) {
-		refuse("sloppy: the kit at %s has no %s, which %s writes with. `compiler/kit/build.sh` builds it, and needs `llvm-config` for llvm.so.", kit_dir, filepath.base(plugin^), name)
+		if options.release && backend_implied && !test_bench && !needs_debug && lab_target.arch == .X86_64 && path_exists(fmt.tprintf("%s/native.so", kit_dir)) {
+			refuse("sloppy: the kit at %s has no llvm.so, which `--release` uses by default. Use `--backend native --release` here, or build the kit with `compiler/kit/build.sh` where there's `llvm-config`.", kit_dir)
+		}
+		what := test_bench ? "`--bench`" : command == "loops" ? "`loops`" : name
+		refuse("sloppy: the kit at %s has no %s, which %s writes with. `compiler/kit/build.sh` builds it, and needs `llvm-config` for llvm.so.", kit_dir, filepath.base(plugin^), what)
 	}
 	// A kit built without the sanitizers' runtimes, as a release's is, says so, rather than that it's out of date.
 	if (options.sanitize || options.tsan) && cross_target == "" {
@@ -132,11 +139,10 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 			refuse("sloppy: %s: %s %s", name, kit_no_sanitizer(kit_dir, variant), KIT_SANITIZERS_FROM)
 		}
 	}
-	// `--release`, `-g` and the sanitizers write with LLVM, whatever writes a plain debug build.
-	// `debug` builds with `-g`, which isn't set yet.
-	if (options.release || options.symbols || command == "debug" || options.sanitize || options.tsan || test_bench || lab_target.arch != .X86_64) && !path_exists(fmt.tprintf("%s/llvm.so", kit_dir)) {
+	// `-g` and the sanitizers use LLVM even with the native debug writer selected. `debug` sets `-g` later.
+	if needs_debug && !path_exists(fmt.tprintf("%s/llvm.so", kit_dir)) {
 		refuse("sloppy: the kit at %s has no llvm.so, which %s builds with. `compiler/kit/build.sh` builds it where there's `llvm-config`.", kit_dir,
-		       options.release ? "`--release`" : options.symbols ? "`-g`" : command == "debug" ? "`debug`" : test_bench ? "`--bench`" : lab_target.arch != .X86_64 ? fmt.tprintf("`--target %s`", lab_target.triple) : "a sanitizer")
+		       options.symbols ? "`-g`" : command == "debug" ? "`debug`" : "a sanitizer")
 	}
 }
 

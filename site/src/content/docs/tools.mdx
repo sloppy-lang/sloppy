@@ -105,14 +105,24 @@ The compiler stores each requested description as a constant. Reading it allocat
 
 A build writes the program's machine code itself, from the checked program. The runtime and the standard library's C are compiled already, in the *kit*, which also holds the two writers:
 
-- `native` writes a debug build on x86-64, and is the quickest to build with.
-- `llvm` writes the rest through LLVM: optimized for `--release` and `sloppy test --bench`, and unoptimized for `-g`, `debug`, `--sanitize`, `--tsan` and any debug build for ARM64.
+- `native` is the default for debug builds on x86-64 without `-g` or a sanitizer. You can choose it for a release there too, and it then uses Sloppy's own optimizer.
+- `llvm` writes the rest: `--release` (LLVM's `-O2`), everything on or for ARM64, `sloppy loops` and `sloppy test --bench`.
 
-`--backend llvm` has LLVM write a plain debug build too, on `build`, `run`, `test` and `debug`, and `SLOPPY_BACKEND` says the same for every build. What `test` and `--watch` start gets the same one. `check` takes `--backend` and checks the same whatever it says.
+To spend less time building a release on Linux x86-64, choose `native`:
+
+```sh
+sloppy build --backend native --release -o shelf books.slop
+```
+
+The program can come out a little larger than with LLVM, and some of its loops a little slower. LLVM also keeps what it wrote for the next build, so it can be quicker when nothing has changed. `--time` says which writer ran and how long it took.
+
+`--backend native` and `--backend llvm` choose the writer on `build`, `run` and `test`. To choose it without the flag, set `SLOPPY_BACKEND` to `native` or `llvm`. `test` and `--watch` use the writer you chose for everything they build. `check` accepts `--backend` too, but it changes nothing there.
+
+Full debug information (`-g` or `sloppy debug`) and sanitizers (`--sanitize` or `--tsan`) need LLVM. A debug build uses LLVM for those, whichever writer you chose. A native release with any of them stops with an error: use `--backend llvm --release` instead.
 
 `install.sh` builds the kit and installs it, and in a checkout `compiler/kit/build.sh` builds it into `compiler/build/kit`. The compiler finds it in `kit` beside itself, or in `../lib/sloppy/kit` from where it is, and `SLOPPY_KIT` names another. With no kit there, or one that lacks what a build needs, the build stops with exit code 2 and says what to run. So it does with a kit built for another version of the compiler.
 
-- `llvm.so` isn't in a kit built where there was no `llvm-config`, and what `llvm` writes needs it.
+- A kit built without `llvm-config`, which works only on x86-64, has just the native writer. Use `--backend native --release` for an optimized build with it.
 - `--sanitize` and `--tsan` need the sanitizers' runtimes, which a kit built with `--no-sanitizers` hasn't got.
 - `--static` needs the C library's `libc.a` on the machine the kit was built on.
 - `--target T` needs the runtime for that target, which `compiler/kit/build.sh --target T` prepares, for `x86_64-linux-musl`, `aarch64-linux-musl`, `x86_64-linux-gnu` or `aarch64-linux-gnu`. With `KIT_LIBS=1` it also gets OpenSSL, SQLite, libpq and libpg_query, built from pinned sources, for programs that link them, and with `KIT_GOOEY=1` a glibc one gets SDL, for Gooey.

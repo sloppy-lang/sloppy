@@ -61,7 +61,7 @@ COMMANDS := []Command_Help {
 			{"--seed N", "runs each `sim test` with that one seed, as a failure says it"},
 			{"--machine", "one line for each test, for an editor"},
 			{"--counters", "after each test, what the CPU's counters saw while it ran: instructions a cycle, cache misses, L1 misses and branch misses"},
-			{"--bench", "runs only the tests that call `bench`, and each `bench` many times, for a second each, or SLOPPY_BENCH_MS: the time a run takes and its counters"},
+			{"--bench", "builds with LLVM and runs only the tests that call `bench`, each `bench` many times, for a second each, or SLOPPY_BENCH_MS: the time a run takes and its counters"},
 			{"--release, --sanitize, --backend NAME, --time", "as for `run`"},
 		},
 	},
@@ -76,7 +76,7 @@ COMMANDS := []Command_Help {
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
 			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl, x86_64-linux-gnu or aarch64-linux-gnu with the kit's runtime for it, which `kit/build.sh --target TRIPLE` prepares"},
-			{"--backend NAME", "what writes the machine code: `native`, the compiler itself, for a debug build; or `llvm`, optimized with --release. Without it, SLOPPY_BACKEND chooses, and without that, `native`, or `llvm` with --release or for AArch64"},
+			{"--backend NAME", "what writes the machine code: `native` on x86-64 or `llvm`. Both optimize with --release. Without --backend, SLOPPY_BACKEND chooses, then `native` for x86-64 debug builds and `llvm` otherwise. Use `llvm` for -g and sanitizers"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
 		},
@@ -88,7 +88,7 @@ COMMANDS := []Command_Help {
 		{
 			{"--pid PID", "a program that's running here, built with -g"},
 			{"--remote HOST:PORT FILE", "a program running under gdbserver on another machine; FILE is the same build, here"},
-			{"--backend NAME", "what writes the machine code, as for `build`; whichever it is, LLVM writes it, with the debug information"},
+			{"--backend NAME", "as for `build -g`: LLVM writes the machine code and debug information. For --release use `llvm`"},
 		},
 	},
 	{

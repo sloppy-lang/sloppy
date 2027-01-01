@@ -21,7 +21,9 @@ printed() { # its path, then how to build it
     "$work/program" 2>&1
 }
 
-for how in "" --release --sanitize; do
+modes=("" --release)
+[ "$(uname -m)" != x86_64 ] || modes+=("--backend native --release")
+for how in "${modes[@]}" --sanitize; do
     is "${how:-debug}: it has _GNU_SOURCE" "1 12 No such file or directory c.txt" "$(printed tests/package_c/gnu/main.slop $how)"
 done
 
@@ -29,7 +31,7 @@ if pkg-config --exists libpq 2>/dev/null; then
     # A libpq whose headers are in a directory of their own, as they are on some systems, with one that's only there.
     printf 'Name: libpq\nDescription: PostgreSQL\nVersion: 17\nLibs: %s\nCflags: %s -I%s\n' "$(pkg-config --libs libpq)" "$(pkg-config --cflags libpq)" \
         "$PWD/tests/package_c/elsewhere/include" >"$work/pkgconfig/libpq.pc"
-    for how in "" --release; do
+    for how in "${modes[@]}"; do
         is "${how:-debug}: it finds a header of a library the program links" $'42\n08000' \
             "$(PKG_CONFIG_PATH=$work/pkgconfig printed tests/package_c/elsewhere $how)"
     done

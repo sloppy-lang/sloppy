@@ -97,6 +97,38 @@ what_the_kit_cant_build_is_refused :: proc(t: ^testing.T) {
 	kit_test_refused(t, DIR, "a kit for a newer glibc", code, output, "was built with glibc 99.0")
 }
 
+// The release entry of native.so is enough for an explicit x86-64 release. An ordinary release and a benchmark still need LLVM.
+@(test)
+native_releases_are_opt_in :: proc(t: ^testing.T) {
+	DIR :: "build/native_release"
+	when ODIN_OS != .Linux || ODIN_ARCH != .amd64 do return
+	if !path_exists("build/kit/runtime/runtime.id") do return
+	context.allocator = context.temp_allocator
+	write_program(t, DIR, {{"a.slop", "fn main() {\n  print(\"hello\")\n}\n\ntest \"it adds\" {\n  assert 1 + 1 == 2\n}\n"}})
+	defer os.remove_all(DIR)
+	kit := kit_without(t, DIR, "native", nil)
+	_ = os.remove(fmt.tprintf("%s/llvm.so", kit))
+	env := fmt.aprintf("SLOPPY_KIT=%s", kit)
+	code, output := kit_test_run(DIR, "", {env, "SLOPPY_BACKEND=llvm"}, "run", "--backend", "native", "--release", "--time", "a.slop")
+	testing.expectf(t, code == 0 && strings.has_prefix(output, "hello\n") && strings.contains(output, "backend lab: release parts=") && strings.contains(output, "writer=native.so"), "run: exit %d\n%s", code, output)
+	code, output = kit_test_run(DIR, "", {env, "SLOPPY_BACKEND=native"}, "test", "--release", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "1 passed"), "test: exit %d\n%s", code, output)
+	code, output = kit_test_run(DIR, "", {env}, "build", "--release", "-o", "out", "a.slop")
+	kit_test_refused(t, DIR, "default release", code, output, "no llvm.so, which `--release` uses by default. Use `--backend native --release`")
+	code, output = kit_test_run(DIR, "", {env}, "test", "--backend", "native", "--bench", "a.slop")
+	kit_test_refused(t, DIR, "bench", code, output, "no llvm.so, which `--bench`")
+	code, output = kit_test_run(DIR, "", {env}, "build", "--backend", "llvm", "--release", "-o", "out", "a.slop")
+	kit_test_refused(t, DIR, "named LLVM", code, output, "no llvm.so, which `--backend llvm`")
+	for mode in ([]string{"-g", "--sanitize", "--tsan"}) {
+		code, output = kit_test_run(DIR, "", {env}, "build", "--backend", "native", "--release", mode, "-o", "out", "a.slop")
+		kit_test_refused(t, DIR, mode, code, output, fmt.tprintf("`%s` needs. Use `--backend llvm --release`", mode))
+	}
+	code, output = kit_test_run(DIR, "", {env, "SLOPPY_BACKEND=native"}, "debug", "--release", "a.slop")
+	kit_test_refused(t, DIR, "debug --release", code, output, "`debug` needs")
+	code, output = kit_test_run(DIR, "", {env}, "loops", "--backend", "native", "a.slop")
+	kit_test_refused(t, DIR, "loops", code, output, "LLVM's optimization remarks")
+}
+
 // A compiler with no kit beside it refuses to build, and its `check` leaves a rule it can't ask without building to the program's run.
 @(test)
 a_compiler_with_no_kit_refuses_to_build :: proc(t: ^testing.T) {

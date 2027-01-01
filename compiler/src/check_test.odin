@@ -1505,17 +1505,20 @@ debug_without_limits_has_nothing_of_cuts :: proc(t: ^testing.T) {
 }
 
 // Under ASan every object goes to malloc, so these also run without it, to give the free lists the same work. A mistake there shows as wrong output or a crash.
+// On x86-64 they run as native releases too, as the suite builds few other programs that way.
 @(test)
 programs_run_on_the_free_lists :: proc(t: ^testing.T) {
 	runs := make([dynamic]Program_Run)
 	for name in ([]string{"same_layouts", "cycles_audit_same", "lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values", "fn_value_conversions", "fn_value_conversions_cycles", "fn_value_conversions_parallel", "interface_generic_methods", "interface_generic_collector", "interface_generic_unconverted", "match_type_in_methods", "http_collector", "http_collector_unused"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false))
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true))
+		when ODIN_OS == .Linux && ODIN_ARCH == .amd64 do append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true, backend = "native"))
 	}
 	// A program in a directory, which is a package of its own.
 	for name in ([]string{"http_collector_package", "http_answer_package", "http_error_package", "json_problem_package"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false))
 		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false, release = true))
+		when ODIN_OS == .Linux && ODIN_ARCH == .amd64 do append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false, release = true, backend = "native"))
 	}
 	run_all(t, runs[:])
 }

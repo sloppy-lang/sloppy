@@ -7,7 +7,7 @@
 #   KIT_LLVM=/some/llvm ./install.sh     with a kit that carries its own LLVM and linker, from an LLVM 22 with its static libraries
 #                                        (compiler/kit/build.sh says more)
 #
-# It needs Odin and clang, and for the kit python3, a C++ compiler, llvm-config of clang's version, which is 20 or newer, and pkg-config with the
+# It needs Odin (ODIN says which) and clang 20 or newer. The LLVM writer also needs clang++ and llvm-config of the same version. The kit uses python3 and pkg-config with the
 # development files of SQLite, libpq and OpenSSL. The kit is for Linux, on x86-64 and ARM64. On a Mac there's none yet, so what's installed there checks programs and can't build them.
 set -euo pipefail
 
@@ -15,12 +15,13 @@ bin=${SLOPPY_BIN:-$HOME/.local/bin}
 cd "$(dirname "$(readlink -f "$0")")/compiler"
 
 ODIN_AT_LEAST=2026-10 # as CONTRIBUTING.md says
-if ! command -v odin >/dev/null; then
+odin=${ODIN:-odin}
+if ! command -v "$odin" >/dev/null; then
   echo "install.sh: it takes Odin dev-$ODIN_AT_LEAST or newer to build the compiler: https://odin-lang.org" >&2
   exit 1
 fi
 # `odin version` says `odin version dev-2026-10:84bc3fc21`. One that says something else is let through, and the build says what's wrong.
-odin_is=$(odin version 2>/dev/null | sed -n 's/.*dev-\([0-9][0-9][0-9][0-9]-[0-9][0-9]\).*/\1/p')
+odin_is=$("$odin" version 2>/dev/null | sed -n 's/.*dev-\([0-9][0-9][0-9][0-9]-[0-9][0-9]\).*/\1/p')
 if [ -n "$odin_is" ] && [[ "$odin_is" < "$ODIN_AT_LEAST" ]]; then
   echo "install.sh: this Odin is dev-$odin_is, and the compiler needs dev-$ODIN_AT_LEAST or newer: https://odin-lang.org" >&2
   exit 1
@@ -41,7 +42,7 @@ fi
 
 mkdir -p build "$bin"
 # Without the paths of this checkout in it: source locations are only file names, and libpg_query's debugging information is left out.
-odin build src -out:build/sloppy-install -o:speed -source-code-locations:filename -extra-linker-flags:-Wl,-S ${defines[@]+"${defines[@]}"}
+"$odin" build src -out:build/sloppy-install -o:speed -source-code-locations:filename -extra-linker-flags:-Wl,-S ${defines[@]+"${defines[@]}"}
 build/sloppy-install version >/dev/null
 
 builds=true
@@ -73,7 +74,7 @@ rm -rf "$kit.old.$$"
 if ! $builds; then
   echo "Building and running programs isn't supported on this machine: Sloppy builds on Linux only, on x86-64 and ARM64. Here \`sloppy check\`, \`lint\`, \`fmt\` and an editor work."
 elif [ ! -e "$kit/llvm.so" ]; then
-  echo "There's no llvm-config here, so the kit has no LLVM writer, and \`--release\`, \`-g\` and \`--sanitize\` are refused. Install LLVM's development files of clang's version, and run this again."
+  echo "There's no llvm-config here, so the kit has no LLVM writer. Use \`--backend native --release\` for optimized builds. For full debug information, sanitizers, loops and benchmarks, install LLVM's development files of clang's version and run this again."
 fi
 case ":$PATH:" in
   *":$bin:"*) ;;

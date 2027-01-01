@@ -6,7 +6,7 @@ import "core:strings"
 // `--backend`: what writes a program's machine code. A build lowers the checked program to the compiler's own IR and writes objects from it
 // with one of the kit's two writers, `native` for a debug build and `llvm` for `--release` where neither is named:
 //
-//   native   the compiler's own writer, for debug builds: the fastest to build
+//   native   the compiler's own x86-64 writer, optimized with `--release`
 //   llvm     LLVM, for `--release`, and unoptimized for a debug build
 //
 // The kit is what those two build with: the writers, `native.so` and `llvm.so`, and `runtime/`, the runtime and the libraries' C compiled for this

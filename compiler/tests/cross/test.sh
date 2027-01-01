@@ -35,14 +35,29 @@ if target_kit "$musl"; then
     "$sloppy" build --release --target "$musl" -o "$work/here" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
     check "a musl build is static" says "$work/here" "statically linked\|static-pie"
     is "and it runs" "hello 12 9 listened" "$("$work/here" 2>&1)"
+    if [ "$musl" = x86_64-linux-musl ]; then
+        "$sloppy" build --backend native --release --target "$musl" -o "$work/x64" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
+        check "a native musl release is static" says "$work/x64" "statically linked\|static-pie"
+        is "and it runs with leak checking" "hello 12 9 listened" "$(SLOPPY_CHECK_LEAKS=1 "$work/x64" 2>&1)"
+    fi
     refuses "a window can't be static" "linux-gnu\`.*A program with a window can't be static" --target "$musl" -o "$work/x" "$here/window.slop"
     refuses "TLS needs OpenSSL, which a kit has only where it was given it" "isn't in the kit for $musl: it takes \`<openssl/" --target "$musl" -o "$work/x" "$here/secure.slop"
 else
     no_target_kit "a musl build"
 fi
+if [ "$musl" = aarch64-linux-musl ]; then
+    if target_kit x86_64-linux-musl; then
+        "$sloppy" build --target x86_64-linux-musl -o "$work/x64" tests/run/comptime_params.slop 2>"$work/err" || cat "$work/err"
+        check "on ARM64, a debug build for x86-64 runs its evaluator here" says "$work/x64" "x86-64"
+        refuses "a native release from ARM64" "kit on ARM64 has only .*llvm" --backend native --release --target x86_64-linux-musl -o "$work/x" "$here/tool.slop"
+    else
+        no_target_kit "x86-64 Linux"
+    fi
+fi
 if target_kit aarch64-linux-musl; then
     "$sloppy" build --release --target aarch64-linux-musl -o "$work/arm" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
     check "ARM Linux" says "$work/arm" "ARM aarch64"
+    refuses "a native release for ARM64" "writes x86-64" --backend native --release --target aarch64-linux-musl -o "$work/x" "$here/tool.slop"
 else
     no_target_kit "ARM Linux"
 fi
