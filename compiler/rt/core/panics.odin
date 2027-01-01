@@ -5,8 +5,16 @@ import "../libc"
 
 // Where the program called a built-in function, for its panic's message. It says so right before the call, and user code says nothing as it goes, as that would
 // cost every call. So it's also the nearest to where it was that a fatal signal can name. Nil on a thread that hasn't called one yet.
-@(require, thread_local = "initialexec", link_name = "sl_where")
-sl_where: cstring
+//
+// Every program has it, so it's in `.tdata`, with the thread-locals that don't start as 0. Where there are none of those, and one is aligned to more than what
+// follows them all, as a program's own C can have it, lld leaves a page in the file: 4 KB on x86-64, and 64 KB on ARM64.
+when ODIN_OS == .Linux {
+	@(require, thread_local = "initialexec", link_name = "sl_where", link_section = ".tdata.sl_where")
+	sl_where: cstring
+} else {
+	@(require, thread_local = "initialexec", link_name = "sl_where")
+	sl_where: cstring
+}
 
 // A program with tasks sets this as it starts. There a failed check has to unwind like any other panic: it returns, and generated code checks right after. So
 // what calls it returns something harmless then, and doesn't rely on never returning. It's a pointer so a program without tasks doesn't link what it calls.

@@ -4328,7 +4328,7 @@ links_with_lld :: proc() -> bool {
 @(test)
 hello_world_stays_small :: proc(t: ^testing.T) {
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
-		// It's 9,344 bytes with lld. GNU ld starts each segment's page in the file anew, so with that it's 14,760, and 14,136 on Alpine.
+		// It's 9,440 bytes with lld. GNU ld starts each segment's page in the file anew, so with that it's 14,832.
 		LIMIT :: 16384
 		dir := "build/small_test"
 		write_program(t, dir, {
@@ -4382,6 +4382,32 @@ hello_world_stays_small :: proc(t: ^testing.T) {
 		}
 		_ = os.remove_all(dir)
 	}
+}
+
+// lld leaves a page in the file where every thread-local starts as 0 and one is aligned to more than what follows them. C that a program links can have one like
+// that, so one of the runtime's doesn't count as starting as 0: see `sl_where` in rt/core/panics.odin.
+@(test)
+an_aligned_thread_local_takes_no_page :: proc(t: ^testing.T) {
+	if !links_with_lld() do return
+	dir := "build/thread_local_test"
+	sizes: [2]int
+	for aligned, i in ([2]string{"8", "1024"}) {
+		write_program(t, dir, {
+			{"main.slop", strings.concatenate({"link \"kept.c\" defines [\"ALIGNED=", aligned, "\"]\n\nextern \"kept.h\" checked {\n  fn kept_sum(n: int): int\n}\n\nfn main() {\n  print(\"${kept_sum(3)}\")\n}\n"})},
+			{"kept.h", "#include <stdint.h>\nint64_t kept_sum(int64_t n);\n"},
+			{"kept.c", "#include \"kept.h\"\nstatic _Thread_local _Alignas(ALIGNED) int64_t kept[24];\n" +
+			           "int64_t kept_sum(int64_t n) {\n  int64_t sum = 0;\n  for (int i = 0; i < 24; i++) sum += kept[i] += n;\n  return sum;\n}\n"},
+		})
+		binary := fmt.tprintf("%s/out", dir)
+		code, output := sloppy_in(".", "build", "--release", "-o", binary, fmt.tprintf("%s/main.slop", dir))
+		if !testing.expectf(t, code == 0, "one aligned to %s didn't build:\n%s", aligned, output) do return
+		state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {binary}})
+		testing.expectf(t, state.exit_code == 0 && string(stdout) == "72\n", "aligned to %s: exit %d: %s", aligned, state.exit_code, string(stdout))
+		data, _ := os.read_entire_file(binary, context.allocator)
+		sizes[i] = len(data)
+	}
+	testing.expectf(t, sizes[1] - sizes[0] < 2048, "a thread-local aligned to 1024 made a release %d bytes larger", sizes[1] - sizes[0])
+	_ = os.remove_all(dir)
 }
 
 // A release build's pointers in constant data are packed (`.relr.dyn`) where the libc it's linked with sets them that way, and the program then needs

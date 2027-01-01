@@ -87,9 +87,9 @@ KNOWN_FUNCTIONS := []Known_Function{
 	{"sl_string_trim", {.Reads_Memory, .Runtime, .Fresh}, 0xab09eb03},
 	{"sl_string_trim_ends", {.Reads_Memory, .Runtime, .Fresh}, 0x35ade31c},
 	// This does so where it fails too.
-	{"sl_string_slice", FAILS + {.Fresh}, 0x3af87213},
-	{"sl_string_byte_at", FAILS, 0xbe168f54},
-	{"sl_string_char_at", FAILS, 0x9453d836},
+	{"sl_string_slice", FAILS + {.Fresh}, 0x20f40e9e},
+	{"sl_string_byte_at", FAILS, 0x8daf280d},
+	{"sl_string_char_at", FAILS, 0xb80997cf},
 	{"sl_index_unfit", FAILS, 0xaa6810ef},
 	{"sl_bytes_index_unfit", FAILS, 0x69490063},
 	{"sl_float_unfit", FAILS, 0x40e4c55b},
