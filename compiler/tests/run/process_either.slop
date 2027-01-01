@@ -33,37 +33,54 @@ fn main(): Result<void> {
   print("in turn: ${heard.join(" ")}, then ${turns.readEither().isNone()}, ${turns.wait()}")
 
   // Two outputs that never let up, read under a time limit that keeps running out. A read that's cancelled while it lets other tasks run keeps what it had
-  // read for the next, so every byte arrives once, in order, and none is given to a task that's on its way out.
-  let flood = try process.start(sh("seq 1 300000 & seq 1 300000 >&2; wait"), stderr: .Piped)
+  // read for the next, so every byte arrives once, in order, and none is given to a task that's on its way out. They go on until 10 reads were cut short,
+  // however fast the machine is, and then each says in a file how far it counted.
+  let count = "n=0; while [ $n -eq 0 ] || [ ! -e $0/enough ]; do seq $((n + 1)) $((n + 300000)); n=$((n + 300000)); done"
+  let flood = try process.start(["sh", "-c", "(${count}; echo $n >$0/out) & (${count}; echo $n >$0/err) >&2; wait", dir], stderr: .Piped)
   let lengths = [Atom.new(0), Atom.new(0)]
   let sums = [Atom.new(0), Atom.new(0)]
   let ended = Atom.new(false)
-  var cancelled = 0
+  let pieces = Atom.new(0)
+  var limit = 300000
+  var cut = 0
   while !ended.get() {
-    let ran = Cancel.after(Duration.nanos(300000)).run(() => {
+    pieces.set(0)
+    let ran = Cancel.after(Duration.nanos(limit)).run(() => {
       while let piece = flood.readEither() {
         let which = if piece.stream is .Stderr { 1 } else { 0 }
         var sum = sums[which].get()
         for byte in piece.bytes { sum = (sum * 31 + byte) % 1000000007 }
         sums[which].set(sum)
         lengths[which].update(n => n + piece.bytes.length)
+        pieces.update(n => n + 1)
       }
       ended.set(true)
       return Ok()
     })
-    if ran.isErr() { cancelled += 1 }
+    // One that ran out before anything was read cut nothing short. The next gets longer, as a slow machine may need it.
+    if pieces.get() == 0 {
+      limit *= 2
+    } else {
+      limit = 300000
+      if ran.isErr() { cut += 1 }
+      if ran.isErr() && cut == 10 { try fs.writeText("${dir}/enough", "") }
+    }
   }
-  var whole = 0
-  var bytes = 0
-  for n in 1..=300000 {
-    for byte in "${n}\n".toBytes() { whole = (whole * 31 + byte) % 1000000007 }
-    bytes += "${n}".length + 1
+  print("cut short at least 10 times: ${cut >= 10}, and it exited with ${flood.wait()}")
+  for which, name in ["out", "err"] {
+    let last = (try fs.readText("${dir}/${name}")).trim().toInt() ?? 0
+    var whole = 0
+    var bytes = 0
+    for n in 1..=last {
+      for byte in "${n}\n".toBytes() { whole = (whole * 31 + byte) % 1000000007 }
+      bytes += "${n}".length + 1
+    }
+    print("std${name} whole: ${last >= 300000 && lengths[which].get() == bytes && sums[which].get() == whole}")
   }
-  print("cut short more than once: ${cancelled > 1}, and it exited with ${flood.wait()}")
-  print("stdout whole: ${lengths[0].get() == bytes && sums[0].get() == whole}, stderr whole: ${lengths[1].get() == bytes && sums[1].get() == whole}")
   return Ok()
 }
 
 // expect: in turn: a !b c !d e !g f, then true, 0
-// expect: cut short more than once: true, and it exited with 0
-// expect: stdout whole: true, stderr whole: true
+// expect: cut short at least 10 times: true, and it exited with 0
+// expect: stdout whole: true
+// expect: stderr whole: true
