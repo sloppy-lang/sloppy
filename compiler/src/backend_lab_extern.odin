@@ -9,7 +9,14 @@ Lab_Extern :: struct {
 	sql: Lab_Sql_Op,
 }
 
+// Whether C is a package's own, as a program's is: all that's known of it is its header, so what it's given and gives back is checked. A library whose C is in
+// LIBRARIES is trusted with its own.
+lab_extern_own :: proc(f: ^Fn_Info) -> bool {
+	return f.library == "" || f.pkg != nil && f.pkg.lib != nil && lab_ir_links_its_c(f.pkg)
+}
+
 lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
+	if f.library != "" && lab_extern_own(f) do return true
 	if f.library == "http" || f.library == "fetch" do return true
 	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") ||
 	   f.library == "process" && strings.has_prefix(f.name, "sl_process_") {
@@ -74,6 +81,7 @@ lab_raw_pointer :: proc(t: ^Type) -> bool {
 lab_extern_handle :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.drops == nil || is_sql_pkg(t.info.pkg) do return false
+	if lab_extern_own(t.info.drops) do return true
 	lib := t.info.drops.library
 	if lib == "prelude" do return t.info.name == "$FsJob" && t.info.drops.name == "sl_fs_job_free"
 	if lib == "process" do return t.info.name == "Proc" && t.info.drops.name == "sl_process_free"
@@ -81,16 +89,16 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	// Only what a test holds: a program that shows windows has none.
 	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
 	switch lib {
-	case "", "fetch", "http", "crypto", "net", "archive", "brotli", "gzip", "zstd", "watch":
+	case "fetch", "http", "crypto", "net", "archive", "brotli", "gzip", "zstd", "watch":
 		return true
 	}
 	return false
 }
 
-// A handle of the program's own C, in a build. It's an object like any other there: a `var` of one or a field that can be set is read
+// A handle of a package's own C, in a build. It's an object like any other there: a `var` of one or a field that can be set is read
 // by holding what it has, so a call has it until it's back, whatever is put in its place.
 lab_program_handle :: proc(t: ^Type) -> bool {
-	return lab_extern_handle(t) && prune(t).info.drops.library == ""
+	return lab_extern_handle(t) && lab_extern_own(prune(t).info.drops)
 }
 
 // fs.info returns Ok($fsInfo(job, 0)). The literal index cannot fail

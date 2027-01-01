@@ -359,6 +359,15 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	return strings.to_string(out), ""
 }
 
+// What a package of std's declares of C, by C's own names for it, and which headers that is. The page's objects are made by name (site/objects.sh), with no
+// preparation to say more, and what it hasn't got is said once something reaches it.
+lab_ll_std_named :: proc(pkg: ^Package, names: ^map[^Fn_Decl]string) -> (covered: map[string]int) {
+	covered = make(map[string]int, context.temp_allocator)
+	for h in pkg.ast.includes do covered[h] = 0
+	for d in pkg.ast.fns do if d.is_extern do names[d] = d.c_name != "" ? d.c_name : d.name
+	return
+}
+
 // What's said of what a build for WebAssembly can't have, as `emit-ll` makes one and the playground runs one: true of both, so it's said the
 // same way in either. See lab_ll_not_here.
 LAB_LL_NOT_HERE :: "isn't available in a build for WebAssembly, as the playground's is"
@@ -367,6 +376,7 @@ LAB_LL_NOT_HERE :: "isn't available in a build for WebAssembly, as the playgroun
 // one its name starts with, as `sl_http_` is `http`'s. Empty if it's none of them.
 lab_ll_library_of :: proc(p: ^Lab_IR_Program, name: string) -> string {
 	for key, signatures in p.gen.ir_only.bundles do if key != "prelude" && key != "math" && name in signatures do return key
+	for pkg in c.packages do if pkg.lib != nil && pkg.ast != nil do for d in pkg.ast.fns do if d.is_extern && p.gen.ir_only.imports[d] == name do return pkg.lib.name
 	for lib in LIBRARIES {
 		if lib.c_name == "" do continue
 		prefix := strings.has_prefix(lib.c_name, "sl_") ? lib.c_name : tprintf("sl_%s", lib.c_name)

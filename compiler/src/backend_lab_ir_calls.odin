@@ -713,7 +713,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "term", "pgparse", "random", "zstd", "brotli", "gooey", "system", "dbus":
+	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "pgparse", "zstd", "brotli", "gooey", "system", "dbus":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -910,9 +910,9 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	return lab_text_call(l, e, call), true
 }
 
-// A build's call into the program's own C, checked against the
+// A build's call into C that a package links, checked against the
 // header: it holds and closes its own handles and NULL checks results,
 // with the actual C signature in c_sig.
 lab_ir_own_import :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
-	return f.library == "" && f.decl != nil && (f.decl.c_sig != nil || f.decl.drops_only) && g.ir_only.imports[f.decl] != ""
+	return lab_extern_own(f) && f.decl != nil && (f.decl.c_sig != nil || f.decl.drops_only) && g.ir_only.imports[f.decl] != ""
 }

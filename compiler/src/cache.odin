@@ -26,7 +26,6 @@ import "core:time"
 PRUNE_AFTER_DAYS :: 14
 PRUNE_COMMAND :: "__prune"
 
-@(private = "file")
 CACHE_LOCK :: ".lock"
 @(private = "file")
 BUILD_LOCK :: ".build"

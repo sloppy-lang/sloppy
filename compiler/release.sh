@@ -129,8 +129,9 @@ for triple in "$@"; do
       # Without the sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them.
       # With the same architecture's musl and glibc and their static libraries, for a static program and a desktop app built with nothing else.
       kit_zig=${KIT_ZIG:-$($ZIG env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')}
-      # With the libpg_query this compiler holds, which it checks the kit's against.
-      KIT_OUT=$deps/kit KIT_LIBS=1 KIT_GOOEY=1 KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a kit/build.sh --no-sanitizers --target "$arch-linux-musl" --target "$arch-linux-gnu"
+      # With the libpg_query this compiler holds, which it checks the kit's against, and std's C as this compiler prepares it.
+      KIT_OUT=$deps/kit KIT_LIBS=1 KIT_GOOEY=1 KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a SLOPPY=$deps/sloppy \
+        kit/build.sh --no-sanitizers --target "$arch-linux-musl" --target "$arch-linux-gnu"
       carried+=(kit)
     else
       echo "release.sh: $name has no kit: one for Linux is built on a machine of its architecture, and named by KIT elsewhere, and there's none for macOS"

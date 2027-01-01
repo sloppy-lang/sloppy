@@ -17,5 +17,6 @@ check_externs_with_kit :: proc() {
 	defer lab_kit_keep(kit)
 	if kit.problem != "" do return
 	if id, known := lab_kit_stamp(kit, "runtime.id"); !known && !lab_kit_stamp_right(kit, "runtime.id", id, lab_runtime_id()) do return
+	if !lab_kit_std_right(kit) do return
 	lab_ir_imports(runtime, kit)
 }

@@ -130,16 +130,15 @@ kit_prep_end :: proc(k: ^Kit_Prep) {
 	for held in k.held do let_go(held)
 }
 
-// The compiler's own runtime and library headers, which a package's C may include as `"sloppy.h"`, written out once beside what's prepared, in a
+// The compiler's own headers, the runtime's and std's, which a package's C may include as `"sloppy.h"`, written out once beside what's prepared, in a
 // directory named for what's in it. lab_ir_prepared checks each one a preparation read against the compiler's copy.
 @(private = "file")
 kit_runtime_headers :: proc(k: ^Kit_Prep, prepared: string) -> (string, string) {
 	names := make([dynamic]string, context.temp_allocator)
-	for name in ([]string{"sloppy.h", "sloppy_db.h", "tasks.h", "websocket.h", "sl_sha1.h", "sl_crc32.h",
-	                      "h2.h", "hpack.h", "tls_client.h", "ktls.h"}) {
-		append(&names, name)
-	}
-	for lib in LIBRARIES do if lib.h != "" && lib.c_name != "" do append(&names, fmt.tprintf("%s.h", lib.c_name))
+	append(&names, "sloppy.h", "sloppy_db.h", "tasks.h")
+	each_std_file(&names, proc(names: ^[dynamic]string, path, _: string) {
+		if _, ok := lab_ir_embedded_header(path); ok do append(names, strings.clone(path, context.temp_allocator))
+	})
 	slice.sort(names[:])
 	digest := strings.builder_make(context.temp_allocator)
 	for name in names {
@@ -161,7 +160,6 @@ kit_runtime_headers :: proc(k: ^Kit_Prep, prepared: string) -> (string, string) 
 
 // The clang that prepares C: SLOPPY_CC's where it names one (see lab_ir_sloppy_cc), or else the kit's, or the one on the PATH. Without it, why not, to end
 // a sentence with, saying what to install.
-@(private = "file")
 kit_clang :: proc() -> (clang: string, why: string) {
 	if cc := lab_ir_sloppy_cc(); cc != nil {
 		clang = strings.contains(cc[0], "/") ? (path_exists(cc[0]) ? strings.clone(cc[0]) : "") : kit_find_program(cc[0])
@@ -212,7 +210,6 @@ kit_run :: proc(k: ^Kit_Prep, command: []string, want_stderr := false) -> (strin
 	return string(want_stderr ? run.stderr : run.stdout), true
 }
 
-@(private = "file")
 kit_realpath :: proc(path: string) -> string {
 	real := posix.realpath(strings.clone_to_cstring(path, context.temp_allocator))
 	if real == nil {
@@ -1171,6 +1168,8 @@ kit_prep_source :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, headers_i
 kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, headers_in: []string, package_in, root_in: string, defines, cflags: []string) -> string {
 	// As the build names them, which is what it looks the preparation up by; what clang read is named by its real path.
 	source, headers, package_dir, root := source_in, headers_in, package_in, root_in
+	// Std's are prepared for the machines a kit is taken to, so what's kept of them names no other file of this one's.
+	std := package_dir == STD_DIR
 	if !path_exists(source) do return fmt.tprintf("there's no %s", source_in)
 	started := fmt.tprintf("%s/started", k.work)
 	if os.write_entire_file(started, "") != nil do return fmt.tprintf("can't write %s", started)
@@ -1244,8 +1243,10 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 			// Must match the compiler's own copy, which the build checks.
 			append(&local, Local{"runtime", d[len(in_runtime) + 1:], kit_sha(d)})
 			delete_key(&wanted, d)
-		} else {
+		} else if !std {
 			append(&local, Local{"dep", d, kit_sha(d)})
+		} else if strings.has_prefix(d, fmt.tprintf("%s/", package_real)) {
+			append(&local, Local{"dep", fmt.tprintf("%s%s", STD_DIR, d[len(package_real):]), kit_sha(d)})
 		}
 	}
 	for h in headers do wanted[kit_realpath(h)] = true
@@ -1371,7 +1372,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	// What the system headers they include declare and the C library defines, as `tmpfile` beside a package's own: the program links the C
 	// library anyway.
 	exported := make(map[string]bool)
-	{
+	if !std {
 		state: Kit_Where
 		inner, _ := kit_get(tu, "inner")
 		at := 1
@@ -1404,26 +1405,29 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	for d in defines do append(&manifest, fmt.tprintf("define\t%s", d))
 	for h in headers do append(&manifest, fmt.tprintf("header\t%s\t%s", h, kit_sha(h)))
 	for l in local do append(&manifest, fmt.tprintf("%s\t%s\t%s", l.kind, l.path, l.digest))
-	// Every file the headers and the source read, the system's too, for what would be found before it.
-	// `-H` says which file included each, for where a quoted `#include` looked first.
-	beside := make([dynamic][2]string)
-	for run in ([][]string{{"-M", "-MF", fmt.tprintf("%s/all.d", work), compiled}, {"-M", "-MF", fmt.tprintf("%s/facts-all.d", work), unit}}) {
-		command := slice.concatenate([][]string{{k.clang}, flags[:], includes, run, {"-H", "-fshow-skipped-includes", "-o", "/dev/null"}})
-		said, ok := kit_run(k, command, want_stderr = true)
-		if !ok do return fail(k)
-		kit_includers(said, &beside)
+	if !std {
+		// Every file the headers and the source read, the system's too, for what would be found before it.
+		// `-H` says which file included each, for where a quoted `#include` looked first.
+		beside := make([dynamic][2]string)
+		for run in ([][]string{{"-M", "-MF", fmt.tprintf("%s/all.d", work), compiled}, {"-M", "-MF", fmt.tprintf("%s/facts-all.d", work), unit}}) {
+			command := slice.concatenate([][]string{{k.clang}, flags[:], includes, run, {"-H", "-fshow-skipped-includes", "-o", "/dev/null"}})
+			said, ok := kit_run(k, command, want_stderr = true)
+			if !ok do return fail(k)
+			kit_includers(said, &beside)
+		}
+		read_set := make(map[string]bool)
+		for d in kit_depfile(fmt.tprintf("%s/all.d", work)) do read_set[kit_realpath(d)] = true
+		for d in kit_depfile(fmt.tprintf("%s/facts-all.d", work)) do read_set[kit_realpath(d)] = true
+		delete_key(&read_set, unit)
+		if compiled != source do delete_key(&read_set, compiled)
+		// A quoted `#include` in the C file looks in its own directory first.
+		order := make([dynamic]string)
+		append(&order, kit_realpath(filepath.dir(source_real)))
+		dirs, dirs_ok := kit_search_dirs(k, with_includes[:])
+		if !dirs_ok do return fail(k)
+		append(&order, ..dirs[:])
+		for a in kit_absent(kit_sorted_keys(read_set), order[:], beside[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
 	}
-	read_set := make(map[string]bool)
-	for d in kit_depfile(fmt.tprintf("%s/all.d", work)) do read_set[kit_realpath(d)] = true
-	for d in kit_depfile(fmt.tprintf("%s/facts-all.d", work)) do read_set[kit_realpath(d)] = true
-	delete_key(&read_set, unit)
-	if compiled != source do delete_key(&read_set, compiled)
-	// A quoted `#include` in the C file looks in its own directory first.
-	order := make([dynamic]string)
-	append(&order, kit_realpath(filepath.dir(source_real)))
-	dirs, dirs_ok := kit_search_dirs(k, with_includes[:])
-	if !dirs_ok do return fail(k)
-	append(&order, ..dirs[:])
 	// Nothing reads them after this. A file's time alone isn't believed twice, as a clock can be ahead: one that holds what it did before this try is whole.
 	reads := make([dynamic]string)
 	append(&reads, source)
@@ -1440,7 +1444,6 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		for path in reads do if path not_in k.read do k.read[strings.clone(path, os.heap_allocator())] = ""
 		return "a file changed while it was prepared"
 	}
-	for a in kit_absent(kit_sorted_keys(read_set), order[:], beside[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
 	for name in objects do append(&manifest, fmt.tprintf("object\t%s\t%s", name, kit_sha(fmt.tprintf("%s/%s", work, name))))
 	for kind in ([]string{"objects", "facts"}) do append(&manifest, fmt.tprintf("%s\t%s.txt\t%s", kind, kind, kit_sha(fmt.tprintf("%s/%s.txt", work, kind))))
 	if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
@@ -1630,12 +1633,11 @@ kit_hold_preparation :: proc(prepared, key: string) -> posix.FD {
 // lab_ir_prepared does, or why there's none.
 kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, declared: []string, kit: ^Lab_Kit) -> (p: Lab_IR_Prepared, why: string) {
 	links := 0
-	for other in pkg.ast.links do if (strings.has_suffix(other.path, ".c") || strings.has_suffix(other.path, ".h")) && !strings.has_prefix(other.path, "pkg:") do links += 1
-	source, _ := filepath.clean(tprintf("%s/%s", dir, l.path), context.allocator)
-	if whole, abs_err := absolute_path(source); abs_err == nil do source = whole
+	for other in pkg.ast.links do if lab_ir_compiled(other.path) do links += 1
+	source := lab_ir_source(dir, l.path)
 	named := make([dynamic]string)
 	for h in declared do if path_exists(h) && kit_belongs(source, h, links) do append(&named, h)
-	prepared := lab_ir_prepared_root(runtime)
+	prepared := lab_ir_prepared_root(runtime, lab_ir_is_std(pkg))
 	cflags := lab_ir_package_cflags(pkg)
 	key := lab_ir_prepared_key(source, dir, root, l.defines, cflags)
 	held := kit_hold_preparation(prepared, key)
@@ -1660,10 +1662,11 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 
 // A header of the package's own that goes with none of its links, prepared on its own for the `static` functions and structs in it, or a system
 // header, prepared for this machine. Gives whether it was made or was there; why not, if it couldn't be.
-kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, root: string, system: bool) -> string {
-	prepared := lab_ir_prepared_root(runtime)
+kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, dir, root: string, system: bool) -> string {
+	prepared := lab_ir_prepared_root(runtime, lab_ir_is_std(pkg))
+	whole := lab_ir_source(dir, header)
 	cflags := system ? nil : lab_ir_package_cflags(pkg)
-	key := system ? lab_ir_prepared_key(tprintf("<%s>", header), "", "", nil) : lab_ir_prepared_key(whole, dir, root, nil, cflags)
+	key := system ? lab_ir_prepared_key(tprintf("<%s>", header), lab_ir_is_std(pkg) ? STD_DIR : "", "", nil) : lab_ir_prepared_key(whole, dir, root, nil, cflags)
 	held := kit_hold_preparation(prepared, key)
 	defer let_go(held)
 	if path_exists(fmt.tprintf("%s/%s/manifest.txt", prepared, key)) {

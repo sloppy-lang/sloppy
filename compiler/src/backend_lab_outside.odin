@@ -1406,10 +1406,10 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		return lab_con_end(&c)
 	}
 	runtime := f.decl.c_sig != nil && f.decl.c_sig.runtime
-	if adapted {
+	if lab_ir_bundled(f) {
 		lib := find_library(f.library)
 		runtime = lib != nil && (lib.on_tasks || lib.lends_strings) || f.library == "prelude"
-	} else if f.decl.c_sig == nil do return nil
+	} else if !adapted && f.decl.c_sig == nil do return nil
 	args := make([dynamic]Passed, context.temp_allocator)
 	sig := f.decl.c_sig
 	slots := make([dynamic]Slot, context.temp_allocator)
@@ -1562,7 +1562,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			if text && inner.prim != .String || !text && !is_handle(inner) && !runtime do return nil
 			at := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
 			none := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, i, lab_mem_op(&c.b, .Const, .Obj)))
-			if text && (f.library == "" || site.sql == .Param) do no_nul(&c, s, i, f.name)
+			if text && (lab_extern_own(f) || site.sql == .Param) do no_nul(&c, s, i, f.name)
 			value: int
 			switch {
 			case text: value = bytes_of(&c, i)
@@ -1575,8 +1575,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		case is_handle(t):
 			if !object do return nil
 			h := lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8)
-			// A library is trusted with its own.
-			if f.library == "" {
+			if lab_extern_own(f) {
 				open := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, h, 0))
 				sql := is_sql_pkg(t.info.pkg)
 				fail(&c, s, aprintf("this `%s` was used after `%s` closed it", sql ? "Db" : type_name(t), sql ? "close" : t.info.drops.name))
@@ -1586,7 +1585,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			append(&args, Passed{h, 'p'})
 		case t.kind == .Prim && t.prim == .String && !runtime:
 			if !object do return nil
-			if f.library == "" do no_nul(&c, s, i, f.name)
+			if lab_extern_own(f) do no_nul(&c, s, i, f.name)
 			append(&args, Passed{bytes_of(&c, i), 'p'})
 		case sig != nil && c_float(x.c_type):
 			// Converted as C would, on the task's thread: a pool's thunk passes a word as the other.

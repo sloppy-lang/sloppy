@@ -158,6 +158,13 @@ lab_kit_stamp_right :: proc(kit: ^Lab_Kit, name, text, expected: string) -> bool
 	return true
 }
 
+// Whether what the kit has of std's C was prepared from this compiler's.
+lab_kit_std_right :: proc(kit: ^Lab_Kit) -> bool {
+	name :: LAB_IR_STD + "/" + LAB_IR_STD_ID
+	id, known := lab_kit_stamp(kit, name)
+	return known || lab_kit_stamp_right(kit, name, id, lab_std_id())
+}
+
 // Keeps what this build checked with what's kept already, which another build may have added to since this one read it.
 lab_kit_keep :: proc(kit: ^Lab_Kit) {
 	if kit == nil || kit.trust == "" || len(kit.found) == 0 do return

@@ -47,7 +47,7 @@ build/sloppy-install version >/dev/null
 builds=true
 case "$(uname -s)-$(uname -m)" in
 Linux-x86_64 | Linux-aarch64)
-  if ! kit/build.sh; then
+  if ! SLOPPY=build/sloppy-install kit/build.sh; then
     echo "install.sh: the kit didn't build, as above, and a build needs it, so nothing was installed" >&2
     exit 1
   fi

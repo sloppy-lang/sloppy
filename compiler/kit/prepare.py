@@ -745,13 +745,6 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
         shutil.copyfile(TARGET["libs"] / "lib" / TARGET_PG_QUERY if TARGET else PG_QUERY or compiler / "sql" / "lib" / archive.name, archive)
         inputs.append(hashlib.sha256(archive.read_bytes()).hexdigest())
         prepared.append(archive.name)
-    if name == "random":
-        # Export the header inlines once alongside the thread-local
-        # state. Still read ABI facts from the original header.
-        unit = work / "random.c"
-        unit.write_text(source.read_text().replace('#include "sl_random.h"',
-                        header.read_text().replace("\nstatic inline ", "\n")))
-        source = unit
     (work / f"{name}.id").write_text(":".join([*digests, *inputs]))
     extra = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"] if name in on_tasks else []
     options = [*flags, *extra, "-I", sources]
@@ -855,7 +848,7 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             prepared.append(obj)
         on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql", "dbus"}
         for name in ("process", "watch", "time", "crypto", "http", "fetch", "log",
-                     "net", "gzip", "binary", "archive", "regex", "term", "mail", "pgparse", "random", "dynamicsql", "system", "dbus"):
+                     "net", "gzip", "binary", "archive", "regex", "mail", "pgparse", "dynamicsql", "system", "dbus"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
                 if name == "pgparse" and lacks_libs():

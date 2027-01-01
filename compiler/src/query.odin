@@ -106,15 +106,13 @@ embedded_files :: proc() -> []Embedded_File {
 	files := make([dynamic]Embedded_File, context.temp_allocator)
 	append(&files, Embedded_File{"prelude.slop", PRELUDE}, Embedded_File{"prelude_sql.slop", PRELUDE_SQL}, Embedded_File{"prelude_pg.slop", PRELUDE_PG}, Embedded_File{"prelude_sqlite.slop", PRELUDE_SQLITE}, Embedded_File{"prelude_engine.slop", PRELUDE_ENGINE})
 	append(&files, Embedded_File{"sloppy.h", RUNTIME_H}, Embedded_File{"sloppy_pg.h", RUNTIME_PG_H}, Embedded_File{"sloppy_sqlite.h", RUNTIME_SQLITE_H}, Embedded_File{"sloppy_db.h", RUNTIME_DB_H}, Embedded_File{"sl_sqlite_decimal.c", SQLITE_DECIMAL_C})
-	append(&files, Embedded_File{"tasks.h", TASKS_H}, Embedded_File{"http_tls.c", TLS_LIB.c}, Embedded_File{"fetch_tls.c", FETCH_TLS_LIB.c}, Embedded_File{"sl_net_tls.c", NET_TLS_LIB.c}, Embedded_File{"tls_client.h", TLS_CLIENT_H}, Embedded_File{"ktls.h", KTLS_H}, Embedded_File{"fetch_h2.c", FETCH_H2_C}, Embedded_File{"http_h2.c", HTTP_H2_LIB.c}, Embedded_File{"h2.c", H2_C}, Embedded_File{"h2.h", H2_H}, Embedded_File{"hpack.c", HPACK_C}, Embedded_File{"hpack.h", HPACK_H},Embedded_File{"sl_crypto_openssl.c", CRYPTO_OPENSSL_LIB.c}, Embedded_File{"sl_crypto_argon2.c", CRYPTO_ARGON2_LIB.c}, Embedded_File{"sl_zstd_enc.c", ZSTD_ENC_LIB.c}, Embedded_File{"websocket.h", WEBSOCKET_H}, Embedded_File{"sl_sha1.h", SHA1_H}, Embedded_File{"sl_crc32.h", CRC32_H}, Embedded_File{"clay.h", CLAY_H}, Embedded_File{"nanosvg.h", NANOSVG_H}, Embedded_File{"nanosvgrast.h", NANOSVGRAST_H})
-	for lib in LIBRARIES {
-		// All of it, `with` parts included, since a position in one counts on from the end of the text before it.
-		append(&files, Embedded_File{fmt.tprintf("%s.slop", lib.name), all_with(lib, context.temp_allocator)})
-		if lib.c != "" do append(&files, Embedded_File{fmt.tprintf("%s.c", lib.c_name), lib.c})
-		if lib.h != "" do append(&files, Embedded_File{fmt.tprintf("%s.h", lib.c_name), lib.h})
-		if lib.sqlite_c != "" do append(&files, Embedded_File{fmt.tprintf("%s_sqlite.c", lib.c_name), lib.sqlite_c})
-		if lib.postgres_c != "" do append(&files, Embedded_File{fmt.tprintf("%s_postgres.c", lib.c_name), lib.postgres_c})
-	}
+	append(&files, Embedded_File{"tasks.h", TASKS_H})
+	// All of each library, `with` parts included, since a position in one counts on from the end of the text before it.
+	for lib in LIBRARIES do append(&files, Embedded_File{fmt.tprintf("%s.slop", lib.name), all_with(lib, context.temp_allocator)})
+	// And the C they link, with its headers.
+	each_std_file(&files, proc(files: ^[dynamic]Embedded_File, path, text: string) {
+		if strings.has_suffix(path, ".c") || strings.has_suffix(path, ".h") do append(files, Embedded_File{path, text})
+	})
 	return files[:]
 }
 

@@ -1,0 +1,261 @@
+#+build !wasi
+package sloppy
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:sys/posix"
+
+// What of a kit the compiler makes: the C that std's packages link, prepared as a build prepares a program's (backend_kit_prepare.odin). A build makes a
+// program's the first time it's linked. Std's is the same for everyone, and a machine without a C compiler has it too, so it comes with the kit, in `std/`
+// in each of its runtimes: this machine's, one for each sanitizer and for a `sim test`, and each target's.
+//
+// What's kept names std's files as the compiler has them, `<std>/sl_random.c` (std_files.odin), and no other file of this machine's, so a kit can be taken to
+// another. `std/id` says which of the compiler's files it was made from (lab_std_id), and a build holds that to its own.
+
+KIT_COMMAND :: "__kit"
+KIT_LIBRARY_COMMAND :: "__kit-library"
+
+// Which clang made what's in `std/`, beside it.
+@(private = "file")
+KIT_STD_CLANG :: "clang"
+
+// `sloppy __kit KIT COMPILER_DIR`, which kit/build.sh runs once KIT has its runtimes, made from the sources in COMPILER_DIR. What's there already and is still
+// right is kept, so after a change to one C file, only what's made of it is made again.
+run_kit :: proc(args: []string) -> int {
+	if len(args) != 2 {
+		fmt.eprintfln("usage: sloppy %s KIT COMPILER_DIR", KIT_COMMAND)
+		return 2
+	}
+	kit, err := absolute_path(args[0])
+	if err != nil do return kit_failed("there's no kit at %s", args[0])
+	runtimes := kit_runtimes(kit)
+	if len(runtimes) == 0 do return kit_failed("the kit at %s has no runtime", kit)
+	if changed := kit_std_changed(args[1]); changed != "" do return kit_failed("%s isn't as this compiler has it. Build the compiler again, and then the kit.", changed)
+	// The kit's own clang, where it carries one, with the flags a preparation has and no others.
+	posix.setenv("SLOPPY_KIT", strings.clone_to_cstring(kit), true)
+	posix.setenv("CLANG_NO_DEFAULT_CONFIG", "1", true)
+	posix.unsetenv("SLOPPY_CC")
+	clang, no_clang := kit_clang()
+	if clang == "" do return kit_failed("preparing std's C takes clang, and %s", no_clang)
+	said := run_child({clang, "--version"}, capture = true)
+	if said.cant_start != "" || said.code != 0 do return kit_failed("can't run %s", clang)
+	version, _, _ := strings.partition(string(said.stdout), "\n")
+	id := lab_std_id()
+	for at in runtimes {
+		std := fmt.tprintf("%s/%s/%s", kit, at, LAB_IR_STD)
+		if kit_says(std, KIT_STD_CLANG) != version do os.remove_all(std)
+		// Without it until the rest is there, as no build takes what's half made.
+		if kit_says(std, LAB_IR_STD_ID) != id do os.remove(fmt.tprintf("%s/%s", std, LAB_IR_STD_ID))
+		if problem := make_directories(std); problem != nil do return kit_failed("can't make %s: %s", std, os.error_string(problem))
+		write_atomic(fmt.tprintf("%s/%s", std, KIT_STD_CLANG), version)
+	}
+	work, made := kit_temporary_dir()
+	if !made do return kit_failed("can't make a temporary directory")
+	defer os.remove_all(work)
+	if !kit_write_std(work) do return kit_failed("can't write std's files to %s", work)
+	// Those who prepare it find it here, as the directory they name it by.
+	if posix.chdir(strings.clone_to_cstring(work)) != .OK do return kit_failed("can't work in %s", work)
+
+	// A library for a runtime at a time, each by this compiler started again, as what it's built for is set once for a run.
+	libraries := kit_std_libraries()
+	commands := make([dynamic][]string)
+	for at in runtimes do for library in libraries {
+		command := make([]string, 5)
+		command[0], command[1], command[2], command[3], command[4] = string(self_binary()), KIT_LIBRARY_COMMAND, kit, at, library
+		append(&commands, command)
+	}
+	runs := run_children(commands[:], capture = true, at_most = os.get_processor_core_count())
+	wrong := false
+	used := make(map[string]bool)
+	for run, i in runs {
+		at, library := commands[i][3], commands[i][4]
+		if run.cant_start != "" || run.code != 0 {
+			wrong = true
+			why := run.cant_start != "" ? run.cant_start : strings.trim_space(string(run.stderr))
+			fmt.eprintfln("sloppy: %s%s for %s: %s", STD, library, at, why != "" ? why : fmt.tprintf("ended with %d", run.code))
+			continue
+		}
+		for key in strings.split_lines(strings.trim_space(string(run.stdout))) do used[fmt.aprintf("%s/%s", at, key)] = true
+	}
+	if wrong do return 1
+	for at in runtimes do kit_tidy(kit, at, used)
+	for at in runtimes do if above, _, variant := strings.partition(at, "runtime/"); variant != "" do kit_share(kit, fmt.tprintf("%sruntime", above), variant)
+	for at in runtimes do write_atomic(fmt.tprintf("%s/%s/%s/%s", kit, at, LAB_IR_STD, LAB_IR_STD_ID), id)
+	return 0
+}
+
+// `sloppy __kit-library KIT RUNTIME LIBRARY`: prepares what LIBRARY and those it imports link, for the runtime at RUNTIME in KIT, holds what they declare to
+// the headers, as a build does, and prints the name of each preparation. run_kit starts it, where std's files are written out.
+run_kit_library :: proc(args: []string) -> int {
+	if len(args) != 3 do return 2
+	kit, at, library := args[0], args[1], find_library(args[2])
+	kit_beside, kit_dir = true, kit
+	kit_makes_std = true
+	kit_build_for(kit, at)
+	// What's in the library only beside another is there too, as what a client of `http` has for `grpc`.
+	text := strings.builder_make()
+	fmt.sbprintfln(&text, "import %s%s", STD, library.name)
+	for with in library.with do fmt.sbprintfln(&text, "import %s%s", STD, with.library)
+	file := new(Source_File)
+	file.path, file.text = "std.slop", strings.to_string(text)
+	check_program(file)
+	if kit_said_errors(file) do return 1
+	_, _, prepared, why := lab_ir_imports(fmt.aprintf("%s/%s", kit, at))
+	if kit_said_errors(file) do return 1
+	if why != "" {
+		fmt.eprintln(strings.trim_prefix(why, LAB_IR_WRONG))
+		return 1
+	}
+	for p in prepared do fmt.println(filepath.base(p.dir))
+	return 0
+}
+
+@(private = "file")
+kit_failed :: proc(format: string, args: ..any) -> int {
+	fmt.eprintfln("sloppy: %s", fmt.tprintf(format, ..args))
+	return 1
+}
+
+@(private = "file")
+kit_said_errors :: proc(file: ^Source_File) -> bool {
+	wrong := files_with_errors(file)
+	for source in wrong do fmt.eprint(format_diagnostics(source))
+	return len(wrong) > 0
+}
+
+// What a small file of a runtime's `std/` says, or "" where there's none.
+@(private = "file")
+kit_says :: proc(std, name: string) -> string {
+	text, err := os.read_entire_file(fmt.tprintf("%s/%s", std, name), context.temp_allocator)
+	return err == nil ? string(text) : ""
+}
+
+// The runtimes a kit has, by their paths in it, a variant's after the one it's a variant of: `runtime`, `runtime/asan`, `aarch64-linux-musl/runtime`.
+@(private = "file")
+kit_runtimes :: proc(kit: string) -> []string {
+	tops := make([dynamic]string, context.temp_allocator)
+	append(&tops, "runtime")
+	for target in KIT_TARGETS do append(&tops, fmt.tprintf("%s/runtime", target.triple))
+	found := make([dynamic]string)
+	for top in tops do for variant in ([]string{"", "/sim", "/asan", "/asan-sim", "/tsan", "/tsan-sim"}) {
+		at := fmt.aprintf("%s%s", top, variant)
+		if path_exists(fmt.tprintf("%s/%s/runtime.id", kit, at)) do append(&found, at)
+	}
+	return found[:]
+}
+
+// What a build that reads that runtime sets of itself by its options.
+@(private = "file")
+kit_build_for :: proc(kit, at: string) {
+	above, _, below := strings.partition(at, "runtime")
+	for target in KIT_TARGETS do if above == fmt.tprintf("%s/", target.triple) {
+		lab_target = {triple = target.triple, arch = target.arch, dir = fmt.aprintf("%s/%s", kit, target.triple)}
+	}
+	variant := strings.trim_prefix(below, "/")
+	lab_sim = strings.has_suffix(variant, "sim")
+	if strings.has_prefix(variant, "asan") do lab_sanitizer = "address"
+	if strings.has_prefix(variant, "tsan") do lab_sanitizer = "thread"
+}
+
+// The libraries that link C, by name.
+@(private = "file")
+kit_std_libraries :: proc() -> []string {
+	found := make([dynamic]string)
+	for lib in LIBRARIES {
+		source := Source_File{path = fmt.tprintf("<%s>", lib.name), text = all_with(lib, context.temp_allocator), internal = true}
+		for l in parse_file(&source).links do if lab_ir_compiled(l.path) {
+			append(&found, lib.name)
+			break
+		}
+	}
+	return found[:]
+}
+
+// A file that C in std is made of and isn't on disk in the compiler's directory as this compiler has it, by its path there, or "" if each is.
+@(private = "file")
+kit_std_changed :: proc(compiler_dir: string) -> string {
+	Look :: struct {
+		dir, changed: string,
+	}
+	look := Look{dir = compiler_dir}
+	each :: proc(look: ^Look, path, text: string) {
+		if look.changed != "" do return
+		now, err := os.read_entire_file(fmt.tprintf("%s/%s", look.dir, path), context.temp_allocator)
+		if err != nil || string(now) != text do look.changed = strings.clone(path)
+	}
+	each(&look, "runtime/sloppy.h", RUNTIME_H)
+	each(&look, "runtime/tasks.h", TASKS_H)
+	each_std_file(&look, proc(look: ^Look, path, text: string) {each(look, fmt.tprintf("lib/%s", path), text)})
+	return look.changed
+}
+
+// A directory of this run's own, by its real path.
+@(private = "file")
+kit_temporary_dir :: proc() -> (dir: string, ok: bool) {
+	base := os.get_env("TMPDIR", context.temp_allocator)
+	if base == "" do base = "/tmp"
+	template := strings.clone_to_cstring(fmt.tprintf("%s/sloppy-kit-XXXXXX", base))
+	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil do return "", false
+	return kit_realpath(string(template)), true
+}
+
+// Std's files, in `work` by the paths they have in a preparation.
+@(private = "file")
+kit_write_std :: proc(work: string) -> bool {
+	To :: struct {
+		dir:    string,
+		failed: bool,
+	}
+	to := To{dir = fmt.aprintf("%s/%s", work, STD_DIR)}
+	each_std_file(&to, proc(to: ^To, path, text: string) {
+		at := fmt.tprintf("%s/%s", to.dir, path)
+		to.failed ||= make_directories(filepath.dir(at)) != nil || os.write_entire_file(at, transmute([]u8)text) != nil
+	})
+	return !to.failed
+}
+
+// Takes what no library links any more out of a runtime's `std/`, and what preparing it left there: its locks, and the headers it read.
+@(private = "file")
+kit_tidy :: proc(kit, at: string, used: map[string]bool) {
+	runtime := fmt.tprintf("%s/%s", kit, at)
+	inside, _ := os.read_all_directory_by_path(runtime, context.temp_allocator)
+	for entry in inside do if strings.has_prefix(entry.name, ".headers-") do os.remove_all(entry.fullpath)
+	kept, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s", runtime, LAB_IR_STD), context.temp_allocator)
+	for entry in kept {
+		switch {
+		case entry.name == KIT_STD_CLANG, entry.name == LAB_IR_STD_ID:
+		case fmt.tprintf("%s/%s", at, entry.name) in used: os.remove(fmt.tprintf("%s/%s", entry.fullpath, CACHE_LOCK))
+		case: os.remove_all(entry.fullpath)
+		}
+	}
+}
+
+// What a variant has the same as the runtime it's a variant of is a link to that one's, as the rest of it is (kit/prepare.py): a kit is carried, so it holds
+// each once.
+@(private = "file")
+kit_share :: proc(kit, plain, variant: string) {
+	Prepared_File :: struct {
+		key, name, path, digest: string,
+	}
+	files_in :: proc(std: string) -> []Prepared_File {
+		found := make([dynamic]Prepared_File, context.temp_allocator)
+		keys, _ := os.read_all_directory_by_path(std, context.temp_allocator)
+		for key in keys do if key.type == .Directory {
+			files, _ := os.read_all_directory_by_path(key.fullpath, context.temp_allocator)
+			for file in files do if file.type == .Regular {
+				text, err := os.read_entire_file(file.fullpath, context.temp_allocator)
+				if err == nil do append(&found, Prepared_File{key.name, file.name, file.fullpath, sha256_hex(text)})
+			}
+		}
+		return found[:]
+	}
+	has := make(map[string]Prepared_File, context.temp_allocator)
+	for file in files_in(fmt.tprintf("%s/%s/%s", kit, plain, LAB_IR_STD)) do has[file.digest] = file
+	for file in files_in(fmt.tprintf("%s/%s/%s/%s", kit, plain, variant, LAB_IR_STD)) {
+		shared := has[file.digest] or_continue
+		link := private_name(file.path)
+		if os.symlink(fmt.tprintf("../../../%s/%s/%s", LAB_IR_STD, shared.key, shared.name), link) == nil do publish(link, file.path)
+	}
+}

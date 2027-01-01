@@ -21,3 +21,11 @@ lab_runtime_id :: proc() -> string {
 lab_headers_id :: proc() -> string {
 	return aprintf("%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)TASKS_H))
 }
+
+// What `std/id` in a kit's runtime says of std's C, prepared from this compiler's files: see backend_kit_std.odin.
+lab_std_id :: proc() -> string {
+	lines := make([dynamic]string, context.temp_allocator)
+	each_std_file(&lines, proc(lines: ^[dynamic]string, path, text: string) {append(lines, aprintf("%s %s\n", path, sha256_hex(transmute([]u8)text)))})
+	slice.sort(lines[:])
+	return aprintf("%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)strings.concatenate(lines[:], context.temp_allocator)))
+}

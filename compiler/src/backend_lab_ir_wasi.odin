@@ -49,7 +49,7 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 	return p, "the page can't compile C"
 }
 
-kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, root: string, system: bool) -> string {
+kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, dir, root: string, system: bool) -> string {
 	return "the page can't compile C"
 }
 

@@ -5,6 +5,8 @@
 #   llvm.so     the LLVM writer, for `--release`, `--backend llvm`, `-g` and the sanitizers
 #   runtime/    the runtime and the libraries' C, built for this machine, with their stamps and a manifest (prepare.py), and again
 #               with the simulation in runtime/sim, for a test program with a `sim test`
+#   */std/      in each of those, the C that std's packages link, which the compiler prepares as a build prepares a program's
+#               (src/backend_kit_std.odin)
 #
 #   kit/build.sh                    the writers and the runtime, with its ASan and TSan variants, each with the simulation too
 #   kit/build.sh --no-sanitizers    without the sanitizers' variants, and `--sanitize` and `--tsan` are refused
@@ -30,8 +32,9 @@
 #                                   sources. An app built for it has SDL in it, and needs glibc 2.31 and libwayland-client where it runs
 #   KIT_PORTABLE=1 kit/build.sh     a kit that can be carried to another machine that has the same LLVM's shared library and a linker, as the
 #                                   Alpine image and archive have it (the Dockerfile): only the link recipe differs from a plain one's
+#   SLOPPY=FILE kit/build.sh        with FILE as the compiler, built from these sources, in place of build/sloppy
 #
-# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, Odin, a C++ compiler,
+# Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, the compiler, Odin, a C++ compiler,
 # clang, python3, pkg-config with libpq's headers, and for llvm.so `llvm-config` of the same LLVM version as clang. Without llvm-config,
 # only `--backend native` works. A program built with the kit never starts any of these, but for a package's own C (`link "x.c"`), which
 # the compiler prepares with clang on the first build that links it.
@@ -58,6 +61,8 @@ case "$machine" in
 Linux-x86_64 | Linux-aarch64) ;;
 *) fail "the kit is for Linux on x86-64 and ARM64 for now, and this is $machine: programs can't be built here yet" ;;
 esac
+sloppy=$(readlink -f "${SLOPPY:-build/sloppy}")
+[ -x "$sloppy" ] || fail "the compiler prepares std's C, and there's none at ${SLOPPY:-build/sloppy}: build it first, as CONTRIBUTING.md says, or name one with SLOPPY"
 command -v python3 >/dev/null || fail "preparing the runtime needs python3"
 command -v clang >/dev/null || fail "preparing the runtime needs clang"
 cxx=${CXX:-c++}
@@ -89,6 +94,16 @@ mkdir -p "$out"
 # What a part was built from: its inputs' contents and the tools' versions. Equal to what's recorded, and the part is kept.
 digest() { (for f in "$@"; do printf '%s\n' "$f"; done | sort | xargs -d '\n' sha256sum; printf '%s\n' "${extra[@]}") | sha256sum | cut -d' ' -f1; }
 fresh() { [ -e "$out/$1" ] && [ -e "$out/$1.inputs" ] && [ "$(cat "$out/$1.inputs")" = "$2" ]; }
+# A runtime made again in DIR/runtime.new takes the old one's place, with what the compiler prepared of std's C for it, which it goes over below.
+replace_runtime() { # DIR
+	local std
+	while read -r std; do
+		[ ! -d "$1/runtime.new/$(dirname "$std")" ] || mv "$1/runtime/$std" "$1/runtime.new/$std"
+	done < <([ ! -d "$1/runtime" ] || (cd "$1/runtime" && find . -maxdepth 2 -type d -name std))
+	[ ! -e "$1/runtime" ] || mv "$1/runtime" "$1/runtime.old"
+	mv "$1/runtime.new" "$1/runtime"
+	rm -rf "$1/runtime.old"
+}
 
 native_flags=(-std=c++17 -O3 -DNDEBUG -fPIC -shared -pthread)
 # A kit carried to other machines has the C++ library in it, so it doesn't ask theirs for one as new as this one's.
@@ -229,9 +244,7 @@ else
 	rm -rf "$out/runtime.new" "$out/runtime.old"
 	python3 -B kit/prepare.py "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${sanitizers:+--sanitizers "$sanitizers"} \
 		${portable:+--portable} ${KIT_PG_QUERY:+--pg-query "$KIT_PG_QUERY"}
-	[ ! -e "$out/runtime" ] || mv "$out/runtime" "$out/runtime.old"
-	mv "$out/runtime.new" "$out/runtime"
-	rm -rf "$out/runtime.old"
+	replace_runtime "$out"
 	echo "$runtime" >"$out/runtime.inputs"
 fi
 
@@ -260,11 +273,13 @@ for target in "${targets[@]}"; do
 	rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
 	python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
 		${target_gooey:+--gooey-libs "$target_gooey"}
-	[ ! -e "$out/$target/runtime" ] || mv "$out/$target/runtime" "$out/$target/runtime.old"
-	mv "$out/$target/runtime.new" "$out/$target/runtime"
-	rm -rf "$out/$target/runtime.old"
+	replace_runtime "$out/$target"
 	echo "$digested" >"$out/$target/runtime.inputs"
 done
+
+say "preparing std's C"
+"$sloppy" __kit "$out" "$compiler" || fail "std's C wasn't prepared, as above"
+
 # The glibc this was built with, which the writers and what the runtime was compiled against need at least: a compiler on a machine with an
 # older one says so (src/backend_kit_choose.odin), rather than the loader's or the linker's words. Build a kit to carry on the oldest to support.
 if libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) && [[ $libc == "glibc "* ]]; then

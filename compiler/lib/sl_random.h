@@ -1,5 +1,4 @@
-/* What `import std/random` keeps in C: each thread's generator, behind `random.int` and the rest, and seeds from the system. See lib/random.slop. The rest are
- * here as `static inline`, so a draw is a few instructions in the program, with no call. */
+/* What `import std/random` keeps in C: each thread's generator, behind `random.number` and the rest, and seeds from the system. See lib/random.slop. */
 #ifndef SL_RANDOM_H
 #define SL_RANDOM_H
 

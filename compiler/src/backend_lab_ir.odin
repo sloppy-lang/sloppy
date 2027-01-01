@@ -351,6 +351,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if id, known := lab_kit_stamp(kit, "runtime.id"); !known && !lab_kit_stamp_right(kit, "runtime.id", id, lab_runtime_id()) {
 		return "missing or stale runtime" + KIT_AGAIN
 	}
+	if !lab_kit_std_right(kit) do return "missing or stale std" + KIT_AGAIN
 	if kit.problem != "" do return kit.problem
 	if !path_exists(plugin) do return aprintf("missing writer %s; set SLOPPY_LAB_PLUGIN to the kit's %s", plugin, release ? "llvm.so" : "native.so")
 	artifacts := kit.manifest
