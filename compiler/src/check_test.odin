@@ -2458,8 +2458,8 @@ a_duplicate_function_gets_one_error :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(format_diagnostics(file), "`f` is already declared in this file"))
 }
 
-// The language server and these tests check one program after another in one process, each in memory that's gone after it. Nothing the next
-// one does may write to the last one's. A `for` in a test's body used to: the list of loops around an assert kept the first program's memory.
+// These tests check one program after another in one process, each in memory that's gone after it. Nothing the next one does may write to the
+// last one's. A `for` in a test's body used to: the list of loops around an assert kept the first program's memory.
 @(test)
 a_program_leaves_the_last_ones_memory_alone :: proc(t: ^testing.T) {
 	text := "fn main() {}\n\ntest \"each\" {\n  for i in 0..3 { assert i < 3 }\n}\n"
@@ -2493,6 +2493,41 @@ a_program_leaves_the_last_ones_memory_alone :: proc(t: ^testing.T) {
 			testing.expectf(t, false, "checking the second program wrote to the first one's memory, %d bytes into a block of %d", i, b.used)
 			break
 		}
+	}
+}
+
+// Nor may it read the last one's. That memory can't be read here once its program is done with, so a read of it always fails, whoever has the addresses next.
+// The rule is asked of a program that's built, and a build reads a program's headers before it lowers any of it.
+@(test)
+a_program_reads_nothing_of_the_last_ones :: proc(t: ^testing.T) {
+	dir :: "build/one_after_another"
+	defer os.remove_all(dir)
+	write_program(t, dir, {
+		{"main.slop", "link \"twice.c\"\nextern \"twice.h\" checked { fn twice(n: int): int }\n\ntype Even(int) where isEven(self)\n\nfn isEven(n: int): bool { return n % 2 == 0 }\n\nfn main() { print(\"${twice(Even(4).value)}\") }\n"},
+		{"twice.h", "#include <stdint.h>\nint64_t twice(int64_t n);\n"},
+		{"twice.c", "#include \"twice.h\"\nint64_t twice(int64_t n) { return n * 2; }\n"},
+	})
+	// A build with the kit beside the compiler prepares the C.
+	beside, was := kit_beside, kit_dir
+	defer kit_beside, kit_dir = beside, was
+	kit_beside, kit_dir = true, find_kit()
+	memory: [2][]byte
+	defer for each in memory do virtual.release(raw_data(each), len(each))
+	for &each in memory {
+		err: mem.Allocator_Error
+		each, err = virtual.reserve_and_commit(1 * mem.Gigabyte)
+		if !testing.expect(t, err == nil) do return
+		arena: mem.Arena
+		mem.arena_init(&arena, each)
+		context.allocator = mem.arena_allocator(&arena)
+		context.temp_allocator = context.allocator
+		file := load_file(dir + "/main.slop")
+		check_program(file)
+		if !program_has_errors(file) do check_as_built(file)
+		if !testing.expectf(t, !program_has_errors(file), "should check:\n%s", format_diagnostics(file)) do return
+		said := built_and_run(t, file, dir + "/built")
+		testing.expectf(t, said == "8\n", "it printed %q", said)
+		testing.expect(t, virtual.protect(raw_data(each), len(each), virtual.Protect_No_Access))
 	}
 }
 

@@ -390,6 +390,9 @@ imports_checked: bool
 // same for the program however the rest of it changes, so what checks one again and again can do this once, and then `check_program` in a fork for each, which
 // goes on from here. In a fork, as checking what's the program's own adds to what it imports. The tests' sweeps through broken code do.
 check_imports :: proc(file: ^Source_File) {
+	// What the last program's lowering kept is of its types, and may be gone as they may: a build reads the next one's headers before its first pass makes `g`
+	// again, and asks for types then.
+	walk_gen_fresh(file)
 	check_prelude()
 	c.project_root = find_project_root(file.path)
 	c.project = load_project(c.project_root)
