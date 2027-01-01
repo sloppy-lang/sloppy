@@ -715,7 +715,7 @@ lab_kind :: proc(t: ^Type, private_owner: ^Type = nil) -> Lab_Kind {
 	if lab_channel(t) || lab_atom(t) || lab_counter(t) || t.info == chars_info || t.info == graphemes_info do return .Obj
 	if lab_task_handle(t) do return .Obj
 	if lab_json_in(t) || lab_json_out(t) || lab_decoding_record(t) do return .Obj
-	if lab_db_handle(t) || lab_extern_handle(t) || lab_pool_held(t) || lab_log_held(t) do return .Obj
+	if lab_db_handle(t) || lab_extern_handle(t) || lab_pool_held(t) do return .Obj
 	// A plain foreign pointer has no ownership wrapper or drop function.
 	// Carry its bits as a machine word and cast only at the C boundary.
 	if lab_raw_pointer(t) do return .I64

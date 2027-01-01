@@ -666,7 +666,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return false
 	}
 	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
-	if f.decl.is_blocking && !(f.library == "log" && f.name == "sl_log_wait") do return false
+	if f.decl.is_blocking do return false
 	if is_sql_pkg(f.pkg) {
 		// The shared driver's dispatch is for the engines it was built
 		// with. Never give a PostgreSQL connection to a SQLite-only copy.
@@ -693,10 +693,6 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
 	case "grpc":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("grpc") && f.decl.c_sig.header == "http.h" && f.name == "sl_http_named"
-	case "log":
-		return f.pkg.lib != nil && f.pkg.lib == find_library("log") &&
-		       (f.decl.c_sig.header == "sl_log.h" && strings.has_prefix(f.name, "sl_log_") ||
-		        f.decl.c_sig.header == "sloppy.h" && f.name == "sl_colors_for")
 	case "http":
 		// As fetch's: a hook such as std/otel's replaces one, and the replaced extern keeps its symbol under `$previousN_...`.
 		return f.pkg.lib != nil && f.pkg.lib == find_library("http") && f.decl.c_sig.header == "http.h" &&
@@ -764,7 +760,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			if lab_ref_option(t) && t.args[0] == t_string do return "const char *"
 		}
 		if result && lab_ref_option(t) do t = t.args[0]
-		if lib == "log" && lab_log_held(t) do return "void *"
 		if lib == "prelude" && strings.has_prefix(f.name, "sl_json_") {
 			if lab_json_in(t) do return "SlJsonIn *"
 			if lab_json_out(t) do return f.name == "sl_json_spells" ? "const SlJson *" : "SlJson *"
@@ -805,10 +800,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	if key == "grpc" do key = "http"
 	// Gooey's own `extern "math.h"` block is the system libm in the link recipe.
 	if key == "gooey" && f.decl.c_sig.header == "math.h" do key = "math"
-	if key == "log" && f.name == "sl_colors_for" {
-		if len(args) != 1 || args[0] != "int64_t" || f.decl.c_sig.params[0].c_type != "int" do return false
-		args[0], key = "int", "prelude"
-	}
 	signatures := g.ir_only.bundles[key]
 	symbol := key == "http" && f.name == "sl_ws_text" ? "sl_ws_message" : c_fn_name(f)
 	if key == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
@@ -816,7 +807,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	signature := aprintf("%s(%s)", ret, len(args) == 0 ? "void" : strings.join(args, ", "))
 	if known, exists := signatures[symbol]; exists && known != signature do return false
 	signatures[symbol] = signature
-	if key == "log" do signatures["sl_log_finish"] = "void(void)"
 	if key == "pgparse" do signatures["sl_pgparse_finish"] = "void(void)"
 	g.ir_only.bundles[key] = signatures
 	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core" || key == "http"

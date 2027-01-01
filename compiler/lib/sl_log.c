@@ -626,7 +626,7 @@ static void the_end(void) {
     }
 }
 
-void sl_log_finish(void) {
+static void release_what_is_held(void) {
     the_end();
     sl_log_install(NULL, NULL);
 }
@@ -643,6 +643,7 @@ static void hear_about_the_end(void) {
     static bool heard;
     if (heard) return;
     heard = true;
+    sl_at_end(release_what_is_held);
     atexit(the_end);
     /* In one step, as `import std/term` can put its own there on another thread. */
     quick_exit_before = __atomic_exchange_n(&sl_before_quick_exit, the_quick_end, __ATOMIC_ACQ_REL);
@@ -652,6 +653,8 @@ static void hear_about_the_end(void) {
 }
 
 /* Stdout. */
+
+bool sl_log_colors(void) { return sl_colors_for(STDOUT_FILENO); }
 
 static bool can_write(int fd) {
 #ifdef __APPLE__

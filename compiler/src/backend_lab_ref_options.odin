@@ -11,7 +11,7 @@ lab_ref_option :: proc(t: ^Type) -> bool {
 	item := prune(t.args[0])
 	// Only the prelude has $Erased? and it holds a nullable frame.
 	if lab_erased(item) do return true
-	if lab_pool_option(t) || lab_pool_held(item) || lab_log_held(item) do return true
+	if lab_pool_option(t) || lab_pool_held(item) do return true
 	kind := lab_kind(item)
 	if kind == .Str do return true
 	// The closure is one non-null reference to its entry and environment.

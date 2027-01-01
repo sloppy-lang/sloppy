@@ -259,12 +259,11 @@ lab_private_builtin :: proc(body, inst: ^Instance) -> bool {
 		return lab_erased(inst.ret) && (types_equal(from, body.params[0]) || lab_task_list(from, body.ret) && from.info == list_info)
 	}
 	if len(inst.params) != 1 do return false
+	// std/log's C keeps what `setup` made, as pointers: a record, and the function that flushes its sinks. The reference goes with each, there and back.
 	if f.name == "$as" && body != nil && body.f.library == "log" && !param_borrowed(f, 0) {
 		from, to := inst.params[0], inst.ret
-		if lab_log_held(to) && lab_closure_type(from) do return len(from.params) == 0 && from.ret.kind == .Void
-		config := lab_log_held(from) ? to : from
-		return (lab_log_held(from) || lab_log_held(to)) && lab_heap_record(config) &&
-		       config.info.pkg == body.f.pkg && config.info.name == "Config"
+		if lab_raw_pointer(to) do return lab_heap_record(from) || lab_closure_type(from)
+		return lab_raw_pointer(from) && lab_heap_record(to)
 	}
 	if f.name == "$as" && body != nil && lab_scope_checked(body.f) && body.f.name == "parallel" {
 		from, to := inst.params[0], inst.ret

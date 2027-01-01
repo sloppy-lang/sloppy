@@ -137,7 +137,6 @@ lab_ir_release_globals :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
 
 // What the program's libraries do last.
 lab_ir_library_ends :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
-	if "log" in p.bundles do lab_con_words(main, "sl_log_finish", {})
 	if "pgparse" in p.bundles do lab_con_words(main, "sl_pgparse_finish", {})
 }
 

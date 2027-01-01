@@ -22,8 +22,6 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	   f.library == "process" && strings.has_prefix(f.name, "sl_process_") {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
-	// Keep the checked cint conversion and the scheduler's blocking wrapper.
-	if f.library == "log" do return f.name == "sl_colors_for" || f.name == "sl_log_wait"
 	// These libraries lend runtime strings and counted buffers, or use
 	// checked handles. Keep
 	// blocking calls on the ordinary task path.
@@ -60,22 +58,13 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	return len(f.params) == 0 || !lab_db_handle(f.params[0].type)
 }
 
-// log.Held is a counted Config or flush closure behind a private void *.
-// sl_log_config returns an owner and sl_log_install takes both references.
-lab_log_held :: proc(t: ^Type) -> bool {
-	t := prune(t)
-	return t != nil && t.kind == .Named && t.info.kind == .Foreign && t.info.name == "Held" &&
-	       t.info.pkg != nil && t.info.pkg.lib != nil && t.info.pkg.lib.name == "log" && t.info.drops == nil
-}
-
 // A plain foreign pointer with no drop function or special runtime wrapper,
 // or a distinct type of one. Sloppy never owns it, so the IR carries only
 // the raw pointer bits.
 lab_raw_pointer :: proc(t: ^Type) -> bool {
 	t := lab_wrapper_leaf(t)
 	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.drops != nil do return false
-	if is_sql_pkg(t.info.pkg) do return false
-	return !lab_log_held(t)
+	return !is_sql_pkg(t.info.pkg)
 }
 
 lab_extern_handle :: proc(t: ^Type) -> bool {
@@ -288,7 +277,6 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	}
 	ret := prune(f.ret)
 	pool := !adapted && f.pkg != nil && f.pkg == c.sql_pkg && f.pkg == gf.emitting.f.pkg && name == f.name
-	log := f.library == "log" && f.pkg == gf.emitting.f.pkg && name == f.name
 	kind := lab_kind(ret)
 	mode := sql
 	if mode == .None && !adapted do mode = lab_db_op(l, e, f)
@@ -298,8 +286,6 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	}
 	rows := l.sql_rows
 	if pool && name == "sl_db_pool_here" && n == 1 && lab_ref_option(ret) && lab_pool_held(ret.args[0]) {
-		kind = .Obj
-	} else if log && name == "sl_log_config" && n == 0 && lab_ref_option(ret) && lab_log_held(ret.args[0]) {
 		kind = .Obj
 	} else if mode == .Run || mode == .Open || mode == .Stream {
 		kind = .Obj
@@ -391,11 +377,6 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			} else do call.args[i] = lab_expr(l, arg) or_return
 		} else if pool && name == "sl_db_pool_keep" && n == 2 && i == 1 && lab_pool_held(t) && ret.kind == .Void {
 			call.records = slice.clone([]string{"", "", lab_record_key(t)})
-			call.params[i], call.takes[i] = .Obj, true
-			call.args[i] = lab_expr(l, arg) or_return
-		} else if log && name == "sl_log_install" && n == 2 && lab_log_held(t) && ret.kind == .Void {
-			if len(call.records) == 0 do call.records = make([]string, n + 1)
-			call.records[i+1] = lab_record_key(t)
 			call.params[i], call.takes[i] = .Obj, true
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if !adapted && lab_db_handle(t) {

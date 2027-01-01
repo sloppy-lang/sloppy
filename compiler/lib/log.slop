@@ -11,13 +11,11 @@ import std/tasks { TaskLocal }
 import std/env
 import std/io { stderr }
 
-// Whether a descriptor gets color, as the runtime decides it for every program, so `log` and `print` agree.
-extern "sloppy.h" checked {
-  fn sl_colors_for(fd: cint): bool
-}
+link "sl_log.c"
+link "pthread"
 
 extern "sl_log.h" checked {
-  type Held = "void *"
+  type Held = "void *" // a reference to one of the program's values, which `$as` makes from the value and back
   fn sl_log_enabled(logger: string, level: int): bool
   fn sl_log_rule(logger: string): int
   fn sl_log_rules(rules: string)
@@ -26,6 +24,7 @@ extern "sl_log.h" checked {
   fn sl_log_other_core(): bool
   fn sl_log_first_complaint(): bool
   fn sl_log_install(config: Held, flush: Held)
+  fn sl_log_colors(): bool
   fn sl_log_now(): int
   fn sl_log_stamp(nanos: int, utc: bool): string
   fn sl_log_stdout(line: string)
@@ -109,7 +108,7 @@ type Config = { outputs: List<Output>, fields: bool }
 // is in color, by the rules `sloppy doc term` gives.
 pub fn console(level: Level? = None, format: Format? = None): Output {
   let shown = chosen(format)
-  return Output { sink: Standard { format: shown, color: shown is .Text && sl_colors_for(1) }, level, fields: shown is .Json }
+  return Output { sink: Standard { format: shown, color: shown is .Text && sl_log_colors() }, level, fields: shown is .Json }
 }
 
 // Writes lines to a file, appending if it exists, on a thread of its own, so a slow or broken disk only affects that file. If a write fails, that's reported once on

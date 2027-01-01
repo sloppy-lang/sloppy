@@ -884,7 +884,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	// A target's kit has no OpenSSL, which is this machine's.
 	if lab_target.triple != "" && tls && "libssl.a" not_in artifacts do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
 	if tls do append(objects, "-lssl", "-lcrypto")
-	if p.gen.tasks || "log" in p.bundles do append(objects, "-lpthread")
+	if p.gen.tasks do append(objects, "-lpthread")
 	for path in objects^[first_runtime:] {
 		if strings.has_prefix(path, "-") do continue
 		name := path[len(runtime)+1:]

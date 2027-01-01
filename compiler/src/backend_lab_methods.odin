@@ -72,10 +72,11 @@ lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, cho
 		lab_mem_land(&c.b, found)
 		lab_con_return(&c, out)
 	case ".$as":
-		// The same words, by another name.
+		// The same words, by another name. A pointer that C keeps, as std/log's, is a number here.
 		from, from_ok := lab_mem_layout(g, params[0])
 		to, to_ok := lab_mem_layout(g, ret)
-		if !from_ok || !to_ok || from.size != to.size || params[0] != ret && !(strings.has_suffix(params[0].name, "*") && strings.has_suffix(ret.name, "*")) do return nil
+		if !from_ok || !to_ok || from.size != to.size do return nil
+		if params[0] != ret && !(strings.has_suffix(params[0].name, "*") && strings.has_suffix(ret.name, "*")) && !lab_raw_pointer(inst.params[0]) && !lab_raw_pointer(inst.ret) do return nil
 		v := c.params[0]
 		v.ct = ret
 		lab_con_return(&c, v)
