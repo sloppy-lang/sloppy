@@ -2022,6 +2022,9 @@ void Clay__OpenElement(void) {
     }
 }
 
+// Changed for Gooey: how text that wraps is laid out, below. It's out here because clang loses a function's own `static` under `internal_linkage`.
+static Clay_LayoutConfig Clay__textGrows = { .sizing = { .width = { .size = { .minMax = { 0, CLAY__MAXFLOAT } }, .type = CLAY__SIZING_TYPE_GROW } } };
+
 void Clay__OpenTextElement(Clay_String text, Clay_TextElementConfig *textConfig) {
     Clay_Context* context = Clay_GetCurrentContext();
     if (context->layoutElements.length == context->layoutElements.capacity - 1 || context->booleanWarnings.maxElementsExceeded) {
@@ -2056,9 +2059,8 @@ void Clay__OpenTextElement(Clay_String text, Clay_TextElementConfig *textConfig)
     // Changed for Gooey: text that wraps asks for no more than its longest word and grows to what it's given, so it wraps to its parent's width
     // even inside a box that clips, where a box's children would otherwise be as wide as they like.
     if (textConfig->wrapMode == CLAY_TEXT_WRAP_WORDS) {
-        static Clay_LayoutConfig grows = { .sizing = { .width = { .size = { .minMax = { 0, CLAY__MAXFLOAT } }, .type = CLAY__SIZING_TYPE_GROW } } };
         textElement->dimensions.width = textMeasured->minWidth;
-        textElement->layoutConfig = &grows;
+        textElement->layoutConfig = &Clay__textGrows;
     }
     parentElement->childrenOrTextContent.children.length++;
 }

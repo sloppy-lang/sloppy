@@ -129,7 +129,7 @@ cp tests/image/window.slop tests/image/window.replay "$window_dir/"
 glibc=$(docker run --rm "$build_image" uname -m)-linux-gnu
 in_window() { docker run --rm --network none --memory 4g --memory-swap 4g --cpus 4 -v "$window_dir:/src" "$build_image" sh -c "$1" 2>&1; }
 case $(in_window 'sloppy build --release -o app window.slop') in
-    *"can't be a static one"*"\`--target $glibc\`"*) pass "a desktop app isn't built static, and it says what builds it" ;;
+    *"\`--target $glibc\`"*"can't be static"*) pass "a desktop app isn't built static, and it says what builds it" ;;
     *) fail "a desktop app without --target should be refused, with what builds it" ;;
 esac
 expect "a desktop app, built in the image" "" "$(in_window "sloppy build --release --target $glibc -o app window.slop && cp /usr/local/lib/sloppy/kit/$glibc/runtime/libwayland-client.so libwayland-client.so.0")"

@@ -52,7 +52,7 @@ work=$(mktemp -d "$PWD/build/cross/$triple/.gooey.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 new=$work/new
-mkdir -p "$new"/{lib,include,wayland,licenses} "$work"/{bin,desktop/include,desktop/lib,desktop/pc}
+mkdir -p "$new"/{lib,include,licenses} "$work"/{bin,desktop/include,desktop/lib,desktop/pc}
 # Each function in a section of its own, so a program holds only what it reaches. zig checks for undefined behavior where it isn't told not to.
 flags="-O2 -g0 -ffunction-sections -fdata-sections -fstack-protector-strong -fno-sanitize=undefined"
 export SOURCE_DATE_EPOCH=1767225600
@@ -112,7 +112,7 @@ desktop_headers() {
 	nm -D --defined-only "$(pkg-config --variable=libdir wayland-client)/libwayland-client.so.0" |
 		awk '$2 == "T" { print "void " $3 "(void) {}" } $2 ~ /[BDR]/ { print "char " $3 "[24];" }' | sort -u >"$work/wayland.c"
 	"$work/bin/cc" -w -shared -nostdlib -Wl,-soname,libwayland-client.so.0 -Wl,--strip-all "$work/wayland.c" -o "$new/lib/libwayland-client.so"
-	cp "$include"/wayland-{client,client-core,client-protocol,util,version}.h "$new/wayland/"
+	cp "$include"/wayland-{client,client-core,client-protocol,util,version}.h "$new/include/"
 }
 
 cat >"$work/zig.cmake" <<END
@@ -178,7 +178,10 @@ sdl_ttf() {
 	fetch ttf "https://github.com/libsdl-org/SDL_ttf/releases/download/release-$SDL_TTF/SDL3_ttf-$SDL_TTF.tar.gz" "$SDL_TTF_SHA256"
 	mkdir "$work/own/ttf"
 	(cd "$work/own/ttf" && compile "$work/ttf/src" -DTTF_USE_HARFBUZZ=1 -DBUILD_SDL "-I$work/ttf/include" "-I$work/ttf/src" "-I$new/include" "-I$new/include/freetype2" "-I$new/include/harfbuzz" \
-		-- SDL_hashtable SDL_hashtable_ttf SDL_gpu_textengine SDL_renderer_textengine SDL_surface_textengine SDL_ttf && "$work/bin/ar" rcs "$new/lib/libSDL3_ttf.a" ./*.o)
+		-- SDL_hashtable SDL_hashtable_ttf SDL_gpu_textengine SDL_renderer_textengine SDL_surface_textengine SDL_ttf)
+	# With what it needs of the others in it, as a program names it alone, here as where it's a shared library.
+	"$work/bin/ar" qcsL "$new/lib/libSDL3_ttf.a" "$work"/own/ttf/*.o "$new"/lib/lib{freetype,harfbuzz,png16,z}.a
+	rm "$new"/lib/lib{freetype,harfbuzz,png16,z}.a
 	cp -r "$work/ttf/include/SDL3_ttf" "$new/include/"
 	cp "$work/ttf/LICENSE.txt" "$new/licenses/SDL_ttf.txt"
 }

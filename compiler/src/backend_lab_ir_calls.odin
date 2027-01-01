@@ -691,8 +691,6 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
 		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
-	case "gooey":
-		return f.pkg.lib != nil && f.pkg.lib == find_library("gooey") && (f.decl.c_sig.header == "math.h" || f.decl.c_sig.header == "gooey.h")
 	}
 	return false
 }
@@ -727,18 +725,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			}
 			return ""
 		}
-		if lib == "gooey" {
-			// Gooey takes and gives C strings, which the adapter copies,
-			// and its own opaque handles, which only its functions drop.
-			if lab_float_type(t) do return "double"
-			if result && lab_ref_option(t) && t.args[0] == t_string do return "const char *"
-			if t == t_string do return "const char *"
-			if t.kind == .Named && t.info.kind == .Foreign && t.info.pkg == f.pkg && t.info.drops != nil &&
-			   t.info.drops.library == "gooey" && t.info.drops.pkg == f.pkg {
-				return aprintf("%s *", t.info.name)
-			}
-			return ""
-		}
 		if lib == "dynamicsql" && !result {
 			if lab_db_handle(t) && t.info.pkg == c.sql_engines[lab_ir_dynamic_engine()] && t.info.name == "Db" do return "void *"
 			if t == t_string do return "SlString *"
@@ -768,8 +754,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		if args[i] == "" do return false
 	}
 	key := is_sql_pkg(f.pkg) || f.library == "notify" ? lab_ir_sql_driver() : f.library
-	// Gooey's own `extern "math.h"` block is the system libm in the link recipe.
-	if key == "gooey" && f.decl.c_sig.header == "math.h" do key = "math"
 	signatures := g.ir_only.bundles[key]
 	symbol := c_fn_name(f)
 	if key == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])

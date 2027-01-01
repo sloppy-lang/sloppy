@@ -621,7 +621,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 	if len(p.bundles) != 0 {
 		for key, signatures in p.bundles {
 			abi := key
-			if key == "gooey" && !path_exists(aprintf("%s/gooey.abi", runtime)) do return aprintf("%s%s", LAB_IR_WRONG, kit_lacks_gooey())
 			// A target's kit leaves out what needs one of this machine's libraries.
 			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(strings.has_prefix(key, "sqlite") ? "A program with an SQLite database" : strings.has_prefix(key, "pg") ? "A program with a PostgreSQL database" : aprintf("`import std/%s`", key)))
 			if key == "sqlite" {
@@ -663,7 +662,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				if found, known := lab_kit_stamp(kit, name); !known {
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
-					if key == "gooey" do wanted = aprintf("%s:%s", wanted, lab_gooey_sources_digest())
 					if key == "dynamicsql" {
 						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
 						                 sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)(pg ? RUNTIME_PG_H : RUNTIME_SQLITE_H)))
@@ -688,9 +686,22 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 	return ""
 }
 
+// The stamp kit/prepare.py writes for a PostgreSQL or mixed driver: the
+// shared runtime, then each engine's header and Sloppy prelude.
+@(private = "file")
+lab_ir_sql_stamp :: proc(key, expected: string) -> string {
+	pg := aprintf("%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_PG_H), sha256_hex(transmute([]u8)PRELUDE_PG),
+	              sha256_hex(transmute([]u8)PRELUDE_PG_CONSTRAINTS))
+	shared := aprintf("%s:%s", sha256_hex(transmute([]u8)PRELUDE_SQL), sha256_hex(transmute([]u8)PRELUDE_ENGINE))
+	if key == "pg" do return aprintf("%s:%s:%s:%s", expected, sha256_hex(transmute([]u8)RUNTIME_DB_H), shared, pg)
+	sqlite := aprintf("%s:%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_SQLITE_H), sha256_hex(transmute([]u8)RUNTIME_DB_H), shared,
+	                  sha256_hex(transmute([]u8)PRELUDE_SQLITE), sha256_hex(transmute([]u8)SQLITE_DECIMAL_C))
+	return aprintf("%s:%s:%s", expected, sqlite, pg)
+}
+
 // Whether the prepared runtime has what the program needs, and which of its
 // objects it links, each checked on a thread of its own: both hash what they
-// read, which for a program with gooey or pgparse is megabytes.
+// read, which for a program with Gooey or pgparse is megabytes.
 @(private = "file")
 Lab_IR_Checks :: struct {
 	p: ^Lab_IR_Program,
@@ -803,16 +814,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	dyn_engine := lab_ir_dynamic_engine()
 	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql-%s.o", runtime, dyn_engine), dyn_engine == "postgres" ? "-lpq" : "-lsqlite3")
 	if "sqlite" in p.bundles do append(objects, "-lsqlite3")
-	// Only checked, reached bundles enter the link, in library order.
-	// math is the system libm already in the link recipe, with no object of its own.
-	for lib in LIBRARIES {
-		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.o", runtime, lib.name))
-	}
-	if "gooey" in p.bundles {
-		libs, why := lab_ir_gooey_libs(runtime, artifacts)
-		if why != "" do return why
-		append(objects, ..libs)
-	}
+	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql.o", runtime))
 	if p.gen.tasks do append(objects, "-lpthread")
 	for paths in ([][]string{objects[first_runtime:], own.prebuilt}) do for path in paths {
 		if !strings.has_prefix(path, runtime) || !strings.has_prefix(path[len(runtime):], "/") do continue
@@ -821,6 +823,19 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	}
 	append(objects, ..own.objects)
 	return ""
+}
+
+// The driver object and system libraries for PostgreSQL alone or both engines.
+@(private = "file")
+lab_ir_sql_objects :: proc(key, runtime: string, tasks: bool) -> []string {
+	out: [dynamic]string
+	decimal := key == "pg-sqlite" && c.sqlite_decimal
+	notify := key == "pg" && c.libraries_imported["notify"]
+	append(&out, aprintf("%s/%s%s%s%s.o", runtime, key, tasks ? "-tasks" : "", notify ? "-notify" : "", decimal ? "-decimal" : ""))
+	if decimal do append(&out, aprintf("%s/sqlite-extension.o", runtime))
+	append(&out, "-lpq")
+	if key == "pg-sqlite" do append(&out, "-lsqlite3")
+	return out[:]
 }
 
 // What the system's libraries among `objects` take besides when they're archives, for `--static`, as pkg-config says it:

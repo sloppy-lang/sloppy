@@ -298,7 +298,7 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	if unmet := lab_ir_unmet(&choice, prepared); len(unmet) > 0 do return "", lab_ir_say_unmet(unmet[0])
 	for o in choice.objects do if o.in_program do append(&links, strings.trim_suffix(o.path, ".o"))
 	for key in p.bundles {
-		if key == "math" || key == "prelude" do continue
+		if key == "prelude" do continue
 		// SQLite's driver, as site/objects.sh builds it for wasm32 (with the scheduler or without, with `notify`'s hub or without, and with
 		// SQLite's decimal extension or without), and SQLite itself.
 		if key == "sqlite" {
@@ -448,7 +448,7 @@ LAB_LL_NOT_HERE :: "isn't available in a build for WebAssembly, as the playgroun
 // The library a function of the runtime that wasm32's hasn't got is called for: the one whose C the program's IR asks for it, or else the
 // one its name starts with, as `sl_http_` is `http`'s. Empty if it's none of them.
 lab_ll_library_of :: proc(p: ^Lab_IR_Program, name: string) -> string {
-	for key, signatures in p.gen.ir_only.bundles do if key != "prelude" && key != "math" && name in signatures do return key
+	for key, signatures in p.gen.ir_only.bundles do if key != "prelude" && name in signatures do return key
 	for pkg in c.packages do if pkg.lib != nil && pkg.ast != nil do for d in pkg.ast.fns do if d.is_extern && p.gen.ir_only.imports[d] == name do return pkg.lib.name
 	for lib in LIBRARIES {
 		if lib.c_name == "" do continue

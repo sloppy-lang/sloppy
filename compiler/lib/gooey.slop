@@ -25,6 +25,12 @@
 import std/collections { Map }
 import std/io { stderr }
 
+link "gooey.c"
+link "SDL3_ttf"
+link "SDL3"
+link "wayland-client"
+link "pthread"
+
 extern "gooey.h" checked {
   fn gooey_open()
   fn gooey_close()

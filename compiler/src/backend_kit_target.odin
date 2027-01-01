@@ -185,25 +185,29 @@ lab_target_lacks :: proc(name: string) -> string {
 // That a C file of std's isn't in the kit, which was made where it couldn't be compiled (Lab_IR_Lacks), or an archive, and what to do. A kit can have it for another
 // target all the same: a release's is made with the OpenSSL of Ubuntu 22.04, which has no Argon2id, and a newer one for its static programs (kit/libs.sh).
 kit_lacks :: proc(file: string) -> (not_there, help: string) {
+	not_there = lab_target.triple == "" ? "isn't in this compiler's kit" : fmt.tprintf("isn't in the kit for %s", lab_target.triple)
+	if file == KIT_GOOEY_C do return not_there, kit_lacks_gooey()
 	if lab_target.triple != "" {
-		not_there = fmt.tprintf("isn't in the kit for %s", lab_target.triple)
 		if cross_target == "" do return not_there, kit_target_why()
 		return not_there, fmt.tprintf("Prepare a kit that has it, with `KIT_LIBS=1 compiler/kit/build.sh --target %s`. A build for another target links only what its kit holds.", lab_target.triple)
 	}
-	not_there = "isn't in this compiler's kit"
 	for t in KIT_TARGETS do if t.arch == LAB_HOST_ARCH && kit_target_has(t.triple, file) {
 		return not_there, fmt.tprintf("Build it with `--target %s`, whose part of the kit has it.", t.triple)
 	}
 	return not_there, "Install what it takes, then build the compiler and its kit here with install.sh."
 }
 
-// Whether the kit has that for a target: an archive, or what was made from a C file of std's.
+// Whether the kit has that for a target.
 @(private = "file")
 kit_target_has :: proc(triple, file: string) -> bool {
 	dir := kit_target_dir(kit_dir, triple)
-	if dir == "" do return false
-	if !lab_ir_compiled(file) do return path_exists(fmt.tprintf("%s/runtime/%s", dir, file))
-	prepared, _ := os.read_all_directory_by_path(fmt.tprintf("%s/runtime/%s", dir, LAB_IR_STD), context.temp_allocator)
+	return dir != "" && kit_runtime_has(fmt.tprintf("%s/runtime", dir), file)
+}
+
+// Whether a kit's runtime has an archive, or what was made from a C file of std's.
+kit_runtime_has :: proc(runtime, file: string) -> bool {
+	if !lab_ir_compiled(file) do return path_exists(fmt.tprintf("%s/%s", runtime, file))
+	prepared, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s", runtime, LAB_IR_STD), context.temp_allocator)
 	for each in prepared {
 		manifest, err := os.read_entire_file(fmt.tprintf("%s/manifest.txt", each.fullpath), context.temp_allocator)
 		if err == nil && strings.contains(string(manifest), fmt.tprintf("\nsource\t%s\t", file)) do return !strings.contains(string(manifest), "\nlacks\t")
@@ -211,34 +215,26 @@ kit_target_has :: proc(triple, file: string) -> bool {
 	return false
 }
 
-// What a program with a window is told where the kit can't build one. SDL opens the desktop's libraries while a program runs, which a static musl one can't,
-// and this machine's kit has Gooey only if SDL was there when it was made, as it isn't for a release's. A glibc target's kit has an SDL of its own, where it
-// was given one (kit/gooey.sh), as a release's was.
+// Gooey's C, which is the one thing of std's that the compiler knows more of than what it takes: see kit_lacks_gooey and kit_runs_gooey.
+KIT_GOOEY_C :: STD_DIR + "/gooey.c"
+
+// What to do about a program with a window where the kit can't build one. SDL opens the desktop's libraries while a program runs, which a static musl one
+// can't, and this machine's kit has Gooey only if SDL was there when it was made, as it isn't for a release's. A glibc target's kit has an SDL of its own,
+// where it was given one (kit/gooey.sh), as a release's was.
+@(private = "file")
 kit_lacks_gooey :: proc() -> string {
-	why := "`import std/gooey` takes SDL 3.4 or newer, SDL_ttf and Wayland's headers, and this compiler's kit was made without them."
-	if strings.has_suffix(lab_target.triple, "-musl") {
-		why = "A program with `import std/gooey` can't be a static one, as it opens the desktop's libraries while it runs."
-	} else if lab_target.triple != "" {
-		why = fmt.tprintf("`import std/gooey` takes SDL, and the kit for %s was made without it.", lab_target.triple)
-	}
 	triple := kit_gooey_triple(kit_target_arch(lab_target.triple))
-	if kit_gooey_dir(triple) != "" {
-		return fmt.tprintf("%s `--target %s` builds it with SDL in it, for a Linux desktop with glibc 2.31 or newer.%s", why, triple, kit_cant_run_gooey)
+	static := strings.has_suffix(lab_target.triple, "-musl") ? " A program with a window can't be static, as it opens the desktop's libraries while it runs." : ""
+	if kit_target_has(triple, KIT_GOOEY_C) {
+		return fmt.tprintf("Build it with `--target %s`, which puts SDL in it, for a Linux desktop with glibc 2.31 or newer.%s%s", triple, static, kit_cant_run_gooey)
 	}
-	if lab_target.triple == "" do return fmt.tprintf("%s Install them, then build the compiler and its kit here with install.sh.", why)
-	return fmt.tprintf("%s `KIT_GOOEY=1 compiler/kit/build.sh --target %s` prepares a kit that builds it.", why, triple)
+	if lab_target.triple == "" do return "Install SDL 3.4 or newer, SDL_ttf and libwayland-client, with their headers, then build the compiler and its kit here with install.sh."
+	return fmt.tprintf("Prepare a kit that has it, with `KIT_GOOEY=1 compiler/kit/build.sh --target %s`.%s", triple, static)
 }
 
 @(private = "file")
 kit_gooey_triple :: proc(arch: Lab_Arch) -> string {
 	return arch == .AArch64 ? "aarch64-linux-gnu" : "x86_64-linux-gnu"
-}
-
-// The kit's directory for that target, where it has Gooey, or "".
-@(private = "file")
-kit_gooey_dir :: proc(triple: string) -> string {
-	dir := kit_target_dir(kit_dir, triple)
-	return dir != "" && path_exists(fmt.tprintf("%s/runtime/gooey.abi", dir)) ? dir : ""
 }
 
 // Why `run`, `test` and `debug` didn't take that target by themselves, a sentence after a space, or "": see kit_runs_gooey.
@@ -255,16 +251,13 @@ kit_runs_gooey :: proc(command: string, options: Options, runtime: ^string) {
 	when LAB_HOST {
 		if command != "run" && command != "test" && command != "debug" do return
 		if !kit_beside || cross_target != "" || options.sanitize || options.tsan || !c.libraries_imported["gooey"] do return
-		if path_exists(fmt.tprintf("%s/gooey.abi", runtime^)) do return
-		triple := kit_gooey_triple(LAB_HOST_ARCH)
-		dir := kit_gooey_dir(triple)
-		if dir == "" do return
 		reached := false
 		for inst in c.walked do if inst.f.library == "gooey" {
 			reached = true
 			break
 		}
-		if !reached do return
+		triple := kit_gooey_triple(LAB_HOST_ARCH)
+		if !reached || !kit_target_has(triple, KIT_GOOEY_C) || kit_runtime_has(runtime^, KIT_GOOEY_C) do return
 		if has := machine_glibc(); has == "" || glibc_older(has, "2.31") {
 			kit_cant_run_gooey = fmt.aprintf(" `sloppy %s` does that by itself where it can run the program, and this machine %s.", command,
 			                                 has == "" ? "has no glibc" : fmt.tprintf("has glibc %s", has))
@@ -274,7 +267,7 @@ kit_runs_gooey :: proc(command: string, options: Options, runtime: ^string) {
 			kit_cant_run_gooey = fmt.aprintf(" `sloppy %s` does that by itself where it can run the program, which takes libwayland-client, as a desktop has, and this machine has none. It's `libwayland-client0` on Debian and Ubuntu.", command)
 			return
 		}
-		lab_target = {triple = triple, arch = LAB_HOST_ARCH, dir = strings.clone(dir), host_runtime = aprintf("%s/runtime", kit_dir), host_plugin = options.lab_plugin}
+		lab_target = {triple = triple, arch = LAB_HOST_ARCH, dir = strings.clone(kit_target_dir(kit_dir, triple)), host_runtime = aprintf("%s/runtime", kit_dir), host_plugin = options.lab_plugin}
 		runtime^ = aprintf("%s/runtime", lab_target.dir)
 	}
 }

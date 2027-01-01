@@ -19,7 +19,7 @@ import "core:time"
 // other file in it. A package's own C isn't in it: a build prepares that, with a manifest.txt of what it was made from (backend_kit_prepare.odin).
 // The writer is beside it.
 //
-// Each build checks what it uses: every stamp against this compiler, every file it links against its manifest. For a program with gooey or pgparse
+// Each build checks what it uses: every stamp against this compiler, every file it links against its manifest. For a program with Gooey or pgparse
 // that's tens of megabytes to hash. So what a build has checked is kept in the cache, in `kit/` under a hash of this compiler and the kit's path:
 // for a file, its device, inode, size, modification and change times, and its SHA-256; for a stamp, the SHA-256 of a text this compiler found
 // right. A later build takes a file's SHA-256 from there while those five still match, and a stamp's verdict while it reads the same. Anything

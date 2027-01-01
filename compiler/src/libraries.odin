@@ -47,21 +47,8 @@ With :: struct {
 	library, slop: string,
 }
 
-// Layer-shell surfaces are Wayland's, so only Linux builds them.
-when ODIN_OS == .Linux {
-	GOOEY_PKGS := []string{"sdl3", "sdl3-ttf", "wayland-client"}
-} else {
-	GOOEY_PKGS := []string{"sdl3", "sdl3-ttf"}
-}
-
 LIBRARIES := []Library {
-	{
-		name = "gooey",
-		slop = #load("../lib/gooey.slop", string),
-		c_name = "gooey",
-		c = #load("../lib/gooey.c", string),
-		h = #load("../lib/gooey.h", string),
-	},
+	{name = "gooey", slop = #load("../lib/gooey.slop", string)},
 	{name = "math", slop = #load("../lib/math.slop", string)},
 	// These name what the prelude declares: see `IMPORTED_NAMES`.
 	{name = "collections", slop = #load("../lib/collections.slop", string)},
@@ -179,18 +166,6 @@ PROTO_BUNDLED ::
 	"\nlet TIMESTAMP_PROTO = ```\n" + #load("../lib/protobuf/google/protobuf/timestamp.proto", string) + "```\n" +
 	"\nlet WRAPPERS_PROTO = ```\n" + #load("../lib/protobuf/google/protobuf/wrappers.proto", string) + "```\n"
 
-CLAY_H := #load("../lib/clay.h", string)
-// nanosvg, from memononen/nanosvg 239e102, for Gooey's SVG images, with its changes for Gooey marked `changed for Gooey`. Its licence is lib/nanosvg-LICENSE.txt.
-NANOSVG_H := #load("../lib/nanosvg.h", string)
-NANOSVGRAST_H := #load("../lib/nanosvgrast.h", string)
-LAYER_SHELL_XML := #load("../lib/wlr-layer-shell-unstable-v1.xml", string)
-GOOEY_FONTS := [][2]string {
-	{"Geist-Regular.ttf", #load("../lib/Geist-Regular.ttf", string)},
-	{"Geist-Medium.ttf", #load("../lib/Geist-Medium.ttf", string)},
-	{"JetBrainsMonoNL-Regular.ttf", #load("../lib/JetBrainsMonoNL-Regular.ttf", string)},
-	{"JetBrainsMonoNL-Medium.ttf", #load("../lib/JetBrainsMonoNL-Medium.ttf", string)},
-}
-
 Loaded_Library :: struct {
 	lib: ^Library,
 }
@@ -269,20 +244,10 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../runtime/sloppy_db.h", "fnv64a"),
 	#load_hash("../runtime/sl_sqlite_decimal.c", "fnv64a"),
 	#load_hash("../runtime/tasks.h", "fnv64a"),
-	#load_hash("../lib/gooey.c", "fnv64a"),
-	#load_hash("../lib/gooey.h", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.c", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.h", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql_sqlite.c", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql_postgres.c", "fnv64a"),
-	#load_hash("../lib/clay.h", "fnv64a"),
-	#load_hash("../lib/nanosvg.h", "fnv64a"),
-	#load_hash("../lib/nanosvgrast.h", "fnv64a"),
-	#load_hash("../lib/wlr-layer-shell-unstable-v1.xml", "fnv64a"),
-	#load_hash("../lib/Geist-Regular.ttf", "fnv64a"),
-	#load_hash("../lib/Geist-Medium.ttf", "fnv64a"),
-	#load_hash("../lib/JetBrainsMonoNL-Regular.ttf", "fnv64a"),
-	#load_hash("../lib/JetBrainsMonoNL-Medium.ttf", "fnv64a"),
 }
 
 // The cache's name: what's built in, and how this build compiles it. Each hash is mixed in as fnv64a mixes a byte, so two that differ in one part always differ.

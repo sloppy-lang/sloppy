@@ -80,9 +80,9 @@ TARGETS = {
 # What --target-libs has in DIR/lib. libpq.a leaves its own parts, and OpenSSL, to who links it: KIT_PQ_NEEDS in the compiler. And libpg_query, which
 # lib/pgparse.slop links by this name.
 TARGET_LIBS = ("libssl.a", "libcrypto.a", "libsqlite3.a", "libpq.a", "libpgcommon_shlib.a", "libpgport_shlib.a", "libpg_query.a")
-# What --gooey-libs has in DIR/lib for std/gooey, in the order a program links them. libwayland-client.so has only the names of what's in the
-# desktop's, which a program loads as it starts, while SDL, in the program, loads the rest of what it finds there.
-GOOEY_LIBS = ("libSDL3_ttf.a", "libSDL3.a", "libfreetype.a", "libharfbuzz.a", "libpng16.a", "libz.a", "libwayland-client.so")
+# What --gooey-libs has in DIR/lib, which lib/gooey.slop links. libwayland-client.so has only the names of what's in the desktop's, which a program
+# loads as it starts, while SDL, in the program, loads the rest of what it finds there.
+GOOEY_LIBS = ("libSDL3_ttf.a", "libSDL3.a", "libwayland-client.so")
 
 
 def lacks_libs():
@@ -90,7 +90,7 @@ def lacks_libs():
     return bool(TARGET) and not TARGET["libs"]
 
 
-def target_setup(triple, zig, out, libs=None):
+def target_setup(triple, zig, out, libs=None, gooey=None):
     """Copies zig's headers of the C library for `triple` to OUT/../include, has zig build the C library, its startup files and builtins, and
     gives what TARGET holds. The files are found as zig's linker is given them (--verbose-link), and copied by name."""
     if triple not in TARGETS:
@@ -122,23 +122,25 @@ def target_setup(triple, zig, out, libs=None):
     names = [Path(f).name for f in files]
     if len(set(names)) != len(names) or not {"crt1.o", "libcompiler_rt.a"} <= set(names):
         raise SystemExit(f"unexpected files in zig's link for {triple}: {files}")
-    found = {"triple": triple, "flags": flags, "libc": dict(zip(names, files)), "include_dir": include, "libs": None, "gooey": None, **spec}
+    found = {"triple": triple, "flags": flags, "libc": dict(zip(names, files)), "include_dir": include, "libs": libs, "gooey": gooey, **spec}
     licenses = out.parent / "licenses"
     shutil.rmtree(licenses, ignore_errors=True)
     if triple.endswith("musl"):
         licenses.mkdir()
         shutil.copyfile(Path(subprocess.check_output([zig, "env"], text=True).split('.lib_dir = "')[1].split('"')[0]) / "libc" / "musl" / "COPYRIGHT",
                         licenses / "musl.txt")
-    if libs:
-        # Static libraries built for the target, OpenSSL's, SQLite's and libpq's, which what needs them is compiled against and a program links.
-        missing = [name for name in TARGET_LIBS if not (libs / "lib" / name).is_file()]
+    # Static libraries built for the target, OpenSSL's, SQLite's and libpq's, and SDL and what it needs, which what needs them is compiled against and
+    # a program links.
+    for held, name, archives in ((libs, "libs", TARGET_LIBS), (gooey, "gooey", GOOEY_LIBS)):
+        if not held:
+            continue
+        missing = [archive for archive in archives if not (held / "lib" / archive).is_file()]
         if missing:
-            raise SystemExit(f"{libs}/lib has no {', '.join(missing)}")
-        found["libs"] = libs
-        shutil.copytree(libs / "licenses", licenses, dirs_exist_ok=True)
-        # Their headers go in the kit too, after the C library's, for a package's own C that includes them.
-        shutil.copytree(libs / "include", include / "libs")
-        flags.append(f"-isystem{include / 'libs'}")
+            raise SystemExit(f"{held}/lib has no {', '.join(missing)}")
+        shutil.copytree(held / "licenses", licenses, dirs_exist_ok=True)
+        # Their headers go in the kit too, after the C library's, for std's C and a package's own that include them.
+        shutil.copytree(held / "include", include / name)
+        flags.append(f"-isystem{include / name}")
     return found
 
 
@@ -427,91 +429,6 @@ def artifact_manifest(work, names):
                    for name in sorted(names))
 
 
-GOOEY_FONTS = ("Geist-Regular.ttf", "Geist-Medium.ttf", "JetBrainsMonoNL-Regular.ttf", "JetBrainsMonoNL-Medium.ttf")
-GOOEY_PKGS = ("sdl3", "sdl3-ttf", "wayland-client")
-
-
-def gooey_available():
-    """Gooey needs SDL3, SDL3_ttf and Wayland's headers. Without them the kit has no gooey, and a build that imports it is refused, as
-    the C backend's would fail to compile."""
-    scanner, pkg_config = shutil.which("wayland-scanner"), shutil.which("pkg-config")
-    if not scanner or not pkg_config or subprocess.run([pkg_config, "--exists", *GOOEY_PKGS, "wayland-protocols"]).returncode != 0:
-        print("kit: no SDL3, SDL3_ttf or Wayland headers here, so the kit leaves out std/gooey", flush=True)
-        return False
-    return True
-
-
-def prepare_gooey(compiler, work, clang, flags, digests):
-    """Gooey and the parts the compiler builds beside it, as one object."""
-    lib = compiler / "lib"
-    gen, parts = work / "gooey-gen", work / "gooey-parts"
-    gen.mkdir()
-    parts.mkdir()
-    linker = str(KIT_LLD) if KIT_LLD else shutil.which("ld.lld") or shutil.which("ld")
-    scanner, pkg_config = shutil.which("wayland-scanner"), shutil.which("pkg-config")
-    if not linker or not scanner or not pkg_config:
-        raise SystemExit("preparing gooey needs ld, wayland-scanner and pkg-config")
-    # The same files, in the same order, as the compiler's gooey stamp.
-    extras = ["clay.h", "nanosvg.h", "nanosvgrast.h", "wlr-layer-shell-unstable-v1.xml", *GOOEY_FONTS]
-    for name in extras:
-        shutil.copyfile(lib / name, gen / name)
-    shutil.copyfile(lib / "gooey.h", gen / "gooey.h")
-    (gen / "clay_impl.c").write_text("#define CLAY_DISABLE_SIMD\n#define CLAY_IMPLEMENTATION\n#include \"clay.h\"\n")
-    (gen / "nanosvg_impl.c").write_text("#define NANOSVG_IMPLEMENTATION\n#include \"nanosvg.h\"\n"
-                                        "#define NANOSVGRAST_IMPLEMENTATION\n#include \"nanosvgrast.h\"\n")
-    data = subprocess.check_output([pkg_config, "--variable=pkgdatadir", "wayland-protocols"], text=True).strip()
-    layer = gen / "wlr-layer-shell-unstable-v1.xml"
-    xdg = Path(data) / "stable/xdg-shell/xdg-shell.xml"
-    viewporter = Path(data) / "stable/viewporter/viewporter.xml"
-    for kind, xml, output in (("client-header", layer, "wlr-layer-shell-client.h"),
-                              ("private-code", layer, "layer-shell.c"),
-                              ("private-code", xdg, "xdg-shell.c"),
-                              ("client-header", viewporter, "viewporter-client.h"),
-                              ("private-code", viewporter, "viewporter.c")):
-        subprocess.run([scanner, kind, xml, gen / output], check=True)
-    if TARGET:
-        held = TARGET["gooey"]
-        answer = [f"-I{held / 'include'}", f"-I{held / 'wayland'}", *(f"-l{name[3:].rsplit('.', 1)[0]}" for name in GOOEY_LIBS), "-lpthread", "-ldl"]
-        for name in GOOEY_LIBS:
-            shutil.copyfile(held / "lib" / name, work / name)
-    else:
-        answer = subprocess.check_output([pkg_config, "--cflags", "--libs", *GOOEY_PKGS], text=True).split()
-    cflags = [flag for flag in answer if flag.startswith(("-I", "-D"))]
-    libs = []
-    for flag in answer:
-        if flag == "-pthread":
-            flag = "-lpthread"
-        if flag.startswith("-l") and flag != "-lm" and flag not in libs:
-            libs.append(flag)
-        elif flag.startswith("-L"):
-            # The application link has only the system recipe's search path.
-            raise SystemExit(f"gooey's libraries need a search path the linker recipe lacks: {flag}")
-    if not any(flag == "-lSDL3" for flag in libs):
-        raise SystemExit(f"unexpected pkg-config answer for gooey: {answer}")
-    # As the compiler builds a library's C: gnu11, -O2, sections, its cache first on the include path.
-    options = [*flags, "-w", "-I", gen, "-I", compiler / "runtime", *cflags]
-    objs = []
-    for source in (lib / "gooey.c", gen / "clay_impl.c", gen / "nanosvg_impl.c",
-                   gen / "layer-shell.c", gen / "xdg-shell.c", gen / "viewporter.c"):
-        obj = parts / f"{source.stem}.o"
-        subprocess.run([clang, *options, "-c", source, "-o", obj], cwd=gen, check=True)
-        objs.append(obj)
-    subprocess.run([linker, "-r", "-o", "gooey.o", *map(str, objs)], cwd=work, check=True)
-    digest = hashlib.sha256()
-    for name in extras:
-        digest.update((lib / name).read_bytes())
-    stamp = [*digests,
-             *(hashlib.sha256((lib / name).read_bytes()).hexdigest() for name in ("gooey.slop", "gooey.c", "gooey.h")),
-             digest.hexdigest()]
-    (work / "gooey.id").write_text(":".join(stamp))
-    (work / "gooey.link").write_text("".join(f"{flag}\n" for flag in libs))
-    exported = functions(work / "gooey.o")
-    (work / "gooey.abi").write_text(header_abi(clang, [*flags, *cflags], lib / "gooey.h", "gooey_", exported))
-    shutil.rmtree(gen)
-    shutil.rmtree(parts)
-    return ["gooey.o", "gooey.abi", "gooey.id", "gooey.link", *(GOOEY_LIBS if TARGET else ())]
-
-
 def runtime_id(compiler):
     """The runtime's stamp, which the compiler works out of what it was built with: lab_runtime_id."""
     source = compiler / "rt"
@@ -609,18 +526,6 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
         lib = compiler / "lib"
         # SQLite and PostgreSQL are this machine's libraries, which a target's kit has only where it was given some.
         prepared = ["prelude.abi", *([] if lacks_libs() else prepare_sqlite(compiler, work, clang, flags, digests))]
-        # The system linker recipe already includes libm. Only the checked
-        # header declarations are needed here, not a generated wrapper.
-        math = work / "math.c"
-        math.write_text("#include <math.h>\n")
-        symbols = "atan atan2 cbrt ceil cos exp floor fmod log log10 pow round sin sqrt tan".split()
-        (work / "math.abi").write_text("".join(header_abi(clang, flags, math, s, {s}) for s in symbols))
-        empty = hashlib.sha256(b"").hexdigest()
-        (work / "math.id").write_text(":".join([
-            *digests, hashlib.sha256((lib / "math.slop").read_bytes()).hexdigest(), empty, empty]))
-        prepared.extend(("math.id", "math.abi"))
-        if TARGET["gooey"] if TARGET else gooey_available():
-            prepared.extend(prepare_gooey(compiler, work, clang, flags, digests))
         on_tasks = {"dynamicsql"}
         for name in ("dynamicsql",):
             if TARGET:
@@ -662,9 +567,10 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             prepared.append("link-static.txt")
         if TARGET:
             prepared.extend(target_libc(work))
-            for archive in TARGET_LIBS if TARGET["libs"] else ():
-                shutil.copyfile(TARGET["libs"] / "lib" / archive, work / archive)
-                prepared.append(archive)
+            for held, archives in ((TARGET["libs"], TARGET_LIBS), (TARGET["gooey"], GOOEY_LIBS)):
+                for archive in archives if held else ():
+                    shutil.copyfile(held / "lib" / archive, work / archive)
+                    prepared.append(archive)
         else:
             shutil.copyfile(PG_QUERY or compiler / "sql" / "lib" / "libpg_query_runtime.a", work / "libpg_query.a")
             prepared.append("libpg_query.a")
@@ -701,7 +607,7 @@ if __name__ == "__main__":
     parser.add_argument("--target", choices=sorted(TARGETS), help="prepare the runtime for this target, with --zig's C library for it")
     parser.add_argument("--zig", type=Path, help="with --target, the zig whose C library and headers the target's kit is made with")
     parser.add_argument("--target-libs", type=Path, help="with --target, static libraries built for it, in DIR/lib, with DIR/include")
-    parser.add_argument("--gooey-libs", type=Path, help="with a glibc --target, SDL and what it needs as static libraries, in DIR/lib, with DIR/include and DIR/wayland")
+    parser.add_argument("--gooey-libs", type=Path, help="with a glibc --target, SDL and what it needs as static libraries, in DIR/lib, with DIR/include")
     parser.add_argument("--pg-query", type=Path, help="the libpg_query in the compiler, when not sql/lib/libpg_query_runtime.a")
     args = parser.parse_args()
     KIT_LLD = args.lld and args.lld.resolve()
@@ -712,10 +618,7 @@ if __name__ == "__main__":
             raise SystemExit("--target needs --zig, and no sanitizer is prepared for a target")
         if not args.output.is_absolute():
             raise SystemExit("supply an absolute output directory")
-        TARGET = target_setup(args.target, str(args.zig), args.output, args.target_libs and args.target_libs.resolve())
-        TARGET["gooey"] = args.gooey_libs and args.gooey_libs.resolve()
-        if TARGET["gooey"]:
-            shutil.copytree(TARGET["gooey"] / "licenses", args.output.parent / "licenses", dirs_exist_ok=True)
+        TARGET = target_setup(args.target, str(args.zig), args.output, *(held and held.resolve() for held in (args.target_libs, args.gooey_libs)))
         # A `sim test` runs here, so only a target this machine runs has the simulation: see kit_own_target in the compiler.
         args.no_sim = TARGET["arch"] != ARCH or "interpreter" in TARGET
     kinds = [*(k for k in args.sanitizers.split(",") if k), *([] if args.no_sim else ["sim", *(f"{k}-sim" for k in args.sanitizers.split(",") if k)])]

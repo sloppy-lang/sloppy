@@ -38,12 +38,6 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 		op := strings.trim_prefix(f.name, engine_c_prefix(f.pkg.engine))
 		return op == "array_count" || op == "array_next" || op == "array_end" || op == "array_quote"
 	}
-	// What gooey gives back as text or a handle, as a user's own library does.
-	// And what a test drives it with: anything that takes a test's handle, which the adapter lends.
-	if f.library == "gooey" {
-		if f.decl.c_sig != nil && len(f.params) > 0 && lab_extern_handle(f.params[0].type) do return true
-		return f.decl.c_sig != nil && (!lab_simple_type(f.ret) || types_equal(f.ret, t_string)) && !lab_float_type(f.ret) && f.ret.kind != .Void
-	}
 	if f.library != "" do return false
 	// A user may redeclare a checked driver read. Its first argument
 	// still requires the driver's header, closed check and borrowed ABI.
@@ -65,9 +59,7 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	if lab_extern_own(t.info.drops) do return true
 	lib := t.info.drops.library
 	if lib == "prelude" do return t.info.name == "$FsJob" && t.info.drops.name == "sl_fs_job_free"
-	if lib == "dynamicsql" do return t.info.name == "DynamicHandle" && t.info.drops.name == "sl_dyn_free"
-	// Only what a test holds: a program that shows windows has none.
-	return lib == "gooey" && t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
+	return lib == "dynamicsql" && t.info.name == "DynamicHandle" && t.info.drops.name == "sl_dyn_free"
 }
 
 // A handle of a package's own C, in a build. It's an object like any other there: a `var` of one or a field that can be set is read

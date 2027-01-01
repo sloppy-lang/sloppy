@@ -266,7 +266,7 @@ jobs:
           # A desktop app, with the kit's SDL in it. It's run with no display, and with the kit's libwayland-client, which has only the names in it, for the
           # one a desktop has. tests/image/window.slop has the other libraries in it too, which image.yml tries.
           target=$(uname -m)-linux-gnu
-          if [ -f "kit/$target/runtime/gooey.o" ]; then
+          if [ -f "kit/$target/runtime/libSDL3.a" ]; then
             cat >window.slop <<'SLOP'
           import std/gooey.*
 
@@ -279,12 +279,10 @@ jobs:
           }
           SLOP
             printf 'settle\nclick "Press me"\nsettle\nsnapshot pressed\nclose\n' >window.replay
-            # Without being asked for that target, it says to ask.
-            if [ ! -f kit/runtime/gooey.o ]; then
-              if ./sloppy build -o window window.slop 2>err; then echo "it built a window with no SDL"; exit 1; fi
-              cat err
-              grep -q -e "\`--target $target\`" err
-            fi
+            # Without being asked for that target, it says to ask: there was no SDL where the release was built.
+            if ./sloppy build -o window window.slop 2>err; then echo "it built a window with no SDL"; exit 1; fi
+            cat err
+            grep -q -e "\`--target $target\`" err
             ./sloppy build --release --target "$target" -o window window.slop
             mkdir -p desktop
             cp "kit/$target/runtime/libwayland-client.so" desktop/libwayland-client.so.0

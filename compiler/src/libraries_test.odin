@@ -30,8 +30,6 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
 	append(&written, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, TASKS_H)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
-	append(&written, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)
-	for font in GOOEY_FONTS do append(&written, font[1])
 	append(&written, SQLITE_DECIMAL_C)
 	return
 }

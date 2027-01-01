@@ -3684,7 +3684,7 @@ programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
 		TESTS_DIR + "/run/http_plain.slop",
 	)
 	// A kit made where there's no SDL3 has no Gooey, as Alpine's.
-	if path_exists("build/kit/runtime/gooey.o") do append(&without, "../examples/gallery/gallery.slop")
+	if kit_runtime_has("build/kit/runtime", KIT_GOOEY_C) do append(&without, "../examples/gallery/gallery.slop")
 	for path in without {
 		built := built_program(t, path)
 		found := tasks(built)

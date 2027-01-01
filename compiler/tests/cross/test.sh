@@ -35,7 +35,7 @@ if target_kit "$musl"; then
     "$sloppy" build --release --target "$musl" -o "$work/here" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
     check "a musl build is static" says "$work/here" "statically linked\|static-pie"
     is "and it runs" "hello 12 9 listened" "$("$work/here" 2>&1)"
-    refuses "a window can't be static" "can't be a static one.*linux-gnu" --target "$musl" -o "$work/x" "$here/window.slop"
+    refuses "a window can't be static" "linux-gnu\`.*A program with a window can't be static" --target "$musl" -o "$work/x" "$here/window.slop"
     refuses "TLS needs OpenSSL, which a kit has only where it was given it" "isn't in the kit for $musl: it takes \`<openssl/" --target "$musl" -o "$work/x" "$here/secure.slop"
 else
     no_target_kit "a musl build"

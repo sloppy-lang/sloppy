@@ -20,15 +20,14 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3_ttf/SDL_ttf.h>
+#if !SDL_VERSION_ATLEAST(3, 4, 0)
+#error "Gooey takes SDL 3.4 or newer"
+#endif
 #ifdef __SSE2__
 #include <emmintrin.h>
 #endif
 
-#include "clay.h"
 #include "gooey.h"
-#include "nanosvg.h"
-#include "nanosvgrast.h"
-#include "sloppy.h"
 
 /* Layer-shell surfaces are Wayland's, so they're only built on Linux. Normal windows use SDL and need none of this. */
 #ifdef __linux__
@@ -37,17 +36,30 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <wayland-client.h>
+#if WAYLAND_VERSION_MAJOR == 1 && WAYLAND_VERSION_MINOR < 20
+#error "Gooey takes libwayland-client 1.20 or newer"
+#endif
 
-#include "viewporter-client.h"
-#include "wlr-layer-shell-client.h"
+#include "gooey_wayland.h"
 #else
 #include <sys/event.h>
 #endif
 
+/* Clay and NanoSVG, whose names are kept to this file, so a program can link its own copy of either. What they include is included above. */
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+#define CLAY_DISABLE_SIMD
+#define CLAY_IMPLEMENTATION
+#include "clay.h"
+#define NANOSVG_IMPLEMENTATION
+#include "nanosvg.h"
+#define NANOSVGRAST_IMPLEMENTATION
+#include "nanosvgrast.h"
+#pragma clang attribute pop
+
 /* From the runtime, for when there's nothing to do: it gives memory back and looks for garbage cycles. */
 extern int64_t sl_idle(bool (*elsewhere)(void (*f)(void *), void *arg));
 
-/* Embedded, so a program has nothing to find at run time. The compiler writes the font files next to this file. */
+/* Embedded, so a program has nothing to find at run time. */
 static const unsigned char FONT_SANS[] = {
 #embed "Geist-Regular.ttf"
 };
@@ -2291,17 +2303,17 @@ const char *gooey_clipboard(void) {
     return text;
 }
 
-void gooey_clipboard_set(const char *text) {
+void gooey_clipboard_set(const SlString *text) {
     files_clear(&G.files);
     if (G.headless) {
         free(G.memory_clipboard);
-        G.memory_clipboard = must_alloc(strdup(text));
+        G.memory_clipboard = must_alloc(strdup(text->bytes));
         if (!G.test) { /* a `UiTest` reads it with `clipboardText()` */
-            printf("GOOEY clipboard: %s\n", text);
+            printf("GOOEY clipboard: %s\n", text->bytes);
             fflush(stdout);
         }
     } else {
-        SDL_SetClipboardText(text);
+        SDL_SetClipboardText(text->bytes);
     }
 }
 
@@ -2312,7 +2324,7 @@ typedef struct {
     bool cut;
 } FilesOffer;
 
-void gooey_clipboard_files_add(const char *path) { files_add(&files_pending, path, strlen(path)); }
+void gooey_clipboard_files_add(const SlString *path) { files_add(&files_pending, path->bytes, strlen(path->bytes)); }
 
 /* A path as a `file://` URI: everything but letters, digits, `-._~` and `/` as `%XX`. It's at most three times as long. */
 static size_t uri_of_path(char *to, const char *path) {
@@ -2532,9 +2544,9 @@ int64_t gooey_interact(void) {
 }
 
 /* The next box's id is its parent's and the key's, not its place. Siblings with the same key are told apart by which came first, as places are. */
-int64_t gooey_interact_key(const char *key) {
+int64_t gooey_interact_key(const SlString *key) {
     Surface *s = current();
-    const uint32_t base = hash_bytes(hash_bytes(s->stack[s->depth].hash, "key", 3), key, strlen(key));
+    const uint32_t base = hash_bytes(hash_bytes(s->stack[s->depth].hash, "key", 3), key->bytes, strlen(key->bytes));
     uint32_t id = base | 1;
     for (uint32_t n = 1;; n++) {
         bool taken = false;
@@ -2626,14 +2638,14 @@ static const uint64_t HASH_START = 14695981039346656037ull;
 
 static uint64_t text_hash(const char *text) { return hash_mix(HASH_START, text, strlen(text)); }
 
-void gooey_field_sync(int64_t id, const char *text, double time) {
+void gooey_field_sync(int64_t id, const SlString *text, double time) {
     Surface *s = current();
-    const uint64_t hash = text_hash(text);
+    const uint64_t hash = text_hash(text->bytes);
     /* A different field, or the program changed the text itself: the caret can only sensibly go to the end. */
     if (s->field.id != (uint32_t)id || s->field.hash != hash) {
         s->field.id = (uint32_t)id;
         s->field.hash = hash;
-        s->field.caret = s->field.anchor = (int64_t)strlen(text);
+        s->field.caret = s->field.anchor = (int64_t)strlen(text->bytes);
         s->field.since = time;
     }
 }
@@ -2642,22 +2654,22 @@ int64_t gooey_field_caret(void) { return current()->field.caret; }
 int64_t gooey_field_anchor(void) { return current()->field.anchor; }
 double gooey_field_since(void) { return current()->field.since; }
 
-void gooey_field_store(const char *text, int64_t caret, int64_t anchor, double since) {
+void gooey_field_store(const SlString *text, int64_t caret, int64_t anchor, double since) {
     Surface *s = current();
-    s->field.hash = text_hash(text);
+    s->field.hash = text_hash(text->bytes);
     s->field.caret = caret;
     s->field.anchor = anchor;
     s->field.since = since;
 }
 
 /* The character boundary closest to `x` pixels along the text. */
-int64_t gooey_text_index_at(const char *text, int64_t font, double x) {
-    const size_t length = strlen(text);
+int64_t gooey_text_index_at(const SlString *text, int64_t font, double x) {
+    const size_t length = strlen(text->bytes);
     size_t best = 0;
     double best_distance = fabs(x);
     for (size_t i = 0; i < length;) {
-        i += rune_length(text + i, length - i);
-        const double distance = fabs((double)run_width(font, text, i) / (double)scale_now() - x);
+        i += rune_length(text->bytes + i, length - i);
+        const double distance = fabs((double)run_width(font, text->bytes, i) / (double)scale_now() - x);
         if (distance < best_distance) {
             best = i;
             best_distance = distance;
@@ -2874,10 +2886,10 @@ static float ease_step(float value, float target, float dt, float close_enough, 
 
 /* 0 to 1, heading to 1 while `on` and to 0 while not. A key not asked for in a frame is forgotten, and a new one starts at its target, so nothing eases just by appearing,
  * unless `from` is 0 or more: then it starts there instead, as an overlay fading in. `seconds` is how long each e-fold of what's left takes; EASE_SECONDS unless it's more than 0. */
-double gooey_ease(const char *key, bool on, double from, double seconds) {
+double gooey_ease(const SlString *key, bool on, double from, double seconds) {
     const float target = on ? 1.0f : 0.0f;
     if (G.settled || G.reduce_motion) return target;
-    const uint64_t hash = text_hash(key);
+    const uint64_t hash = text_hash(key->bytes);
     Ease *e = NULL;
     for (int i = 0; i < G.ease_count && !e; i++) {
         if (G.eases[i].key == hash) e = &G.eases[i];
@@ -2921,13 +2933,13 @@ static KeptValue *kept_value(int64_t id, const char *name, double initial) {
     return v;
 }
 
-double gooey_kept_get(int64_t id, const char *name, double initial) { return kept_value(id, name, initial)->value; }
-void gooey_kept_set(int64_t id, const char *name, double value) { kept_value(id, name, value)->value = value; }
+double gooey_kept_get(int64_t id, const SlString *name, double initial) { return kept_value(id, name->bytes, initial)->value; }
+void gooey_kept_set(int64_t id, const SlString *name, double value) { kept_value(id, name->bytes, value)->value = value; }
 
 /* The id of what's declared next here, by its place, or with a key by the key, without declaring anything: what kept values are kept by. */
-int64_t gooey_here(const char *key) {
+int64_t gooey_here(const SlString *key) {
     Surface *s = current();
-    if (key[0]) return hash_bytes(hash_bytes(s->stack[s->depth].hash, "kept", 4), key, strlen(key)) | 1;
+    if (key->bytes[0]) return hash_bytes(hash_bytes(s->stack[s->depth].hash, "kept", 4), key->bytes, strlen(key->bytes)) | 1;
     return child_id(s->stack[s->depth].hash, s->stack[s->depth].children);
 }
 
@@ -3139,12 +3151,12 @@ static void surface_enter(const char *name, SurfaceOptions options, const char *
     Clay_BeginLayout();
 }
 
-void gooey_surface_begin(const char *name, int64_t layer, int64_t anchor, int64_t width, int64_t height, int64_t margin_top, int64_t margin_right, int64_t margin_bottom, int64_t margin_left, int64_t exclusive, int64_t keyboard, int64_t output, bool dismissible, int64_t input) {
-    surface_enter(name, (SurfaceOptions){0, 0, (int)layer, (int)anchor, (int)width, (int)height, (int)margin_top, (int)margin_right, (int)margin_bottom, (int)margin_left, (int)exclusive, (int)keyboard, (int)output, dismissible, (int)input}, name);
+void gooey_surface_begin(const SlString *name, int64_t layer, int64_t anchor, int64_t width, int64_t height, int64_t margin_top, int64_t margin_right, int64_t margin_bottom, int64_t margin_left, int64_t exclusive, int64_t keyboard, int64_t output, bool dismissible, int64_t input) {
+    surface_enter(name->bytes, (SurfaceOptions){0, 0, (int)layer, (int)anchor, (int)width, (int)height, (int)margin_top, (int)margin_right, (int)margin_bottom, (int)margin_left, (int)exclusive, (int)keyboard, (int)output, dismissible, (int)input}, name->bytes);
 }
 
-void gooey_window_begin(const char *name, const char *title, int64_t width, int64_t height, bool resizable) {
-    surface_enter(name, (SurfaceOptions){.window = 1, .resizable = resizable, .width = (int)width, .height = (int)height, .output = -1}, title);
+void gooey_window_begin(const SlString *name, const SlString *title, int64_t width, int64_t height, bool resizable) {
+    surface_enter(name->bytes, (SurfaceOptions){.window = 1, .resizable = resizable, .width = (int)width, .height = (int)height, .output = -1}, title->bytes);
 }
 
 /* The smallest the user can make the window, in points; below it nothing's designed. A headless one has no window to ask. */
@@ -3199,10 +3211,10 @@ static SDL_DialogFileFilter *dialog_filters;
 static int dialog_filter_count;
 static int dialog_latest = -1;
 
-void gooey_dialog_filter(const char *name, const char *pattern) {
+void gooey_dialog_filter(const SlString *name, const SlString *pattern) {
     dialog_filters = must_alloc(SDL_realloc(dialog_filters, sizeof *dialog_filters * (size_t)(dialog_filter_count + 1)));
-    dialog_filters[dialog_filter_count].name = must_alloc(SDL_strdup(name));
-    dialog_filters[dialog_filter_count].pattern = must_alloc(SDL_strdup(pattern));
+    dialog_filters[dialog_filter_count].name = must_alloc(SDL_strdup(name->bytes));
+    dialog_filters[dialog_filter_count].pattern = must_alloc(SDL_strdup(pattern->bytes));
     dialog_filter_count++;
 }
 
@@ -3223,7 +3235,7 @@ static void SDLCALL dialog_said(void *user, const char *const *files, int filter
 }
 
 /* Which one it is, or -1 if there are too many open. */
-int64_t gooey_dialog_start(int64_t kind, bool many, const char *from) {
+int64_t gooey_dialog_start(int64_t kind, bool many, const SlString *from) {
     int id = 0;
     while (id < MAX_DIALOGS && dialogs[id]) id++;
     if (id == MAX_DIALOGS) return -1;
@@ -3235,7 +3247,7 @@ int64_t gooey_dialog_start(int64_t kind, bool many, const char *from) {
     dialogs[id] = d;
     dialog_latest = id;
     if (G.headless) return id; /* a `UiTest` answers, and there's no one to ask */
-    const char *location = from[0] ? from : NULL;
+    const char *location = from->bytes[0] ? from->bytes : NULL;
     if (kind == DIALOG_SAVE) SDL_ShowSaveFileDialog(dialog_said, d, NULL, d->filters, d->filter_count, location);
     else if (kind == DIALOG_FOLDER) SDL_ShowOpenFolderDialog(dialog_said, d, NULL, location, many);
     else SDL_ShowOpenFileDialog(dialog_said, d, NULL, d->filters, d->filter_count, location, many);
@@ -6400,10 +6412,10 @@ GooeyGpu *gooey_gpu_new(void) {
     return g;
 }
 
-void gooey_gpu_pass(GooeyGpu *g, const char *spirv, bool floats) {
+void gooey_gpu_pass(GooeyGpu *g, const SlString *spirv, bool floats) {
     if (g->started || g->pass_count == GPU_PASSES) return;
     GpuPass *pass = &g->passes[g->pass_count++];
-    pass->code = from_hex(spirv, &pass->size);
+    pass->code = from_hex(spirv->bytes, &pass->size);
     pass->floats = floats;
 }
 
@@ -6637,12 +6649,12 @@ bool gooey_gpu_render(GooeyGpu *g, GooeyPixels *into) {
     return true;
 }
 
-void gooey_paint_mono(const char *text, double x, double y, int64_t font, int64_t color, int64_t line_height) {
+void gooey_paint_mono(const SlString *text, double x, double y, int64_t font, int64_t color, int64_t line_height) {
     PaintOp *op = paint_add();
-    fallbacks_cover(font, text);
-    const size_t length = strlen(text);
+    fallbacks_cover(font, text->bytes);
+    const size_t length = strlen(text->bytes);
     char *copy = frame_alloc(length + 1);
-    memcpy(copy, text, length + 1);
+    memcpy(copy, text->bytes, length + 1);
     op->text = copy;
     op->x = (float)x;
     op->y = (float)y;
@@ -6651,7 +6663,7 @@ void gooey_paint_mono(const char *text, double x, double y, int64_t font, int64_
     op->line_height = (int)line_height;
 }
 
-int64_t gooey_image_state(const char *path) { return atomic_load_explicit(&image_of(path)->state, memory_order_acquire); }
+int64_t gooey_image_state(const SlString *path) { return atomic_load_explicit(&image_of(path->bytes)->state, memory_order_acquire); }
 
 /* An image that isn't ready is left out, and a kept picture it would have been in is drawn again once it is. */
 static bool image_waits(const Image *image) {
@@ -6660,8 +6672,8 @@ static bool image_waits(const Image *image) {
     return state != IMAGE_READY;
 }
 
-void gooey_paint_image(const char *path, double x, double y, double w, double h) {
-    const Image *image = image_of(path);
+void gooey_paint_image(const SlString *path, double x, double y, double w, double h) {
+    const Image *image = image_of(path->bytes);
     if (image_waits(image)) return;
     PaintOp *op = paint_add();
     op->x = (float)x;
@@ -6671,8 +6683,8 @@ void gooey_paint_image(const char *path, double x, double y, double w, double h)
     op->image = image;
 }
 
-void gooey_paint_image_grey(const char *path, double x, double y, double w, double h) {
-    const Image *image = image_of(path);
+void gooey_paint_image_grey(const SlString *path, double x, double y, double w, double h) {
+    const Image *image = image_of(path->bytes);
     if (image_waits(image)) return;
     PaintOp *op = paint_add();
     op->x = (float)x;
@@ -6683,8 +6695,8 @@ void gooey_paint_image_grey(const char *path, double x, double y, double w, doub
     op->grey = true;
 }
 
-void gooey_paint_image_part(const char *path, double x, double y, double w, double h, double u0, double v0, double u1, double v1, int64_t ink, bool inked) {
-    const Image *image = image_of(path);
+void gooey_paint_image_part(const SlString *path, double x, double y, double w, double h, double u0, double v0, double u1, double v1, int64_t ink, bool inked) {
+    const Image *image = image_of(path->bytes);
     if (image_waits(image)) return;
     PaintOp *op = paint_add();
     op->x = (float)x;
@@ -6701,10 +6713,10 @@ void gooey_paint_image_part(const char *path, double x, double y, double w, doub
     op->color = color_of(ink);
 }
 
-void gooey_image_forget(const char *path) {
-    const uint64_t hash = text_hash(path);
+void gooey_image_forget(const SlString *path) {
+    const uint64_t hash = text_hash(path->bytes);
     for (Image *p = G.images; p; p = p->next) {
-        if (!p->forgotten && p->hash == hash && strcmp(p->path, path) == 0) p->forgotten = true;
+        if (!p->forgotten && p->hash == hash && strcmp(p->path, path->bytes) == 0) p->forgotten = true;
     }
 }
 
@@ -6900,29 +6912,29 @@ static void text_with(const char *text, int64_t font, int64_t color, int64_t lin
     add_text((Clay_String){.length = (int32_t)len, .chars = copy}, font, color, line_height, wrap, shorten);
 }
 
-void gooey_text(const char *text, int64_t font, int64_t color, int64_t line_height) {
-    text_with(text, font, color, line_height, CLAY_TEXT_WRAP_NONE, 0);
+void gooey_text(const SlString *text, int64_t font, int64_t color, int64_t line_height) {
+    text_with(text->bytes, font, color, line_height, CLAY_TEXT_WRAP_NONE, 0);
 }
 
 /*
  * Text that's as wide as the room the layout gives it: `where` is 1 to cut it at its end and 2 in its middle. It's laid out as wide as it
  * is when there's room, and gives way first when there isn't, to nothing if need be; `shorten_texts` then cuts it to what it was given.
  */
-void gooey_text_shorten(const char *text, int64_t font, int64_t color, int64_t line_height, int64_t where) {
-    text_with(text, font, color, line_height, CLAY_TEXT_WRAP_NONE, where == 2 ? 2 : 1);
+void gooey_text_shorten(const SlString *text, int64_t font, int64_t color, int64_t line_height, int64_t where) {
+    text_with(text->bytes, font, color, line_height, CLAY_TEXT_WRAP_NONE, where == 2 ? 2 : 1);
 }
 
 /* Clay breaks it at spaces to fit the given width, and at line breaks; each line is its own piece of text. */
-void gooey_paragraph(const char *text, int64_t font, int64_t color, int64_t line_height) {
-    text_with(text, font, color, line_height, CLAY_TEXT_WRAP_WORDS, 0);
+void gooey_paragraph(const SlString *text, int64_t font, int64_t color, int64_t line_height) {
+    text_with(text->bytes, font, color, line_height, CLAY_TEXT_WRAP_WORDS, 0);
 }
 
-void gooey_text_fit(const char *text, int64_t font, int64_t color, int64_t max_width, int64_t line_height) {
+void gooey_text_fit(const SlString *text, int64_t font, int64_t color, int64_t max_width, int64_t line_height) {
     current();
-    fallbacks_cover(font, text);
-    const size_t total = strlen(text);
+    fallbacks_cover(font, text->bytes);
+    const size_t total = strlen(text->bytes);
     const int room = to_pixels((int)max_width);
-    int width = run_width(font, text, total);
+    int width = run_width(font, text->bytes, total);
     if (width <= room) {
         gooey_text(text, font, color, line_height);
         return;
@@ -6932,21 +6944,23 @@ void gooey_text_fit(const char *text, int64_t font, int64_t color, int64_t max_w
     size_t keep = 0;
     int measured = 0;
     if (G.pictures) {
-        for (size_t next; keep < total && run_width(font, text, next = keep + rune_length(text + keep, total - keep)) <= room - ellipsis;) keep = next;
+        for (size_t next; keep < total && run_width(font, text->bytes, next = keep + rune_length(text->bytes + keep, total - keep)) <= room - ellipsis;) keep = next;
     } else if (room > ellipsis) { /* SDL_ttf reads 0 as no limit */
-        TTF_MeasureString(f, text, total, room - ellipsis, &measured, &keep);
+        TTF_MeasureString(f, text->bytes, total, room - ellipsis, &measured, &keep);
     }
-    while (keep > 0 && ((unsigned char)text[keep] & 0xC0) == 0x80) keep--;
+    while (keep > 0 && ((unsigned char)text->bytes[keep] & 0xC0) == 0x80) keep--;
     char *copy = frame_alloc(keep + 4);
-    memcpy(copy, text, keep);
+    memcpy(copy, text->bytes, keep);
     memcpy(copy + keep, "...", 4);
     add_text((Clay_String){.length = (int32_t)keep + 3, .chars = copy}, font, color, line_height, CLAY_TEXT_WRAP_NONE, 0);
 }
 
-int64_t gooey_text_width(const char *text, int64_t font) {
+static int64_t text_width(const char *text, int64_t font) {
     fallbacks_cover(font, text);
     return (int64_t)lroundf((float)run_width(font, text, strlen(text)) / scale_now());
 }
+
+int64_t gooey_text_width(const SlString *text, int64_t font) { return text_width(text->bytes, font); }
 
 /*
  * A `UiTest` drives the frame loop itself, with the replay's lines given one at a time, and sees what's on screen two ways: each piece of text a frame
@@ -6998,18 +7012,18 @@ static void test_nodes_clear(Surface *s) {
     s->node_count = 0;
 }
 
-void gooey_describe(int64_t id, const char *role, const char *name, const char *value, int64_t states) {
+void gooey_describe(int64_t id, const SlString *role, const SlString *name, const SlString *value, int64_t states) {
     if (!recording()) return;
     Surface *s = current();
     if (s->node_count == s->nodes_room) {
         s->nodes_room = s->nodes_room ? s->nodes_room * 2 : 32;
         s->nodes = must_alloc(realloc(s->nodes, sizeof *s->nodes * (size_t)s->nodes_room));
     }
-    s->nodes[s->node_count++] = (TestNode){(uint32_t)id, must_alloc(strdup(role)), must_alloc(strdup(name)), must_alloc(strdup(value)), (int)states, 0, 0, 0, 0};
+    s->nodes[s->node_count++] = (TestNode){(uint32_t)id, must_alloc(strdup(role->bytes)), must_alloc(strdup(name->bytes)), must_alloc(strdup(value->bytes)), (int)states, 0, 0, 0, 0};
 }
 
 /* The same for the next box, which isn't one that's interacted with, such as a row or a cell: its place is kept, though nothing can press it. */
-void gooey_describe_next(const char *role, const char *name, const char *value, int64_t states) {
+void gooey_describe_next(const SlString *role, const SlString *name, const SlString *value, int64_t states) {
     if (!recording()) return;
     Surface *s = current();
     s->next_kept = true;
@@ -7129,10 +7143,10 @@ static Region test_region(void) {
     return (Region){s, false, n->x, n->y, n->w, n->h};
 }
 
-void gooey_test_within(GooeyTest *t, const char *role, const char *name) {
+void gooey_test_within(GooeyTest *t, const SlString *role, const SlString *name) {
     (void)t;
-    SDL_strlcpy(W.role, role, sizeof W.role);
-    SDL_strlcpy(W.name, name, sizeof W.name);
+    SDL_strlcpy(W.role, role->bytes, sizeof W.role);
+    SDL_strlcpy(W.name, name->bytes, sizeof W.name);
 }
 
 /* The `nth` piece of text last frame showed with `needle` in it, counting every surface in the order they were declared, and the surface it's on. */
@@ -7176,7 +7190,7 @@ static float test_reach(Surface *s, const TestText *t, size_t length) {
     char *prefix = must_alloc(strndup(t->text, length));
     Surface *was = G.current;
     G.current = s;
-    const float reach = (float)gooey_text_width(prefix, t->font);
+    const float reach = (float)text_width(prefix, t->font);
     G.current = was;
     free(prefix);
     return reach;
@@ -7212,8 +7226,7 @@ void gooey_test_close(GooeyTest *t) {
     free(t);
 }
 
-bool gooey_test_input(GooeyTest *t, const char *line) {
-    (void)t;
+static bool test_input(const char *line) {
     test_compact();
     char *copy = must_alloc(strdup(line));
     const bool read = replay_parse(copy);
@@ -7221,11 +7234,16 @@ bool gooey_test_input(GooeyTest *t, const char *line) {
     return read;
 }
 
-void gooey_test_drop(GooeyTest *t, const char *path) {
+bool gooey_test_input(GooeyTest *t, const SlString *line) {
+    (void)t;
+    return test_input(line->bytes);
+}
+
+void gooey_test_drop(GooeyTest *t, const SlString *path) {
     (void)t;
     for (Surface *s = G.surfaces; s; s = s->next) {
         if (s->options.window) {
-            surface_add_drop(s, path);
+            surface_add_drop(s, path->bytes);
             return;
         }
     }
@@ -7236,9 +7254,9 @@ bool gooey_test_dialog_open(GooeyTest *t) {
     return dialog_latest >= 0 && !atomic_load(&dialogs[dialog_latest]->answered);
 }
 
-void gooey_test_dialog_path(GooeyTest *t, const char *path) {
+void gooey_test_dialog_path(GooeyTest *t, const SlString *path) {
     (void)t;
-    dialog_add_path(dialogs[dialog_latest], path);
+    dialog_add_path(dialogs[dialog_latest], path->bytes);
 }
 
 void gooey_test_dialog_answer(GooeyTest *t) {
@@ -7311,11 +7329,11 @@ static bool test_point(const char *role, const char *needle, int64_t nth, int64_
     return true;
 }
 
-bool gooey_test_shows(GooeyTest *t, const char *role, const char *needle) {
+bool gooey_test_shows(GooeyTest *t, const SlString *role, const SlString *needle) {
     (void)t;
     Surface *s;
     float x, y;
-    return test_point(role, needle, 0, -1, &s, &x, &y);
+    return test_point(role->bytes, needle->bytes, 0, -1, &s, &x, &y);
 }
 
 /*
@@ -7323,10 +7341,11 @@ bool gooey_test_shows(GooeyTest *t, const char *role, const char *needle) {
  * just inside the left of that byte of it; a box in its middle. `how` is a replay verb that takes a place (`click`, `rightclick`, `middleclick`, `backclick`, `forwardclick`
  * or `move`), and `hold` is what's held for it.
  */
-bool gooey_test_point(GooeyTest *t, const char *role, const char *needle, int64_t nth, int64_t at, const char *how, const char *hold) {
+bool gooey_test_point(GooeyTest *t, const SlString *role, const SlString *needle, int64_t nth, int64_t at, const SlString *how, const SlString *hold) {
+    (void)t;
     Surface *s;
     float x, y;
-    if (!test_point(role, needle, nth, at, &s, &x, &y)) return false;
+    if (!test_point(role->bytes, needle->bytes, nth, at, &s, &x, &y)) return false;
     if (strlen(s->name) >= sizeof R.target) {
         replay_fail("`%s` is too long a name for a replay to aim at", s->name);
         return false;
@@ -7340,36 +7359,36 @@ bool gooey_test_point(GooeyTest *t, const char *role, const char *needle, int64_
     R.has_target = true;
     R.scrim = false;
     char line[256];
-    if (hold[0]) {
-        SDL_snprintf(line, sizeof line, "hold %s", hold);
-        if (!gooey_test_input(t, line)) return false;
+    if (hold->bytes[0]) {
+        SDL_snprintf(line, sizeof line, "hold %s", hold->bytes);
+        if (!test_input(line)) return false;
     }
-    if (strcmp(how, "rightclick") == 0 || strcmp(how, "middleclick") == 0) {
-        const char *button = how[0] == 'r' ? "right" : "middle";
+    if (strcmp(how->bytes, "rightclick") == 0 || strcmp(how->bytes, "middleclick") == 0) {
+        const char *button = how->bytes[0] == 'r' ? "right" : "middle";
         SDL_snprintf(line, sizeof line, "%sdown %.1f %.1f", button, x, y);
-        if (!gooey_test_input(t, line)) return false;
+        if (!test_input(line)) return false;
         SDL_snprintf(line, sizeof line, "%sup %.1f %.1f", button, x, y);
     } else {
-        SDL_snprintf(line, sizeof line, "%s %.1f %.1f", how, x, y);
+        SDL_snprintf(line, sizeof line, "%s %.1f %.1f", how->bytes, x, y);
     }
-    if (!gooey_test_input(t, line)) return false;
-    return !hold[0] || gooey_test_input(t, "hold none");
+    if (!test_input(line)) return false;
+    return !hold->bytes[0] || test_input("hold none");
 }
 
 /* What a box with this role and name says about itself, from last frame: its value, and its states as bits, or -1 if nothing shows it. */
-const char *gooey_test_value(GooeyTest *t, const char *role, const char *needle, int64_t nth) {
+const char *gooey_test_value(GooeyTest *t, const SlString *role, const SlString *needle, int64_t nth) {
     (void)t;
     Surface *s;
     const Region r = test_region();
-    const TestNode *n = test_find_node(role, needle, nth, &s, &r, false);
+    const TestNode *n = test_find_node(role->bytes, needle->bytes, nth, &s, &r, false);
     return n ? n->value : "";
 }
 
-int64_t gooey_test_states(GooeyTest *t, const char *role, const char *needle, int64_t nth) {
+int64_t gooey_test_states(GooeyTest *t, const SlString *role, const SlString *needle, int64_t nth) {
     (void)t;
     Surface *s;
     const Region r = test_region();
-    const TestNode *n = test_find_node(role, needle, nth, &s, &r, false);
+    const TestNode *n = test_find_node(role->bytes, needle->bytes, nth, &s, &r, false);
     return n ? n->states : -1;
 }
 
@@ -7508,16 +7527,16 @@ static char *test_path(const char *path, const char *ending) {
  * no more than `share` of them can. A relative path is from the package `sloppy test` is testing. With GOOEY_BLESS set, the picture becomes the golden. Returns
  * "" if it matches; otherwise what's wrong, after writing what it drew beside the golden as `.actual.png`, and where it differs, in red, as `.diff.png`.
  */
-const char *gooey_test_compare(GooeyTest *t, const char *name, const char *golden, int64_t within, double share) {
+const char *gooey_test_compare(GooeyTest *t, const SlString *name, const SlString *golden, int64_t within, double share) {
     (void)t;
     free(G.test_screen);
     G.test_screen = NULL;
     const Surface *s = NULL;
     for (const Surface *at = G.surfaces; at; at = at->next) {
-        if (at->frame == G.frame_no && (name[0] ? strcmp(at->name, name) == 0 : at == G.first)) s = at;
+        if (at->frame == G.frame_no && (name->bytes[0] ? strcmp(at->name, name->bytes) == 0 : at == G.first)) s = at;
     }
     if (!s) {
-        SDL_asprintf(&G.test_screen, "there's no surface called `%s` to compare", name);
+        SDL_asprintf(&G.test_screen, "there's no surface called `%s` to compare", name->bytes);
         return G.test_screen;
     }
     SDL_Surface *now = test_picture(s);
@@ -7525,7 +7544,7 @@ const char *gooey_test_compare(GooeyTest *t, const char *name, const char *golde
         SDL_asprintf(&G.test_screen, "`%s` hasn't drawn anything yet", s->name);
         return G.test_screen;
     }
-    char *path = test_path(golden, NULL);
+    char *path = test_path(golden->bytes, NULL);
     if (SDL_getenv("GOOEY_BLESS")) {
         if (!SDL_SavePNG(now, path)) SDL_asprintf(&G.test_screen, "can't write %s: %s", path, SDL_GetError());
         SDL_DestroySurface(now);
@@ -7562,7 +7581,7 @@ const char *gooey_test_compare(GooeyTest *t, const char *name, const char *golde
         }
         const long pixels = (long)now->w * now->h;
         if ((double)off > share * (double)pixels) {
-            char *actual = test_path(golden, ".actual.png"), *where = test_path(golden, ".diff.png");
+            char *actual = test_path(golden->bytes, ".actual.png"), *where = test_path(golden->bytes, ".diff.png");
             const bool wrote = SDL_SavePNG(now, actual) && SDL_SavePNG(diff, where);
             SDL_asprintf(&G.test_screen, "%ld of %ld pixels (%.3f%%) are off by more than %d from %s, the most by %d. %s %s, and where it differs, in red, %s %s", off, pixels, 100.0 * (double)off / (double)pixels, (int)within, path, most,
                          wrote ? "What it drew is in" : "What it drew couldn't be written to", actual, wrote ? "is in" : "to", where);
@@ -8015,19 +8034,21 @@ static int64_t stream_start(char **argv, char *path, char *directory, bool daemo
     return s->id;
 }
 
-void gooey_stream_input(const char *text) {
+void gooey_stream_input(const SlString *text) {
     free(G.stream_input);
-    G.stream_input = must_alloc(strdup(text));
+    G.stream_input = must_alloc(strdup(text->bytes));
 }
 
-void gooey_stream_arg(const char *arg) {
+static void stream_arg(const char *arg) {
     G.args = must_alloc(realloc(G.args, sizeof(char *) * (size_t)(G.arg_count + 2)));
     G.args[G.arg_count++] = must_alloc(strdup(arg));
     G.args[G.arg_count] = NULL;
 }
 
+void gooey_stream_arg(const SlString *arg) { stream_arg(arg->bytes); }
+
 int64_t gooey_stream_command(bool daemonizes) {
-    if (G.arg_count == 0) gooey_stream_arg("");
+    if (G.arg_count == 0) stream_arg("");
     char **argv = G.args;
     G.args = NULL;
     G.arg_count = 0;
@@ -8081,9 +8102,9 @@ bool gooey_start_detached(void) {
     return started;
 }
 
-int64_t gooey_stream_socket(const char *path) { return stream_start(NULL, must_alloc(strdup(path)), NULL, false); }
+int64_t gooey_stream_socket(const SlString *path) { return stream_start(NULL, must_alloc(strdup(path->bytes)), NULL, false); }
 
-int64_t gooey_stream_directory(const char *path) { return stream_start(NULL, NULL, must_alloc(strdup(path)), false); }
+int64_t gooey_stream_directory(const SlString *path) { return stream_start(NULL, NULL, must_alloc(strdup(path->bytes)), false); }
 
 static Stream *stream_find(int64_t id) {
     for (Stream *s = G.streams; s; s = s->next) {
@@ -8168,16 +8189,16 @@ static void streams_close_all(void) {
     }
 }
 
-int64_t gooey_str_prev(const char *text, int64_t at) {
+int64_t gooey_str_prev(const SlString *text, int64_t at) {
     if (at <= 0) return 0;
     at--;
-    while (at > 0 && ((unsigned char)text[at] & 0xC0) == 0x80) at--;
+    while (at > 0 && ((unsigned char)text->bytes[at] & 0xC0) == 0x80) at--;
     return at;
 }
 
-int64_t gooey_str_next(const char *text, int64_t at) {
-    const size_t len = strlen(text);
-    return (size_t)at >= len ? (int64_t)len : at + (int64_t)rune_length(text + at, len - (size_t)at);
+int64_t gooey_str_next(const SlString *text, int64_t at) {
+    const size_t len = strlen(text->bytes);
+    return (size_t)at >= len ? (int64_t)len : at + (int64_t)rune_length(text->bytes + at, len - (size_t)at);
 }
 
 /* A word is letters, digits, `_` and anything past ASCII, so `public.orders` is two words and a mark, as an editor moves; every byte of
@@ -8190,19 +8211,19 @@ static int char_class(unsigned char c) {
 }
 
 /* Back past any space, then over a run of word characters, or of marks. */
-int64_t gooey_str_word_start(const char *text, int64_t at) {
-    while (at > 0 && char_class((unsigned char)text[at - 1]) == CHAR_SPACE) at--;
+int64_t gooey_str_word_start(const SlString *text, int64_t at) {
+    while (at > 0 && char_class((unsigned char)text->bytes[at - 1]) == CHAR_SPACE) at--;
     if (at == 0) return 0;
-    const int kind = char_class((unsigned char)text[at - 1]);
-    while (at > 0 && char_class((unsigned char)text[at - 1]) == kind) at--;
+    const int kind = char_class((unsigned char)text->bytes[at - 1]);
+    while (at > 0 && char_class((unsigned char)text->bytes[at - 1]) == kind) at--;
     return at;
 }
 
-int64_t gooey_str_word_end(const char *text, int64_t at) {
-    const int64_t len = (int64_t)strlen(text);
-    while (at < len && char_class((unsigned char)text[at]) == CHAR_SPACE) at++;
+int64_t gooey_str_word_end(const SlString *text, int64_t at) {
+    const int64_t len = (int64_t)strlen(text->bytes);
+    while (at < len && char_class((unsigned char)text->bytes[at]) == CHAR_SPACE) at++;
     if (at == len) return len;
-    const int kind = char_class((unsigned char)text[at]);
-    while (at < len && char_class((unsigned char)text[at]) == kind) at++;
+    const int kind = char_class((unsigned char)text->bytes[at]);
+    while (at < len && char_class((unsigned char)text->bytes[at]) == kind) at++;
     return at;
 }
