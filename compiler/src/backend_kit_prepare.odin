@@ -264,10 +264,19 @@ Kit_JSON :: struct {
 }
 
 @(private = "file")
+Kit_JSON_Reader :: struct {
+	text:  string,
+	at:    int,
+	// What the objects and arrays being read have so far, the innermost's last. Each gets its own once it's known how many there are.
+	keys:  [dynamic]string,
+	items: [dynamic]Kit_JSON,
+}
+
+@(private = "file")
 kit_json_parse :: proc(text: string) -> (value: Kit_JSON, ok: bool) {
-	at := 0
-	value, ok = kit_json_value(text, &at)
-	return
+	reader := Kit_JSON_Reader{text = text}
+	reader.keys.allocator, reader.items.allocator = context.temp_allocator, context.temp_allocator
+	return kit_json_value(&reader)
 }
 
 @(private = "file")
@@ -276,14 +285,14 @@ kit_json_space :: proc(text: string, at: ^int) {
 }
 
 @(private = "file")
-kit_json_value :: proc(text: string, at: ^int) -> (v: Kit_JSON, ok: bool) {
+kit_json_value :: proc(r: ^Kit_JSON_Reader) -> (v: Kit_JSON, ok: bool) {
+	text, at := r.text, &r.at
 	kit_json_space(text, at)
 	if at^ >= len(text) do return
 	switch text[at^] {
 	case '{':
 		at^ += 1
-		keys := make([dynamic]string)
-		items := make([dynamic]Kit_JSON)
+		keys, items := len(r.keys), len(r.items)
 		kit_json_space(text, at)
 		if at^ < len(text) && text[at^] == '}' {
 			at^ += 1
@@ -291,14 +300,17 @@ kit_json_value :: proc(text: string, at: ^int) -> (v: Kit_JSON, ok: bool) {
 		}
 		for {
 			kit_json_space(text, at)
-			key := kit_json_value(text, at) or_return
+			key := kit_json_value(r) or_return
 			if key.kind != .String do return
 			kit_json_space(text, at)
 			if at^ >= len(text) || text[at^] != ':' do return
 			at^ += 1
-			item := kit_json_value(text, at) or_return
-			append(&keys, key.text)
-			append(&items, item)
+			item := kit_json_value(r) or_return
+			// Nothing here asks these, which each place in a file has, and a dump is mostly places.
+			if key.text != "col" && key.text != "tokLen" && key.text != "includedFrom" {
+				append(&r.keys, key.text)
+				append(&r.items, item)
+			}
 			kit_json_space(text, at)
 			if at^ >= len(text) do return
 			if text[at^] == ',' {
@@ -307,19 +319,22 @@ kit_json_value :: proc(text: string, at: ^int) -> (v: Kit_JSON, ok: bool) {
 			}
 			if text[at^] != '}' do return
 			at^ += 1
-			return {kind = .Object, keys = keys[:], items = items[:]}, true
+			v = {kind = .Object, keys = slice.clone(r.keys[keys:]), items = slice.clone(r.items[items:])}
+			resize(&r.keys, keys)
+			resize(&r.items, items)
+			return v, true
 		}
 	case '[':
 		at^ += 1
-		items := make([dynamic]Kit_JSON)
+		items := len(r.items)
 		kit_json_space(text, at)
 		if at^ < len(text) && text[at^] == ']' {
 			at^ += 1
 			return {kind = .Array}, true
 		}
 		for {
-			item := kit_json_value(text, at) or_return
-			append(&items, item)
+			item := kit_json_value(r) or_return
+			append(&r.items, item)
 			kit_json_space(text, at)
 			if at^ >= len(text) do return
 			if text[at^] == ',' {
@@ -328,7 +343,9 @@ kit_json_value :: proc(text: string, at: ^int) -> (v: Kit_JSON, ok: bool) {
 			}
 			if text[at^] != ']' do return
 			at^ += 1
-			return {kind = .Array, items = items[:]}, true
+			v = {kind = .Array, items = slice.clone(r.items[items:])}
+			resize(&r.items, items)
+			return v, true
 		}
 	case '"':
 		at^ += 1
@@ -578,13 +595,14 @@ Kit_Found :: struct {
 	file_at, line: string,
 }
 
+// What `unit` declares, without what its functions do: that's most of what clang says of a large file, and is read whole.
 @(private = "file")
 kit_translation_unit :: proc(k: ^Kit_Prep, flags: []string, unit, deps: string, system := false) -> (tu: Kit_JSON, ok: bool) {
 	if !kit_learn_sugar(k) do return {}, false
 	command := make([dynamic]string, context.temp_allocator)
 	append(&command, k.clang)
 	append(&command, ..flags)
-	append(&command, "-fsyntax-only", system ? "-MD" : "-MMD", "-MF", deps, "-Xclang", "-ast-dump=json", unit)
+	append(&command, "-fsyntax-only", system ? "-MD" : "-MMD", "-MF", deps, "-Xclang", "-skip-function-bodies", "-Xclang", "-ast-dump=json", unit)
 	text := kit_run(k, command[:]) or_return
 	tu, ok = kit_json_parse(text)
 	if !ok do k.problem = fmt.aprintf("can't read clang's dump of %s", unit)
@@ -1287,7 +1305,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		seen[name] = row
 		append(&facts, row)
 	}
-	// The file must honour the header: its own definitions are compared.
+	// The file must honour the header: what it says of a function it defines is compared, as clang held its definition to that.
 	source_flags := make([dynamic]string)
 	append(&source_flags, ..with_includes[:])
 	stu, stu_ok := kit_translation_unit(k, source_flags[:], compiled, fmt.tprintf("%s/defs.d", work))
@@ -1296,14 +1314,11 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	only_source[source_real] = true
 	stypedefs, sfound := kit_functions_in(stu, only_source)
 	for f in sfound {
-		inner, _ := kit_get(f.node, "inner")
-		has_body := false
-		for p in inner.items do has_body ||= kit_str(p, "kind") == "CompoundStmt"
-		if !has_body do continue
 		row, ok := kit_describe(k, f, stypedefs, package_real)
 		name := kit_str(f.node, "name")
 		declared, known := seen[name]
-		if !known || !ok || declared[2] != "extern" || name not_in defined || declared[len(declared) - 1] == "?" do continue
+		// One with no prototype, as `int f();`, doesn't say what it takes.
+		if !known || !ok || declared[2] != "extern" || name not_in defined || declared[len(declared) - 1] == "?" || row[len(row) - 1] == "?" do continue
 		want := make([dynamic]string)
 		got := make([dynamic]string)
 		for t in declared[4:] do append(&want, t[strings.last_index_byte(t, '|') + 1:])

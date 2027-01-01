@@ -647,6 +647,30 @@ a_header_that_defines_is_explained_in_a_strict_build :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// A linked file is held to the header that the block names, whether it includes it or not.
+@(test)
+a_linked_definition_is_held_to_the_header :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux do return
+	dir := "build/held_to_header"
+	differs :: "but lib.h:2 declares"
+	for one in ([][3]string {
+		{"#include <stdint.h>\nint64_t lib_twice(int64_t n) { return 2 * n; }\n", "42\n", ""},
+		{"#include <stdint.h>\nint64_t lib_twice(int n) { return 2 * n; }\n", "impl.c:2: `lib_twice` is defined as", differs},
+		{"#include <stdint.h>\nint32_t lib_twice(int64_t n) { return 2 * (int32_t)n; }\n", "impl.c:2: `lib_twice` is defined as", differs},
+		{"static int real(int n) { return 2 * n; }\nint lib_twice(int n);\nint lib_twice(int n) { return real(n); }\n", "impl.c:2: `lib_twice` is defined as", differs},
+		{"#include \"lib.h\"\nint64_t lib_twice(int n) { return 2 * n; }\n", "impl.c:2:9: error: conflicting types for 'lib_twice'", ""},
+	}) {
+		write_program(t, dir, {
+			{"main.slop", "link \"impl.c\"\n\nextern \"lib.h\" checked {\n  fn lib_twice(n: int): int\n}\n\nfn main() { print(\"${lib_twice(21)}\") }\n"},
+			{"lib.h", "#include <stdint.h>\nint64_t lib_twice(int64_t n);\n"},
+			{"impl.c", one[0]},
+		})
+		code, output := sloppy_in(dir, "run", "main.slop")
+		testing.expectf(t, (code == 0) == (one[1] == "42\n") && strings.contains(output, one[1]) && strings.contains(output, one[2]), "exit %d:\n%s\n%s", code, output, one[0])
+	}
+	_ = os.remove_all(dir)
+}
+
 // A package can keep what needs a library in a file of its own. A program that calls nothing there is built and runs where the library isn't to be found,
 // and one that does needs it for both. Such a program has the C that takes the place of a function in the library too, though nothing else names it.
 @(test)
