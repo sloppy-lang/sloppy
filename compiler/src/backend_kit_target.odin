@@ -267,7 +267,7 @@ lab_ir_target_flags :: proc() -> (flags: []string, problem: string) {
 	if lab_target.triple == "" do return nil, ""
 	path := fmt.tprintf("%s/runtime/cflags.txt", lab_target.dir)
 	text, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return nil, fmt.aprintf("the kit for %s has no runtime/cflags.txt; run prepare29.py", lab_target.triple)
+	if err != nil do return nil, fmt.aprintf("the kit for %s has no runtime/cflags.txt" + KIT_AGAIN, lab_target.triple)
 	out := make([dynamic]string)
 	for line in strings.split_lines(strings.trim_space(string(text)), context.temp_allocator) {
 		with, _ := strings.replace_all(line, "@INCLUDE@", fmt.tprintf("%s/include", lab_target.dir))

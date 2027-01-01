@@ -349,7 +349,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	kit := lab_kit_open(runtime)
 	defer lab_kit_keep(kit)
 	if id, known := lab_kit_stamp(kit, "runtime.id"); !known && !lab_kit_stamp_right(kit, "runtime.id", id, lab_runtime_id()) {
-		return "missing or stale runtime; run prepare29.py for this compiler"
+		return "missing or stale runtime" + KIT_AGAIN
 	}
 	if kit.problem != "" do return kit.problem
 	if !path_exists(plugin) do return aprintf("missing writer %s; set SLOPPY_LAB_PLUGIN to the kit's %s", plugin, release ? "llvm.so" : "native.so")
@@ -357,8 +357,8 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	// `--static` links this machine's runtime as link-static.txt says.
 	recipe := lab_static ? "link-static.txt" : "link.txt"
 	text, read_err := os.read_entire_file(aprintf("%s/%s", runtime, recipe), context.temp_allocator)
-	if read_err != nil do return aprintf("missing %s; run prepare29.py", recipe)
-	if sha256_hex(text) != artifacts[recipe] do return aprintf("stale %s; run prepare29.py", recipe)
+	if read_err != nil do return aprintf("missing %s" + KIT_AGAIN, recipe)
+	if sha256_hex(text) != artifacts[recipe] do return aprintf("stale %s" + KIT_AGAIN, recipe)
 	lines := strings.split_lines(strings.trim_space(string(text)))
 	// A kit carried from another machine names this one's linker inputs by words a build replaces: see backend_kit_link.odin.
 	found_lines, link_why := kit_link_lines(lines, plugin)
@@ -552,7 +552,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		bitcode := ""
 		if digest, found := artifacts["runtime-release.bc"]; found && release && !sanitized {
 			bitcode = aprintf("%s/runtime-release.bc", runtime)
-			if found, ok := lab_kit_file_digest(kit, bitcode); !ok || found != digest do return "missing or stale runtime-release.bc; run prepare29.py"
+			if found, ok := lab_kit_file_digest(kit, bitcode); !ok || found != digest do return "missing or stale runtime-release.bc" + KIT_AGAIN
 		}
 		others: [dynamic]string
 		for path in objects[part_count:] do if !strings.has_prefix(path, "-") do append(&others, path)
@@ -651,7 +651,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)PRELUDE_SQLITE_NOTIFY),
 						                 sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.sqlite))
 					}
-					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime; run prepare29.py", stamp)
+					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
 				}
 			} else if key == "pg" || key == "pg-sqlite" {
 				stamp := key
@@ -665,7 +665,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 						lib := find_library("notify")
 						wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.postgres))
 					}
-					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime; run prepare29.py", stamp)
+					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
 				}
 			} else if key != "prelude" {
 				lib, stamp := find_library(key), key
@@ -677,7 +677,7 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 					// The parser's archive is embedded in the compiler, and its digest is the last part of a stamp found right. A target's is
 					// its own, which the kit was given.
 					digest := found[strings.last_index_byte(found, ':') + 1:]
-					if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a; run prepare29.py"
+					if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a" + KIT_AGAIN
 				}
 				if !known {
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
@@ -705,19 +705,19 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 					}
 					if key == "pgparse" {
 						digest := lab_target.triple != "" ? artifacts["libpg_query_runtime.a"] : sha256_hex(transmute([]u8)PG_QUERY_A)
-						if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a; run prepare29.py"
+						if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a" + KIT_AGAIN
 						wanted = aprintf("%s:%s", wanted, digest)
 					}
-					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime; run prepare29.py", stamp)
+					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
 				}
 			}
 			facts, read_err := os.read_entire_file(aprintf("%s/%s.abi", runtime, abi), context.temp_allocator)
-			if read_err != nil do return aprintf("missing %s.abi; run prepare29.py", abi)
+			if read_err != nil do return aprintf("missing %s.abi" + KIT_AGAIN, abi)
 			prototypes: map[string]string
 			for line in strings.split_lines(string(facts)) {
 				if line == "" do continue
 				at := strings.index_byte(line, ' ')
-				if at <= 0 || line[:at] in prototypes do return aprintf("invalid %s.abi; run prepare29.py", abi)
+				if at <= 0 || line[:at] in prototypes do return aprintf("invalid %s.abi" + KIT_AGAIN, abi)
 				prototypes[line[:at]] = line[at+1:]
 			}
 			for name, sig in signatures {
@@ -902,7 +902,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	for path in objects^[first_runtime:] {
 		if strings.has_prefix(path, "-") do continue
 		name := path[len(runtime)+1:]
-		if digest, ok := lab_kit_file_digest(kit, path); !ok || digest != artifacts[name] do return aprintf("missing or stale %s; run prepare29.py", name)
+		if digest, ok := lab_kit_file_digest(kit, path); !ok || digest != artifacts[name] do return aprintf("missing or stale %s" + KIT_AGAIN, name)
 	}
 	append(objects, ..own)
 	return ""

@@ -9,10 +9,10 @@ import "core:strings"
 //
 // The program's code goes through the LLVM writer, at -O1 with AddressSanitizer or ThreadSanitizer last in its pipeline, in the
 // parts a debug build in LLVM would have (`lab_emit_asan_parts`, `lab_emit_tsan_parts`). The LLVM writer is llvm.so beside
-// SLOPPY_LAB_PLUGIN, whichever writer that names. What it links is a runtime of its own: prepare29.py `--sanitizers asan,tsan`
+// SLOPPY_LAB_PLUGIN, whichever writer that names. What it links is a runtime of its own: kit/prepare.py `--sanitizers asan,tsan`
 // prepares the kit's runtime again as asan/ and tsan/, every object compiled with the sanitizer,
 // with compiler-rt's archives and a link recipe of `clang -fsanitize=...`, so nothing here runs clang. A package's own C is
-// prepared for it in that runtime's packages/ (prepare31.py `--sanitize`). Each variant has its own manifest and stamps, so
+// prepared for it apart (kit_prepared_root). Each variant has its own manifest and stamps, so
 // what's kept is kept by its contents as a plain build's is, and never shared with a plain build or the other sanitizer's.
 //
 // A build-time evaluator a sanitized build asks for is built plain.
@@ -34,14 +34,14 @@ lab_sanitized_kit :: proc(runtime, plugin: string) -> (variant, writer, problem:
 	variant = fmt.aprintf("%s/%s", runtime, kind)
 	writer = plugin
 	if !path_exists(fmt.tprintf("%s/runtime.id", variant)) {
-		if lab_sanitizer == "" do return variant, writer, fmt.aprintf("unsupported: a `sim test` needs the kit's runtime with the simulation, %s; `compiler/kit/build.sh` builds it, as does prepare29.py", variant)
-		return variant, writer, fmt.aprintf("unsupported: %s needs the kit's sanitized runtime %s; run prepare29.py with --sanitizers %s", lab_sanitizer == "thread" ? "--tsan" : "--sanitize", variant, kind)
+		if lab_sanitizer == "" do return variant, writer, fmt.aprintf("unsupported: a `sim test` needs the kit's runtime with the simulation, %s; `compiler/kit/build.sh` builds it", variant)
+		return variant, writer, fmt.aprintf("unsupported: %s needs the kit's sanitized runtime %s" + KIT_AGAIN, lab_sanitizer == "thread" ? "--tsan" : "--sanitize", variant)
 	}
 	// The kit's manifest names the variant's, so the kit's digest is the whole kit's: a variant prepared again without it is out of step.
 	kit_manifest, kit_err := os.read_entire_file(fmt.tprintf("%s/artifacts.sha256", runtime), context.temp_allocator)
 	own_manifest, own_err := os.read_entire_file(fmt.tprintf("%s/artifacts.sha256", variant), context.temp_allocator)
 	if kit_err != nil || own_err != nil || !strings.contains(string(kit_manifest), fmt.tprintf("%s/artifacts.sha256 %s\n", kind, sha256_hex(own_manifest))) {
-		return variant, writer, fmt.aprintf("missing or stale %s runtime %s; run prepare29.py with --sanitizers %s", lab_sanitizer != "" ? "sanitized" : "simulated", variant, kind)
+		return variant, writer, fmt.aprintf("missing or stale %s runtime %s" + KIT_AGAIN, lab_sanitizer != "" ? "sanitized" : "simulated", variant)
 	}
 	if lab_sanitizer == "" do return variant, writer, ""
 	dir := "."
@@ -73,15 +73,15 @@ lab_link_argument :: proc(line, runtime: string) -> (arg: string, ok: bool) {
 	return fmt.aprintf("%s%s/%s", line[:at], runtime, name), true
 }
 
-// The flags a package's own C was prepared with for a sanitized runtime, after LAB_IR_PREPARED_FLAGS. Must equal SANITIZED in
-// prepare31.py: the sanitizer's flags, the UBSan checks a program's own C leaves out, and line tables.
+// The flags a package's own C is prepared with for a sanitized runtime, after LAB_IR_PREPARED_FLAGS: the sanitizer's, without the UBSan checks
+// that a program's own C leaves out, and line tables.
 @(rodata)
 LAB_IR_PREPARED_ASAN := []string{"-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined",
                                  "-fno-sanitize=alignment,null,pointer-overflow", "-g1"}
 @(rodata)
 LAB_IR_PREPARED_TSAN := []string{"-fsanitize=thread", "-fno-omit-frame-pointer", "-g1"}
 
-// And with a `sim test`, -DSL_SIM after those: prepare31.py `--sim`.
+// And with a `sim test`, -DSL_SIM after those.
 lab_ir_prepared_sanitized :: proc() -> []string {
 	flags: []string
 	switch lab_sanitizer {

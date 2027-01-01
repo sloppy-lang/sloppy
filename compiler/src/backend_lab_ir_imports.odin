@@ -243,8 +243,8 @@ lab_ir_import_archive :: proc(path: string) -> bool {
 	return read_err == nil && n == len(magic) && string(magic[:]) == "!<arch>\n"
 }
 
-// What preparation compiled a package's own C with. Must equal FLAGS in the
-// lab's prepare31.py; the link's own directories and defines follow.
+// What a package's own C is compiled with. The link's own directories and
+// defines follow.
 LAB_IR_PREPARED_FLAGS :: []string{"-std=gnu11", "-O2", "-fwrapv", "-fstack-protector-strong", "-fstack-clash-protection", "-ffunction-sections", "-fdata-sections", "-D_GNU_SOURCE"}
 LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 5" // 2: absent beside the file that includes it; 3: constant and macro entries without `link`'s defines (62caa3b);
 // 4: the members of a struct or union with no name, and a function whose type can't be read, as one with no prototype; 5: objects and no archive
@@ -307,7 +307,7 @@ lab_ir_prepared_root :: proc(runtime: string) -> string {
 	return aprintf("%s/packages", runtime)
 }
 
-// Must equal link_key in prepare31.py. What SLOPPY_CC prepares with is apart from what clang on the PATH does, and so is what's prepared with
+// What a preparation is kept by. What SLOPPY_CC prepares with is apart from what clang on the PATH does, and so is what's prepared with
 // the flags pkg-config gives a library's headers.
 lab_ir_prepared_key :: proc(source, package_dir, root: string, defines: []string, cflags: []string = nil) -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -327,7 +327,6 @@ lab_ir_prepared_key :: proc(source, package_dir, root: string, defines: []string
 }
 
 // What a package's own C is prepared with after those and a target's in a build for a debugger, which steps into it.
-// The lab's tool doesn't prepare for one.
 lab_ir_prepared_symbols :: proc() -> []string {
 	@(static, rodata) SYMBOLS := []string{"-O0", "-g"}
 	return ir_only_symbols && kit_beside ? SYMBOLS : nil
@@ -336,7 +335,7 @@ lab_ir_prepared_symbols :: proc() -> []string {
 // What pkg-config says the headers of the libraries the program links by `pkg:` need, `-I` and `-D`:
 // a package's C and headers are prepared with all of them, after its defines, in this order: the root's lines,
 // then the other packages'. So a package's C finds `libpq-fe.h` in a program that uses PostgreSQL, wherever the header is, though the package
-// doesn't link it itself. Must equal what prepare31.py is given as --cflag.
+// doesn't link it itself.
 lab_ir_package_cflags :: proc(pkg: ^Package) -> []string {
 	if pkg == nil || pkg.ast == nil do return nil
 	add :: proc(flags: ^[dynamic]string, pkg: ^Package) {
@@ -363,7 +362,7 @@ lab_ir_package_cflags :: proc(pkg: ^Package) -> []string {
 // The C compiler SLOPPY_CC names, word by word, where it's a clang (`clang`, `clang-19`, or a path to one), which a build then prepares
 // a package's C and compiles macro entries with: the first word, and the rest its flags. Otherwise
 // nil, and they're clang's on the PATH: preparing reads what only clang says, `-H`'s tree of includes and its AST, and gives facts any C
-// compiler for the machine agrees with. Must equal sloppy_cc in prepare31.py.
+// compiler for the machine agrees with.
 lab_ir_sloppy_cc :: proc() -> []string {
 	words := strings.fields(os.get_env("SLOPPY_CC", context.temp_allocator), context.temp_allocator)
 	if len(words) == 0 do return nil
@@ -410,9 +409,9 @@ lab_ir_c_type :: proc(field: string) -> Lab_IR_C_Type {
 	return {strings.clone(spelled), strings.clone(canon)}
 }
 
-// Load and validate a prepared link. Anything missing, changed or from
-// another configuration names the file and how to prepare it again.
-lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, headers: []string, system := false, kit: ^Lab_Kit = nil) -> (p: Lab_IR_Prepared, err: string) {
+// Load and validate a prepared link, or say what's wrong with it: that it's
+// missing, that a file it was made from changed, or that it was made in another way.
+lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, system := false, kit: ^Lab_Kit = nil) -> (p: Lab_IR_Prepared, wrong: string) {
 	source, _ := filepath.clean(tprintf("%s/%s", dir, l.path), context.allocator)
 	if whole, abs_err := absolute_path(source); abs_err == nil do source = whole
 	prepared := lab_ir_prepared_root(runtime)
@@ -420,29 +419,11 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	if system do source = tprintf("<%s>", l.path)
 	cflags := system ? nil : lab_ir_package_cflags(pkg)
 	p.dir = aprintf("%s/%s", prepared, system ? lab_ir_prepared_key(source, "", "", nil) : lab_ir_prepared_key(source, dir, root, l.defines, cflags))
-	how := strings.builder_make(context.temp_allocator)
-	strings.write_string(&how, "prepare31.py ")
-	if lab_sanitizer != "" do sbprintf(&how, "--sanitize %s ", lab_sanitizer == "thread" ? "tsan" : "asan")
-	if lab_sim do strings.write_string(&how, "--sim ")
-	if system do sbprintf(&how, "%s --system '%s'", prepared, l.path)
-	else {
-		sbprintf(&how, "%s %s", prepared, source)
-		for h in headers do sbprintf(&how, " %s", h)
-		if dir != root do sbprintf(&how, " --package %s --root %s", dir, root)
-		for d in l.defines do sbprintf(&how, " --define '%s'", d)
-		for f in cflags do sbprintf(&how, " --cflag='%s'", f)
-	}
-	again := strings.to_string(how)
-	stale :: proc(pkg: ^Package, l: Link_Decl, what, again: string) -> string {
-		return lab_ir_import_error(pkg, l.pos, l.path, tprintf("%s; prepare it again outside the build: %s", what, again))
-	}
 	text, read_err := os.read_entire_file(aprintf("%s/manifest.txt", p.dir), context.temp_allocator)
-	if read_err != nil {
-		return p, lab_ir_import_error(pkg, l.pos, l.path, tprintf("not prepared for strict builds; prepare it once outside the build: %s", again))
-	}
+	if read_err != nil do return p, "not prepared"
 	p.manifest = strings.clone(sha256_hex(text))
 	lines := strings.split_lines(strings.trim_right(string(text), "\n"), context.temp_allocator)
-	if len(lines) == 0 || lines[0] != LAB_IR_PREPARED_FORMAT do return p, stale(pkg, l, "prepared by another version", again)
+	if len(lines) == 0 || lines[0] != LAB_IR_PREPARED_FORMAT do return p, "prepared by another version"
 	flags := make([dynamic]string, context.temp_allocator)
 	headers_seen := make([dynamic]string)
 	defines := make([dynamic]string, context.temp_allocator)
@@ -450,38 +431,38 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	objects_digest, facts_digest, target, recorded, package_line, root_line := "", "", "", "", "", ""
 	for line in lines[1:] {
 		fields := strings.split(line, "\t", context.temp_allocator)
-		if len(fields) < 2 do return p, stale(pkg, l, "invalid preparation manifest", again)
+		if len(fields) < 2 do return p, "invalid preparation manifest"
 		switch fields[0] {
 		case "target": target = fields[1]
 		case "package": package_line = fields[1]
 		case "root": root_line = fields[1]
 		case "define": append(&defines, fields[1])
 		case "flag": append(&flags, fields[1])
-		case "system": if !system || fields[1] != l.path do return p, stale(pkg, l, "invalid preparation manifest", again)
+		case "system": if !system || fields[1] != l.path do return p, "invalid preparation manifest"
 		case "absent":
 			// A file an `#include` would have found first, had it been there.
-			if path_exists(fields[1]) do return p, stale(pkg, l, tprintf("`%s` is new, and an `#include` finds it before what was prepared", fields[1]), again)
+			if path_exists(fields[1]) do return p, tprintf("`%s` is new, and an `#include` finds it before what was prepared", fields[1])
 		case "source", "header", "dep", "runtime", "object", "objects", "facts", "library":
-			if len(fields) != 3 || len(fields[2]) != 64 do return p, stale(pkg, l, "invalid preparation manifest", again)
+			if len(fields) != 3 || len(fields[2]) != 64 do return p, "invalid preparation manifest"
 			switch fields[0] {
 			case "source":
 				recorded = fields[1]
-				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] do return p, stale(pkg, l, "changed since it was prepared", again)
+				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] do return p, "changed since it was prepared"
 			case "header", "dep":
 				if fields[0] == "header" do append(&headers_seen, strings.clone(fields[1]))
 				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] {
-					return p, stale(pkg, l, tprintf("`%s` changed since `%s` was prepared", fields[1], l.path), again)
+					return p, tprintf("`%s` changed since it was prepared", fields[1])
 				}
 			case "runtime":
 				own, known := lab_ir_embedded_header(fields[1])
 				if !known || sha256_hex(transmute([]u8)own) != fields[2] {
-					return p, stale(pkg, l, tprintf("it was prepared with another compiler's `%s`", fields[1]), again)
+					return p, tprintf("prepared with another compiler's `%s`", fields[1])
 				}
 				p.runtime = true
 				p.tasks ||= fields[1] == "tasks.h"
 			case "object":
 				if digest, ok := lab_kit_file_digest(kit, tprintf("%s/%s", p.dir, fields[1])); !ok || digest != fields[2] {
-					return p, stale(pkg, l, "what was compiled from it is missing or was changed after preparation", again)
+					return p, "what was compiled from it is missing or was changed after preparation"
 				}
 				append(&objects, fields[1])
 			case "objects":
@@ -490,25 +471,25 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 				facts_digest = fields[2]
 			case "library":
 				// What the link recipe's -lc and -lm are, whose symbols a system header's functions are.
-				if !system do return p, stale(pkg, l, "invalid preparation manifest", again)
-				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] do return p, stale(pkg, l, tprintf("`%s` changed since it was prepared", fields[1]), again)
+				if !system do return p, "invalid preparation manifest"
+				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] do return p, tprintf("`%s` changed since it was prepared", fields[1])
 			}
-		case: return p, stale(pkg, l, "invalid preparation manifest", again)
+		case: return p, "invalid preparation manifest"
 		}
 	}
-	if target != lab_ir_prepared_target() do return p, stale(pkg, l, tprintf("prepared for %s", target), again)
+	if target != lab_ir_prepared_target() do return p, tprintf("prepared for %s", target)
 	if system {
-		if recorded != "" || package_line != "" || root_line != "" || len(defines) != 0 do return p, stale(pkg, l, "invalid preparation manifest", again)
+		if recorded != "" || package_line != "" || root_line != "" || len(defines) != 0 do return p, "invalid preparation manifest"
 	} else if recorded != source || package_line != dir || root_line != root || len(defines) != len(l.defines) {
-		return p, stale(pkg, l, "prepared for another package or set of defines", again)
+		return p, "prepared for another package or set of defines"
 	}
-	for d, i in defines do if d != l.defines[i] do return p, stale(pkg, l, "prepared with other defines", again)
+	for d, i in defines do if d != l.defines[i] do return p, "prepared with other defines"
 	expected := make([dynamic]string, context.temp_allocator)
 	append(&expected, ..LAB_IR_PREPARED_FLAGS)
 	append(&expected, ..lab_ir_prepared_sanitized())
 	append(&expected, ..lab_ir_cc_flags())
 	target_flags, target_why := lab_ir_target_flags()
-	if target_why != "" do return p, stale(pkg, l, target_why, again)
+	if target_why != "" do return p, target_why
 	append(&expected, ..target_flags)
 	if !system do append(&expected, ..lab_ir_prepared_symbols())
 	if !system do append(&expected, tprintf("-iquote%s", dir), tprintf("-I%s", root))
@@ -516,25 +497,30 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	append(&expected, ..cflags)
 	same := len(flags) == len(expected)
 	for f, i in expected do same = same && flags[i] == f
-	if !same do return p, stale(pkg, l, "prepared with other compiler flags", again)
-	if len(objects) == 0 != system || (objects_digest == "") != system || facts_digest == "" do return p, stale(pkg, l, "incomplete preparation", again)
+	if !same do return p, "prepared with other compiler flags"
+	if len(objects) == 0 != system || (objects_digest == "") != system || facts_digest == "" do return p, "incomplete preparation"
 	if !system {
 		text, objects_err := os.read_entire_file(aprintf("%s/objects.txt", p.dir), context.temp_allocator)
-		if objects_err != nil || sha256_hex(text) != objects_digest do return p, stale(pkg, l, "what its objects define is missing or was changed after preparation", again)
+		if objects_err != nil || sha256_hex(text) != objects_digest do return p, "what its objects define is missing or was changed after preparation"
 		read: bool
 		p.objects, read = lab_ir_read_objects(p.dir, string(text))
 		read &&= len(p.objects) == len(objects)
 		for name, i in objects do read = read && p.objects[i].name == name
-		if !read do return p, stale(pkg, l, "what its objects define can't be read", again)
+		if !read do return p, "what its objects define can't be read"
 	}
 	facts_text, facts_err := os.read_entire_file(aprintf("%s/facts.txt", p.dir), context.temp_allocator)
-	if facts_err != nil || sha256_hex(facts_text) != facts_digest do return p, stale(pkg, l, "its header facts are missing or were changed after preparation", again)
+	if facts_err != nil || sha256_hex(facts_text) != facts_digest do return p, "its header facts are missing or were changed after preparation"
 	p.source, p.headers, p.pkg, p.link = system ? l.path : source, headers_seen[:], pkg, l
 	if system do p.system = true
 	else do p.package_dir, p.root, p.defines = strings.clone(dir), strings.clone(root), slice.clone(l.defines)
-	if why := lab_ir_read_facts(&p, string(facts_text)); why != "" do return p, stale(pkg, l, why, again)
+	if why := lab_ir_read_facts(&p, string(facts_text)); why != "" do return p, why
 	for o in p.objects do for names in ([2][]string{o.defines, o.weak}) do for name in names do p.exports[name] = true
 	return p, ""
+}
+
+// What's said where C isn't prepared as the program needs it, and this build doesn't prepare it: only one with a kit does.
+lab_ir_unprepared :: proc(pkg: ^Package, pos: Pos, what, why: string) -> string {
+	return lab_ir_import_error(pkg, pos, what, tprintf("%s. A build with SLOPPY_LAB_IR_ONLY doesn't prepare C. Unset it to build with the kit beside the compiler, or name a kit with SLOPPY_KIT", why))
 }
 
 // A preparation's facts.txt, read into `p`, or why it can't be: "header facts from another version" or "invalid header facts". A
@@ -653,8 +639,8 @@ lab_ir_opaque :: proc(t: ^Type) -> ^Named_Info {
 	return t.info
 }
 
-// Resolve a C spelling through the headers' typedefs, as prepare31.py's
-// canonical does: tokens joined by spaces, and `* *` as `**`.
+// Resolve a C spelling through the headers' typedefs, as kit_canonical
+// does: tokens joined by spaces, and `* *` as `**`.
 lab_ir_canonical :: proc(text: string, typedefs: map[string]string, depth := 0) -> string {
 	out := strings.builder_make(context.temp_allocator)
 	previous := ""
@@ -1333,7 +1319,7 @@ lab_ir_check_struct :: proc(pkg: ^Package, d: ^Type_Decl, covered: map[string]in
 	j, ok := covered[d.c_header]
 	if !ok {
 		if first < len(ready) do return lab_ir_import_error(pkg, d.pos, d.c_header, tprintf("isn't a header prepared with %s; name it when preparing", filepath.base(ready[first].source)))
-		return lab_ir_import_error(pkg, d.pos, d.name, "a C struct is read only from a prepared header; prepare it with the C the package links, or on its own with prepare31.py")
+		return lab_ir_unprepared(pkg, d.pos, d.name, tprintf("a C struct is read from its header, and `%s` isn't prepared", d.c_header))
 	}
 	p := &ready[j]
 	header := filepath.base(p.source)
@@ -1538,9 +1524,13 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 			}
 			p: Lab_IR_Prepared
 			why: string
-			if kit_beside do p, why = kit_prepare_link(runtime, pkg, l, dir, root, declared[:], kit)
-			else do p, why = lab_ir_prepared(runtime, pkg, l, dir, root, declared[:], kit = kit)
-			if why != "" do return nil, why
+			if kit_beside {
+				p, why = kit_prepare_link(runtime, pkg, l, dir, root, declared[:], kit)
+				if why != "" do return nil, why
+			} else {
+				p, why = lab_ir_prepared(runtime, pkg, l, dir, root, kit = kit)
+				if why != "" do return nil, lab_ir_unprepared(pkg, l.pos, l.path, why)
+			}
 			p.read = facts
 			p.linked = true
 			append(ready, p)
@@ -1567,8 +1557,8 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		if !path_exists(aprintf("%s/%s/manifest.txt", lab_ir_prepared_root(runtime), key)) do continue
 		at: Pos
 		for d in ast.fns do if d.is_extern && d.c_header == h do at = d.pos
-		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, declared[i:i + 1], kit = kit)
-		if why != "" do return nil, why
+		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, kit = kit)
+		if why != "" do return nil, lab_ir_unprepared(pkg, at, h, why)
 		// By the name the package has it, which can be a link to where it was prepared.
 		p.headers = slice.clone(declared[i:i + 1])
 		p.read = facts
@@ -1601,8 +1591,8 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		if !path_exists(aprintf("%s/%s/manifest.txt", lab_ir_prepared_root(runtime), key)) do continue
 		at: Pos
 		for d in ast.fns do if d.is_extern && (d.c_header == h || d.c_header == "" && d.c_sig != nil && d.c_sig.header == h) do at = d.pos
-		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, nil, true, kit)
-		if why != "" do return nil, why
+		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, true, kit)
+		if why != "" do return nil, lab_ir_unprepared(pkg, at, h, why)
 		// It covers the name the block gives, wherever the sysroot has it.
 		p.headers = slice.clone(declared[i:i + 1])
 		p.read = facts
@@ -1743,7 +1733,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		j, ok := covered[d.c_header]
 		if !ok {
 			if first < len(ready) do return covered, lab_ir_import_error(pkg, d.pos, d.c_header, tprintf("isn't a header prepared with %s; name it when preparing", filepath.base(ready[first].source)))
-			return covered, lab_ir_import_error(pkg, d.pos, d.name, "a number type a header names is read only from a prepared header; prepare it with the C the package links, or on its own with prepare31.py")
+			return covered, lab_ir_unprepared(pkg, d.pos, d.name, tprintf("a number type is read from its header, and `%s` isn't prepared", d.c_header))
 		}
 		canon := lab_ir_canonical(d.c_number, ready[j].typedefs)
 		header := filepath.base(ready[j].source)
@@ -1864,8 +1854,7 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 		if d.c_sig != nil && d.c_sig.is_const && d.c_header == "" && d.c_sig.header in covered do continue
 		if !lab_ir_import_signature(d) {
 			if d.c_header != "" && !path_exists(tprintf("%s/%s", dir, d.c_header)) {
-				prepared_dir := lab_ir_prepared_root(runtime)
-				return nil, nil, nil, lab_ir_import_error(c.root, d.pos, d.name, tprintf("`%s` is a system header no one prepared; prepare it outside the build: prepare31.py %s --system '%s'", d.c_header, prepared_dir, d.c_header))
+				return nil, nil, nil, lab_ir_unprepared(c.root, d.pos, d.name, tprintf("`%s` isn't prepared", d.c_header))
 			}
 			return nil, nil, nil, lab_ir_import_error(c.root, d.pos, d.name, "use a checked, non-blocking extern with up to six int, cint or string arguments and an int, cint, string, string? or void result")
 		}

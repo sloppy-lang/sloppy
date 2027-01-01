@@ -161,7 +161,7 @@ ZSTD_HASHES :: [?]u64 {
 }
 
 // A digest of all the vendored codec sources a prepared runtime carries,
-// in the same order prepare29.py concatenates them.
+// in the same order kit/prepare.py concatenates them.
 zstd_sources_digest :: proc() -> string {
 	b := strings.builder_make()
 	strings.write_string(&b, ZSTD_ENC_LIB.c)

@@ -27,6 +27,8 @@ backend: Backend
 backend_implied: bool
 // What starts a build's problem that's a mistake of the program's, as a call with too few arguments, and not the compiler's to build yet.
 LAB_IR_WRONG :: "wrong: "
+// What ends one that's the kit's, as a part that's missing or was made from other sources than this compiler: see backend_problem.
+KIT_AGAIN :: "; build the kit again"
 // Whether the kit is the one found beside the compiler, rather than the lab's variables: a package's own C is then prepared by the build itself.
 kit_beside: bool
 // The kit's directory, when it was found.
@@ -50,9 +52,8 @@ backend_problem :: proc(prefix, why: string) -> string {
 	if strings.has_prefix(why, LAB_IR_WRONG) do return fmt.tprintf("sloppy: %s", why[len(LAB_IR_WRONG):])
 	name := backend_said()
 	text := why
-	// The kit's own checks name the lab's tools.
-	if at := strings.index(text, "; run prepare29.py"); at >= 0 {
-		return fmt.tprintf("sloppy: the kit at %s is out of date or incomplete (%s). `compiler/kit/build.sh` builds it again.", kit_dir, text[:at])
+	if at := strings.index(text, KIT_AGAIN); at >= 0 {
+		return fmt.tprintf("sloppy: the kit at %s is out of date or incomplete (%s). `compiler/kit/build.sh` builds it again.", kit_dir, strings.trim_prefix(text[:at], "unsupported: "))
 	}
 	// A package's own C that couldn't be prepared: what's wrong is the C's, or the machine's, and not the backend's.
 	if at := strings.index(text, "can't prepare it: "); at >= 0 {

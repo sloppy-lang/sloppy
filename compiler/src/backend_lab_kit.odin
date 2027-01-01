@@ -14,10 +14,10 @@ import "core:time"
 
 // What a build reads of its kit, and what it takes on trust.
 //
-// The kit is SLOPPY_LAB_IR_ONLY's directory, which prepare29.py makes: the runtime's objects, its bitcode for release builds, a stamp for each part
+// The kit is its runtime's directory, which kit/prepare.py makes: the runtime's objects, its bitcode for release builds, a stamp for each part
 // (`NAME.id`) that says which of this compiler's sources it was made from, header facts (`NAME.abi`), and artifacts.sha256, the SHA-256 of every
-// other file in it. prepare31.py adds packages/KEY/, a package's own C, each with a manifest.txt of what it was made from, its archive included.
-// The writer is SLOPPY_LAB_PLUGIN.
+// other file in it. A package's own C isn't in it: a build prepares that, with a manifest.txt of what it was made from (backend_kit_prepare.odin).
+// The writer is beside it.
 //
 // Each build checks what it uses: every stamp against this compiler, every file it links against its manifest. For a program with gooey or pgparse
 // that's tens of megabytes to hash. So what a build has checked is kept in the cache, in `kit/` under a hash of this compiler and the kit's path:
@@ -62,14 +62,14 @@ lab_kit_open :: proc(runtime: string) -> ^Lab_Kit {
 	kit.hash_all = os.get_env("SLOPPY_LAB_KIT_HASH", context.temp_allocator) == "1"
 	manifest, err := os.read_entire_file(fmt.tprintf("%s/artifacts.sha256", runtime), context.allocator)
 	if err != nil {
-		kit.problem = "missing artifacts.sha256; run prepare29.py"
+		kit.problem = "missing artifacts.sha256" + KIT_AGAIN
 	} else {
 		kit.digest = strings.clone(sha256_hex(manifest))
 		for line in strings.split_lines(string(manifest), context.temp_allocator) {
 			if line == "" do continue
 			name, _, digest := strings.partition(line, " ")
 			if name == "" || name in kit.manifest || len(digest) != 64 {
-				kit.problem = "invalid artifacts.sha256; run prepare29.py"
+				kit.problem = "invalid artifacts.sha256" + KIT_AGAIN
 				break
 			}
 			kit.manifest[name] = digest

@@ -24,7 +24,7 @@ a_portable_link_recipe_finds_this_machines_files :: proc(t: ^testing.T) {
 	portable := []string{"@LLD@", "-o", "@OUTPUT@", "@LIBC@/Scrt1.o", "@LIBC@/crti.o", "@GCC@/crtbeginS.o", "@LIBDIRS@", "@OBJECTS@", "-lc",
 	                     "@GCC@/crtendS.o", "@LIBC@/crtn.o"}
 	_, why = kit_link_lines(portable, "build/kit-link-test/native.so")
-	testing.expect(t, strings.has_prefix(why, "the kit's linker, build/kit-link-test/ld.lld, is missing; run prepare29.py"), why)
+	testing.expect(t, strings.has_prefix(why, "the kit's linker, build/kit-link-test/ld.lld, is missing" + KIT_AGAIN), why)
 
 	testing.expect(t, os.write_entire_file("build/kit-link-test/ld.lld", nil) == nil)
 	found: []string

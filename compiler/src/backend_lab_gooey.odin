@@ -4,7 +4,7 @@ import "core:os"
 import "core:strings"
 
 // What gooey.c is compiled with: Clay, NanoSVG,
-// the layer-shell protocol and the embedded fonts. prepare29.py hashes the
+// the layer-shell protocol and the embedded fonts. kit/prepare.py hashes the
 // same files in the same order into gooey.id.
 lab_gooey_sources_digest :: proc() -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -17,23 +17,23 @@ lab_gooey_sources_digest :: proc() -> string {
 // runtime was prepared. Only plain `-lNAME` lines from the checked manifest.
 lab_ir_gooey_libs :: proc(runtime: string, artifacts: map[string]string) -> (libs: []string, why: string) {
 	data, err := os.read_entire_file(aprintf("%s/gooey.link", runtime), context.temp_allocator)
-	if err != nil || sha256_hex(data) != artifacts["gooey.link"] do return nil, "missing or stale gooey.link; run prepare29.py"
+	if err != nil || sha256_hex(data) != artifacts["gooey.link"] do return nil, "missing or stale gooey.link" + KIT_AGAIN
 	out: [dynamic]string
 	for line in strings.split_lines(string(data), context.temp_allocator) {
 		if line == "" do continue
-		if !strings.has_prefix(line, "-l") || len(line) == 2 do return nil, "invalid gooey.link; run prepare29.py"
+		if !strings.has_prefix(line, "-l") || len(line) == 2 do return nil, "invalid gooey.link" + KIT_AGAIN
 		for ch in line[2:] {
 			if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '-' || ch == '.' || ch == '+') {
-				return nil, "invalid gooey.link; run prepare29.py"
+				return nil, "invalid gooey.link" + KIT_AGAIN
 			}
 		}
 		append(&out, aprintf("%s", line))
 	}
-	if len(out) == 0 do return nil, "invalid gooey.link; run prepare29.py"
+	if len(out) == 0 do return nil, "invalid gooey.link" + KIT_AGAIN
 	return out[:], ""
 }
 
-// The stamp prepare29.py writes for a PostgreSQL or mixed driver: the
+// The stamp kit/prepare.py writes for a PostgreSQL or mixed driver: the
 // shared runtime, then each engine's header and Sloppy prelude.
 lab_ir_sql_stamp :: proc(key, expected: string) -> string {
 	pg := aprintf("%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_PG_H), sha256_hex(transmute([]u8)PRELUDE_PG),

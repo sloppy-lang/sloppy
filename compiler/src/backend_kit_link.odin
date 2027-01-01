@@ -49,7 +49,7 @@ kit_link_lines :: proc(lines: []string, writer: string) -> (resolved: []string, 
 			dir := "."
 			if slash := strings.last_index_byte(writer, '/'); slash >= 0 do dir = writer[:slash]
 			lld := fmt.tprintf("%s/ld.lld", dir)
-			if !path_exists(lld) do return nil, fmt.tprintf("the kit's linker, %s, is missing; run prepare29.py", lld)
+			if !path_exists(lld) do return nil, fmt.tprintf("the kit's linker, %s, is missing" + KIT_AGAIN, lld)
 			append(&out, lld)
 		case line == "@LD@":
 			linker := ""

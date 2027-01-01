@@ -16,8 +16,8 @@ import "core:sys/posix"
 // package's C is linked and again when any file it read has changed, into the cache: see kit_prepared_root. It needs clang then, and only then: a
 // program that links no C of its own needs no C compiler at all.
 //
-// What's made is what the lab's prepare31.py makes, in the same form, which lab_ir_prepared reads and checks on every build: a directory for each link,
-// named for the source, its package, the program's root and the defines (lab_ir_prepared_key), holding
+// What's made is a directory for each link, which lab_ir_prepared reads and checks on every build: named for the source, its package, the
+// program's root and the defines (lab_ir_prepared_key), and holding
 //
 //   object.o          the C compiled as LAB_IR_PREPARED_FLAGS
 //   entries.o         an entry for each `static` function the headers declare
@@ -499,8 +499,7 @@ kit_learn_sugar :: proc(k: ^Kit_Prep) -> (ok: bool) {
 	return true
 }
 
-// Typedef names replaced with what they stand for, so `int64_t` is `long`: tokens joined by single spaces, as prepare31.py's canonical has it and
-// lab_ir_canonical reads it.
+// Typedef names replaced with what they stand for, so `int64_t` is `long`: tokens joined by single spaces, as lab_ir_canonical reads it.
 @(private = "file")
 kit_canonical :: proc(k: ^Kit_Prep, text: string, typedefs: map[string]string, depth := 0) -> string {
 	if depth > 32 {
@@ -741,7 +740,7 @@ kit_struct_fields :: proc(k: ^Kit_Prep, node: Kit_JSON, typedefs: map[string]str
 }
 
 // One struct's row and its probes, and then one for each struct with no name that's defined in it for a field, as `struct { ... } impl;`,
-// which is known by the field's type and laid out through the field. As prepare31.py has it.
+// which is known by the field's type and laid out through the field.
 @(private = "file")
 kit_struct_row :: proc(k: ^Kit_Prep, node: Kit_JSON, key, probe, at: string, typedefs: map[string]string, rows: ^[dynamic]Kit_Row, probes: ^[dynamic]string, depth := 0) {
 	fields := make([dynamic]Kit_Field, context.temp_allocator)
@@ -1063,9 +1062,9 @@ kit_constant_names :: proc(k: ^Kit_Prep, flags: []string, unit, bare: string, tu
 	return names, true
 }
 
-// An entry for each constant of the headers' that C can give back as a value, as prepare31.py's constant_entries makes it: `(NAME)+0`, so a
-// variable is read each time. What doesn't compile so isn't one and is left out, as a macro that's empty or names a type. Each comes back as a
-// `fn` row of linkage `const`, with its entry, and `source` is what to compile for them.
+// An entry for each constant of the headers' that C can give back as a value, `(NAME)+0`, so a variable is read each time. What doesn't compile
+// so isn't one and is left out, as a macro that's empty or names a type. Each comes back as a `fn` row of linkage `const`, with its entry, and
+// `source` is what to compile for them.
 @(private = "file")
 kit_constants :: proc(k: ^Kit_Prep, flags: []string, unit_text, work, key: string, candidates: []string, typedefs: map[string]string) -> (rows: [dynamic][]string, entries: [dynamic][2]string, source: string, ok: bool) {
 	names := make([dynamic]string, context.temp_allocator)
@@ -1374,7 +1373,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		append(&lines, fmt.tprintf("typedef\t%s\t%s", name, kit_canonical(k, text, typedefs)))
 	}
 	// What the system headers they include declare and the C library defines, as `tmpfile` beside a package's own: the program links the C
-	// library anyway. As prepare31.py has it.
+	// library anyway.
 	exported := make(map[string]bool)
 	{
 		state: Kit_Where
@@ -1648,7 +1647,7 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 	key := lab_ir_prepared_key(source, dir, root, l.defines, cflags)
 	held := kit_hold_preparation(prepared, key)
 	defer let_go(held)
-	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, declared, kit = kit)
+	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, kit = kit)
 	had := kit_prepared_headers(fmt.tprintf("%s/%s", prepared, key))
 	missing := false
 	for h in named do missing ||= !slice.contains(had, h)
@@ -1661,7 +1660,9 @@ kit_prepare_link :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root
 	if problem := kit_prepare_source(prepared, source, headers[:], dir, root, l.defines, cflags); problem != "" {
 		return p, lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s", problem))
 	}
-	return lab_ir_prepared(runtime, pkg, l, dir, root, declared, kit = kit)
+	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, kit = kit)
+	if why != "" do why = lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s. Build it again", why))
+	return
 }
 
 // A header of the package's own that goes with none of its links, prepared on its own for the `static` functions and structs in it, or a system
@@ -1674,7 +1675,7 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, r
 	defer let_go(held)
 	if path_exists(fmt.tprintf("%s/%s/manifest.txt", prepared, key)) {
 		at: Pos
-		_, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = header, pos = at}, dir, root, system ? nil : []string{whole}, system)
+		_, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = header, pos = at}, dir, root, system)
 		if why == "" do return ""
 	}
 	problem := system ? kit_prepare_system(prepared, header) : kit_prepare_source(prepared, whole, {whole}, dir, root, nil, cflags)
