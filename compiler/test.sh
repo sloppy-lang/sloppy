@@ -237,6 +237,7 @@ optimizer_tests() { # their folder, then what to call what's built and its repor
 # lane is how long the run takes: the compiler's tests and every library were one lane of ten minutes, which was all the run waited for.
 compiler_lane() {
 	step "SQL analyzer" odin test sql -out:build/sql_tests "${ODIN_TEST[@]}" "-define:ODIN_TEST_JSON_REPORT=$PWD/build/steps/SQL_analyzer.json"
+	step "runtime" rt/test.sh $($quick && echo --quick)
 	step "optimizer" optimizer_tests opt optimizer
 	step "optimizer lab" optimizer_tests opt/lab optimizer_lab
 	[ "$(uname -m)" != x86_64 ] || step "lab runner" optimizer_tests opt/lab/runner lab_runner
@@ -371,7 +372,8 @@ done
 # - anywhere else runs everything.
 # tests/changed checks that every step can be chosen, and that a script reaching into another step's directory has a line here.
 CHANGED=(
-	"compiler/test.sh compiler/tests/guard.sh compiler/tests/lib.sh compiler/runtime/* = all"
+	"compiler/rt/*_test.odin compiler/rt/*test.sh compiler/rt/*check.* compiler/rt/abi/check/* compiler/kit/prepare/*_test.odin = runtime"
+	"compiler/test.sh compiler/tests/guard.sh compiler/tests/lib.sh compiler/runtime/* compiler/rt/* = all"
 	"compiler/src/lsp* compiler/src/complete* = compiler, LSP"
 	"compiler/src/debug* = compiler, debug"
 	"compiler/src/gherkin* compiler/tests/ok/gherkin/* compiler/lib/gherkin.slop = compiler, sweeps, site lists, gherkin"
