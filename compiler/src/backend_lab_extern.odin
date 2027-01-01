@@ -20,10 +20,6 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
-	// It lends the runtime's strings and uses checked handles. Keep blocking calls on the ordinary task path.
-	if f.library == "zstd" {
-		return f.decl.c_sig != nil && f.decl.c_sig.checked
-	}
 	if f.library == "dynamicsql" || f.library == "notify" {
 		// The dynamic query and notify libraries keep their own SlString and
 		// handle ABI; both are called as they're declared.
@@ -71,12 +67,7 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	if lib == "prelude" do return t.info.name == "$FsJob" && t.info.drops.name == "sl_fs_job_free"
 	if lib == "dynamicsql" do return t.info.name == "DynamicHandle" && t.info.drops.name == "sl_dyn_free"
 	// Only what a test holds: a program that shows windows has none.
-	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
-	switch lib {
-	case "zstd":
-		return true
-	}
-	return false
+	return lib == "gooey" && t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
 }
 
 // A handle of a package's own C, in a build. It's an object like any other there: a `var` of one or a field that can be set is read

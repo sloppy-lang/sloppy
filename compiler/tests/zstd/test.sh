@@ -240,13 +240,14 @@ fetch.unzstd /rows?n=3: 200 true" "$(grep '^fetch.unzstd /' "$work/http.out")"
     trap - EXIT
 }
 
-# How much of the encoder each program gets. What nothing in it uses isn't linked, in a debug build too.
+# How much of the encoder each program gets. One that only decodes has none of it, in a debug build too, and a release of one that only asks for levels up to 4
+# has nothing of what the others need, lib/sl_zstd_high.c.
 part_sizes() {
+    built() { build/sloppy build --release -g -o "$work/$1" "$work/$1.slop" >"$work/$1.err" 2>&1 || fail "$1 doesn't build: $(head -3 "$work/$1.err")"; }
     program() { # name, then its body after `import std/zstd`
         printf 'import std/zstd\n\n%s\n' "$2" >"$work/$1.slop"
-        build/sloppy build -o "$work/$1" "$work/$1.slop" >"$work/$1.err" 2>&1 || fail "$1 doesn't build: $(head -3 "$work/$1.err")"
+        built "$1"
     }
-    has() { nm "$work/$1" 2>/dev/null | grep -q " $2\$"; }
     program decodes 'fn main(args: List<string>) {
   print("${zstd.decompress(Bytes(args.first() ?? ""), maxBytes: 100).isErr()}")
 }'
@@ -276,21 +277,22 @@ fn main() {
   print("${f(Bytes("hi"), 3).length}")
 }'
     printf 'import std/http\nimport std/zstd\n\nfn main(): Result<void> {\n  return http.api().jsonArray<Item = int>("/", (_, out) => Ok(), encodings: [http.zstd()]).app.listen("127.0.0.1", 0)\n}\n' >"$work/served.slop"
-    build/sloppy build -o "$work/served" "$work/served.slop" >"$work/served.err" 2>&1 || fail "served doesn't build: $(head -3 "$work/served.err")"
+    built served
     sed 's/http.zstd()/http.zstd(level: 19)/' "$work/served.slop" >"$work/served19.slop"
-    build/sloppy build -o "$work/served19" "$work/served19.slop" >"$work/served19.err" 2>&1 || fail "served19 doesn't build: $(head -3 "$work/served19.err")"
+    built served19
 
     carried build/sloppy "$work/decodes.slop" "$work/decodes.carries"
     check "a program that only decodes has no encoder" sh -c "grep -q sl_zstd_decompress '$work/decodes.carries' && ! grep -q sl_zstd_enc_ '$work/decodes.carries'"
-    check "nor links one" sh -c "nm '$work/decodes' | grep -q ' ZSTD_decompressDCtx\$' && ! nm '$work/decodes' | grep -q ' ZSTD_compress2\$'"
+    build/sloppy build -o "$work/decodes" "$work/decodes.slop" || fail "decodes doesn't build"
+    check "nor links one" sh -c "nm '$work/decodes' | grep -q ' sl_zstd_decompress\$' && ! nm '$work/decodes' | grep -q ' sl_zstd_enc_'"
     for name in level3 defaults wrapped constant valued asked level9 served served19; do
-        case $name in level3 | defaults | constant | served) all=no ;; *) all=yes ;; esac
-        built=no
-        has "$name" ZSTD_compressBlock_btultra && has "$name" ZSTD_compressBlock_greedy && built=yes
-        if has "$name" ZSTD_compress2 && [ "$built" = "$all" ] && { [ "$all" = yes ] || ! has "$name" ZSTD_compressBlock_greedy; }; then
-            pass "$name: every level built: $all"
+        case $name in level3 | defaults | wrapped | constant | served) all=no ;; *) all=yes ;; esac
+        has=no
+        nm "$work/$name" | grep -q ' sl_zstd_enc_high$' && has=yes
+        if nm "$work/$name" | grep -q ' sl_zstd_enc_' && [ "$has" = "$all" ]; then
+            pass "$name: what the levels above 4 need is there: $all"
         else
-            fail "$name: every level built should be $all"
+            fail "$name: what the levels above 4 need should be there: $all"
         fi
     done
     # A program that doesn't import it has none of it, and `http.zstd` without it says what to import.
@@ -309,9 +311,9 @@ part_fuzz() {
     printf 'int main(void) { return 0; }\n' >"$work/probe.c"
     if ! $cc -fsanitize=address,undefined "$work/probe.c" -o "$work/probe" 2>/dev/null; then
         skip "the decoder, fuzzed: $cc here has no AddressSanitizer, as on Alpine"
-    elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime \
-        -DZSTD_DISABLE_ASM -DDYNAMIC_BMI2=0 -DHUF_FORCE_DECOMPRESS_X1 -DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT -DZSTD_STRIP_ERROR_STRINGS -DZSTD_LEGACY_SUPPORT=0 -DZSTD_NO_TRACE -Dsl_blocking=call_here \
-        tests/zstd/fuzz.c lib/sl_zstd.c build/kit/runtime/asan/runtime.o $z/common/*.c $z/decompress/*.c $z/compress/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
+    # The decoder is lib/sl_zstd.c's, and the encoder that makes what it starts from is zstd's own files.
+    elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime -DZSTD_DISABLE_ASM \
+        -Dsl_blocking=call_here tests/zstd/fuzz.c lib/sl_zstd.c build/kit/runtime/asan/runtime.o $z/common/*.c $z/compress/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
         if "$work/fuzz" "${SLOPPY_ZSTD_FUZZ:-10000}" >"$work/fuzz.out" 2>&1; then pass "fuzzed: $(cat "$work/fuzz.out")"; else
             fail "the decoder, fuzzed"
             tail -30 "$work/fuzz.out"

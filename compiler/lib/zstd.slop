@@ -5,15 +5,19 @@
 //   let packed = zstd.compress(text.toBytes(), level: 3)
 //   let original = try zstd.decompress(packed, maxBytes: 1 << 30).context("unpacking")
 //
-// The decoder is zstd's own. The encoder is built only in a program that compresses, and only with what the levels it passes need: written out from 1 to 4, or
-// left to the default, it's about a third of the size and compiles in a fraction of the time. A level from 5 to 22, or one computed at runtime, builds
-// all of it.
+// A program that only decompresses has nothing of zstd's encoder, which is about 120 KB. The levels above 4 need another 130 KB. A release has that only if one of
+// its calls gives such a level, or one that's computed at runtime. A debug build has it if the program compresses at all.
+
+link "sl_zstd.c"
+link "sl_zstd_enc.c" // Only in a program that compresses.
+link "sl_zstd_high.c" // Only in one that may ask for a level above 4.
 
 extern "sl_zstd.h" checked {
   fn sl_zstd_decompress(data: Bytes, maxBytes: int): Bytes?
   fn sl_zstd_too_large(): bool
   fn sl_zstd_error(): string
   fn sl_zstd_enc_frame(data: Bytes, level: int): Bytes
+  fn sl_zstd_enc_high()
 }
 
 pub type TooLarge = { max: int } // it decompresses to more than `max` bytes, as a small file made to expand would
@@ -26,6 +30,8 @@ pub fn Invalid.toString(self): string { return self.why } // what's wrong, in wo
 
 fn levelChecked(level: int): int {
   if level < 1 || level > 22 { panic("zstd's levels are 1 to 22, and this is ${level}") }
+  // A release leaves this out where every call in the program writes out a level of 4 or less, and sl_zstd_high.c with it.
+  if level > 4 { sl_zstd_enc_high() }
   return level
 }
 

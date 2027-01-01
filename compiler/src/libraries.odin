@@ -131,14 +131,7 @@ LIBRARIES := []Library {
 	{name = "term", slop = #load("../lib/term.slop", string)},
 	{name = "container", slop = #load("../lib/container.slop", string), beside_postgres = #load("../lib/container_postgres.slop", string)},
 	{name = "gzip", slop = #load("../lib/gzip.slop", string)},
-	{
-		name = "zstd",
-		slop = #load("../lib/zstd.slop", string),
-		c_name = "sl_zstd",
-		c = #load("../lib/sl_zstd.c", string),
-		h = #load("../lib/sl_zstd.h", string),
-		on_tasks = true,
-	},
+	{name = "zstd", slop = #load("../lib/zstd.slop", string)},
 	{name = "brotli", slop = #load("../lib/brotli.slop", string)},
 	{name = "watch", slop = #load("../lib/watch.slop", string)},
 	{name = "net", slop = #load("../lib/net.slop", string)},
@@ -291,9 +284,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/sl_dynamicsql_postgres.c", "fnv64a"),
 	#load_hash("../lib/sl_pgparse.c", "fnv64a"),
 	#load_hash("../lib/sl_pgparse.h", "fnv64a"),
-	#load_hash("../lib/sl_zstd.c", "fnv64a"),
-	#load_hash("../lib/sl_zstd.h", "fnv64a"),
-	#load_hash("../lib/sl_zstd_enc.c", "fnv64a"),
 	#load_hash("../lib/clay.h", "fnv64a"),
 	#load_hash("../lib/nanosvg.h", "fnv64a"),
 	#load_hash("../lib/nanosvgrast.h", "fnv64a"),
@@ -308,7 +298,6 @@ BUILT_IN_HASHES :: [?]u64 {
 cache_key :: proc(how: ..string) -> u64 {
 	key := u64(0xcbf29ce484222325)
 	for part in BUILT_IN_HASHES do key = (key ~ part) * 0x100000001b3
-	for part in ZSTD_HASHES do key = (key ~ part) * 0x100000001b3
 	return (key ~ hash.fnv64a(transmute([]u8)strings.concatenate(how, context.temp_allocator))) * 0x100000001b3
 }
 

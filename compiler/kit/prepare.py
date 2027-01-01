@@ -322,8 +322,7 @@ def variant_parts(kind):
 
 def functions(obj):
     text = subprocess.check_output(["nm", "-g", "--defined-only", "-P", obj], text=True)
-    # An archive's members each have a line of their own first, `zstd.a[sl_zstd.o]:`.
-    return {words[0] for words in map(str.split, text.splitlines()) if len(words) > 1 and words[1] in ("T", "W")}
+    return {words[0] for words in map(str.split, text.splitlines()) if words[1] in ("T", "W")}
 
 
 def header_abi(clang, flags, header, prefix, exported):
@@ -429,105 +428,6 @@ def artifact_manifest(work, names):
     return "".join(f"{name} {hashlib.sha256((work / name).read_bytes()).hexdigest()}\n"
                    for name in sorted(names))
 
-
-
-ZSTD_HEADERS = """
-zstd.h zstd_errors.h common/allocations.h common/bits.h common/bitstream.h
-common/compiler.h common/cpu.h common/debug.h common/error_private.h common/fse.h
-common/huf.h common/mem.h common/portability_macros.h common/xxhash.h common/zstd_deps.h
-common/zstd_internal.h common/zstd_trace.h compress/clevels.h compress/hist.h
-compress/zstd_compress_internal.h compress/zstd_compress_literals.h
-compress/zstd_compress_sequences.h compress/zstd_compress_superblock.h compress/zstd_cwksp.h
-compress/zstd_double_fast.h compress/zstd_fast.h compress/zstd_lazy.h compress/zstd_ldm_geartab.h
-compress/zstd_ldm.h compress/zstd_opt.h compress/zstd_preSplit.h decompress/zstd_ddict.h
-decompress/zstd_decompress_block.h decompress/zstd_decompress_internal.h
-""".split()
-ZSTD_DECODER_C = """
-common/entropy_common common/error_private common/fse_decompress common/xxhash
-common/zstd_common decompress/huf_decompress decompress/zstd_ddict
-decompress/zstd_decompress_block decompress/zstd_decompress
-""".split()
-ZSTD_ENCODER_C = """
-compress/fse_compress compress/hist compress/huf_compress compress/zstd_compress
-compress/zstd_compress_literals compress/zstd_compress_sequences compress/zstd_compress_superblock
-compress/zstd_double_fast compress/zstd_fast compress/zstd_lazy compress/zstd_ldm
-compress/zstd_opt compress/zstd_preSplit
-""".split()
-ZSTD_FLAGS = ["-fvisibility=hidden", "-fstack-clash-protection", "-DZSTDLIB_VISIBLE=",
-              "-DZSTDERRORLIB_VISIBLE=", "-DZSTD_DISABLE_ASM", "-DDYNAMIC_BMI2=0",
-              "-DHUF_FORCE_DECOMPRESS_X1", "-DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT",
-              "-DZSTD_STRIP_ERROR_STRINGS", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTD_NO_TRACE"]
-# What's built one way or the other by the levels a program asks for, and the defines
-# for levels up to 4.
-ZSTD_BY_LEVELS = ["compress/zstd_compress", "compress/zstd_lazy", "compress/zstd_opt", "compress/zstd_ldm"]
-ZSTD_LOW_LEVELS = [f"-DZSTD_EXCLUDE_{name}_BLOCK_COMPRESSOR" for name in ("GREEDY", "LAZY", "LAZY2", "BTLAZY2", "BTOPT", "BTULTRA")]
-ON_TASKS = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]
-
-
-def prepare_codecs(compiler, work, clang, flags, digests):
-    lib, sources = compiler / "lib", compiler / "runtime"
-    gen, parts = work / "gen", work / "parts"
-    gen.mkdir()
-    parts.mkdir()
-    prepared = []
-
-    def copy_c(source, target):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
-
-    def compile_obj(source, obj, options):
-        obj.parent.mkdir(parents=True, exist_ok=True)
-        subprocess.run([clang, *flags, *options, "-c", source, "-o", obj], cwd=work, check=True)
-
-    # zstd: decoder and all-level encoder, with the same vendored sources and flags as the compiler.
-    for rel in ZSTD_HEADERS:
-        copy_c(lib / "zstd" / rel, gen / "zstd" / rel)
-    zobjs = []
-    for stem in (lib / "sl_zstd.c", lib / "sl_zstd_enc.c"):
-        obj = parts / f"{stem.stem}.o"
-        compile_obj(stem, obj, [*ON_TASKS, "-I", gen, "-I", sources])
-        zobjs.append(obj)
-    by_levels = {"all": [], "low": []}
-    for rel in ZSTD_DECODER_C + ZSTD_ENCODER_C:
-        src = gen / "zstd" / f"{rel}.c"
-        copy_c(lib / "zstd" / f"{rel}.c", src)
-        if rel in ZSTD_BY_LEVELS:
-            # Built twice, and a program links one or the other: for every level, and without the match finders above level 4.
-            for variant, extra in (("all", []), ("low", ZSTD_LOW_LEVELS)):
-                obj = parts / variant / f"zstd_{rel.replace('/', '_')}.o"
-                compile_obj(src, obj, [*ZSTD_FLAGS, *extra, "-I", gen])
-                by_levels[variant].append(obj)
-            continue
-        obj = parts / f"zstd_{rel.replace('/', '_')}.o"
-        compile_obj(src, obj, [*ZSTD_FLAGS, "-I", gen])
-        zobjs.append(obj)
-    # An archive, not one object, so the linker takes only what the program reaches: a program that only decodes links none of the
-    # encoder.
-    ar = shutil.which("llvm-ar") or shutil.which("ar")
-    if not ar:
-        raise SystemExit("preparing zstd needs ar or llvm-ar")
-    subprocess.run([ar, "rcsD", "zstd.a", *map(str, zobjs)], cwd=work, check=True)
-    for variant, objs in by_levels.items():
-        subprocess.run([ar, "rcsD", f"zstd-{variant}.a", *map(str, objs)], cwd=work, check=True)
-    zstd_digest = hashlib.sha256()
-    for path in [lib / "sl_zstd_enc.c"] + [lib / "zstd" / h for h in ZSTD_HEADERS] + \
-                [lib / "zstd" / f"{c}.c" for c in ZSTD_DECODER_C + ZSTD_ENCODER_C]:
-        zstd_digest.update(path.read_bytes())
-    zstd_stamp = [*digests,
-                  *(hashlib.sha256(part.read_bytes()).hexdigest()
-                    for part in (lib / "zstd.slop", lib / "sl_zstd.c", lib / "sl_zstd.h")),
-                  zstd_digest.hexdigest()]
-    (work / "zstd.id").write_text(":".join(zstd_stamp))
-    exported = functions(work / "zstd.a")
-    (work / "zstd.abi").write_text("".join(
-        header_abi(clang, [*flags, "-I", sources], lib / "sl_zstd.h", prefix, exported)
-        for prefix in ("sl_zstd_", "sl_unzstd_")))
-    prepared.extend(("zstd.a", "zstd-all.a", "zstd-low.a", "zstd.abi", "zstd.id"))
-
-    # Keep intermediates out of the artifact manifest.
-    shutil.rmtree(gen)
-    shutil.rmtree(parts)
-    return prepared
 
 GOOEY_FONTS = ("Geist-Regular.ttf", "Geist-Medium.ttf", "JetBrainsMonoNL-Regular.ttf", "JetBrainsMonoNL-Medium.ttf")
 GOOEY_PKGS = ("sdl3", "sdl3-ttf", "wayland-client")
@@ -726,7 +626,6 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
         (work / "math.id").write_text(":".join([
             *digests, hashlib.sha256((lib / "math.slop").read_bytes()).hexdigest(), empty, empty]))
         prepared.extend(("math.id", "math.abi"))
-        prepared.extend(prepare_codecs(compiler, work, clang, flags, digests))
         if TARGET["gooey"] if TARGET else gooey_available():
             prepared.extend(prepare_gooey(compiler, work, clang, flags, digests))
         on_tasks = {"dynamicsql"}

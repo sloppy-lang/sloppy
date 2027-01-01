@@ -90,9 +90,7 @@ lab_ir_ahead :: proc(file: ^Source_File, p: ^Lab_IR_Program, copy: ^Lab_IR_Copy)
 		copy := Lab_IR_Program{imports = p.imports, facts = p.facts}
 		lab_ir_program(file, &copy, nil, &walk)
 		if walk.reached {
-			// And whether what the walk reached takes zstd's encoder at every level, as `lab_ir_zstd_all_levels` reads it.
-			answer := lab_ir_walk_cheap && lab_ir_zstd_all_levels() ? strings.concatenate({remembered, LAB_IR_WALKED_ZSTD}) : remembered
-			posix.write(ends[1], raw_data(answer), len(answer))
+			posix.write(ends[1], raw_data(remembered), len(remembered))
 		}
 		posix._exit(0)
 	}
@@ -122,13 +120,6 @@ lab_ir_ahead :: proc(file: ^Source_File, p: ^Lab_IR_Program, copy: ^Lab_IR_Copy)
 
 // Set for a build that walks without the codecs, and leaves the walk with them to its copy: see `lab_ir_walks_cheaply`.
 lab_ir_walk_cheap: bool
-
-// What the copy's walk said of zstd's levels, for such a build, which the program links by.
-lab_ir_walked_zstd: bool
-
-// The copy's answer ends with this where what its walk reached takes zstd's encoder at every level.
-@(private = "file")
-LAB_IR_WALKED_ZSTD :: "walked zstd\n"
 
 /*
 Whether this build can walk without the codecs (`walk_concrete`), and leave the walk with them to the copy of itself that makes sure of where
@@ -172,11 +163,7 @@ lab_ir_confirm :: proc(copy: ^Lab_IR_Copy) -> bool {
 	for posix.waitpid(copy.pid, nil, {}) < 0 && posix.errno() == .EINTR {}
 	posix.close(copy.answer)
 	copy.pid = 0
-	answer := string(reached[:])
-	if lab_ir_walk_cheap && answer == strings.concatenate({copy.remembered, LAB_IR_WALKED_ZSTD}, context.temp_allocator) {
-		lab_ir_walked_zstd, answer = true, copy.remembered
-	}
-	if answer == copy.remembered {
+	if string(reached[:]) == copy.remembered {
 		posix.utimes(strings.clone_to_cstring(lab_ir_passes_path, context.temp_allocator), nil)
 		if lab_ir_walk_cheap do posix.utimes(strings.clone_to_cstring(lab_ir_whole_path(), context.temp_allocator), nil)
 		lab_stage("confirmed")
@@ -414,8 +401,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	stop_on_errors(file)
 	lab_stage("discover")
-	// The copy's walk is short, and done by now: what it reached says which of zstd's parts are linked, before anything's chosen to link.
-	if lab_ir_walk_cheap && copy.pid > 0 && !lab_ir_confirm(&copy) do return lab_ir_start_over("")
 	// SLOPPY_LAB_DEBUG_PARTS=1 makes a debug build in parts too, with a writer
 	// that has lab_emit_debug_parts (LLVM unoptimized), to measure it.
 	debug_parts := !release && (ir_only_symbols || backend == .LLVM || os.get_env("SLOPPY_LAB_DEBUG_PARTS", context.temp_allocator) != "") &&
@@ -685,7 +670,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				if !known {
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
-					if key == "zstd" do wanted = aprintf("%s:%s", wanted, zstd_sources_digest())
 					if key == "gooey" do wanted = aprintf("%s:%s", wanted, lab_gooey_sources_digest())
 					if key == "dynamicsql" {
 						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
@@ -833,16 +817,7 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	// Only checked, reached bundles enter the link, in library order.
 	// math is the system libm already in the link recipe, with no object of its own.
 	for lib in LIBRARIES {
-		if !(lib.name in p.bundles) || lib.name == "math" do continue
-		if lib.name != "zstd" {
-			append(objects, aprintf("%s/%s.o", runtime, lib.name))
-			continue
-		}
-		// zstd's is an archive, so a program that only decodes links none of its encoder. And its
-		// level-dependent parts are another, for every level or without the match finders above 4: see lab_ir_zstd_all_levels. Each needs
-		// the other, which `ld` only looks for within a group, and `ld.lld` anyway.
-		levels := (lab_ir_walk_cheap && !evaluator ? lab_ir_walked_zstd : lab_ir_zstd_all_levels()) ? "all" : "low"
-		append(objects, "--start-group", aprintf("%s/zstd.a", runtime), aprintf("%s/zstd-%s.a", runtime, levels), "--end-group")
+		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.o", runtime, lib.name))
 	}
 	if "pgparse" in p.bundles do append(objects, aprintf("%s/libpg_query_runtime.a", runtime))
 	if "gooey" in p.bundles {

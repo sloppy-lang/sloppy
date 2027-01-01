@@ -19,6 +19,10 @@ STD_FOLDERS := []struct {
 	{"brotli", #load_directory("../lib/brotli")},
 	{"brotli/common", #load_directory("../lib/brotli/common")},
 	{"brotli/dec", #load_directory("../lib/brotli/dec")},
+	{"zstd", #load_directory("../lib/zstd")},
+	{"zstd/common", #load_directory("../lib/zstd/common")},
+	{"zstd/compress", #load_directory("../lib/zstd/compress")},
+	{"zstd/decompress", #load_directory("../lib/zstd/decompress")},
 }
 
 // A file of std's, by its path under STD_DIR.

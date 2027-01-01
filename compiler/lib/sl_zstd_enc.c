@@ -1,14 +1,49 @@
-/* `import std/zstd`'s encoder, around zstd's own in lib/zstd. It's built only in a program that compresses, and its match finders only for the levels that
- * program can ask for: see `zstd_encoder_objects` in libraries.odin. See sl_zstd.h. */
+/* `import std/zstd`'s encoder, around zstd's own in lib/zstd. See sl_zstd.h. */
 #include "sl_zstd.h"
+#include "sl_zstd_own.h"
 
-#include <stdlib.h>
-#include <string.h>
+#include <stdatomic.h>
 
-#define ZSTD_STATIC_LINKING_ONLY
-#define ZSTDLIB_VISIBLE
-#define ZSTDERRORLIB_VISIBLE
-#include "zstd/zstd.h"
+static _Atomic(const void *) finders; /* sl_zstd_high.c's table, once something may ask for a level above 4 */
+
+void sl_zstd_enc_finders(const void *table) { atomic_store_explicit(&finders, table, memory_order_release); }
+
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
+#include "sl_zstd_encoder.h"
+
+/* zstd's functions of these names are in sl_zstd_high.c, as its own. Here, each calls that one. */
+#define FINDER(NAME) \
+    size_t ZSTD_compressBlock_##NAME(ZSTD_MatchState_t *ms, SeqStore_t *store, U32 rep[ZSTD_REP_NUM], const void *src, size_t size) { \
+        return ((const SlZstdFinders *)atomic_load_explicit(&finders, memory_order_acquire))->NAME(ms, store, rep, src, size); \
+    }
+SL_ZSTD_FINDERS(FINDER)
+
+/* And what zstd calls only with a dictionary, which nothing here gives it. */
+#define NEVER(NAME) \
+    size_t ZSTD_compressBlock_##NAME(ZSTD_MatchState_t *ms, SeqStore_t *store, U32 rep[ZSTD_REP_NUM], const void *src, size_t size) { \
+        (void)ms, (void)store, (void)rep, (void)src, (void)size; \
+        abort(); \
+    }
+NEVER(greedy_dictMatchState)
+NEVER(greedy_dictMatchState_row)
+NEVER(greedy_dedicatedDictSearch)
+NEVER(greedy_dedicatedDictSearch_row)
+NEVER(lazy_dictMatchState)
+NEVER(lazy_dictMatchState_row)
+NEVER(lazy_dedicatedDictSearch)
+NEVER(lazy_dedicatedDictSearch_row)
+NEVER(lazy2_dictMatchState)
+NEVER(lazy2_dictMatchState_row)
+NEVER(lazy2_dedicatedDictSearch)
+NEVER(lazy2_dedicatedDictSearch_row)
+NEVER(btlazy2_dictMatchState)
+NEVER(btopt_dictMatchState)
+NEVER(btultra_dictMatchState)
+void ZSTD_dedicatedDictSearch_lazy_loadDictionary(ZSTD_MatchState_t *ms, const BYTE *ip) { (void)ms, (void)ip, abort(); }
+U32 ZSTD_insertAndFindFirstIndex(ZSTD_MatchState_t *ms, const BYTE *ip) { (void)ms, (void)ip, abort(); }
+void ZSTD_row_update(ZSTD_MatchState_t *ms, const BYTE *ip) { (void)ms, (void)ip, abort(); }
+void ZSTD_updateTree(ZSTD_MatchState_t *ms, const BYTE *ip, const BYTE *end) { (void)ms, (void)ip, (void)end, abort(); }
+#pragma clang attribute pop
 
 static void *zstd_alloc(void *opaque, size_t size) {
     (void)opaque;
@@ -25,10 +60,17 @@ static const ZSTD_customMem MEMORY = {zstd_alloc, zstd_free, NULL};
 /* A piece this large is compressed on the blocking pool; a smaller one takes about a millisecond at most, as gzip's do. */
 enum { BLOCKING_FROM = 256 * 1024 };
 
+/* The level of the next frame. For some sizes of input zstd does level 4 as the levels above it are, which would be in sl_zstd_high.c. So it's done as level 3
+ * is, with level 4's larger tables. */
+static void set_level(ZSTD_CCtx *c, int64_t level) {
+    ZSTD_CCtx_setParameter(c, ZSTD_c_compressionLevel, (int)level);
+    ZSTD_CCtx_setParameter(c, ZSTD_c_strategy, level == 4 ? ZSTD_dfast : 0);
+}
+
 static ZSTD_CCtx *new_cctx(int64_t level) {
     ZSTD_CCtx *c = ZSTD_createCCtx_advanced(MEMORY);
     if (!c) abort();
-    ZSTD_CCtx_setParameter(c, ZSTD_c_compressionLevel, (int)level);
+    set_level(c, level);
     ZSTD_CCtx_setParameter(c, ZSTD_c_checksumFlag, 1);
     return c;
 }
@@ -59,7 +101,7 @@ static void frame_job(void *arg) {
     FrameJob *job = arg;
     if (!kept) kept = new_cctx(job->level);
     ZSTD_CCtx_reset(kept, ZSTD_reset_session_only);
-    ZSTD_CCtx_setParameter(kept, ZSTD_c_compressionLevel, (int)job->level);
+    set_level(kept, job->level);
     const size_t made = ZSTD_compress2(kept, job->out, job->room, job->data->bytes, (size_t)job->data->len);
     if (ZSTD_isError(made)) abort(); /* only for a mistake here, as there's room for the worst case */
     job->size = made;

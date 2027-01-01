@@ -1,16 +1,23 @@
 /* `import std/zstd`'s decoder, around zstd's own in lib/zstd. See sl_zstd.h. */
 #include "sl_zstd.h"
+#include "sl_zstd_own.h"
 
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define ZSTD_STATIC_LINKING_ONLY
-#define ZSTDLIB_VISIBLE
-#define ZSTDERRORLIB_VISIBLE
-#include "zstd/zstd.h"
-#include "zstd/zstd_errors.h"
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = function)
+#include "zstd/common/entropy_common.c"
+#include "zstd/common/error_private.c"
+#include "zstd/common/fse_decompress.c"
+#include "zstd/common/xxhash.c"
+#include "zstd/common/zstd_common.c"
+#include "zstd/decompress/huf_decompress.c"
+#include "zstd/decompress/zstd_ddict.c"
+#include "zstd/decompress/zstd_decompress.c"
+#include "zstd/decompress/zstd_decompress_block.c"
+#pragma clang attribute pop
 
 static void *zstd_alloc(void *opaque, size_t size) {
     (void)opaque;
