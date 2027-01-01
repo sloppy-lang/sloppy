@@ -28,7 +28,7 @@
 //		them with these passes: run it for each new pass, as inlining for one leaves pairs that no compiler makes. --then tells them apart by what the second
 //		one's value goes to too, and --all lists what random ones have often as well.
 //	lab quick MODULE PROGRAM.odin
-//		Saves a module of functions that have a quick way through one of the runtime's in them, and a program that compares what they do with the runtime's C:
+//		Saves a module of functions that have a quick way through one of the runtime's in them, and a program that compares them with that function:
 //		opt/lab/quick_run says how to build it.
 //
 // WRITER is a writer, or a kit, whose llvm.so it then is for a release and its native.so otherwise. A writer reads the same variables as in a build.

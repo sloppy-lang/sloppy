@@ -6,7 +6,7 @@ import "core:strings"
 // The usual way through some of the runtime's functions: an object off the free list of its size, text that fits in what a builder has, a count of what's never
 // counted. They're most of what a program calls there, and each does less than the call and what the function has to find out first.
 //
-// Each does what the C of that name in runtime/sloppy.c does, for as long as nothing special is needed. If something is, it's the runtime's own function that's
+// Each does what the runtime's function of that name does, in rt/core, for as long as nothing special is needed. If something is, it's the runtime's own function that's
 // called, which starts over, so nothing has been changed by then. tests/writers has a test that does the same things in both ways and compares all of what they
 // leave.
 //

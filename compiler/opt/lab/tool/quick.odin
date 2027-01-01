@@ -10,7 +10,7 @@ import opt "../../"
 import lab "../"
 
 // The module that opt/lab/quick_run is about, of functions that `lower` puts the quick ways of opt/quick.odin into, and what each of them does, so that it can
-// do the same by the runtime's C.
+// do the same by the runtime's own functions.
 //
 // Each one is a call of a function of the runtime's, and for a new object some stores after it, which leave that much less to clear. The ones that compare
 // strings do that with a literal of each length, or with a string that isn't known, and so do those that add one to a builder's text.

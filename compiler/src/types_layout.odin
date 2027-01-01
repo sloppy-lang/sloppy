@@ -159,7 +159,7 @@ Type_Layout :: struct {
 	entry: Lab_Con_Table, // a map or set's separately allocated entries
 }
 
-// sl_new_block in runtime/sloppy.c gives small objects a whole block of 16-byte units.
+// `new_block` in rt/core/memory.odin gives a small object a whole block of 16-byte units.
 layout_block :: proc(layout: Type_Layout) -> int {
 	block := lab_mem_round(layout.size, 16)
 	return layout.object && block < 256 ? block : layout.size

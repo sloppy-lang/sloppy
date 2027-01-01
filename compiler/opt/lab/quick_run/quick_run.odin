@@ -1,4 +1,4 @@
-// Does the same things by the quick ways that `lower` puts into a program and by the C they stand for, from the same state, and compares all of what each
+// Does the same things by the quick ways that `lower` puts into a program and by the runtime they stand for, from the same state, and compares all of what each
 // leaves: the free lists and their counts, the chunk, how many objects were made, and every byte of the memory they're in.
 //
 // The program is the table that `lab quick` writes, which says what's in the module that it saves and calls `run`. It's linked with what a writer made of that
@@ -33,7 +33,7 @@ New :: struct {
 
 Comparison :: struct {
 	name:        string,
-	quick, by_c: proc "c" (a, b: ^String) -> bool,
+	quick, by_runtime: proc "c" (a, b: ^String) -> bool,
 	literal:     ^String, // the one it's with, or nil for any string
 	second:      bool, // whether that's the second one
 }
@@ -152,7 +152,7 @@ State :: struct {
 	chunk_at, chunk_end: uintptr,
 	place:               Place(256 << 10),
 }
-before, by_c, quickly: State
+before, by_runtime, quickly: State
 
 keep :: proc(state: ^State) {
 	state.lists, state.counts, state.made_so_far, state.chunk_at, state.chunk_end = lists, counts, made_so_far, chunk_at, chunk_end
@@ -166,14 +166,14 @@ put_back :: proc(state: ^State) {
 	copy(place.bytes[:place.used], state.place.bytes[:])
 }
 
-// What's between these two is done by the C, and what's between the second one and `compare` quickly, from the same state. Then it goes on from there.
+// What's between these two is done by the runtime, and what's between the second one and `compare` quickly, from the same state. Then it goes on from there.
 begin :: proc() {
 	keep(&before)
 	trying = true
 }
 
 again :: proc() {
-	keep(&by_c)
+	keep(&by_runtime)
 	put_back(&before)
 }
 
@@ -184,19 +184,19 @@ compare :: proc(one, other: rawptr, what: string, told: ..u64) {
 	differs: string
 	switch {
 	case one != other: differs = "what it gives"
-	case by_c.lists != quickly.lists: differs = "a list"
-	case by_c.counts != quickly.counts: differs = "a list's count"
-	case by_c.made_so_far != quickly.made_so_far: differs = "how many were made"
-	case by_c.chunk_at != quickly.chunk_at || by_c.chunk_end != quickly.chunk_end: differs = "the chunk"
-	case by_c.place.used != quickly.place.used: differs = "how much memory it took"
+	case by_runtime.lists != quickly.lists: differs = "a list"
+	case by_runtime.counts != quickly.counts: differs = "a list's count"
+	case by_runtime.made_so_far != quickly.made_so_far: differs = "how many were made"
+	case by_runtime.chunk_at != quickly.chunk_at || by_runtime.chunk_end != quickly.chunk_end: differs = "the chunk"
+	case by_runtime.place.used != quickly.place.used: differs = "how much memory it took"
 	case:
-		used := by_c.place.used
-		at := slice.prefix_length(by_c.place.bytes[:used], quickly.place.bytes[:used])
+		used := by_runtime.place.used
+		at := slice.prefix_length(by_runtime.place.bytes[:used], quickly.place.bytes[:used])
 		if at == used do return
 		into := at - int(uintptr(one) - uintptr(&place.bytes))
-		differs = fmt.aprintf("the byte at %d, %d into what it gives: %d by the C, and %d", at, into, by_c.place.bytes[at], quickly.place.bytes[at])
+		differs = fmt.aprintf("the byte at %d, %d into what it gives: %d by the runtime, and %d", at, into, by_runtime.place.bytes[at], quickly.place.bytes[at])
 	}
-	fail("%s%v differs from the C in %s", what, told, differs)
+	fail("%s%v differs from the runtime in %s", what, told, differs)
 }
 
 fail :: proc(format: string, args: ..any) -> ! {
@@ -450,10 +450,10 @@ ask :: proc(is: Comparison, literal: ^String, text: string) {
 		one := String{{count = 1}, len(text), raw_data(readable)[at:]}
 		a, b := &one, literal
 		if !is.second do a, b = b, a
-		so := is.by_c(a, b)
+		so := is.by_runtime(a, b)
 		happened[so ? .Is_So : .Not_So] += 1
 		if is.quick(a, b) == so do continue
-		fail("%s says %v by the C and %v quickly, of a string of %d bytes and %s literal of %d that's the %s one", is.name, so, !so, len(text),
+		fail("%s says %v by the runtime and %v quickly, of a string of %d bytes and %s literal of %d that's the %s one", is.name, so, !so, len(text),
 			is.literal == nil ? "any" : "a known", literal.length, is.second ? "second" : "first")
 	}
 }
@@ -479,7 +479,7 @@ ask_all :: proc(is: Comparison, literal: ^String) {
 		ask(is, literal, text[:i])
 		ask(is, literal, text[i:])
 	}
-	if is.quick(literal, literal) != is.by_c(literal, literal) do fail("%s of a string and itself differs from the C", is.name)
+	if is.quick(literal, literal) != is.by_runtime(literal, literal) do fail("%s of a string and itself differs from the runtime", is.name)
 }
 
 run :: proc(made: []New, comparisons: []Comparison, literals: []Literal) {

@@ -328,11 +328,11 @@ waits_leaf :: proc(g: ^Wait_Graph, b: ^Wait_Body, e: ^Expr, f: ^Fn_Info, slots: 
 	append(&g.invokes, Wait_Invoke{b, e, slots[which], held})
 }
 
-// The prelude's own that stop for `cancel_due` in tasks.c, which is what giving way is to `$holdStill`. What reads `stdin`
-// doesn't where a pipe has something already, and does otherwise. `what_the_prelude_waits_in_is_known` holds this to the C.
+// The prelude's own that stop for `cancel_due` in rt/tasks, which is what giving way is to `$holdStill`. What reads `stdin`
+// doesn't where a pipe has something already, and does otherwise. `what_the_prelude_waits_in_is_known` holds this to the runtime.
 gives_way :: proc(owner, name: string) -> bool {
 	switch owner {
-	case "": return name == "sleep" || name == "yield" || name == "$parallelWait" || name == "$parallelFor"
+	case "": return name == "sleep" || name == "yield" || name == "$parallelWait" || name == "$parallelFor" || name == "$fixtureHostGive"
 	case "program": return name == "$waitForStop"
 	case "Channel": return name == "$send" || name == "$sendIfOpen" || name == "recv" || name == "$recvWithin"
 	case "fs": return true

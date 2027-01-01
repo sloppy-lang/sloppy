@@ -3,7 +3,7 @@ package opt
 
 import "core:testing"
 
-// What's known of the functions outside of a program. That it's so is held to the C by src/waits_test.odin.
+// What's known of the functions outside of a program. That it's so is held to the runtime by src/waits_test.odin.
 
 @(private = "file")
 signature :: proc(name: cstring, result: Lab_Kind, params: ..Lab_Kind) -> ^Lab_Sig {

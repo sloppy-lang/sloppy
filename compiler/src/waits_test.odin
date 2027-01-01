@@ -1,8 +1,8 @@
 #+build !wasi
 package sloppy
 
-// Holds `C_THAT_WAITS` in waits.odin to the C, by which functions there can come to the runtime's `cancel_due`, and `LAB_C_NO_UNWIND` in
-// backend_lab_unwind.odin, by which can come to `sl_unwinding`. And what the optimizer takes the C to do, in opt/effects.odin.
+// Holds `C_THAT_WAITS` in waits.odin to the packages' C and the runtime, by which functions there can come to the runtime's `cancel_due`, and `LAB_C_NO_UNWIND` in
+// backend_lab_unwind.odin, by which can come to `sl_unwinding`. And what the optimizer takes the runtime to do, in opt/effects.odin.
 
 import "core:fmt"
 import "core:os"
@@ -13,15 +13,27 @@ import "core:testing"
 
 import "../opt"
 
-// What C mentions, by function and macro. A mention is taken for a call, so what's found may be more than what waits, and isn't less.
-@(private = "file")
+// What C mentions, by function and macro, and the runtime's Odin, which waits_runtime_test.odin reads. A mention is taken for a call, so what's found may be more
+// than what waits, and isn't less.
+@(private)
 C_Mentions :: struct {
-	of:      map[string]map[string]bool, // `file:name` for what's `static` or a macro
+	of:      map[string]map[string]bool, // `file:name` for what's `static` or a macro, and `rt/core:name` for what only the runtime can call
 	text:    map[string]string, // of the same, without what's between words
 	own:     map[string]bool,
 	home:    map[string]string,
 	headers: map[string]string, // the header that has a `static` of this name
+	said:    map[string]string, // the header that declares this name and leaves it to others
 	kept:    map[string]bool, // the functions it keeps, as `void (*name)(void);`, so a call by that name can be of anything
+}
+
+// What stands for a call that can be of anything, for one of an object's `drop`, and for putting something else in a variable.
+@(private)
+CALLS_A_FIELD :: "a call through a field"
+@(private)
+CALLS_A_DROP :: "a call of a drop"
+@(private)
+changes :: proc(name: string) -> string {
+	return fmt.tprintf("a change of %s", name)
 }
 
 // The text without comments, strings and characters, and each line that goes on after a `\` joined with the next.
@@ -93,9 +105,25 @@ note_mentions :: proc(m: ^C_Mentions, file, name, text: string, static: bool) {
 		if start == end || start == 0 do continue
 		if text[start - 1] != '.' && !(start > 1 && text[start - 2:start] == "->") do continue
 		field := text[start:end]
-		if field == "drop" do into["a call of a drop"] = true
-		else if field != "trace" do into["a call through a field"] = true
+		if field == "drop" do into[CALLS_A_DROP] = true
+		else if field != "trace" do into[CALLS_A_FIELD] = true
 	}
+}
+
+// The function that a declaration is of, which is the word before the first `(` that isn't an attribute's, or nothing.
+@(private = "file")
+c_function_named :: proc(head: string) -> string {
+	for from := 0; from < len(head); {
+		open := strings.index_byte(head[from:], '(')
+		if open < 0 do break
+		before := c_words(head[from:from + open])
+		if len(before) == 0 do break
+		if before[len(before) - 1] != "__attribute__" do return before[len(before) - 1]
+		end := strings.index(head[from:], "))")
+		if end < 0 do break
+		from += end + 2
+	}
+	return ""
 }
 
 @(private = "file")
@@ -128,40 +156,36 @@ read_mentions :: proc(m: ^C_Mentions, file, text: string) {
 			head := s[last:begin]
 			last = i + 1
 			if strings.contains(head, "=") do continue
-			// The word before the first `(` that isn't an attribute's.
-			for from := 0; from < len(head); {
-				open := strings.index_byte(head[from:], '(')
-				if open < 0 do break
-				before := c_words(head[from:from + open])
-				if len(before) == 0 do break
-				if before[len(before) - 1] == "__attribute__" {
-					end := strings.index(head[from:], "))")
-					if end < 0 do break
-					from += end + 2
-					continue
-				}
-				note_mentions(m, file, before[len(before) - 1], s[begin:i + 1], slice.contains(c_words(head), "static"))
-				break
-			}
+			if name := c_function_named(head); name != "" do note_mentions(m, file, name, s[begin:i + 1], slice.contains(c_words(head), "static"))
 		case ';':
 			if depth > 0 do continue
 			head := strings.trim_space(s[last:i])
 			last = i + 1
-			if open := strings.index_byte(head, '('); open >= 0 && strings.has_prefix(head[open:], "(*") && !strings.has_prefix(head, "typedef") {
-				m.kept[c_words(head[open:])[0]] = true
+			words := c_words(head)
+			if len(words) < 2 || words[0] == "typedef" do continue
+			name := c_function_named(head)
+			if open := strings.index_byte(head, '('); open >= 0 && strings.has_prefix(head[open:], "(*") {
+				name = c_words(head[open:])[0]
+				m.kept[name] = true
+			} else if name == "" && words[0] == "extern" {
+				// A variable, which can be an array.
+				name = strings.trim_right_space(head[:strings.index_byte(head, '[')] if strings.contains(head, "[") else head)
+				name = name[strings.last_index_any(name, " *") + 1:]
 			}
+			if strings.has_suffix(file, ".h") && name != "" && words[0] != "static" do m.said[name] = file
 		}
 	}
 }
 
 @(private = "file")
 c_node :: proc(m: ^C_Mentions, file, word: string) -> string {
+	if strings.has_prefix(file, "rt/") do return word // which says already whose it is
 	if own := fmt.tprintf("%s:%s", file, word); own in m.own do return strings.clone(own)
 	if header, ok := m.headers[word]; ok do return fmt.aprintf("%s:%s", header, word)
 	return word
 }
 
-// What the C of the packages and the runtime mentions.
+// What the C of the packages and the runtime's Odin mention.
 @(private = "file")
 read_the_c :: proc(t: ^testing.T) -> (m: C_Mentions) {
 	for dir in ([]string{"lib", "runtime"}) {
@@ -177,6 +201,7 @@ read_the_c :: proc(t: ^testing.T) -> (m: C_Mentions) {
 			}
 		}
 	}
+	read_the_runtime(t, &m)
 	return
 }
 
@@ -210,8 +235,8 @@ what_comes_to :: proc(m: ^C_Mentions, queue: ^[dynamic]string, past: []string) -
 what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
 	// The runtime's hooks that a program with tasks gives something that waits, and a closure run from C.
 	queue := make([dynamic]string)
-	append(&queue, "runtime/tasks.c:cancel_due", "a call through a field", "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
-	testing.expect(t, queue[0] in m.own, "tasks.c has no `cancel_due`")
+	append(&queue, "rt/tasks:cancel_due", CALLS_A_FIELD, "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
+	testing.expect(t, queue[0] in m.own, "rt/tasks has no `cancel_due`")
 	// It asks whether it's held first, and then doesn't wait.
 	return what_comes_to(m, &queue, {"sl_chan_try_send"})
 }
@@ -221,18 +246,16 @@ what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
 @(private = "file")
 what_unwinds :: proc(t: ^testing.T, m: ^C_Mentions) -> (come: map[string]string, ends: []string) {
 	// What it runs can be a package's own, and can't start unwinding all the same, as `what_keeps_a_drop_quiet` sees to that.
-	testing.expect(t, "a call of a drop" in m.of["sl_free"], "`sl_free` wasn't found to run a `drop`")
-	delete_key(&m.of["sl_free"], "a call of a drop")
+	testing.expect(t, CALLS_A_DROP in m.of["sl_free"], "`sl_free` wasn't found to run a `drop`")
+	delete_key(&m.of["sl_free"], CALLS_A_DROP)
 	testing.expect(t, "sl_panic_soft_hook" in m.kept && "sl_weak_freed" in m.kept, "the functions the runtime keeps weren't found")
-	// The first `Weak` puts one function there, and nothing else puts another.
-	for node, text in m.text do if strings.contains(text, "&sl_weak_freed") || strings.contains(text, "sl_weak_freed=") {
-		testing.expectf(t, node == "sl_weak_new" && strings.contains(text, "(&sl_weak_freed,sl_weak_forget,"), "`%s` puts something else in `sl_weak_freed`", node)
-	}
+	// The first `Weak` puts one function there, and nothing else puts another. So a call of it is one of that, which is what's noted of it.
+	for node, words in m.of do testing.expectf(t, changes("sl_weak_freed") not_in words || node == "sl_weak_new", "`%s` puts something in `sl_weak_freed`", node)
+	testing.expect(t, "rt/core/weak:forget" in m.of["sl_weak_freed"], "what goes in `sl_weak_freed` wasn't found")
 	delete_key(&m.kept, "sl_weak_freed")
 	delete_key(&m.of["sl_weak_new"], "sl_weak_freed")
-	note_mentions(m, "runtime/sloppy.c", "sl_weak_freed", "sl_weak_forget", false)
 	queue := make([dynamic]string)
-	append(&queue, "sl_unwinding", "a call of a drop", "a call through a field", "sl_stdin_read_hook", c_node(m, "", "SL_CLOSURE_RUN"))
+	append(&queue, "sl_unwinding", CALLS_A_DROP, CALLS_A_FIELD, "sl_stdin_read_hook", c_node(m, "", "SL_CLOSURE_RUN"))
 	for name in m.kept do append(&queue, name)
 	past := make([dynamic]string)
 	header, err := os.read_entire_file("runtime/sloppy.h", context.allocator)
@@ -252,7 +275,7 @@ what_unwinds :: proc(t: ^testing.T, m: ^C_Mentions) -> (come: map[string]string,
 what_keeps_a_drop_quiet :: proc(m: ^C_Mentions) -> []string {
 	found := make([dynamic]string)
 	for node, words in m.of {
-		quiet := "sl_draining" not_in words
+		quiet := "sl_draining" not_in words && changes("sl_unwinding") not_in words
 		parts := strings.split(m.text[node], "sl_unwinding")
 		for i in 1 ..< len(parts) {
 			set := strings.has_prefix(parts[i], "=") && !strings.has_prefix(parts[i], "==")
@@ -274,6 +297,17 @@ expect_quiet :: proc(t: ^testing.T, m: ^C_Mentions, come: map[string]string, nam
 	way := strings.builder_make()
 	for at := node; at != ""; at = come[at] do fmt.sbprintf(&way, " > %s", at)
 	testing.expectf(t, false, "%s says that `%s` can't start a panic, and it can:%s", list, name, strings.to_string(way))
+}
+
+// What a package's C is told it can call and read is in the runtime.
+@(test)
+the_runtime_has_what_its_headers_declare :: proc(t: ^testing.T) {
+	m := read_the_c(t)
+	for name, file in m.said {
+		if file != "runtime/sloppy.h" && file != "runtime/tasks.h" do continue
+		testing.expectf(t, strings.has_prefix(m.home[name], "rt/"), "%s declares `%s`, and the runtime has none that C can name", file, name)
+	}
+	testing.expect(t, "sl_panic" in m.said && "sl_share_work" in m.said && "sl_io_socket" in m.said, "what the headers declare wasn't found")
 }
 
 @(test)
@@ -317,7 +351,7 @@ the_optimizer_knows_the_c :: proc(t: ^testing.T) {
 		// What else `lab_release` comes to can be anything.
 		reaches := known.name == "lab_release" ? slice.concatenate([][]string{{node}, what_keeps_a_drop_quiet(&m)}) : what_it_comes_to(&m, node, ends)
 		number := text_number(&m, reaches)
-		testing.expectf(t, known.read == number, "the C that `%s` comes to isn't what it was when somebody read it for %s. See that what's said of it there " +
+		testing.expectf(t, known.read == number, "what `%s` comes to isn't what it was when somebody read it for %s. See that what's said of it there " +
 			"still holds, in these: %v. Then put 0x%08x there", known.name, list, reaches, number)
 	}
 	for name in quiet do expect_quiet(t, &m, come, name, list)

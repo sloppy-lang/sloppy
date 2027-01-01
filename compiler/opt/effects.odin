@@ -22,10 +22,10 @@ QUIET :: ANYTHING - {.Unwinds}
 // What the functions outside of a program may do, for those of the runtime's and of C's own that are known. One that's neither here nor among the
 // QUIET_FUNCTIONS may do ANYTHING.
 //
-// A mistake here is a miscompile, and one that random programs don't show, as those call functions of their own. So each was read in runtime/, every way
-// through it and all that it comes to, and a test in src/waits_test.odin holds it to that. One without Unwinds can't come to anything that sets
-// sl_unwinding, but for what an object goes with, of which `lab_release` says more. And `read` is a number made of the C that it was read from, its own and
-// all that it comes to. So once any of that changes the test fails, until somebody has read it again and has put the number here that it says.
+// A mistake here is a miscompile, and one that random programs don't show, as those call functions of their own. So each was read in rt/, every way through
+// it and all that it comes to, and a test in src/waits_test.odin holds it to that. One without Unwinds can't come to anything that sets sl_unwinding, but for
+// what an object goes with, of which `lab_release` says more. And `read` is a number made of the source that it was read from, its own and all that it comes to.
+// So once any of that changes the test fails, until somebody has read it again and has put the number here that it says.
 //
 // All of them may end the program when there's no memory, or when the runtime finds its own state to be wrong. And they may keep what only they look at, and
 // what's the same whenever it was made, as whether the CPU has an instruction, or the key that the maps' hashes have in them. That isn't said of any, as
@@ -36,66 +36,66 @@ KNOWN_FUNCTIONS := []Known_Function{
 	// yet, or one from malloc. So nothing that's alive is in it, and nobody else has its address. Besides that they write to the lists, to where the chunk goes
 	// on, and to the number of objects made. Of what they give, everything after the header is 0, for `sl_alloc_more` up to `size`. The count is 1, there are
 	// no flags, and the drop is the one that was given.
-	{"sl_alloc", {.Runtime, .Fresh}, 0x799a1bcc},
-	{"sl_alloc_more", {.Runtime, .Fresh}, 0x7a8980c0},
+	{"sl_alloc", {.Runtime, .Fresh}, 0x65120f1b},
+	{"sl_alloc_more", {.Runtime, .Fresh}, 0x77562337},
 	// The same for a buffer, but it can be null, which whoever calls it looks for. So it isn't always the address of something.
-	{"sl_buf_alloc", {.Runtime}, 0x0ae3f67a},
+	{"sl_buf_alloc", {.Runtime}, 0x0a9434a4},
 
 	// One more of a count, and that's all. They look at the flags, which others can write. The compiler makes the first, and the second is where it goes with
 	// an object that has flags.
-	{"lab_retain", {.Reads_Memory, .Counts}, 0xd15229af},
-	{"sl_retain_slow", {.Reads_Memory, .Counts}, 0xac1a9ed6},
+	{"lab_retain", {.Reads_Memory, .Counts}, 0x5df507f5},
+	{"sl_retain_slow", {.Reads_Memory, .Counts}, 0xb1af6aa4},
 	// One less. With the last of an object goes what it holds, and what closes that can be a package's own C, or can wait. So it may do anything but start to
 	// unwind: a panic there ends the program, and a cancel is noticed at a wait after it. The number is made of what sees to that.
-	{"lab_release", QUIET, 0x946eb99b},
+	{"lab_release", QUIET, 0xb0a8b4d7},
 
 	// They read what's in the strings that they're lent, or in the reader.
-	{"sl_string_eq", {.Reads_Memory}, 0x05a172c6},
-	{"sl_string_cmp", {.Reads_Memory}, 0x62b64494},
-	{"sl_string_hash", {.Reads_Memory}, 0xc5cd1da7},
-	{"sl_string_starts_with", {.Reads_Memory}, 0x26f925b9},
-	{"sl_string_ends_with", {.Reads_Memory}, 0x9cda0066},
-	{"sl_string_contains", {.Reads_Memory}, 0xfde008e5},
-	{"sl_string_index_of", {.Reads_Memory}, 0xb59429ad},
-	{"sl_string_last_index_of", {.Reads_Memory}, 0x536cfec6},
-	{"sl_grapheme_end", {.Reads_Memory}, 0x8d5e2e9d},
-	{"sl_utf8_valid", {.Reads_Memory}, 0x5ba4d733},
-	{"sl_map_hash_bytes", {.Reads_Memory}, 0x30d5dd5a},
-	{"sl_json_in_key_is", {.Reads_Memory}, 0xd8edde00},
-	{"sl_json_in_key_spelled", {.Reads_Memory}, 0x95746dcf},
-	{"sl_json_in_tag_is", {.Reads_Memory}, 0x06515234},
-	{"sl_json_in_failed", {.Reads_Memory}, 0x19c2b36a},
-	{"sl_json_in_left", {.Reads_Memory}, 0x09c34165},
-	{"sl_json_in_mark", {.Reads_Memory}, 0x2eef68d8},
-	{"sl_json_spells", {.Reads_Memory}, 0x25244f50},
-	{"sl_table_long", {.Reads_Memory}, 0x093d4f1f},
+	{"sl_string_eq", {.Reads_Memory}, 0xbeb3ab45},
+	{"sl_string_cmp", {.Reads_Memory}, 0xad9034ed},
+	{"sl_string_hash", {.Reads_Memory}, 0x6a562e77},
+	{"sl_string_starts_with", {.Reads_Memory}, 0x8c519996},
+	{"sl_string_ends_with", {.Reads_Memory}, 0xd820ce4b},
+	{"sl_string_contains", {.Reads_Memory}, 0xfa7b4138},
+	{"sl_string_index_of", {.Reads_Memory}, 0xdcfec120},
+	{"sl_string_last_index_of", {.Reads_Memory}, 0x0393992b},
+	{"sl_grapheme_end", {.Reads_Memory}, 0x83bd6507},
+	{"sl_utf8_valid", {.Reads_Memory}, 0x045a8030},
+	{"sl_map_hash_bytes", {.Reads_Memory}, 0x90ca5b4d},
+	{"sl_json_in_key_is", {.Reads_Memory}, 0x57aea8a9},
+	{"sl_json_in_key_spelled", {.Reads_Memory}, 0xac833064},
+	{"sl_json_in_tag_is", {.Reads_Memory}, 0x1e85cf18},
+	{"sl_json_in_failed", {.Reads_Memory}, 0x0fe5f30a},
+	{"sl_json_in_left", {.Reads_Memory}, 0x92fa46cc},
+	{"sl_json_in_mark", {.Reads_Memory}, 0x4625611d},
+	{"sl_json_spells", {.Reads_Memory}, 0x4ff8259e},
+	{"sl_table_long", {.Reads_Memory}, 0xe7fe5a7d},
 
 	// What they give is made of what they're given and of tables that nobody writes to.
-	{"sl_hash_int", {}, 0x5db07d31},
-	{"sl_hash_combine", {}, 0xaabd3206},
-	{"sl_map_hash_int", {}, 0xb3357530},
-	{"sl_unicode_props", {}, 0x93d83232},
-	{"sl_unicode_char_case", {}, 0xa97c6fbe},
-	{"sl_unicode_white", {}, 0x8958a5c3},
+	{"sl_hash_int", {}, 0xe949f193},
+	{"sl_hash_combine", {}, 0x5947c6ff},
+	{"sl_map_hash_int", {}, 0xc3049886},
+	{"sl_unicode_props", {}, 0xe0ddda46},
+	{"sl_unicode_char_case", {}, 0xfdfc6fbc},
+	{"sl_unicode_white", {}, 0xc07a0c4e},
 	// `simplify` divides by itself in place of calling these two. So they have to go on doing just what a Div and a Rem do, and asking for no less.
-	{"sl_out_div", {}, 0xd0056d06},
-	{"sl_out_rem", {}, 0xe1a406ff},
+	{"sl_out_div", {}, 0x271dd127},
+	{"sl_out_rem", {}, 0x89ecc955},
 
 	// They always make a new string, an empty one too, which nobody else has yet.
-	{"sl_string_copy", {.Reads_Memory, .Runtime, .Fresh}, 0x78fbcf26},
-	{"sl_string_copy_valid", {.Reads_Memory, .Runtime, .Fresh}, 0x7ccfe7e7},
-	{"sl_string_trim", {.Reads_Memory, .Runtime, .Fresh}, 0x369c7cc0},
-	{"sl_string_trim_ends", {.Reads_Memory, .Runtime, .Fresh}, 0xe7015852},
+	{"sl_string_copy", {.Reads_Memory, .Runtime, .Fresh}, 0x91a9f829},
+	{"sl_string_copy_valid", {.Reads_Memory, .Runtime, .Fresh}, 0xa2a2e2db},
+	{"sl_string_trim", {.Reads_Memory, .Runtime, .Fresh}, 0xab09eb03},
+	{"sl_string_trim_ends", {.Reads_Memory, .Runtime, .Fresh}, 0x35ade31c},
 	// This does so where it fails too.
-	{"sl_string_slice", FAILS + {.Fresh}, 0x2e8b2317},
-	{"sl_string_byte_at", FAILS, 0x2b4894bc},
-	{"sl_string_char_at", FAILS, 0xf68a4799},
-	{"sl_index_unfit", FAILS, 0x20b99777},
-	{"sl_bytes_index_unfit", FAILS, 0x030f00c2},
-	{"sl_float_unfit", FAILS, 0xcab4a040},
+	{"sl_string_slice", FAILS + {.Fresh}, 0x3af87213},
+	{"sl_string_byte_at", FAILS, 0xbe168f54},
+	{"sl_string_char_at", FAILS, 0x9453d836},
+	{"sl_index_unfit", FAILS, 0xaa6810ef},
+	{"sl_bytes_index_unfit", FAILS, 0x69490063},
+	{"sl_float_unfit", FAILS, 0x40e4c55b},
 	// These end what they take the text from, by a 0 after it or by taking it away, and then make a new string of it.
-	{"sl_b_finish", QUIET + {.Fresh}, 0xbbeec2cc},
-	{"sl_json_take", QUIET + {.Fresh}, 0xf1d3fe4b},
+	{"sl_b_finish", QUIET + {.Fresh}, 0xb3e19bdd},
+	{"sl_json_take", QUIET + {.Fresh}, 0x1fa014aa},
 
 	// C's own.
 	{"strlen", {.Reads_Memory}, 0},
