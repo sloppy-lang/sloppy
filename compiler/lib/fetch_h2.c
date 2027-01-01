@@ -1963,7 +1963,8 @@ static Exchanged h2_answer(FetchCall *c) {
     return s->done == DONE_AGAIN ? EXCHANGE_AGAIN : s->done == DONE_STALE ? EXCHANGE_STALE : s->done == DONE_HTTP1 ? EXCHANGE_HTTP1 : EXCHANGE_FAILED;
 }
 
-/* The answer's side has let go while the body's still going: the stream is reset, and kept for the sending task to finish with. */
+/* The request has lost interest in its answer, so a stream that's still open is reset. That's written without waiting, as this task may be unwinding, and the
+ * connection carries on for everyone else. Where the body's still going, the stream is kept for the sending task to finish with. */
 static void h2_stop(FetchCall *c) {
     H2Stream *s = c->stream;
     H2Conn *h = s->conn;
@@ -2008,17 +2009,10 @@ static SlString *h2_next(FetchCall *c) {
     }
 }
 
-/* The request is being released, which for one still going is a cancel: its stream is reset, written without waiting as this task may be unwinding, and the
- * connection carries on for everyone else. */
+/* The request is being released, which for one still going is a cancel. */
 static void h2_abandon(FetchCall *c) {
-    H2Stream *s = c->stream;
-    H2Conn *h = s->conn;
-    if (!s->done && !h->dead) {
-        reset_stream(s, H2_CANCEL);
-        if (!h->flusher) (void)write_out(h);
-    } else if (!s->done) {
-        finish(s, DONE_FAILED);
-    }
+    H2Conn *h = ((H2Stream *)c->stream)->conn;
+    h2_stop(c);
     drop_stream(c);
     settle(h, c);
     unref(h);
@@ -2056,14 +2050,15 @@ static bool h2_wanted(const FetchCall *c, int64_t config) { return !c->http1_onl
 
 static bool h2_chosen(FetchConn *conn) { return !conn->tls || sl_fetch_tls_ops->spoke_h2(conn->tls); }
 
-static const FetchH2Ops OPS = {h2_wanted, h2_chosen, h2_find, h2_wait_for_dial, h2_dialing, h2_knows, h2_learned, h2_start, h2_open, h2_data, h2_close, h2_next, h2_abandon, h2_usable, h2_release};
-
-const FetchH2Alongside sl_fetch_h2_alongside = {h2_sent, h2_answer, h2_stop};
-
-void sl_fetch_h2_unlimited(FetchCall *c) {
+static void h2_unlimited(FetchCall *c) {
     const H2Stream *s = c->stream;
     if (!s->done) hand_out(s->conn);
 }
+
+static const FetchH2Ops OPS = {
+    h2_wanted, h2_chosen, h2_find, h2_wait_for_dial, h2_dialing, h2_knows, h2_learned, h2_start, h2_open, h2_data, h2_close,
+    h2_sent, h2_answer, h2_stop, h2_unlimited, h2_next, h2_abandon, h2_usable, h2_release,
+};
 
 static void h2_can_be_used(void) { sl_fetch_h2_ops = &OPS; }
 

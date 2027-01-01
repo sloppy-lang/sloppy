@@ -348,7 +348,7 @@ C_THAT_WAITS := [?]string {
 	"sl_dbus_read", "sl_dbus_skip", "sl_dbus_read_line", "sl_dbus_write",
 	"sl_dyn_next", "sl_dyn_copy_wait", "sl_dyn_copy_send", "sl_dyn_start",
 	"sl_fetch_free", "sl_fetch_add_file", "sl_fetch_begin", "sl_fetch_sender", "sl_fetch_sending_free", "sl_fetch_answer", "sl_fetch_push",
-	"sl_fetch_panicked", "sl_fetch_end", "sl_fetch_run", "sl_fetch_next", "sl_fetch_close_idle", "sl_fetch_ws_open", "sl_fetch_ws_send",
+	"sl_fetch_panicked", "sl_fetch_end", "sl_fetch_run", "sl_fetch_unlimit", "sl_fetch_next", "sl_fetch_close_idle", "sl_fetch_ws_open", "sl_fetch_ws_send",
 	"sl_fetch_ws_close", "sl_fetch_ws_read", "sl_fetch_ws_free",
 	"sl_gzip_decompress", "sl_gzip_deflate",
 	"sl_http_accept", "sl_http_stop_after", "sl_http_drain", "sl_http_open", "sl_http_close", "sl_http_next", "sl_http_respond", "sl_http_respond_file",

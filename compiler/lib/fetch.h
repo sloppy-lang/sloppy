@@ -331,6 +331,13 @@ typedef struct FetchH2Ops {
     void (*open)(FetchCall *c, FetchConn *conn, int64_t length);
     Moved (*data)(FetchCall *c, const char *from, size_t len, bool ends);
     Exchanged (*close)(FetchCall *c, Moved moved);
+    /* For a body going alongside its answer, `close` is two: `sent` is the sending task's, which sees the end of the body out, or resets the stream if sending
+     * failed, and waits for nothing of the answer, and `answer` is the reading task's, which waits for the answer's head. `stop` resets the stream if it's still
+     * open, and keeps it. */
+    void (*sent)(FetchCall *c, Moved moved);
+    Exchanged (*answer)(FetchCall *c);
+    void (*stop)(FetchCall *c);
+    void (*unlimited)(FetchCall *c); /* its request has lost its limit on its time, which can leave its connection no longer worth waiting on */
     SlString *(*next)(FetchCall *c);
     void (*abandon)(FetchCall *c); /* resets its stream if it's still open, and releases it */
     bool (*usable)(FetchConn *conn); /* for one that's been idle: reads what's arrived since, without waiting */
@@ -338,19 +345,6 @@ typedef struct FetchH2Ops {
 } FetchH2Ops;
 extern const FetchH2Ops *sl_fetch_h2_ops;
 void sl_fetch_h2_use(void);
-
-/* For a body going alongside its answer, `close` is two: `sent` is the sending task's, which sees the end of the body out, or resets the stream if sending
- * failed, and waits for nothing of the answer, and `answer` is the reading task's, which waits for the answer's head. `stop` resets the stream if it's still
- * open, and keeps it. They're apart from `sl_fetch_h2_ops`, and only what sends a body alongside names them, so a program that never does has none of them.
- * It's weak, as a program without fetch_h2.c has none, and then never has a body alongside its answer either. */
-typedef struct FetchH2Alongside {
-    void (*sent)(FetchCall *c, Moved moved);
-    Exchanged (*answer)(FetchCall *c);
-    void (*stop)(FetchCall *c);
-} FetchH2Alongside;
-extern const FetchH2Alongside sl_fetch_h2_alongside __attribute__((weak));
-/* A request on a stream has lost its limit on its time, which can leave its connection no longer worth waiting on. Weak, as only fetch_h2.c makes a stream. */
-void sl_fetch_h2_unlimited(FetchCall *c) __attribute__((weak));
 
 /* A WebSocket's client end. `open` runs the handshake on a call made like any other, and `take` returns what it opened as a number that can cross into a task. */
 void sl_fetch_ws_open(FetchCall *c, int64_t tls_config, SlString *protocols, int64_t connect_ms, int64_t total_ms, int64_t max_head, int64_t max_message);

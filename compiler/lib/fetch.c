@@ -516,7 +516,7 @@ static inline __attribute__((always_inline)) void call_free(FetchCall *c);
 static void orphaned(FetchCall *c) {
     c->orphaned = true;
     if (!c->kind) say(c, FETCH_CLOSED, "nothing is reading the answer any more");
-    if (c->stream) sl_fetch_h2_alongside.stop(c);
+    if (c->stream) sl_fetch_h2_ops->stop(c);
     if (c->stop_sending) sl_cancel_cancel(c->stop_sending);
 }
 
@@ -1928,7 +1928,7 @@ void sl_fetch_panicked(int64_t sending, SlString *why) {
 
 void sl_fetch_answer(FetchCall *c) {
     if (c->alongside && !c->responded && !c->kind) {
-        not_again(c, sl_fetch_h2_alongside.answer(c));
+        not_again(c, sl_fetch_h2_ops->answer(c));
         c->took_ms = (int64_t)((sl_now_ns() - c->started) / 1000000ull);
     }
     panic_again(c);
@@ -2004,7 +2004,7 @@ void sl_fetch_end(int64_t sending) {
     }
     if (c->alongside) {
         /* The answer is the reading task's, which also says how long it all took. */
-        sl_fetch_h2_alongside.sent(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved);
+        sl_fetch_h2_ops->sent(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved);
         return;
     }
     if (c->stream) {
@@ -2035,8 +2035,8 @@ void sl_fetch_stream(FetchCall *c) { c->streaming = true; }
 /* For events, which go on as long as the server has something to say: once its head is in, a stream has no limit on its time. */
 void sl_fetch_unlimit(FetchCall *c) {
     c->finish_by = UINT64_MAX;
-    /* Over HTTP/2, which can leave the connection with nothing on it that frees a place for what waits. Only fetch_h2.c makes a stream. */
-    if (c->stream) sl_fetch_h2_unlimited(c);
+    /* Over HTTP/2, which can leave the connection with nothing on it that frees a place for what waits. */
+    if (c->stream) sl_fetch_h2_ops->unlimited(c);
 }
 
 /* For an event stream's waits after attempts that fail: from `ms / 2` to `ms`, each as likely as the next. The pick is from the system's random bytes, a system
