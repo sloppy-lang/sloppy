@@ -139,14 +139,7 @@ LIBRARIES := []Library {
 		h = #load("../lib/sl_zstd.h", string),
 		on_tasks = true,
 	},
-	{
-		name = "brotli",
-		slop = #load("../lib/brotli.slop", string),
-		c_name = "sl_brotli",
-		c = #load("../lib/sl_brotli.c", string),
-		h = #load("../lib/sl_brotli.h", string),
-		on_tasks = true,
-	},
+	{name = "brotli", slop = #load("../lib/brotli.slop", string)},
 	{name = "watch", slop = #load("../lib/watch.slop", string)},
 	{name = "net", slop = #load("../lib/net.slop", string)},
 	{
@@ -301,8 +294,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/sl_zstd.c", "fnv64a"),
 	#load_hash("../lib/sl_zstd.h", "fnv64a"),
 	#load_hash("../lib/sl_zstd_enc.c", "fnv64a"),
-	#load_hash("../lib/sl_brotli.c", "fnv64a"),
-	#load_hash("../lib/sl_brotli.h", "fnv64a"),
 	#load_hash("../lib/clay.h", "fnv64a"),
 	#load_hash("../lib/nanosvg.h", "fnv64a"),
 	#load_hash("../lib/nanosvgrast.h", "fnv64a"),
@@ -318,7 +309,6 @@ cache_key :: proc(how: ..string) -> u64 {
 	key := u64(0xcbf29ce484222325)
 	for part in BUILT_IN_HASHES do key = (key ~ part) * 0x100000001b3
 	for part in ZSTD_HASHES do key = (key ~ part) * 0x100000001b3
-	for part in BROTLI_HASHES do key = (key ~ part) * 0x100000001b3
 	return (key ~ hash.fnv64a(transmute([]u8)strings.concatenate(how, context.temp_allocator))) * 0x100000001b3
 }
 

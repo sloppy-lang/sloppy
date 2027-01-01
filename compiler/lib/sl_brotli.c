@@ -2,18 +2,45 @@
 #include "sl_brotli.h"
 #include "sl_gzip.h"
 
+#include <assert.h>
 #include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
-#include "brotli/decode.h"
+/* brotli 1.2.0's decoder. lib/brotli has its authors' files for that, unchanged, from the GitHub tag archive whose SHA-256 is
+ * 816c96e8e8f193b40151dad7e8ff37b1221d019dbcb9c35cd3fadbfe6477dfec, with the headers of `include/brotli` at its top. Its licence is lib/brotli/LICENSE.
+ *
+ * They're included here so that all of brotli's names are this file's own, as `static` would make them. Another brotli in the program, such as one that a
+ * package links or that curl's library brings, then has nothing to do with this one. What brotli includes of the system's comes first, above, as it isn't ours. */
+#pragma clang attribute push(__attribute__((internal_linkage)), apply_to = any(function, variable(is_global)))
+#define BROTLI_EXTERNAL_DICTIONARY_DATA
+#include "brotli/common/constants.c"
+#include "brotli/common/context.c"
+#include "brotli/common/dictionary.c"
+#include "brotli/common/platform.c"
+#include "brotli/common/shared_dictionary.c"
+#include "brotli/common/transform.c"
+#include "brotli/dec/bit_reader.c"
+#include "brotli/dec/decode.c"
+#include "brotli/dec/huffman.c"
+#include "brotli/dec/prefix.c"
+#include "brotli/dec/state.c"
+#include "brotli/dec/static_init.c"
+#pragma clang attribute pop
 
-/* brotli's dictionary, which every stream may refer to: 122,784 bytes, built with BROTLI_EXTERNAL_DICTIONARY_DATA so it can be given here. It's in the program
- * as gzip, 58,916 bytes, made from lib/brotli/dictionary.gz, and inflated the first time a decoder is made, by `import std/gzip`'s inflater. */
-extern const unsigned char sl_brotli_dictionary_gz[];
-extern const size_t sl_brotli_dictionary_gz_size;
-void BrotliSetDictionaryData(const uint8_t *data);
+/* brotli's dictionary, which every stream may refer to. BROTLI_EXTERNAL_DICTIONARY_DATA leaves its 122,784 bytes to us, and they're in the program as 58,916 bytes
+ * of gzip, made with `gzip -9n` and inflated the first time a decoder is made. Their SHA-256 is
+ * 20e42eb1b511c21806d4d227d07e5dd06877d8ce7b3a817f378f313653f35c70, as RFC 7932 gives it. */
+static const unsigned char dictionary_gz[] = {
+#embed "brotli/dictionary.gz"
+};
 
 enum { DICTIONARY_SIZE = 122784 };
 
@@ -26,8 +53,8 @@ static void inflate_dictionary(void) {
     SlInflater *z = sl_inflate_new(1);
     SlString packed;
     memset(&packed, 0, sizeof packed);
-    packed.len = (int64_t)sl_brotli_dictionary_gz_size;
-    packed.bytes = (const char *)sl_brotli_dictionary_gz;
+    packed.len = sizeof dictionary_gz;
+    packed.bytes = (const char *)dictionary_gz;
     sl_inflate_feed(z, &packed);
     size_t made = 0;
     for (;;) {

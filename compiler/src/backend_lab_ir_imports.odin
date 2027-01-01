@@ -444,7 +444,7 @@ lab_ir_embedded_header :: proc(name: string) -> (string, bool) {
 	case "tasks.h": return TASKS_H, true
 	case "clay.h", "nanosvg.h", "nanosvgrast.h": return "", false // others', which a package can have a copy of its own of
 	}
-	if !strings.has_suffix(name, ".h") do return "", false
+	if !strings.has_suffix(name, ".h") || strings.contains(name, "/") do return "", false // what's in a directory there is others' too
 	return std_file(name)
 }
 
@@ -1872,8 +1872,8 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 			}
 		}
 		if pkg == c.root do continue
-		// Std's are found from where STD_DIR is, as a program's packages are from its root.
-		dir, top := STD_DIR, "."
+		// Std's are all in STD_DIR, which is what the root is for a program's: C finds a library there by its path from it, as `<brotli/types.h>`.
+		dir, top := STD_DIR, STD_DIR
 		if !lab_ir_is_std(pkg) {
 			whole, dir_err := absolute_path(pkg.dir)
 			if dir_err != nil do return nil, nil, nil, aprintf("cannot find the package directory %s", pkg.dir)

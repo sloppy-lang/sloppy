@@ -1190,7 +1190,8 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	append(&read_flags, ..cflags)
 	for d in defines do append(&flags, fmt.tprintf("-D%s", d))
 	append(&flags, ..cflags)
-	includes := []string{fmt.tprintf("-I%s", k.headers)}
+	// What's written here names std's headers as they're known, by their path from where STD_DIR is.
+	includes := std ? []string{fmt.tprintf("-I%s", k.headers), "-iquote."} : []string{fmt.tprintf("-I%s", k.headers)}
 	runtime_dirs := []string{k.headers}
 	key := lab_ir_prepared_key(source, package_dir, root, defines, cflags)
 	work := k.work

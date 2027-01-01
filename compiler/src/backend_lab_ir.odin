@@ -686,7 +686,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
 					if key == "zstd" do wanted = aprintf("%s:%s", wanted, zstd_sources_digest())
-					if key == "brotli" do wanted = aprintf("%s:%s", wanted, brotli_sources_digest())
 					if key == "gooey" do wanted = aprintf("%s:%s", wanted, lab_gooey_sources_digest())
 					if key == "dynamicsql" {
 						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),

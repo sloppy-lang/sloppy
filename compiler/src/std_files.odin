@@ -16,6 +16,9 @@ STD_FOLDERS := []struct {
 	files: []runtime.Load_Directory_File,
 } {
 	{"", #load_directory("../lib")},
+	{"brotli", #load_directory("../lib/brotli")},
+	{"brotli/common", #load_directory("../lib/brotli/common")},
+	{"brotli/dec", #load_directory("../lib/brotli/dec")},
 }
 
 // A file of std's, by its path under STD_DIR.

@@ -147,20 +147,13 @@ build/sloppy build -o "$work/decodes" "$work/decodes.slop" >"$work/err" 2>&1 || 
 check "a program that decodes has brotli's decoder" sh -c "nm '$work/decodes' | grep -q ' BrotliDecoderDecompressStream\$'"
 is "and works" "true" "$("$work/decodes" 2>&1)"
 
-# The decoder on its own, fuzzed, with the dictionary as the kit has it: lib/brotli/dictionary.gz, whole.
-dictionary=$work/dictionary_gz.c
-{
-    printf '#include <stddef.h>\nconst unsigned char sl_brotli_dictionary_gz[] = {'
-    od -An -v -tu1 lib/brotli/dictionary.gz | sed 's/  *\([0-9][0-9]*\)/\1,/g'
-    printf '};\nconst size_t sl_brotli_dictionary_gz_size = sizeof sl_brotli_dictionary_gz;\n'
-} >"$dictionary"
+# The decoder on its own, fuzzed.
 cc=${CC:-clang}
 command -v "$cc" >/dev/null || cc=cc
-b=lib/brotli
 if [ "$tool" = no ]; then
     skip "fuzzing: there's no brotli tool here to make its seeds"
-elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime -I$b/include -DBROTLI_EXTERNAL_DICTIONARY_DATA -Dsl_blocking=call_here \
-    tests/brotli/fuzz.c lib/sl_brotli.c lib/sl_gzip.c build/kit/runtime/asan/runtime.o "$dictionary" $b/common/*.c $b/dec/*.c -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
+elif $cc -O1 -g -w -std=gnu11 -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined -pthread -Ilib -Iruntime -Dsl_blocking=call_here \
+    tests/brotli/fuzz.c lib/sl_brotli.c lib/sl_gzip.c build/kit/runtime/asan/runtime.o -lm -o "$work/fuzz" 2>"$work/fuzz.err"; then
     # Seeds small enough that a round is quick: text, a run, what won't compress and all three, at three qualities and the smallest window.
     seeds=$work/seeds
     mkdir -p "$seeds"

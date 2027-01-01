@@ -20,10 +20,8 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
-	// These libraries lend runtime strings and counted buffers, or use
-	// checked handles. Keep
-	// blocking calls on the ordinary task path.
-	if f.library == "brotli" || f.library == "zstd" {
+	// It lends the runtime's strings and uses checked handles. Keep blocking calls on the ordinary task path.
+	if f.library == "zstd" {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
 	if f.library == "dynamicsql" || f.library == "notify" {
@@ -75,7 +73,7 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	// Only what a test holds: a program that shows windows has none.
 	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
 	switch lib {
-	case "brotli", "zstd":
+	case "zstd":
 		return true
 	}
 	return false

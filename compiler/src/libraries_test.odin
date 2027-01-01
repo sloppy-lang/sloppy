@@ -20,11 +20,10 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 	defer delete(written)
 	hashes := BUILT_IN_HASHES
 	zstd_hashes := ZSTD_HASHES
-	brotli_hashes := BROTLI_HASHES
 	for text in written {
 		if text == "" do continue
 		hashed := hash.fnv64a(transmute([]u8)text)
-		testing.expectf(t, slice.contains(hashes[:], hashed) || slice.contains(zstd_hashes[:], hashed) || slice.contains(brotli_hashes[:], hashed),"built in and written to the cache, but not in BUILT_IN_HASHES: %q", text[:min(len(text), 200)])
+		testing.expectf(t, slice.contains(hashes[:], hashed) || slice.contains(zstd_hashes[:], hashed), "built in and written to the cache, but not in BUILT_IN_HASHES: %q", text[:min(len(text), 200)])
 	}
 }
 
@@ -36,8 +35,6 @@ written_to_the_cache :: proc() -> (written: [dynamic]string) {
 	for font in GOOEY_FONTS do append(&written, font[1])
 	append(&written, ZSTD_ENC_LIB.c, SQLITE_DECIMAL_C)
 	for files in ([][][2]string{ZSTD_HEADERS, ZSTD_DECODER_C, ZSTD_ENCODER_C}) do for file in files do append(&written, file[1])
-	append(&written, BROTLI_DICTIONARY_GZ)
-	for files in ([][][2]string{BROTLI_HEADERS, BROTLI_DECODER_C}) do for file in files do append(&written, file[1])
 	return
 }
 

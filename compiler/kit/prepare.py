@@ -461,19 +461,6 @@ ZSTD_FLAGS = ["-fvisibility=hidden", "-fstack-clash-protection", "-DZSTDLIB_VISI
 # for levels up to 4.
 ZSTD_BY_LEVELS = ["compress/zstd_compress", "compress/zstd_lazy", "compress/zstd_opt", "compress/zstd_ldm"]
 ZSTD_LOW_LEVELS = [f"-DZSTD_EXCLUDE_{name}_BLOCK_COMPRESSOR" for name in ("GREEDY", "LAZY", "LAZY2", "BTLAZY2", "BTOPT", "BTULTRA")]
-BROTLI_HEADERS = """
-include/brotli/decode.h include/brotli/port.h include/brotli/shared_dictionary.h
-include/brotli/types.h common/constants.h common/context.h common/dictionary.h
-common/platform.h common/shared_dictionary_internal.h common/static_init.h
-common/transform.h common/version.h dec/bit_reader.h dec/huffman.h dec/prefix.h
-dec/prefix_inc.h dec/state.h dec/static_init.h
-""".split()
-BROTLI_DECODER_C = """
-common/constants common/context common/dictionary common/platform common/shared_dictionary
-common/transform dec/bit_reader dec/decode dec/huffman dec/prefix dec/state dec/static_init
-""".split()
-BROTLI_FLAGS = ["-fvisibility=hidden", "-fstack-clash-protection",
-                "-DBROTLI_EXTERNAL_DICTIONARY_DATA"]
 ON_TASKS = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]
 
 
@@ -482,9 +469,6 @@ def prepare_codecs(compiler, work, clang, flags, digests):
     gen, parts = work / "gen", work / "parts"
     gen.mkdir()
     parts.mkdir()
-    linker = shutil.which("ld.lld") or shutil.which("ld")
-    if not linker:
-        raise SystemExit("preparing zstd and brotli needs ld.lld or ld")
     prepared = []
 
     def copy_c(source, target):
@@ -540,53 +524,6 @@ def prepare_codecs(compiler, work, clang, flags, digests):
         for prefix in ("sl_zstd_", "sl_unzstd_")))
     prepared.extend(("zstd.a", "zstd-all.a", "zstd-low.a", "zstd.abi", "zstd.id"))
 
-    # brotli: the decoder and its gzip-compressed dictionary, in the compiler's cache layout.
-    for rel in BROTLI_HEADERS:
-        out_rel = rel[len("include/"):] if rel.startswith("include/") else rel
-        copy_c(lib / "brotli" / rel, gen / "brotli" / out_rel)
-    brobjs = []
-    src = lib / "sl_brotli.c"
-    obj = parts / "sl_brotli.o"
-    # sl_brotli.c includes "brotli/decode.h", which is found among the copies, whatever brotli this machine has.
-    compile_obj(src, obj, [*ON_TASKS, "-I", gen, "-I", sources, "-I", gen / "brotli"])
-    brobjs.append(obj)
-    for rel in BROTLI_DECODER_C:
-        src = gen / "brotli" / f"{rel}.c"
-        copy_c(lib / "brotli" / f"{rel}.c", src)
-        obj = parts / f"brotli_{rel.replace('/', '_')}.o"
-        compile_obj(src, obj, [*BROTLI_FLAGS, "-I", gen, "-I", gen / "brotli"])
-        brobjs.append(obj)
-    # Put the bytes and their x86-64 size_t directly in read-only data.
-    shutil.copyfile(lib / "brotli" / "dictionary.gz", gen / "dictionary.gz")
-    obj = parts / "dictionary_gz.o"
-    subprocess.run([clang, *([f"--target={TARGET['triple']}"] if TARGET else []), "-x", "assembler", "-c", "-", "-o", obj], cwd=gen, check=True, text=True, input="""
-.section .rodata
-.globl sl_brotli_dictionary_gz, sl_brotli_dictionary_gz_size
-sl_brotli_dictionary_gz:
-.incbin "dictionary.gz"
-.Lend:
-.balign 8
-sl_brotli_dictionary_gz_size:
-.quad .Lend - sl_brotli_dictionary_gz
-.section .note.GNU-stack,"",@progbits
-""".replace("@progbits", "%progbits" if (TARGET["arch"] if TARGET else ARCH) == "aarch64" else "@progbits"))
-    brobjs.append(obj)
-    subprocess.run([linker, "-r", "-o", "brotli.o", *map(str, brobjs)], cwd=work, check=True)
-    brotli_digest = hashlib.sha256()
-    for path in [lib / "brotli" / h for h in BROTLI_HEADERS] + \
-                [lib / "brotli" / f"{c}.c" for c in BROTLI_DECODER_C] + \
-                [lib / "brotli" / "dictionary.gz"]:
-        brotli_digest.update(path.read_bytes())
-    brotli_stamp = [*digests,
-                    *(hashlib.sha256(part.read_bytes()).hexdigest()
-                      for part in (lib / "brotli.slop", lib / "sl_brotli.c", lib / "sl_brotli.h")),
-                    brotli_digest.hexdigest()]
-    (work / "brotli.id").write_text(":".join(brotli_stamp))
-    exported = functions(work / "brotli.o")
-    (work / "brotli.abi").write_text("".join(
-        header_abi(clang, [*flags, "-I", sources], lib / "sl_brotli.h", prefix, exported)
-        for prefix in ("sl_brotli_", "sl_unbrotli_")))
-    prepared.extend(("brotli.o", "brotli.abi", "brotli.id"))
     # Keep intermediates out of the artifact manifest.
     shutil.rmtree(gen)
     shutil.rmtree(parts)

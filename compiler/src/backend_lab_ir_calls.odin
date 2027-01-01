@@ -693,7 +693,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "pgparse", "zstd", "brotli", "gooey":
+	case "pgparse", "zstd", "gooey":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -761,8 +761,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			case "zstd":
 				if t.info.drops.name == "sl_zstd_enc_stream_free" do return "SlZstdStream *"
 				if t.info.drops.name == "sl_unzstd_free" do return "SlUnzstd *"
-			case "brotli":
-				if t.info.drops.name == "sl_unbrotli_free" do return "SlUnbrotli *"
 			case "prelude": return "SlFsJob *"
 			}
 		}
