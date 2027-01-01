@@ -14,7 +14,7 @@ Calling C takes only a declaration. An `extern` block names a header and declare
 
 Numbers and `bool` are passed as they are, and C's `int` is an `i32`. A `string` is lent for the call, and one that's returned is copied. A `string?` is NULL when there's none, as `getenv` returned. A NULL from a function declared to return a plain `string` panics, with the function's name.
 
-A string is lent as C sees one, so `strlen` counts bytes too. One with a NUL in it panics when it's passed, as C would see only the part before it. Binary data is passed as `Bytes`, which C sees as the `SlBytes` in `sloppy.h`, a pointer and a length.
+A string is lent as C sees one, so `strlen` counts bytes too. One with a NUL in it panics when it's passed, as C would see only the part before it. Binary data is passed as `Bytes`, which C sees as the `SlBytes` in `sloppy.h`, a pointer and a length. C can also take [the program's own string](#sloppys-own-strings-in-c), with its length and any NUL in it.
 
 ## A library of your own
 
@@ -86,13 +86,13 @@ C calls it `Tally *`. Where it has another name, as a `typedef void *tjhandle` h
 
 ## A header declares
 
-An `extern` header should only declare: functions, types, constants and `static inline` helpers. A function or a variable defined in it is defined again in each linked C file that includes it, which is an error.
+An `extern` header should only declare: functions, types, constants and `static inline` helpers. A function or a variable that the header defines is defined in every linked C file that includes it. If that's more than one file, the build fails.
 
 A C function that Sloppy calls can't have just any name:
 
-- **Names starting `sl_`, `fn_` or `lab_`** are the runtime's and the compiler's own. An `extern` that declares one is an error, a library's own `sl_` function too.
+- **Names starting `sl_`, `fn_` or `lab_`** are the runtime's and the compiler's own. Declaring one in an `extern` block is an error, even if it's a library's function.
 - **Names that start with `_` or end in `_t`** are C's, and an error too.
-- **What `sloppy.h` and the runtime's other headers declare**, as `sl_buf_free` and `SlString`, can't be declared either.
+- **Names that `sloppy.h` or another of the runtime's headers declares**, such as `sl_buf_free` and `SlString`, are an error too.
 
 To reach a function of such a name, call it from a `static inline` function of your own with another name, in a header the block names:
 
@@ -138,19 +138,21 @@ Keep a library you copy in by hand in a directory of its own, as `third_party/` 
 
 ## What a program links
 
-A linked C file is only in a program that calls something in it. Calls from the program's other C count too. So a package can keep what needs a large library in a file of its own. If only `sign.c` calls OpenSSL, a program that never calls `sign.c` is built without the file and without OpenSSL, and runs where OpenSSL isn't installed.
+A program only contains a linked C file if it needs something in that file: a function that the program calls, or one that other C in the program calls. When a file is left out, so are the libraries that only that file needs.
 
-Some C is in every program that links it, whether or not anything calls it:
+That lets a package keep the code that needs a large library in a file of its own. Say that a package links `hash.c`, which needs no library, and `sign.c`, which calls OpenSSL. A program that only uses `hash.c` builds and runs where OpenSSL isn't installed. Building a program that uses `sign.c` fails there, and the error names the header that's missing.
 
-- a file with a constructor or a destructor, or with data in a section it names
-- a file that defines a function which C's own library or a linked one has, such as `malloc`
-- a library that none of the package's C and declarations use, such as an allocator
+Some C is always linked, because the compiler can't tell whether the program needs it:
 
-Two linked files can't define the same name, even in a program that calls neither.
+- a C file with a constructor, a destructor or a `section` attribute
+- a C file that defines a function which the C library or a linked library also has, such as a `malloc` of its own
+- a library that has nothing the package's C or `extern` blocks use, such as an allocator that replaces `malloc`
+
+Two linked files that define the same function or variable are an error, even if the program needs neither file. Rename one of the two, or make it `static` if only its own file uses it.
 
 ## Closing what C returns
 
-`type Tally drops tally_close` calls `tally_close` when the last reference to a `Tally` is dropped, which can be right after its last use. `lent` never closes its tally, and none is open afterwards. Calling `tally_close` by hand closes it at once, and only once.
+`type Tally drops tally_close` calls `tally_close` when the last reference to a `Tally` is dropped. That can be right after its last use, before the block ends. `lent` never closes its tally, and none is open afterwards. Calling `tally_close` by hand closes it at once, and only once.
 
 When the last reference is dropped, `tally_close` runs to its end, even in a cancelled task. If it panics there, the program ends, and [`catchPanic`](/library/tasks#catchPanic) can't stop that.
 
@@ -301,33 +303,17 @@ A `blocking fn` can have all of these. The pool's thread fills each `out` and th
 
 ## Sloppy's own strings in C
 
-C written for Sloppy can take the program's strings as they are, return new ones, and keep one after the call. `sloppy.h` has their type, `SlString`, and this program's `notebook.h` uses it:
+C can also take a `string` the way Sloppy stores it, as an `SlString *`. C then has its length and sees all of it, with any NUL. C can also make new ones, and keep one after the call. The type is in `sloppy.h`:
 
 ```c from notebook/notebook.h
+#include "sloppy.h"
+
 SlString *notebook_title(const SlString *note);
 void notebook_keep(SlString *note);
 SlString *notebook_kept(void);
 ```
 
-```c from notebook/notebook.c
-static SlString *kept;
-
-SlString *notebook_title(const SlString *note) {
-    const char *end = memchr(note->bytes, '\n', (size_t)note->len);
-    return sl_string_copy(note->bytes, end ? end - note->bytes : note->len);
-}
-
-void notebook_keep(SlString *note) {
-    sl_retain(note);
-    if (kept) sl_release(kept);
-    kept = note;
-}
-
-SlString *notebook_kept(void) {
-    if (kept) sl_retain(kept);
-    return kept;
-}
-```
+Declare it as `string`, just like a `char *`. In a [`checked`](#checking-against-the-header) block, the compiler sees in the header which of the two C takes. Outside one, an `SlString *` is an error.
 
 ```slop from notebook/main.slop
 link "notebook.c"
@@ -345,6 +331,36 @@ fn main() {
 }
 ```
 
+`notebook.c` has the functions:
+
+```c from notebook/notebook.c
+#include <string.h>
+#include "notebook.h"
+
+static SlString *kept;
+
+SlString *notebook_title(const SlString *note) {
+    const char *end = memchr(note->bytes, '\n', (size_t)note->len);
+    return sl_string_copy(note->bytes, end ? end - note->bytes : note->len);
+}
+
+static void release_kept(void) {
+    sl_release(kept);
+}
+
+void notebook_keep(SlString *note) {
+    if (!kept) sl_at_end(release_kept);
+    sl_retain(note);
+    sl_release(kept);
+    kept = note;
+}
+
+SlString *notebook_kept(void) {
+    sl_retain(kept);
+    return kept;
+}
+```
+
 `sloppy run .` printed:
 
 ```text
@@ -352,16 +368,24 @@ nothing kept
 Shopping
 ```
 
-An `SlString` has its text in `bytes`, and `len` is how many bytes that is. So C sees all of a string, with any NUL in it.
+The text is the `len` bytes at `bytes`. A NUL always follows the text, so `bytes` is also a valid `char *`.
 
-- **What's passed** is lent for the call, and C mustn't change it. C that keeps it calls `sl_retain`, and then `sl_release` when it's done with it. To release it at the end of the program, give `sl_at_end` a function that does.
-- **What's returned** is the program's to release. `sl_string_copy` makes a new string. C that returns one it also keeps calls `sl_retain` first, as `notebook_kept` does.
-- **`Bytes`** are an `SlString` in C too.
-- **`None`** is NULL, for a `string?` or a `Bytes?`, passed or returned.
-- **A `string` has to be valid UTF-8,** and nobody checks the one C returns. `sl_string_copy_valid` copies any bytes, with U+FFFD in place of what isn't valid. Or declare `Bytes`.
-- **A `blocking fn`** can be passed one. It can't keep or return one, as it runs on another thread. Return a `char *` that `frees` frees, or an `SlBytes`.
+Strings are reference counted. `sloppy.h` has these functions for them:
 
-The declaration is the same whether C takes an `SlString *` or a `char *`, and the compiler reads in the header which one it is. It does that only in a [`checked`](#checking-against-the-header) block.
+| Function | What it does |
+|---|---|
+| `SlString *sl_string_copy(const char *bytes, int64_t len)` | makes a new string |
+| `SlString *sl_string_copy_valid(const char *bytes, int64_t len)` | makes a new string, and replaces what isn't valid UTF-8 with U+FFFD |
+| `void sl_retain(void *value)` | adds a reference, so that C can keep the string after the call |
+| `void sl_release(void *value)` | releases a reference that C has |
+| `void sl_at_end(void (*release)(void))` | calls `release` when the program ends, so that C can release what it still keeps |
+
+- **A string that's passed** is only valid during the call, and C mustn't change it. To keep it longer, call `sl_retain` before returning.
+- **A string that's returned** is released by the program. If C also keeps the string, call `sl_retain` before returning it, as `notebook_kept` does. C then still has a reference of its own.
+- **A `string?` that's `None`** is NULL. `sl_retain` and `sl_release` ignore NULL.
+- **Invalid UTF-8** isn't noticed in a string that C returns. Use `sl_string_copy_valid` if you aren't sure that the bytes are valid.
+- **`Bytes`** can be passed and returned as an `SlString *` too, instead of as an `SlBytes`.
+- **A `blocking fn`** runs on another thread, where references can't be counted. It can read a string that's passed to it, but can't make, keep or return one. It can return a `char *` or an `SlBytes` instead, which the program copies.
 
 ## Structs
 
@@ -511,7 +535,7 @@ main.slop:2:28: error: `strlen` returns `size_t`, which is `unsigned long` in /u
 
 It says what the header has and where, what the declaration is in C, and what to write instead. A check adds nothing to the program.
 
-What a function returns is compared exactly, and so is a constant. So an `int` here, which is C's `int64_t`, doesn't pass for a `long` on every machine, and `clong` does. A `string` passes for `char *` and `const char *`, and an opaque type for `T *` and `const T *`.
+What a function returns is compared exactly, and so is a constant. So an `int` here, which is C's `int64_t`, doesn't pass for a `long` on every machine, and `clong` does. A `string` passes for `char *`, `const char *` and [`SlString *`](#sloppys-own-strings-in-c), and an opaque type for `T *` and `const T *`.
 
 A parameter is compared with the type the header gives it, as what a call from here passes, and whatever C would convert with something lost is an error. With `fn write(to: cint, data: pointer Bytes, size: cint = lengthOf data): cssize`, where C has a `size_t`:
 
@@ -523,7 +547,7 @@ main.slop:2:43: error: `write` takes `size_t`, which is `unsigned long` for `siz
 ```
 
 - **A number** passes where every value of its type reaches C as it is. So `cint` passes for a `long`, and `clong` doesn't pass for an `int`, nor `cint` for an `unsigned int`. Any whole number passes for a `bool`, and all but 0 is `true`.
-- **A `string`** passes for a pointer to `char`, `unsigned char` or `void`, `const` or not. It passes for an [`SlString *`](#sloppys-own-strings-in-c) too.
+- **A `string`** passes for a pointer to `char`, `unsigned char` or `void`, `const` or not. It also passes for an `SlString *`.
 - **`pointer Bytes`** passes for the same, but only `const`. C that takes a plain `char *` may write there, and a `Bytes` can't change. What C writes into is `pointer MutBytes`, which passes for either.
 - **An `out` or an `inout`** passes for a pointer to its own type, of the same sign.
 - **An opaque type** passes for `T *`, `const T *` and a pointer to `void`.

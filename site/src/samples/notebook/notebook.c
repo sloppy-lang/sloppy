@@ -8,13 +8,18 @@ SlString *notebook_title(const SlString *note) {
     return sl_string_copy(note->bytes, end ? end - note->bytes : note->len);
 }
 
+static void release_kept(void) {
+    sl_release(kept);
+}
+
 void notebook_keep(SlString *note) {
+    if (!kept) sl_at_end(release_kept);
     sl_retain(note);
-    if (kept) sl_release(kept);
+    sl_release(kept);
     kept = note;
 }
 
 SlString *notebook_kept(void) {
-    if (kept) sl_retain(kept);
+    sl_retain(kept);
     return kept;
 }
