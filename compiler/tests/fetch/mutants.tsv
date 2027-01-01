@@ -70,9 +70,9 @@ two lengths	compiler/lib/fetch.c	if (h->has_length && parsed != h->content_lengt
 a status below 100	compiler/lib/fetch.c	if (d[9] < '1' || d[9] > '9' || d[10] < '0'	if (d[10] < '0'
 switching protocols	compiler/lib/fetch.c	if (c->head.status == 101 && !c->upgrade) {	if (false) {
 a body with no goodbye over TLS	compiler/lib/fetch.c	if (moved == MOVED_CUT_SHORT && conn->tls) {	if (false) {
-the pipe for a name stays open	compiler/runtime/tasks.c	    close(ends[0]);
-the other end of it stays open	compiler/runtime/tasks.c	    close(d->tell);
-a lookup is freed too early	compiler/runtime/tasks.c	if (waited == SL_FD_READY) d->drop = NULL;
+the pipe for a name stays open	compiler/rt/tasks/pool.odin	libc.close(hears)
+the other end of it stays open	compiler/rt/tasks/pool.odin	libc.close(l.tell)
+a lookup is freed too early	compiler/rt/tasks/pool.odin	if waited == .Ready do l.drop = nil
 nothing gets a turn	compiler/lib/fetch.c	if (c->burst < BURST_BYTES) return true;	return true;
 a query is shown	compiler/lib/fetch.c	while (path < u->target_len && c->url[u->target_at + path] != '?') path++;	path = u->target_len;
 a secret given as plain text is shown	compiler/lib/fetch.slop	if !isSecret(name) { return header }	return header

@@ -162,3 +162,8 @@ int64_t blob_kept_sum(void) { return blob_sum(kept); }
 
 /* A string is lent as C's own, which ends at a 0, so every string has one after its bytes, `Bytes` frozen from a `MutBytes` and then read as text too. */
 int64_t blob_text_length(const char *text) { return (int64_t)strlen(text); }
+
+/* Keeps where a `MutBytes` has its bytes, and says whether that's where a string has them: one that was frozen without a copy does. */
+static const void *noted;
+void blob_note(const uint8_t *data) { noted = data; }
+bool blob_is_noted(const char *text) { return text == noted; }

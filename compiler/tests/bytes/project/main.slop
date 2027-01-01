@@ -2,7 +2,7 @@
 // the task that lent them is cancelled, and C that breaks the rules. `../test.sh` runs it under ASan with leak checking and in --release, and with `middle`
 // or `keep` for what can't be caught in the same process.
 import blob { blob_sum, blob_length_or, blob_reversed, blob_filled, blob_unless_empty, blob_kept, blob_grown, blob_nothing, blob_slow_sum, blob_slow_reversed }
-import blob { blob_twice, blob_lent_back, blob_too_long, blob_from_the_middle, blob_keep, blob_kept_sum, blob_text_length }
+import blob { blob_twice, blob_lent_back, blob_too_long, blob_from_the_middle, blob_keep, blob_kept_sum, blob_text_length, blob_note, blob_is_noted }
 import blob { blob_malloced, blob_page_start, blob_freed, blob_grown_away, blob_many }
 import std/resilience { withTimeout }
 import std/tasks { catchPanic }
@@ -12,6 +12,13 @@ fn said<T>(f: mutable fn(): T): string {
     Ok(_) => "no panic"
     Err(e) => e.message
   }
+}
+
+// `data` in a `MutBytes` that nothing else holds, so it's frozen without a copy. C keeps where its bytes were before that.
+fn frozen(data: Bytes): Bytes {
+  let b = data.toMut()
+  blob_note(b)
+  return b.freeze()
 }
 
 // What a task that only waits saw while `work` ran, so a call on the pool is seen to leave the thread to it.
@@ -67,9 +74,8 @@ fn main(args: List<string>) {
   print("${blob_many(1000).at(0)} ${blob_many(1).at(0)}") // expect: 231 0
 
   // A `MutBytes` frozen without a copy, read as text and lent to C as a string, which ends at the 0 that every string has after it.
-  let typed = MutBytes.empty()
-  typed.pushAll("abc".toBytes())
-  print("${blob_text_length(typed.freeze().toText() ?? "")}") // expect: 3
+  let typed = frozen("abc".toBytes()).toText() ?? ""
+  print("${blob_text_length(typed)} ${blob_is_noted(typed)}") // expect: 3 true
 
   // As values, converted the same way.
   print("${[some, empty, big].map(blob_sum)[0]} ${[some].map(blob_reversed)[0].at(0)}") // expect: 258 255
@@ -115,12 +121,10 @@ fn main(args: List<string>) {
   print(said(() => blob_malloced(16))) // expect: `blob_malloced` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
   print(said(() => blob_malloced(1 << 20))) // expect: `blob_malloced` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
   print(said(() => blob_page_start())) // expect: `blob_page_start` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
-  let large = MutBytes.empty()
-  large.pushAll(blob_filled(6, 1 << 20))
-  let frozen = large.freeze()
-  print(said(() => blob_lent_back(frozen))) // expect: `blob_lent_back` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  let large = frozen(blob_filled(6, 1 << 20))
+  print(said(() => blob_lent_back(large))) // expect: `blob_lent_back` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
   print(said(() => blob_freed(8))) // expect: `blob_freed` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
   print(said(() => blob_freed(100000))) // expect: `blob_freed` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
   print(said(() => blob_grown_away())) // expect: `blob_grown_away` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
-  print("${frozen.length}") // expect: 1048576
+  print("${large.length}") // expect: 1048576
 }

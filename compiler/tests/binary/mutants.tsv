@@ -8,12 +8,12 @@ varint_goes_on	compiler/lib/binary.slop	if byte >= 0x80 { return Err(	if byte > 
 varint_overflows	compiler/lib/binary.slop	if byte > 1 { return Err(	if byte > 2 { return Err(
 varint_eleven_bytes	compiler/lib/binary.slop	if i == 9 {	if i == 10 {
 varint_written_short	compiler/lib/binary.slop	while left < 0 || left >= 128 {	while left < 0 || left > 128 {
-radix_one	compiler/runtime/sloppy.c	if (radix >= 2 && radix <= 36) return true;	if (radix >= 1 && radix <= 36) return true;
-radix_digit_past_it	compiler/runtime/sloppy.c	ok = digit < radix && 	ok = digit <= radix && 
-radix_times_overflows	compiler/runtime/sloppy.c	!__builtin_mul_overflow(value, radix, &value) &&	((value = (int64_t)((uint64_t)value * (uint64_t)radix)), true) &&
-radix_minus_overflows	compiler/runtime/sloppy.c	&& !__builtin_sub_overflow(value, digit, &value);	&& ((value = (int64_t)((uint64_t)value - (uint64_t)digit)), true);
-radix_positive_overflows	compiler/runtime/sloppy.c	if (ok && !negative) ok = !__builtin_sub_overflow((int64_t)0, value, &value);	if (ok && !negative) value = (int64_t)(0 - (uint64_t)value);
-radix_text_too_short	compiler/runtime/sloppy.c	char text[66]; /* 64 binary digits and a sign */	char text[64];
+radix_one	compiler/rt/core/numbers.odin	if radix >= 2 && radix <= 36 do return true	if radix >= 1 && radix <= 36 do return true
+radix_digit_past_it	compiler/rt/core/numbers.odin	if digit >= radix do return false	if digit > radix do return false
+radix_times_overflows	compiler/rt/core/numbers.odin	value, over = intrinsics.overflow_mul(value, radix)	value *= radix
+radix_minus_overflows	compiler/rt/core/numbers.odin	value, over = intrinsics.overflow_sub(value, digit)	value -= digit
+radix_positive_overflows	compiler/rt/core/numbers.odin	if value == min(i64) do return false
+radix_text_too_short	compiler/rt/core/numbers.odin	text: [65]u8 = --- // 64 binary digits and a sign	text: [64]u8 = ---
 part_varint_past_its_end	compiler/lib/binary.slop	if i >= left { break }	if self.at + i >= self.data.length { break }
 part_reads_past_its_end	compiler/lib/binary.slop	start: self.at, end: self.at + count }	start: self.at, end: self.data.length }
 part_counts_from_the_start	compiler/lib/binary.slop	return self.at -% self.start }	return self.at }

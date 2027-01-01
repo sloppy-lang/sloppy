@@ -9,7 +9,7 @@ short send counted as whole	compiler/lib/http.c	            len -= sent;	       
 refused not sent the other way	compiler/lib/http.c	            direct = false;	            return false;
 one piece edge	compiler/lib/http.c	    } else if (!kernel_sends(c) || size <= FILE_PIECE) {	    } else if (!kernel_sends(c) || size < FILE_PIECE) {
 rest of a piece from the start	compiler/lib/http.c	send_file_body(c, file, (int64_t)first, size - (int64_t)first, &deadline, &piece);	send_file_body(c, file, 0, size - (int64_t)first, &deadline, &piece);
-where sendfile stopped is lost	compiler/runtime/tasks.c	    s->at = (int64_t)at;	    (void)at;
+where sendfile stopped is lost	compiler/rt/tasks/send_file.odin	at^ = s.at
 upload range from the file's start	compiler/lib/fetch.c	            *from = f->from + (at - starts);	            *from = at - starts;
 upload body bytes taken for a file	compiler/lib/fetch.c	        if (at < starts) return NULL;	        if (at < starts && false) return NULL;
 upload short send counted as whole	compiler/lib/fetch.c	            *sent += (uint64_t)n;	            *sent += run;

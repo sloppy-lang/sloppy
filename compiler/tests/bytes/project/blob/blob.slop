@@ -24,4 +24,6 @@ extern "blob.h" {
   pub fn blob_keep(data: Bytes)
   pub fn blob_kept_sum(): int
   pub fn blob_text_length(text: string): int
+  pub fn blob_note(data: pointer MutBytes)
+  pub fn blob_is_noted(text: string): bool
 }

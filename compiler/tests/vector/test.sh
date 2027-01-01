@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# The vector code in runtime/sloppy_vector.h and lib/sl_crc32.h: tests/vector/unit.c, which runs each against its plain C, under ASan and UBSan and at -O2, then
-# tests/vector/run.slop through the libraries, under the sanitizers and in --release. Then that a program that doesn't import `gzip` or `binary` has no CRC in
-# it, and, where there's zig, that it all builds for ARM64 Linux, whose NEON code can only be compiled here, not run.
+# The code that uses vectors: tests/vector/unit.c, which runs lib/sl_crc32.h's against its plain C, under ASan and UBSan and at -O2, then tests/vector/run.slop,
+# which goes through the runtime's and the libraries', under the sanitizers and in --release. Then that a program that doesn't import `gzip` or `binary` has no CRC
+# in it, and, where there's zig, that it all builds for ARM64 Linux, whose NEON code can only be compiled here, not run.
 #
 #   tests/vector/test.sh --unit    only unit.c, which is what tests/vector/mutants.tsv needs
 #   tests/vector/test.sh --bench   also times tests/vector/bench.slop, which checks nothing, as the answer depends on what else is running
 #
-# For tests/mutate.sh, with the choice of the vector code and what it leaves to the plain C, which needs no compiler built. From compiler/:
+# For tests/mutate.sh, with the choice of the CRC's vector code and what it leaves to the plain C, which needs no compiler built. From compiler/:
 #   tests/mutate.sh --timeout 300 tests/vector/mutants.tsv -- tests/vector/test.sh --unit
 set -u
 guard_seconds=900
@@ -36,7 +36,7 @@ unit() { # what to call it, then the flags
     nice -n 19 "$work/unit" >"$work/unit.out" 2>&1
     local code=$?
     if [ "$code" -eq 0 ] && grep -q '^all passed$' "$work/unit.out" && quiet "$work/unit.out"; then
-        pass "$what: $(head -1 "$work/unit.out"), $(grep ' comparisons$' "$work/unit.out")"
+        pass "$what: $(grep ' comparisons$' "$work/unit.out")"
     else
         fail "$what: exit code $code"
         grep -v '^ok ' "$work/unit.out" | sed 's/^/  | /' | tail -30

@@ -1,6 +1,6 @@
 # For tests/mutate.sh, with what tests/net/test.sh checks: how closing a half of a split connection, or stopping its reader, reaches a task on another thread, what
 # a write that stopped part-way leaves behind, and when TLS's goodbye is said. Most were defects an independent review found, put back. One build is enough to catch
-# them, and the sanitizers add nothing here. A late wake from closing is stopped twice, by its epoch in runtime/tasks.c and by connect looking again after a wake,
+# them, and the sanitizers add nothing here. A late wake from closing is stopped twice, by its epoch in rt/tasks and by connect looking again after a wake,
 # so taking out either alone changes nothing a test can see: halves.slop's test of it fails only with both gone, which was checked by hand.
 #   tests/mutate.sh --timeout 1500 tests/net/mutants.tsv -- bash -c 'mkdir -p build && nice -n 19 flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && kit/build.sh && SLOPPY_NET_FLAVOURS=--release tests/net/test.sh'
 a_close_wakes_nobody	compiler/lib/sl_net.c	        if (threads[side]) sl_fd_wake(threads[side], sp->fd, side == 1, epochs[side]);	        if (threads[side] && sp->fd < 0) sl_fd_wake(threads[side], sp->fd, side == 1, epochs[side]);
@@ -12,7 +12,7 @@ the_goodbye_doesnt_wait_for_the_write_in_flight	compiler/lib/net.slop	    if tur
 a_stopped_reader_counts_as_reading	compiler/lib/sl_net.c	    const uint64_t until = sl_now_ns() + 1000000000ull;	    const uint64_t until = 0;
 split_forgets_a_write_was_cut	compiler/lib/sl_net.c	    w->cut = s->cut;	    w->cut = false;
 a_whole_connection_writes_after_a_cut	compiler/lib/sl_net.c	    if (cut_before(s)) return false;	    if (s->split && cut_before(s)) return false;
-a_wake_for_another_core_stays_here	compiler/runtime/tasks.c	    if (thread == &sched) {	    if (thread) {
+a_wake_for_another_core_stays_here	compiler/rt/tasks/descriptors.odin	if thread == &scheduler do fd_wake_parked(fd, write, epoch)	if thread != nil do fd_wake_parked(fd, write, epoch)
 the_goodbye_after_the_socket_is_shut	compiler/lib/sl_net.c	        if (!atomic_load(&sp->cut)) sl_net_tls_ops->finish(sp->tls);	        sl_io_shutdown(sp->fd, SHUT_WR); if (!atomic_load(&sp->cut)) sl_net_tls_ops->finish(sp->tls);
 a_cancelled_task_half_closes	compiler/lib/net.slop	  defer {	  if true {
 tls_starts_after_a_cut_write	compiler/lib/sl_net.c	    if (s->fd >= 0 && cut_before(s)) return false;	    if (s->fd < 0 && cut_before(s)) return false;

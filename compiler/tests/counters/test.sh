@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# `sloppy test --counters` and `--bench`: runtime/counters.c on its own under ASan and UBSan with leak checking, the kernel refusing it through a seccomp
-# filter, and test programs that count. Counts vary from run to run, so what's checked is their shape and that they're sane, never what they come to.
-#
-#   tests/counters/test.sh --unit    only the module on its own, which is what tests/counters/mutants.tsv needs
+# `sloppy test --counters` and `--bench`: test programs that count, and the kernel refusing it through a seccomp filter. Counts vary from run to run, so
+# what's checked is their shape and that they're sane, never what they come to. The arithmetic, and counting itself, are for rt/counters' own tests.
 set -u
 guard_seconds=900
 . "$(dirname "$0")/../guard.sh"
@@ -20,45 +18,23 @@ here=tests/counters
 cc=${SLOPPY_CC:-clang}
 strict=-Werror
 [ -n "${SLOPPY_CC:-}" ] && strict=
-"$cc" -g -O1 -Wall -Wextra $strict -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -pthread "$here/unit.c" -o "$work/unit" -lm || exit 1
 "$cc" -O2 -Wall $strict "$here/refuse.c" -o "$work/refuse" || exit 1
 "$work/refuse" true || skip_all "this kernel won't take a seccomp filter, which the refusals are checked with"
 
-# The kernel may not let this machine count, as in a container: then only what it says about that can be checked.
+# The kernel may not let this machine count, as in a container: then only what it says about that can be checked. Where the setting allows it, the CPU's
+# counters are there and nothing filters system calls, a refusal is the runtime's own doing.
+echo 'test "counts" {}' >"$work/probe.slop"
+build/sloppy test --counters --machine "$work/probe.slop" >"$work/probe" 2>&1
 counting=true
-"$work/unit" probe >"$work/probe" 2>&1 || counting=false
-
-ASAN_OPTIONS=detect_leaks=1 "$work/refuse" "$work/unit" refused >"$work/refused" 2>&1
-code=$?
-if [ "$code" -eq 0 ] && grep -q '^all passed$' "$work/refused"; then
-    pass "the module, refused by the kernel: $(grep -c '^ok ' "$work/refused") checks"
-else
-    fail "the module, refused by the kernel: exit code $code"
-    sed 's/^/  | /' "$work/refused" | tail -20
-fi
-# Where the setting allows it, the CPU's counters are there and nothing filters system calls, a refusal is the module's own doing.
-allowed=false
-if [ "$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo 9)" -le 2 ] && ls /sys/bus/event_source/devices/cpu*/events/instructions >/dev/null 2>&1 && grep -q '^Seccomp:[[:space:]]*0$' /proc/self/status; then
-    allowed=true
-fi
-if ! $counting; then
-    if $allowed; then
-        fail "this machine allows counting, and the module couldn't: $(cat "$work/probe")"
+refusal=$(sed -n 's/^counters\t.*\trefused=//p' "$work/probe")
+if [ -n "$refusal" ]; then
+    counting=false
+    if [ "$(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null || echo 9)" -le 2 ] && ls /sys/bus/event_source/devices/cpu*/events/instructions >/dev/null 2>&1 && grep -q '^Seccomp:[[:space:]]*0$' /proc/self/status; then
+        fail "this machine allows counting, and a test program couldn't: $refusal"
     else
-        skip "counting itself, as this machine doesn't: $(cat "$work/probe")"
+        skip "counting itself, as this machine doesn't: $refusal"
     fi
 fi
-if $counting; then
-    ASAN_OPTIONS=detect_leaks=1 nice -n 19 "$work/unit" >"$work/unit.out" 2>&1
-    code=$?
-    if [ "$code" -eq 0 ] && grep -q '^all passed$' "$work/unit.out"; then
-        pass "the module on its own, from one thread and nine: $(grep -c '^ok ' "$work/unit.out") checks"
-    else
-        fail "the module on its own: exit code $code"
-        grep -v '^ok ' "$work/unit.out" | sed 's/^/  | /' | tail -30
-    fi
-fi
-[ "${1:-}" = --unit ] && finish_tests
 
 sanitizers() { # a file, which has to have nothing from a sanitizer or the leak check in it
     ! grep -q 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked ' "$1"
@@ -144,18 +120,17 @@ check "and on each line for a program, with the times still there" awk -F'\t' '
     $1 == "bench" { if ($0 !~ /\tns=[0-9.]+\t/ || $0 !~ /\trefused=/) exit 1; n++ }
     END { exit n != 3 }' "$work/refused-machine"
 
-# A library's C is compiled on its own, and the program's file then has fewer system headers before the counters' own, which mustn't make them hidden.
+# With a library's own C linked in.
 build/sloppy test --counters "$here/library.slop" >"$work/library" 2>&1
 is "a test with a library's own C links and runs with --counters" 0 "$?"
 build/sloppy test --bench "$here/library.slop" >"$work/library-bench" 2>&1
 is "and with --bench" 0 "$?"
 
-# Nothing of it anywhere else, by what each program links. A test runner refers to the counters weakly, which nm lists too, so only what's defined
-# counts.
+# Nothing of it is in any other program.
 tests=$(built_test_program build/sloppy "$here/sums.slop" "$work/symbols")
-check "a test program built without either has none of it" sh -c "[ -n '$tests' ] && nm --defined-only '$tests' | grep -q ' T main\$' && ! nm --defined-only '$tests' | grep -q 'perf_event\|sl_bench_start\|sl_counters'"
+check "a test program built without either has none of it" sh -c "[ -n '$tests' ] && nm --defined-only '$tests' | grep -q ' T main\$' && ! nm --defined-only '$tests' | grep -q 'counters::\|sl_bench_\|sl_test_counters'"
 build/sloppy build -o "$work/plain" tests/image/plain.slop >"$work/plain.log" 2>&1
-check "and neither has a program" sh -c "nm --defined-only '$work/plain' | grep -q ' T main\$' && ! nm --defined-only '$work/plain' | grep -q 'perf_event\|sl_bench\|sl_counters'"
+check "and neither has a program" sh -c "nm --defined-only '$work/plain' | grep -q ' T main\$' && ! nm --defined-only '$work/plain' | grep -q 'counters::\|suite::\|sl_bench_\|sl_test_main'"
 build/sloppy test --bench --jobs 2 "$here/sums.slop" >"$work/jobs" 2>&1
 is "--bench refuses --jobs" 2 "$?"
 check "and says why" grep -q 'one benchmark at a time' "$work/jobs"

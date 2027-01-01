@@ -76,7 +76,7 @@ done
 # What a program pays: a checksum alone needs no tasks and none of gzip.
 printf 'import std/binary\n\nfn main() {\n  print("${binary.crc32(Bytes("123456789"))}")\n}\n' >"$work/sum.slop"
 carried build/sloppy "$work/sum.slop" "$work/sum.carries"
-check "a program with only a checksum has no gzip in it" sh -c "[ -s '$work/sum.carries' ] && ! grep -q 'sl_gzip\|sl_inflate\|^sym main_task$' '$work/sum.carries'"
+check "a program with only a checksum has no gzip in it" sh -c "[ -s '$work/sum.carries' ] && ! grep -q 'sl_gzip\|sl_inflate\|^sym tasks::' '$work/sum.carries'"
 
 if [ "$failures" -gt 0 ]; then
     echo "FAILED tests/deflate: $failures"

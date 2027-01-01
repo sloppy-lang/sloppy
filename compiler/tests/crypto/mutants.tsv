@@ -33,15 +33,15 @@ hash_length_without_the_key_block	compiler/lib/sl_crypto.c	const uint64_t bits =
 sha384_starts_as_sha512	compiler/lib/sl_crypto.c	static const Hash SHA384 = {128, 48, START384, mix_sha512};	static const Hash SHA384 = {128, 48, START512, mix_sha512};
 pbkdf2_block_number_little_endian	compiler/lib/sl_crypto.c	first[salt->len + i] = (unsigned char)((uint64_t)n >> (24 - i * 8));	first[salt->len + i] = (unsigned char)((uint64_t)n >> (i * 8));
 pbkdf2_an_iteration_short	compiler/lib/sl_crypto.c	for (int64_t i = 1; i < iterations; i++) {	for (int64_t i = 2; i < iterations; i++) {
-unbase_stray_bits_taken	compiler/runtime/sloppy.c	!= 0) return -((n - 1) * 8 + SL_STRAY_BITS);	!= 0 && bits > 8) return -((n - 1) * 8 + SL_STRAY_BITS);
-unbase_any_amount_of_padding	compiler/runtime/sloppy.c	if (n < len && (n % group == 0 || len - n != group - n % group)) return -(n * 8 + SL_BAD_PADDING);	if (n < len && n % group == 0) return -(n * 8 + SL_BAD_PADDING);
-unbase_padding_alone	compiler/runtime/sloppy.c	if (n < len && (n % group == 0 || len - n != group - n % group)) return -(n * 8 + SL_BAD_PADDING);	if (n < len && len - n != group - n % group) return -(n * 8 + SL_BAD_PADDING);
-unbase_more_after_padding	compiler/runtime/sloppy.c	if (in[i] != '=') return -(i * 8 + SL_BAD_PADDING);	if (in[i] != '=') break;
-unbase_an_impossible_length	compiler/runtime/sloppy.c	if (bits >= width) return -(n * 8 + SL_CUT_SHORT);	if (bits > width) return -(n * 8 + SL_CUT_SHORT);
-hex_takes_padding	compiler/runtime/sloppy.c	const bool padded = kind != 4;	const bool padded = true;
-unbase_a_whole_group_unchecked	compiler/runtime/sloppy.c	if ((a | b | c | d) & wrong) break;	if ((a | b | c) & wrong) break;
-unhex_a_whole_pair_unchecked	compiler/runtime/sloppy.c	if ((a | b) & wrong) break;	if (a & wrong) break;
-base64url_in_the_other_alphabet	compiler/runtime/sloppy.c	const unsigned char wrong = kind == 7 ? 0x40 : 0x80;	const unsigned char wrong = 0x80;
+unbase_stray_bits_taken	compiler/rt/core/encodings.odin	if held & (1 << bits - 1) != 0 do return 0, .Stray_Bits, n - 1	if held & (1 << bits - 1) != 0 && bits > 8 do return 0, .Stray_Bits, n - 1
+unbase_any_amount_of_padding	compiler/rt/core/encodings.odin	if n < len(text) && (n % group == 0 || len(text) - n != group - n % group) do	if n < len(text) && n % group == 0 do
+unbase_padding_alone	compiler/rt/core/encodings.odin	if n < len(text) && (n % group == 0 || len(text) - n != group - n % group) do	if n < len(text) && len(text) - n != group - n % group do
+unbase_more_after_padding	compiler/rt/core/encodings.odin	if c != '=' do return 0, .Bad_Padding, n + i	if c != '=' do break
+unbase_an_impossible_length	compiler/rt/core/encodings.odin	if bits >= width do return 0, .Cut_Short, n	if bits > width do return 0, .Cut_Short, n
+hex_takes_padding	compiler/rt/core/encodings.odin	!(text[n] == '=' && encoding != .Hex)	text[n] != '='
+unbase_a_whole_group_unchecked	compiler/rt/core/encodings.odin	if a | b | c | d >= NOT do break	if a | b | c >= NOT do break
+unhex_a_whole_pair_unchecked	compiler/rt/core/encodings.odin	if a | b >= NOT do break	if a >= NOT do break
+base64url_in_the_other_alphabet	compiler/rt/core/encodings.odin	0 ..< '-' = NOT, '-' = 256 + '-' - 62, '.' ..= '/' = NOT,	0 ..< '+' = NOT, '+' = 256 + '+' - 62, ',' = NOT, '-' = 256 + '-' - 62, '.' = NOT, '/' = 256 + '/' - 63,
 sha1_rotates_by_29	compiler/lib/sl_sha1.h	c = b << 30 | b >> 2;	c = b << 29 | b >> 3;
 pieces_any_digest_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(self.finish(), expected)	return sl_crypto_equal(self.finish(), expected) || expected.length == 64
 pieces_added_after_the_end	compiler/lib/crypto.slop	if self.finished { panic("this hasher has finished, so	if false { panic("this hasher has finished, so
@@ -58,6 +58,6 @@ pieces_held_filled_a_byte_short	compiler/lib/sl_crypto.c	const int64_t fits = bl
 file_offset_past_its_end_taken	compiler/lib/crypto.slop	  if offset > size {	  if offset > size + 1 {
 file_run_past_its_length	compiler/lib/sl_crypto.c	const size_t want = (size_t)(most < HASHED_RUN ? most : HASHED_RUN);	const size_t want = (size_t)HASHED_RUN;
 file_opened_without_its_kind_checked	compiler/lib/sl_crypto.c	} else if (!S_ISREG(found.st_mode)) {	} else if (false) {
-hex_low_digit_in_capitals	compiler/runtime/sloppy.c	out[i * 2 + 1] = (char)(low + (low < 10 ? '0' : 'a' - 10));	out[i * 2 + 1] = (char)(low + (low < 10 ? '0' : 'A' - 10));
-base64url_last_letter_dropped	compiler/runtime/sloppy.c	if (i + 1 < len) *to++ = alphabet[group >> 6 & 63];	if (i + 2 < len) *to++ = alphabet[group >> 6 & 63];
-base32_a_whole_group_a_bit_off	compiler/runtime/sloppy.c	group >> (35 - 5 * k) & 31	group >> (34 - 5 * k) & 31
+hex_low_digit_in_capitals	compiler/rt/core/encodings.odin	digit(b >> 4), digit(b & 15)	digit(b >> 4), (b & 15) + (b & 15 < 10 ? '0' : 'A' - 10)
+base64url_last_letter_dropped	compiler/rt/core/encodings.odin	if len(bytes) == 2 do text[2] = alphabet[group >> 6 & 63]	if len(bytes) == 3 do text[2] = alphabet[group >> 6 & 63]
+base32_a_whole_group_a_bit_off	compiler/rt/core/encodings.odin	group >> uint(35 - 5 * i) & 31	group >> uint(34 - 5 * i) & 31

@@ -25,4 +25,6 @@ SlBytes blob_grown_away(void);
 void blob_keep(SlBytes data);
 int64_t blob_kept_sum(void);
 int64_t blob_text_length(const char *text);
+void blob_note(const uint8_t *data);
+bool blob_is_noted(const char *text);
 #endif

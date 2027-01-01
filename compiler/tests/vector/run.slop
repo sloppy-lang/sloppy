@@ -1,5 +1,5 @@
 // What the vector code is behind, as a program sees it: JSON strings with something to escape at every place, text checked as UTF-8 around the edges of a vector,
-// and checksums in pieces. tests/vector/unit.c compares the C with its plain version directly; this is the same thing through the library.
+// and checksums in pieces. The tests in rt/core and tests/vector/unit.c compare it with plain code directly; this is the same thing through the library.
 import std/binary
 import std/gzip
 import std/json

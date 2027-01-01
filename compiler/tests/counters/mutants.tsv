@@ -1,24 +1,24 @@
-# For tests/mutate.sh, with the module's own checks, which need no compiler built:
-#   tests/mutate.sh --timeout 300 tests/counters/mutants.tsv -- tests/counters/test.sh --unit
-scaled_the_wrong_way	compiler/runtime/counters.c	group->scaled[k] += (double)value * ((double)enabled / (double)running);	group->scaled[k] += (double)value * ((double)running / (double)enabled);
-never_scaled	compiler/runtime/counters.c	group->scaled[k] += (double)value * ((double)enabled / (double)running);	group->scaled[k] += (double)value;
-times_not_summed_over_threads	compiler/runtime/counters.c	    group->enabled += enabled;	    group->enabled = enabled;
-a_missing_event_takes_a_place	compiler/runtime/counters.c	        if (!group->have[k]) continue;
-a_short_read_is_taken	compiler/runtime/counters.c	    if (events > SL_COUNT_PER_GROUP || words < 3 + events) return;	    if (events > SL_COUNT_PER_GROUP) return;
-cycles_over_instructions	compiler/runtime/counters.c	share_of(c, 0, SL_COUNT_INSTRUCTIONS, SL_COUNT_CYCLES, &f.ipc)	share_of(c, 0, SL_COUNT_CYCLES, SL_COUNT_INSTRUCTIONS, &f.ipc)
-cache_misses_per_100	compiler/runtime/counters.c	        f.cache_mpki *= 1000;	        f.cache_mpki *= 100;
-branch_misses_per_one	compiler/runtime/counters.c	        f.branch_mpki *= 1000;
-l1_misses_per_instruction	compiler/runtime/counters.c	share_of(c, 1, SL_COUNT_L1D_MISSES, SL_COUNT_L1D_LOADS, &f.l1d_miss_share)	share_of(c, 1, SL_COUNT_L1D_MISSES, SL_COUNT_INSTRUCTIONS, &f.l1d_miss_share)
-branch_share_of_instructions	compiler/runtime/counters.c	share_of(c, 1, SL_COUNT_BRANCH_MISSES, SL_COUNT_BRANCHES, &f.branch_miss_share)	share_of(c, 1, SL_COUNT_BRANCH_MISSES, SL_COUNT_INSTRUCTIONS, &f.branch_miss_share)
-a_group_that_never_ran_has_totals	compiler/runtime/counters.c	c->groups[g].have[i] && c->groups[g].running > 0	c->groups[g].have[i]
-counted_is_the_most	compiler/runtime/counters.c	        if (share < f.counted) f.counted = share;	        if (share > f.counted) f.counted = share;
-never_said_to_be_scaled	compiler/runtime/counters.c	        if (group->running < group->enabled) f.scaled = true;	        if (group->running > group->enabled) f.scaled = true;
-every_short_test_never_ran	compiler/runtime/counters.c	group->running == 0 && group->enabled >= 50000000	group->running == 0
-a_run_is_the_whole	compiler/runtime/counters.c	            f.total[kind] = group->scaled[at] / per;	            f.total[kind] = group->scaled[at];
-other_threads_left_out	compiler/runtime/counters.c	            if (tid > 0 && tid != self) open_another(c, tid);	            if (tid > 0 && tid == self) open_another(c, tid);
-no_inherit	compiler/runtime/counters.c	    attr.inherit = 1;	    attr.inherit = 0;
-the_kernel_counted_too	compiler/runtime/counters.c	    attr.exclude_kernel = 1;	    attr.exclude_kernel = 0;
-descriptors_kept	compiler/runtime/counters.c	    for (int i = 0; i < c->fd_count; i++) close(c->fds[i]);
-paranoid_2_blamed	compiler/runtime/counters.c	        if (paranoid >= 3)	        if (paranoid >= 2)
-the_middle_of_an_even_count	compiler/runtime/counters.c	    *middle = n % 2 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;	    *middle = sorted[n / 2];
-the_middle_half_from_the_least	compiler/runtime/counters.c	    *low = sorted[(n + 1) / 4];	    *low = sorted[0];
+# For tests/mutate.sh, with rt/counters' own tests, which need no compiler built, on a machine that lets a process count:
+#   tests/mutate.sh --timeout 300 tests/counters/mutants.tsv -- bash -c 'mkdir -p build && odin test rt/counters -microarch:x86-64 -out:build/counters_tests'
+scaled_the_wrong_way	compiler/rt/counters/counters.odin	group.scaled[kind] += f64(left[0]) * (f64(enabled) / f64(running))	group.scaled[kind] += f64(left[0]) * (f64(running) / f64(enabled))
+never_scaled	compiler/rt/counters/counters.odin	group.scaled[kind] += f64(left[0]) * (f64(enabled) / f64(running))	group.scaled[kind] += f64(left[0])
+times_not_summed_over_threads	compiler/rt/counters/counters.odin	group.enabled += enabled	group.enabled = enabled
+a_missing_event_takes_a_place	compiler/rt/counters/counters.odin	if kind not_in group.has || len(left) == 0 do continue	if len(left) == 0 do continue
+a_short_read_is_taken	compiler/rt/counters/counters.odin	if events > len(kinds) || u64(len(read)) < 3 + events do return	if events > len(kinds) do return
+cycles_over_instructions	compiler/rt/counters/counters.odin	share(first, .Instructions, .Cycles)	share(first, .Cycles, .Instructions)
+cache_misses_per_100	compiler/rt/counters/counters.odin	figures.cache_misses = misses * 1000	figures.cache_misses = misses * 100
+branch_misses_per_one	compiler/rt/counters/counters.odin	figures.branch_misses = misses * 1000	figures.branch_misses = misses
+l1_misses_per_instruction	compiler/rt/counters/counters.odin	share(second, .L1_Misses, .L1_Loads)	share(second, .L1_Misses, .Instructions)
+branch_share_of_instructions	compiler/rt/counters/counters.odin	share(second, .Branch_Misses, .Branches)	share(second, .Branch_Misses, .Instructions)
+a_group_that_never_ran_has_totals	compiler/rt/counters/counters.odin	do if kind in group.has && group.running > 0 {	do if kind in group.has {
+counted_is_the_most	compiler/rt/counters/counters.odin	figures.counted = min(figures.counted,	figures.counted = max(figures.counted,
+never_said_to_be_scaled	compiler/rt/counters/counters.odin	figures.scaled ||= group.running < group.enabled	figures.scaled ||= group.running > group.enabled
+every_short_test_never_ran	compiler/rt/counters/counters.odin	group.running == 0 && group.enabled >= 50_000_000	group.running == 0
+a_run_is_the_whole	compiler/rt/counters/counters.odin	figures.totals[kind] = group.scaled[kind] / runs	figures.totals[kind] = group.scaled[kind]
+other_threads_left_out	compiler/rt/counters/perf_linux.odin	if thread > 0 && thread != self do open(c, thread)	if thread > 0 && thread == self do open(c, thread)
+no_inherit	compiler/rt/counters/perf_linux.odin	flags       = {.Inherit, .Exclude_Kernel, .Exclude_HV},	flags       = {.Exclude_Kernel, .Exclude_HV},
+the_kernel_counted_too	compiler/rt/counters/perf_linux.odin	flags       = {.Inherit, .Exclude_Kernel, .Exclude_HV},	flags       = {.Inherit, .Exclude_HV},
+descriptors_kept	compiler/rt/counters/perf_linux.odin	do if descriptor >= 0 do linux.close(linux.Fd(descriptor))	do if descriptor < 0 do linux.close(linux.Fd(descriptor))
+paranoid_2_blamed	compiler/rt/counters/perf_linux.odin	if setting >= 3 do how =	if setting >= 2 do how =
+the_middle_of_an_even_count	compiler/rt/counters/bench.odin	middle = times[n / 2] if n % 2 == 1 else (times[n / 2 - 1] + times[n / 2]) / 2,	middle = times[n / 2],
+the_middle_half_from_the_least	compiler/rt/counters/bench.odin	low = times[(n + 1) / 4],	low = times[0],
