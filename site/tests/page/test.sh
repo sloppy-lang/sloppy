@@ -49,6 +49,7 @@ not_as_natively() { # the sample
     cores | cores_shared) echo "101 sloppy: WebAssembly has no threads for other cores, so \`parallel\` and \`parallelMap\` can't run there yet" ;;
     zones) echo "1 error: there's no time zone called \`Europe/Oslo\`" ;;
     zoned_sql) echo "1 error: \"there's no time zone called \`Europe/Oslo\`\"" ;;
+    past_memory) printf '134 134217729 items\nunreachable' ;;
     esac
 }
 

@@ -1,0 +1,23 @@
+// A sort whose keys take more than 4 GB, which is as far as an address reaches as WebAssembly. Each item has 16 bytes and its key,
+// so here they take 4 GB and 32 bytes, and in the 32 bits that `malloc` is asked in there, that's room for one. So a page has to end
+// before the first key, as it does without memory. Natively there's room, and the first key ends the program, so that it's never used.
+
+import std/decimal { Decimal }
+
+fn main() {
+  let price: Decimal = 12.5
+  // A list doubles the room that it has. From 9 this one's comes to 151 MB. From an empty list's 4 it would be 256, and a page hasn't got
+  // that and the 128 before it.
+  let flags = [true, true, true, true, true, true, true, true].toMut()
+  while flags.length < 134217729 {
+    flags.push(true)
+  }
+  print("${flags.length} items")
+  let sorted = flags.sortedBy(flag => {
+    if flag {
+      panic("there's room for the keys")
+    }
+    price
+  })
+  print("${sorted.length}")
+}

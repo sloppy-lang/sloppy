@@ -432,6 +432,15 @@ ll_to_c :: proc(w: ^Lab_LL, v: LL_Val, c_type: string) -> LL_Val {
 	return v
 }
 
+// The size of a buffer, for a `size_t` of wasm32. Cut to 32 bits, one of over 4 GB could be a small one, and the program would write
+// past what it got. So that's made the largest there is, which `malloc` never has, and the program ends as it does without memory.
+@(private = "file")
+ll_size_to_c :: proc(w: ^Lab_LL, size: LL_Val) -> LL_Val {
+	word := ll_as(w, size, .I64)
+	past := ll_make(w, .I1, "icmp ugt i64 %s, 4294967295", word.name)
+	return ll_make(w, .I64, "select i1 %s, i64 4294967295, i64 %s", past.name, word.name)
+}
+
 @(private = "file")
 ll_call :: proc(w: ^Lab_LL, ins: ^Lab_ABI_Inst) -> LL_Val {
 	sig := ins.callee
@@ -485,6 +494,7 @@ ll_call :: proc(w: ^Lab_LL, ins: ^Lab_ABI_Inst) -> LL_Val {
 		b := strings.builder_make()
 		given := 0
 		returned: string // where a struct C gives back is
+		sized := name == "sl_buf_alloc" || name == "sl_buf_grow" // what they take last is a size that the program works out
 		for _, i in c.params {
 			if i > 0 do strings.write_string(&b, ", ")
 			if c.sret && i == 0 {
@@ -498,7 +508,9 @@ ll_call :: proc(w: ^Lab_LL, ins: ^Lab_ABI_Inst) -> LL_Val {
 				given += words
 				continue
 			}
-			x := ll_to_c(w, args[given], c.params[i])
+			word := args[given]
+			if sized && i == len(c.params) - 1 do word = ll_size_to_c(w, word)
+			x := ll_to_c(w, word, c.params[i])
 			given += 1
 			words := strings.split(c.params[i], " ", context.temp_allocator)
 			fmt.sbprintf(&b, "%s", ll_type(x.ty, x.agg))
