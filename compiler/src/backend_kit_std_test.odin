@@ -47,7 +47,19 @@ kit_has_what_std_links :: proc(t: ^testing.T, kit: string, env: []string, log: s
 		testing.expectf(t, err == nil && state.exit_code == 0, "exit %d, %v:\n%s%s", state.exit_code, err, string(stdout), string(stderr))
 	}
 	prepare(t, kit, env)
-	testing.expect(t, clang_starts(log) > 1)
+	made, _ := os.read_entire_file(log, context.allocator)
+	_ = os.remove(log)
+	commands := strings.split_lines(strings.trim_space(string(made)))
+	testing.expect(t, len(commands) > 1)
+	// None of it links a program, as the kit's own clang has no sanitizer's runtime to link with.
+	for command in commands {
+		links := true
+		for word in strings.fields(command) do switch word {
+		case "-c", "-S", "-E", "-M", "-fsyntax-only", "-dumpmachine", "--version": links = false
+		case: if strings.has_prefix(word, "-print-") do links = false
+		}
+		testing.expectf(t, !links, "preparing C linked a program: clang %s", command)
+	}
 
 	linked := make([dynamic]string)
 	headers := make(map[string][dynamic]string) // of a C file's library, by the C file

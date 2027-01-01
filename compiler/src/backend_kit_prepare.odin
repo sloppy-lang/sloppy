@@ -852,23 +852,7 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 		k.problem = fmt.aprintf("can't write %s", source)
 		return
 	}
-	said: string
-	if lab_target.triple != "" {
-		said = kit_layouts_unrun(k, flags, source) or_return
-	} else {
-		program := fmt.tprintf("%s/layouts", k.work)
-		command := make([dynamic]string, context.temp_allocator)
-		append(&command, k.clang)
-		append(&command, ..flags)
-		append(&command, source, "-o", program)
-		// A kit with a linker of its own links this with it too, so a machine with clang and no other linker can measure.
-		if kit_beside && kit_dir != "" && path_exists(fmt.tprintf("%s/ld.lld", kit_dir)) {
-			append(&command, "-fuse-ld=lld", fmt.tprintf("--ld-path=%s/ld.lld", kit_dir))
-		}
-		kit_run(k, command[:]) or_return
-		said = kit_run(k, {program}) or_return
-	}
-	numbers := strings.split(said, "\n", context.temp_allocator)
+	numbers := kit_layout_numbers(k, flags, source) or_return
 	next := 0
 	typedef_view := typedefs
 	for row in rows {
@@ -892,10 +876,11 @@ kit_struct_facts :: proc(k: ^Kit_Prep, flags: []string, prelude: string, tu: Kit
 	return lines, true
 }
 
-// What the layouts program would print, for a target it can't run on: each of its numbers is a constant C works out, which clang's IR has
-// as the arguments of its printf calls, in their order. One without any prints "0".
+// What each printf of the layouts program would print, without linking or running it: its numbers are constants C works out, which clang's IR has as
+// the arguments of the call. A target's program can't run here, and a sanitizer's needs a runtime that the kit's own clang doesn't have.
+// A call with no number prints "0".
 @(private = "file")
-kit_layouts_unrun :: proc(k: ^Kit_Prep, flags: []string, source: string) -> (said: string, ok: bool) {
+kit_layout_numbers :: proc(k: ^Kit_Prep, flags: []string, source: string) -> (said: []string, ok: bool) {
 	ir := fmt.tprintf("%s/layouts.ll", k.work)
 	command := make([dynamic]string, context.temp_allocator)
 	append(&command, k.clang)
@@ -907,11 +892,12 @@ kit_layouts_unrun :: proc(k: ^Kit_Prep, flags: []string, source: string) -> (sai
 		k.problem = fmt.aprintf("can't read %s", ir)
 		return
 	}
-	out := strings.builder_make(context.temp_allocator)
+	out := make([dynamic]string, context.temp_allocator)
 	for line in strings.split_lines(string(text), context.temp_allocator) {
 		at := strings.index(line, "@printf(")
 		if at < 0 || !strings.contains(line, "call ") do continue
-		args := strings.split(strings.trim_suffix(strings.trim_space(line[at + len("@printf("):]), ")"), ",", context.temp_allocator)
+		given, _, _ := strings.partition(line[at + len("@printf("):], ")") // `-g` puts the line it's at after the call
+		args := strings.split(given, ",", context.temp_allocator)
 		numbers := make([dynamic]string, context.temp_allocator)
 		for arg in args[1:] {
 			words := strings.fields(arg, context.temp_allocator)
@@ -921,10 +907,9 @@ kit_layouts_unrun :: proc(k: ^Kit_Prep, flags: []string, source: string) -> (sai
 			}
 			append(&numbers, words[len(words) - 1])
 		}
-		strings.write_string(&out, len(numbers) == 0 ? "0" : strings.join(numbers[:], " ", context.temp_allocator))
-		strings.write_byte(&out, '\n')
+		append(&out, len(numbers) == 0 ? "0" : strings.join(numbers[:], " ", context.temp_allocator))
 	}
-	return strings.to_string(out), true
+	return out[:], true
 }
 
 @(private = "file")
