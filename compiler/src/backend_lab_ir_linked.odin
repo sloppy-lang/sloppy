@@ -51,12 +51,20 @@ has_what_nothing_else_does :: proc(choice: ^Lab_IR_Choice, o: ^Lab_IR_Object) ->
 
 // What there is to choose from. A file that several packages link is in the program once, as the first of them has it.
 lab_ir_choice :: proc(prepared: []Lab_IR_Prepared) -> (choice: Lab_IR_Choice) {
-	for &p, i in prepared {
-		again := false
-		if p.linked do for other in prepared[:i] do again ||= other.linked && other.source == p.source
-		for &o in p.objects do if !again || o.name != LAB_IR_FILE_OBJECT do append(&choice.objects, Lab_IR_Chosen{object = &o, from = &p})
+	for &p, i in prepared do for &o in p.objects {
+		before := false
+		for &other in prepared[:i] do for &theirs in other.objects do before ||= is_same_object(&p, &o, &other, &theirs)
+		if !before do append(&choice.objects, Lab_IR_Chosen{object = &o, from = &p})
 	}
 	return
+}
+
+// Whether two packages have one object between them: what a file that both link is compiled to, and where one preparation of the file is for both, as std's
+// packages are in one directory, what was made beside it too.
+@(private = "file")
+is_same_object :: proc(p: ^Lab_IR_Prepared, o: ^Lab_IR_Object, other: ^Lab_IR_Prepared, theirs: ^Lab_IR_Object) -> bool {
+	if o.path == theirs.path do return true
+	return p.linked && other.linked && o.name == LAB_IR_FILE_OBJECT && theirs.name == LAB_IR_FILE_OBJECT && p.source == other.source
 }
 
 lab_ir_choose :: proc(choice: ^Lab_IR_Choice, o: ^Lab_IR_Chosen) {
@@ -83,9 +91,7 @@ lab_ir_choose_named :: proc(choice: ^Lab_IR_Choice) {
 
 // Whether an object is in the program, as it is or as the first package that links its file has it.
 lab_ir_in_program :: proc(choice: ^Lab_IR_Choice, p: ^Lab_IR_Prepared, o: ^Lab_IR_Object) -> bool {
-	for other in choice.objects {
-		if other.object == o || p.linked && other.from.linked && o.name == LAB_IR_FILE_OBJECT && other.name == LAB_IR_FILE_OBJECT && other.from.source == p.source do return other.in_program
-	}
+	for other in choice.objects do if is_same_object(p, o, other.from, other.object) do return other.in_program
 	return false
 }
 
@@ -143,6 +149,7 @@ says_word :: proc(text, word: string) -> bool {
 // Two files that `link` names can't define the same name, whether or not the program calls them. Says which do at the second's line, and where it's a header
 // that defines something, which is compiled for its `extern` block as well as in a file that includes it. Returns whether there was one.
 lab_ir_defined_twice :: proc(prepared: []Lab_IR_Prepared) -> bool {
+	choice := lab_ir_choice(prepared)
 	Definition :: struct {
 		p:      ^Lab_IR_Prepared,
 		object: string,
@@ -151,12 +158,10 @@ lab_ir_defined_twice :: proc(prepared: []Lab_IR_Prepared) -> bool {
 	in_headers := make([dynamic]string, context.temp_allocator)
 	beside: ^Lab_IR_Prepared // a file that defines one of those too
 	any := false
-	for &p, i in prepared do if p.linked {
-		again := false
-		for other in prepared[:i] do again ||= other.linked && other.source == p.source
+	for &p in prepared do if p.linked {
 		both := make([dynamic]string, context.temp_allocator) // with one other file, as the rest are said of that
 		with: ^Lab_IR_Prepared
-		for o in p.objects do if !again || o.name != LAB_IR_FILE_OBJECT do for name in o.defines {
+		for o in choice.objects do if o.from == &p do for name in o.defines {
 			was, known := first[name]
 			if !known do first[name] = {&p, o.name}
 			else if was.object != LAB_IR_FILE_OBJECT || o.name != LAB_IR_FILE_OBJECT {

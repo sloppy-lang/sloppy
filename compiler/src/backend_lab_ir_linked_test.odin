@@ -64,10 +64,15 @@ a_program_has_the_c_it_calls :: proc(t: ^testing.T) {
 	// The file is the same for both packages, and what calls the header's `static` functions is each package's own.
 	twice := []Lab_IR_Prepared{
 		linked_file(pkg, "a.c", linked_object("", {"a"}), linked_object("entries.o", {"sloppy_entry_0_one"})),
-		linked_file(other, "a.c", linked_object("", {"a"}), linked_object("entries.o", {"sloppy_entry_1_two"}, {"a"})),
+		linked_file(other, "a.c", linked_object("", {"a"}), linked_object("other/entries.o", {"sloppy_entry_1_two"}, {"a"})),
 	}
 	linked_with(t, "a file two packages link", {"a"}, twice, nil, {"a.c"})
-	linked_with(t, "and the second's entry", {"sloppy_entry_1_two"}, twice, nil, {"a.c", "entries.o"})
+	linked_with(t, "and the second's entry", {"sloppy_entry_1_two"}, twice, nil, {"a.c", "other/entries.o"})
+	testing.expect(t, !lab_ir_defined_twice(twice), "a file that two packages link doesn't define anything twice")
+	// Two of std's have one preparation between them, as they're in one directory.
+	shared := []Lab_IR_Prepared{twice[0], linked_file(other, "a.c", linked_object("", {"a"}), linked_object("entries.o", {"sloppy_entry_0_one"}))}
+	linked_with(t, "a file two packages in one directory link", {"a", "sloppy_entry_0_one"}, shared, nil, {"a.c", "entries.o"})
+	testing.expect(t, !lab_ir_defined_twice(shared), "one preparation that two packages share doesn't define anything twice")
 
 	// A header is compiled on its own for what it defines, and a linked file that includes it defines the same.
 	header := Lab_IR_Prepared{source = "a.h", pkg = pkg, objects = slice.clone([]Lab_IR_Object{linked_object("header", {"a"}, weak = {"both"})})}
