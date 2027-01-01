@@ -153,9 +153,9 @@ step() { # what to call it, then what to run
 }
 
 # What Odin's tests said, as what a script's say: `sloppy test --report` takes these.
-odin_events() { # its JSON report, then the file for the events
+odin_events() { # its JSON report, then the file for the events, then the log that says more
 	[ -f "$1" ] || return 0
-	awk -F'"' '/"success":/ { ok = /true/ } /"name":/ { print "test\t" (ok ? "pass\t" $4 "\t0\t" : "fail\t" $4 "\t0\tsee build/tests.log") }' "$1" >"$2"
+	awk -F'"' -v "log_file=$3" '/"success":/ { ok = /true/ } /"name":/ { print "test\t" (ok ? "pass\t" $4 "\t0\t" : "fail\t" $4 "\t0\tsee " log_file) }' "$1" >"$2"
 }
 
 # These only work out what a broken program means, on one core and with nothing timed, so they can go alongside what's below and take no time from it. Each has a
@@ -222,6 +222,14 @@ compiler_tests() {
 	return "$code"
 }
 
+# The tests of our own optimizer. ASan makes them take three times as long, so --quick leaves it out, and with
+# musl clang has none.
+optimizer_tests() { # their folder, then what to call what's built and its report
+	local sanitize=()
+	if ! $quick && echo 'int main(void) { return 0; }' | clang -fsanitize=address -x c - -o "build/$2_asan" 2>/dev/null && "build/$2_asan"; then sanitize=(-sanitize:address); fi
+	odin test "$1" "-out:build/$2_tests" "${ODIN_TEST[@]}" ${sanitize[@]+"${sanitize[@]}"} "-define:ODIN_TEST_JSON_REPORT=$PWD/build/steps/$2.json"
+}
+
 # Lanes at once, and one step at a time in each. What counts frames has a lane of its own, and what waits on signals, leases and idle time has two: a
 # step shares a core with nothing of its own kind in its lane, and there are more cores than lanes. The compiler's tests have one, the libraries that
 # only build and run programs, with nothing timed, have two, and what talks over sockets has three, none of which depend on timing finer than a second,
@@ -229,6 +237,7 @@ compiler_tests() {
 # lane is how long the run takes: the compiler's tests and every library were one lane of ten minutes, which was all the run waited for.
 compiler_lane() {
 	step "SQL analyzer" odin test sql -out:build/sql_tests "${ODIN_TEST[@]}" "-define:ODIN_TEST_JSON_REPORT=$PWD/build/steps/SQL_analyzer.json"
+	step "optimizer" optimizer_tests opt optimizer
 	step "compiler" compiler_tests
 	step "site lists" ../site/tests/lists.sh
 	$quick && return
@@ -370,6 +379,8 @@ CHANGED=(
 	"compiler/src/*_test.odin compiler/tests/ok/* compiler/tests/err/* compiler/tests/run/* compiler/tests/waits/* compiler/tests/projects/* compiler/tests/habits/* = compiler, sweeps"
 	"compiler/sql/* compiler/src/sql_* compiler/src/prelude_sql* compiler/src/prelude_pg* compiler/src/prelude_sqlite* = SQL analyzer, compiler, sql pull, uses sql"
 	"compiler/src/* = all"
+	"compiler/opt/* = optimizer, compiler"
+	"compiler/tests/opt/* = optimizer"
 	"compiler/lib/fetch* = compiler, site lists, fetch, h2, gRPC, uses fetch"
 	"compiler/lib/h2.* compiler/lib/hpack.* compiler/lib/ktls.h compiler/lib/tls_client.h compiler/lib/websocket.h = compiler, uses http, uses fetch, uses net"
 	"compiler/lib/clay* compiler/lib/nanosvg* compiler/lib/*.ttf compiler/lib/*OFL.txt compiler/lib/wlr-layer-shell* = compiler, uses gooey"
@@ -675,8 +686,8 @@ if $sweeping; then
 fi
 
 # One report of everything that ran, with a suite for each step, and each script's checks as its tests. A step that said nothing about its checks is one test.
-odin_events build/steps/compiler.json build/steps/compiler.events
-odin_events build/steps/SQL_analyzer.json build/steps/SQL_analyzer.events
+odin_events build/steps/compiler.json build/steps/compiler.events build/tests.log
+for name in SQL_analyzer optimizer; do odin_events "build/steps/$name.json" "build/steps/$name.events" "build/steps/$name.log"; done
 while IFS=$'\t' read -r line code; do
 	name=${line#*s  }
 	events="build/steps/${name//[ \/]/_}.events"

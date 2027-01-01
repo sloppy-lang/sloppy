@@ -1,0 +1,1546 @@
+// `read` in opt/read.odin: a module's code, as lab_text.odin says it's written, and the function it becomes.
+
+=== a slot's first value is put there on each visit, also in a loop
+passes: read
+f(i64) i64
+    0  arg 0: i64
+    1  const 0: i64
+    2  const 1: i64
+    3  slot %1: slot
+    4: loop
+    5  load %3: i64
+    6  lt %5, %0: bool
+    7  unless %6 -> 20
+    8  slot %1: slot
+    9: loop
+   10  load %8: i64
+   11  lt %10, %5: bool
+   12  unless %11 -> 17
+   13  offset %10 + %2 * 1: i64
+   14  store %8, %13
+   15  call each(%10) void
+   16  jump -> 9
+   17: offset %5 + %2 * 1: i64
+   18  store %3, %17
+   19  jump -> 4
+   20: load %3: i64
+   21  return %20
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, p0
+    branch v2, b2, b6
+b2:
+    jump b3(0)
+b3(v3) head:
+    v4 = lt v3, v1
+    branch v4, b4, b5
+b4:
+    v5 = add v3, 1
+    call each(i64 v3) void
+    jump b3(v5)
+b5:
+    v6 = add v1, 1
+    jump b1(v6)
+b6:
+    return v1
+}
+
+=== a slot that's changed on one way and not on the other
+passes: read
+f(bool, i64) i64
+    0  arg 0: bool
+    1  arg 1: i64
+    2  const 5: i64
+    3  slot %2: slot
+    4  unless %0 -> 6
+    5  store %3, %1
+    6: load %3: i64
+    7  return %6
+--- gives
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b1, b2(5)
+b1:
+    jump b2(p1)
+b2(v1):
+    return v1
+}
+
+=== one that's changed after its value is known has no parameter for it
+passes: read
+f(bool, i64) i64
+    0  arg 0: bool
+    1  arg 1: i64
+    2  slot %1: slot
+    3  unless %0 -> 7
+    4  const 1: i64
+    5  store %2, %4
+    6  return %4
+    7: load %2: i64
+    8  return %7
+--- gives
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b1, b2
+b1:
+    return 1
+b2:
+    return p1
+}
+
+=== two slots that are swapped on each turn
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  slot %0: slot
+    3  slot %1: slot
+    4: loop
+    5  load %2: i64
+    6  load %3: i64
+    7  lt %5, %6: bool
+    8  unless %7 -> 12
+    9  store %2, %6
+   10  store %3, %5
+   11  jump -> 4
+   12: load %2: i64
+   13  return %12
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    jump b1(p0, p1)
+b1(v1, v2) head:
+    v3 = lt v1, v2
+    branch v3, b2, b3
+b2:
+    jump b1(v2, v1)
+b3:
+    return v1
+}
+
+=== a slot nothing in a loop changes needs no parameter there, and one that only a loop inside does needs two
+passes: read
+f(i64) i64
+    0  arg 0: i64
+    1  slot %0: slot
+    2  slot %0: slot
+    3: loop
+    4  call more() bool: bool
+    5  unless %4 -> 14
+    6: loop
+    7  call more() bool: bool
+    8  unless %7 -> 13
+    9  load %1: i64
+   10  load %2: i64
+   11  offset %9 + %10 * 1: i64
+   12  store %2, %11
+   15  jump -> 6
+   13: jump -> 3
+   14: load %1: i64
+   16  load %2: i64
+   17  offset %14 + %16 * -1: i64
+   18  return %17
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = call more() bool
+    branch v2, b2(v1), b5
+b2(v3) head:
+    v4 = call more() bool
+    branch v4, b3, b4
+b3:
+    v5 = add p0, v3
+    jump b2(v5)
+b4:
+    jump b1(v3)
+b5:
+    v6 = sub p0, v1
+    return v6
+}
+
+=== where ways meet one after another, and each had its own
+passes: read
+f(bool) i64
+    0  arg 0: bool
+    1  const 1: i64
+    2  const 2: i64
+    3  const 3: i64
+    4  slot %1: slot
+    5  unless %0 -> 7
+    6  store %4, %2
+    7: unless %0 -> 9
+    8  store %4, %3
+    9: unless %0 -> 11
+   10  call nothing() void
+   11: unless %0 -> 13
+   12  store %4, %1
+   13: load %4: i64
+   14  return %13
+--- gives
+fn f(bool) i64 {
+b0:
+    branch p0, b1, b2(1)
+b1:
+    jump b2(2)
+b2(v1):
+    branch p0, b3, b4(v1)
+b3:
+    jump b4(3)
+b4(v2):
+    branch p0, b5, b6
+b5:
+    call nothing() void
+    jump b6
+b6:
+    branch p0, b7, b8(v2)
+b7:
+    jump b8(1)
+b8(v3):
+    return v3
+}
+
+=== all ways bring the same, though something was stored on one that doesn't come here
+passes: read
+f(bool, i64) i64
+    0  arg 0: bool
+    1  arg 1: i64
+    2  slot %1: slot
+    3  unless %0 -> 9
+    4  const 0: i64
+    5  store %2, %4
+    6  unless %0 -> 8
+    7  return %4
+    8: return %1
+    9: call nothing() void
+   10  unless %0 -> 12
+   11  call nothing() void
+   12: load %2: i64
+   13  return %12
+--- gives
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b1, b4
+b1:
+    branch p0, b2, b3
+b2:
+    return 0
+b3:
+    return p1
+b4:
+    call nothing() void
+    branch p0, b5, b6
+b5:
+    call nothing() void
+    jump b6
+b6:
+    return p1
+}
+
+=== jumps back from several places, one of which brings what the loop started with
+passes: read
+f(i64) i64
+    0  arg 0: i64
+    1  const 1: i64
+    2  slot %0: slot
+    3: loop
+    4  load %2: i64
+    5  call a() bool: bool
+    6  unless %5 -> 8
+    7  jump -> 3
+    8: call b() bool: bool
+    9  unless %8 -> 13
+   10  offset %4 + %1 * 1: i64
+   11  store %2, %10
+   12  jump -> 3
+   13: call c() bool: bool
+   14  unless %13 -> 17
+   15  store %2, %1
+   16  jump -> 3
+   17: return %4
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = call a() bool
+    branch v2, b2, b3
+b2:
+    jump b1(v1)
+b3:
+    v3 = call b() bool
+    branch v3, b4, b5
+b4:
+    v4 = add v1, 1
+    jump b1(v4)
+b5:
+    v5 = call c() bool
+    branch v5, b6, b7
+b6:
+    jump b1(1)
+b7:
+    return v1
+}
+
+=== a loop that's gone into from several places before it
+passes: read
+f(bool, i64) i64
+    0  arg 0: bool
+    1  arg 1: i64
+    2  const 0: i64
+    3  slot %2: slot
+    4  slot %2: slot
+    5  unless %0 -> 9
+    6  store %3, %1
+    7  store %4, %1
+    8  jump -> 9
+    9: loop
+   10  load %3: i64
+   11  load %4: i64
+   12  lt %10, %11: bool
+   13  unless %12 -> 17
+   14  offset %10 + %1 * 1: i64
+   15  store %3, %14
+   16  jump -> 9
+   17: return %10
+--- gives
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b1, b2(0, 0)
+b1:
+    jump b2(p1, p1)
+b2(v1, v2) head:
+    v3 = lt v1, v2
+    branch v3, b3, b4
+b3:
+    v4 = add v1, p1
+    jump b2(v4, v2)
+b4:
+    return v1
+}
+
+=== a loop inside another with blocks after the other's jump back
+// The inner loop is 4 to 12, and the outer one's jump back is 9.
+passes: read
+f(i64) i64
+    0  arg 0: i64
+    1  slot %0: slot
+    2: loop
+    3  call outer() void
+    4: loop
+    5  call more() bool: bool
+    6  when %5 -> 10
+    7  load %1: i64
+    8  call seen(%7) void
+    9  jump -> 2
+   10: const 1: i64
+   11  store %1, %10
+   12  jump -> 4
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    call outer() void
+    jump b2(v1)
+b2(v2) head:
+    v3 = call more() bool
+    branch v3, b4, b3
+b3:
+    call seen(i64 v2) void
+    jump b1(v2)
+b4:
+    jump b2(1)
+}
+
+=== where ways meet after a loop that has blocks after there
+// One way from 3 to 8 is past the loop, and the other through it, where 10 and 11 can have run.
+passes: read
+f(bool, i64) i64
+    0  arg 0: bool
+    1  arg 1: i64
+    2  slot %1: slot
+    3  when %0 -> 8
+    4: loop
+    5  call more() bool: bool
+    6  when %5 -> 10
+    7  jump -> 8
+    8: load %2: i64
+    9  return %8
+   10: const 1: i64
+   11  store %2, %10
+   12  jump -> 4
+--- gives
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b3(p1), b1(p1)
+b1(v1) head:
+    v2 = call more() bool
+    branch v2, b4, b2
+b2:
+    jump b3(v1)
+b3(v3):
+    return v3
+b4:
+    jump b1(1)
+}
+
+=== a function that starts with a loop
+passes: read
+f() void
+    0: loop
+    1  call more() bool: bool
+    2  unless %1 -> 4
+    3  jump -> 0
+    4: return
+--- gives
+fn f() void {
+b0:
+    jump b1
+b1 head:
+    v1 = call more() bool
+    branch v1, b2, b3
+b2:
+    jump b1
+b3:
+    return
+}
+
+=== a loop that never ends, and a LOOP that nothing goes back to
+passes: read
+f() void
+    0  loop
+    1: loop
+    2  call more() void
+    3  jump -> 1
+--- gives
+fn f() void {
+b0:
+    jump b1
+b1 head:
+    call more() void
+    jump b1
+}
+
+=== a loop with two ways in, which the compiler never makes
+passes: read
+f(bool) void
+    0  arg 0: bool
+    1  when %0 -> 4
+    2: loop
+    3  call a() void
+    4: call b() void
+    5  unless %0 -> 7
+    6  jump -> 2
+    7: return
+--- gives
+wrong: read: f: a loop that's gone into in two places
+
+=== one that's only gone into from below
+passes: read
+f() void
+    0  jump -> 4
+    1: loop
+    2  call a() void
+    3  return
+    4: jump -> 1
+--- gives
+wrong: read: f: a loop that's only gone into from below
+
+=== a slot has what was stored, whatever it's loaded as
+passes: read
+f(obj, bool, i64) i64
+    0  arg 0: obj
+    1  arg 1: bool
+    2  arg 2: i64
+    3  const 0: i64
+    4  slot %3: slot
+    5  slot %3: slot
+    6  slot %1: slot
+    7  store %4, %0
+    8  load %4: i64
+    9  offset %8 + %2 * 1: i64
+   10  store %5, %9
+   11  load %5: obj
+   12  call takes(%11) void
+   13  load %6: i64
+   14  store %5, %1
+   15  load %5: i64
+   16  load %5: bool
+   17  offset %13 + %15 * 1: i64
+   18  unless %16 -> 20
+   19  return %17
+   20: return %2
+--- gives
+fn f(obj, bool, i64) i64 {
+b0:
+    v1 = extend1 p1
+    v2 = add p0, p2
+    call takes(obj v2) void
+    v3 = extend1 p1
+    v4 = ne v3, 0
+    v5 = add v1, v3
+    branch v4, b1, b2
+b1:
+    return v5
+b2:
+    return p2
+}
+
+=== a parameter is an address if it's loaded as one
+passes: read
+f(bool, obj, i64) obj
+    0  arg 0: bool
+    1  arg 1: obj
+    2  arg 2: i64
+    3  const 0: i64
+    4  slot %3: slot
+    5  slot %3: slot
+    6  unless %0 -> 9
+    7  store %4, %1
+    8  store %5, %2
+    9: load %5: i64
+   10  call number(%9) void
+   11  load %4: obj
+   12  return %11
+--- gives
+fn f(bool, obj, i64) obj {
+b0:
+    branch p0, b1, b2(0, 0)
+b1:
+    jump b2(p2, p1)
+b2(v1, v2: address):
+    call number(i64 v1) void
+    return v2
+}
+
+=== a Bool for a word, and a word for a Bool
+passes: read
+f(bool, i64, obj) bool
+    0  arg 0: bool
+    1  arg 1: i64
+    2  arg 2: obj
+    3  call takes_word(%0 i64) void
+    4  call takes_bool(%1 bool) void
+    5  call takes_address(%0 obj, %1 str) void
+    6  write.1 %2, %0
+    7  write.8 %2 + 8, %0
+    8  write.1 %2 + 16, %1
+    9  offset %0 + %1 * 1: i64
+   10  lt %0, %1: i64
+   11  offset %9 + %10 * 1: i64
+   12  extend.1 %0: i64
+   13  offset %11 + %12 * 1: i64
+   14  call takes_word(%13 i64) void
+   15  when %1 -> 18
+   16  read.1 %2 + 24: bool
+   17  return %16
+   18: return %1
+--- gives
+fn f(bool, i64, obj) bool {
+b0:
+    v1 = extend1 p0
+    call takes_word(i64 v1) void
+    v2 = ne p1, 0
+    call takes_bool(bool v2) void
+    v3 = extend1 p0
+    call takes_address(obj v3, str p1) void
+    store1 p2, p0
+    v4 = extend1 p0
+    store8 p2 + 8, v4
+    store1 p2 + 16, p1
+    v5 = extend1 p0
+    v6 = add v5, p1
+    v7 = extend1 p0
+    v8 = lt v7, p1
+    v9 = extend1 v8
+    v10 = add v6, v9
+    v11 = extend1 p0
+    v12 = extend1 v11
+    v13 = add v10, v12
+    call takes_word(i64 v13) void
+    v14 = ne p1, 0
+    branch v14, b2, b1
+b1:
+    v15 = load1 p2 + 24
+    v16 = ne v15, 0
+    return v16
+b2:
+    v17 = ne p1, 0
+    return v17
+}
+
+=== comparisons
+passes: read
+f(i64, i64, bool, bool, obj) bool
+    0  arg 0: i64
+    1  arg 1: i64
+    2  arg 2: bool
+    3  arg 3: bool
+    4  arg 4: obj
+    5  lt %0, %1: bool
+    6  le %0, %1: bool
+    7  gt %0, %1: bool
+    8  ge %0, %1: bool
+    9  eq %0, %1: bool
+   10  ne %0, %1: bool
+   11  ult %0, %1: bool
+   12  ule %0, %1: bool
+   13  call words(%5, %6, %7, %8, %9, %10, %11, %12) void
+   14  eq %2, %3: bool
+   15  ne %2, %3: bool
+   16  lt %2, %3: bool
+   17  ge %2, %3: bool
+   18  eq %2, %0: bool
+   19  const 0: obj
+   20  eq %4, %19: bool
+   21  call bools(%14, %15, %16, %17, %18, %20) void
+   22  return %5
+--- gives
+fn f(i64, i64, bool, bool, obj) bool {
+b0:
+    v1 = lt p0, p1
+    v2 = le p0, p1
+    v3 = lt p1, p0
+    v4 = le p1, p0
+    v5 = eq p0, p1
+    v6 = ne p0, p1
+    v7 = ult p0, p1
+    v8 = ule p0, p1
+    call words(bool v1, bool v2, bool v3, bool v4, bool v5, bool v6, bool v7, bool v8) void
+    v9 = eq p2, p3
+    v10 = ne p2, p3
+    v11 = extend1 p2
+    v12 = extend1 p3
+    v13 = lt v11, v12
+    v14 = extend1 p2
+    v15 = extend1 p3
+    v16 = le v15, v14
+    v17 = extend1 p2
+    v18 = eq v17, p0
+    v19 = eq p4, null
+    call bools(bool v9, bool v10, bool v13, bool v16, bool v18, bool v19) void
+    return v1
+}
+
+=== arithmetic on words
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  and %0, %1: i64
+    3  or %2, %1: i64
+    4  xor %3, %1: i64
+    5  wmul %4, %1: i64
+    6  shl %5, %1: i64
+    7  shr %6, %1: i64
+    8  sar %7, %1: i64
+    9  div %8, %1: i64
+   10  rem %9, %1: i64
+   11  udiv %10, %1: i64
+   12  urem %11, %1: i64
+   13  at %12 + 24: i64
+   14  at %13 - 8: i64
+   15  extend.1 %14: i64
+   16  extend.1s %15: i64
+   17  extend.2 %16: i64
+   18  extend.2s %17: i64
+   19  extend.4 %18: i64
+   20  extend.4s %19: i64
+   21  return %20
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = and p0, p1
+    v2 = or v1, p1
+    v3 = xor v2, p1
+    v4 = mul v3, p1
+    v5 = shl v4, p1
+    v6 = shr v5, p1
+    v7 = sar v6, p1
+    v8 = div8 v7, p1
+    v9 = rem8 v8, p1
+    v10 = udiv8 v9, p1
+    v11 = urem8 v10, p1
+    v12 = add v11, 24
+    v13 = add v12, -8
+    v14 = extend1 v13
+    v15 = extend1 signed v14
+    v16 = extend2 v15
+    v17 = extend2 signed v16
+    v18 = extend4 v17
+    v19 = extend4 signed v18
+    return v19
+}
+
+=== arithmetic on bytes is the word's: only the bytes it has are read of what it makes, or what's above is what it would be
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  offset.1 %0 + %1 * 1: i64
+    3  offset.1 %2 + %1 * -1: i64
+    4  wmul.1 %3, %1: i64
+    5  and.1 %4, %1: i64
+    6  or.1 %5, %1: i64
+    7  xor.1 %6, %1: i64
+    8  shl.1 %7, %1: i64
+    9  extend.1 %8: i64
+   10  shr.1 %9, %1: i64
+   11  extend.1s %10: i64
+   12  sar.1 %11, %1: i64
+   13  extend.2 %0: i64
+   14  extend.2 %1: i64
+   15  div.2 %13, %14: i64
+   16  rem.2 %15, %14: i64
+   17  extend.4s %0: i64
+   18  extend.4s %1: i64
+   19  div.4s %17, %18: i64
+   20  rem.4s %19, %18: i64
+   21  call made(%12, %16, %20) void
+   22  return %20
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = add p0, p1
+    v2 = sub v1, p1
+    v3 = mul v2, p1
+    v4 = and v3, p1
+    v5 = or v4, p1
+    v6 = xor v5, p1
+    v7 = shl v6, p1
+    v8 = extend1 v7
+    v9 = shr v8, p1
+    v10 = extend1 signed v9
+    v11 = sar v10, p1
+    v12 = extend2 p0
+    v13 = extend2 p1
+    v14 = udiv4 v12, v13
+    v15 = urem4 v14, v13
+    v16 = extend4 signed p0
+    v17 = extend4 signed p1
+    v18 = div4 v16, v17
+    v19 = rem4 v18, v17
+    call made(i64 v11, i64 v15, i64 v19) void
+    return v19
+}
+
+=== checked arithmetic
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  add %0, %1 -> 11: i64
+    3  sub %2, %1 -> 13: i64
+    4  mul %3, %1 -> 15: i64
+    5  extend.4s %4: i64
+    6  add.4s %5, %5 -> 17: i64
+    7  extend.4 %6: i64
+    8  sub.4 %7, %7 -> 17: i64
+    9  mul.4 %8, %7 -> 17: i64
+   10  return %9
+   11: panic lab_panic("a.slop:1", "integer overflow in +") void
+   12  jump -> 18
+   13: panic lab_panic("a.slop:1", "integer overflow in -") void
+   14  jump -> 18
+   15: panic lab_panic("a.slop:1", "integer overflow in *") void
+   16  jump -> 18
+   17: call other() void
+   18: unwind
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = add_over8 signed p0, p1
+    branch v1, b7, b1
+b1:
+    v2 = add p0, p1
+    v3 = sub_over8 signed v2, p1
+    branch v3, b8, b2
+b2:
+    v4 = sub v2, p1
+    v5 = mul_over8 signed v4, p1
+    branch v5, b9, b3
+b3:
+    v6 = mul v4, p1
+    v7 = extend4 signed v6
+    v8 = add_over4 signed v7, v7
+    branch v8, b10, b4
+b4:
+    v9 = add v7, v7
+    v10 = extend4 v9
+    v11 = sub_over4 v10, v10
+    branch v11, b10, b5
+b5:
+    v12 = sub v10, v10
+    v13 = mul_over4 v12, v10
+    branch v13, b10, b6
+b6:
+    v14 = mul v12, v10
+    return v14
+b7 cold:
+    call lab_panic(addr "a.slop:1", addr "integer overflow in +") void
+    jump b11
+b8 cold:
+    call lab_panic(addr "a.slop:1", addr "integer overflow in -") void
+    jump b11
+b9 cold:
+    call lab_panic(addr "a.slop:1", addr "integer overflow in *") void
+    jump b11
+b10 cold:
+    call other() void
+    jump b11
+b11 cold:
+    return 0
+}
+
+=== checked arithmetic where what comes next has other ways in
+passes: read
+f(bool, i64) i64
+    0  arg 0: bool
+    1  arg 1: i64
+    2  const 1: i64
+    3  slot %2: slot
+    4  unless %0 -> 8
+    5  add %1, %2 -> 11: i64
+    6  store %3, %5
+    7  mul %5, %1 -> 8: i64
+    8: loop
+    9  load %3: i64
+   10  return %9
+   11: panic lab_panic("a.slop:1", "integer overflow in +") void
+   12  unwind
+--- gives
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b1, b4(1)
+b1:
+    v1 = add_over8 signed p1, 1
+    branch v1, b5, b2
+b2:
+    v2 = add p1, 1
+    v3 = mul_over8 signed v2, p1
+    branch v3, b4(v2), b3
+b3:
+    jump b4(v2)
+b4(v4):
+    return v4
+b5 cold:
+    call lab_panic(addr "a.slop:1", addr "integer overflow in +") void
+    return 0
+}
+
+=== a checked operation whose overflow goes on to the next instruction
+passes: read
+f(i64) i64
+    0  arg 0: i64
+    1  add %0, %0 -> 2: i64
+    2: return %0
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = add_over8 signed p0, p0
+    branch v1, b2, b1
+b1:
+    jump b2
+b2:
+    return p0
+}
+
+=== addresses
+passes: read
+f(obj, i64) i64
+    0  arg 0: obj
+    1  arg 1: i64
+    2  offset %0 + %1 * 1: obj
+    3  offset %0 + %1 * 24: obj
+    4  offset %1 + %1 * 8: i64
+    5  offset %1 + %1 * -1: i64
+    6  const 0: obj
+    7  offset %6 + %4 * 1: obj
+    8  at %0 + 16: obj
+    9  call takes(%2, %3, %4, %5, %7, %8) void
+   10  return %5
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1: address = add p0, p1
+    v2 = mul p1, 24
+    v3: address = add p0, v2
+    v4 = mul p1, 8
+    v5 = add p1, v4
+    v6 = sub p1, p1
+    v7: address = add null, v5
+    v8: address = add p0, 16
+    call takes(obj v1, obj v3, i64 v5, i64 v6, obj v7, obj v8) void
+    return v6
+}
+
+=== memory, at each width
+passes: read
+f(obj, i64) i64
+    0  arg 0: obj
+    1  arg 1: i64
+    2  read.1 %0 + 1: i64
+    3  read.1s %0 - 1: i64
+    4  read.2 %0: i64
+    5  read.2s %0: i64
+    6  read.4 %0: i64
+    7  read.4s %0: i64
+    8  read.8 %0: i64
+    9  read.8 atomic %0 + 8: i64
+   10  read.8 %0: obj
+   11  read.8 %10: str
+   12  read.1 %0: bool
+   13  write.1 %0 + 1, %2
+   14  write.2 %0 - 1, %3
+   15  write.4 %0, %4
+   16  write.8 %0, %5
+   17  write.8 %0, %11
+   18  write.1 %0, %12
+   19  swap.1 %0, %1: i64
+   20  swap.8 %0, %19: i64
+   21  swap_add.4 %0, %20: i64
+   22  cas.2 %0, %21 to %1: i64
+   23  cas.8 %0, %22 to %1: i64
+   24  call seen(%6, %7, %8, %9) void
+   25  return %23
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = load1 p0 + 1
+    v2 = load1 signed p0 - 1
+    v3 = load2 p0
+    v4 = load2 signed p0
+    v5 = load4 p0
+    v6 = load4 signed p0
+    v7 = load8 p0
+    v8 = load8 atomic p0 + 8
+    v9: address = load8 p0
+    v10: address = load8 v9
+    v11 = load1 p0
+    v12 = ne v11, 0
+    store1 p0 + 1, v1
+    store2 p0 - 1, v2
+    store4 p0, v3
+    store8 p0, v4
+    store8 p0, v10
+    store1 p0, v12
+    v13 = swap1 p0, p1
+    v14 = swap8 p0, v13
+    v15 = swap_add4 p0, v14
+    v16 = cas2 p0, p1 if v15
+    v17 = cas8 p0, p1 if v16
+    call seen(i64 v5, i64 v6, i64 v7, i64 v8) void
+    return v17
+}
+
+=== floats
+passes: read
+f(f64, i64) f64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  fadd.8 %0, %0: i64
+    3  fsub.8 %2, %0: i64
+    4  fmul.8 %3, %0: i64
+    5  fdiv.8 %4, %0: i64
+    6  flt.8 %5, %0: bool
+    7  fle.8 %5, %0: bool
+    8  feq.8 %5, %0: bool
+    9  fne.8 %5, %0: bool
+   10  to_float.8.4 %5: i64
+   11  fadd.4 %10, %10: i64
+   12  flt.4 %11, %10: bool
+   13  to_float.4.8 %11: i64
+   14  to_float.8.8 %13: i64
+   15  to_float.4.4 %11: i64
+   16  from_int.4 %1: i64
+   17  from_int.8 %1: i64
+   18  to_int.4.4 %15: i64
+   19  to_int.8.4 %17: i64
+   20  to_int.4.8 %16: i64
+   21  to_int.8.8 %17: i64
+   22  call made(%6, %7, %8, %9, %12, %18, %19, %20, %21) void
+   23  return %14
+--- gives
+fn f(f64, i64) f64 {
+b0:
+    v1 = fadd8 p0, p0
+    v2 = fsub8 v1, p0
+    v3 = fmul8 v2, p0
+    v4 = fdiv8 v3, p0
+    v5 = flt8 v4, p0
+    v6 = fle8 v4, p0
+    v7 = feq8 v4, p0
+    v8 = fne8 v4, p0
+    v9 = to_float8 v4 as 4
+    v10 = fadd4 v9, v9
+    v11 = flt4 v10, v9
+    v12 = to_float4 v10 as 8
+    v13 = from_int4 p1
+    v14 = from_int8 p1
+    v15 = to_int4 v10 as 4
+    v16 = to_int8 v14 as 4
+    v17 = to_int4 v13 as 8
+    v18 = to_int8 v14 as 8
+    call made(bool v5, bool v6, bool v7, bool v8, bool v11, i64 v15, i64 v16, i64 v17, i64 v18) void
+    return v12
+}
+
+=== what's the same everywhere is there once, but for a room, which is a place of its own
+passes: read
+f() i64
+    0  const 1: i64
+    1  const 1: i64
+    2  const 1: bool
+    3  const 0: bool
+    4  const 0: obj
+    5  const 0: str
+    6  literal lab_str_a: str
+    7  literal lab_str_a: str
+    8  literal lab_str_a: obj
+    9  symbol sl_drop: obj
+   10  symbol sl_drop: i64
+   11  symbol sl_drop weak: obj
+   12  symbol sl_unwinding thread: obj
+   13  text "a \"b\"": i64
+   14  text "a \"b\"": obj
+   15  call same(%0, %1, %2, %3, %4, %5, %6, %7, %8, %9, %10, %11, %12, %13, %14) void
+   16: loop
+   17  room 16: obj
+   18  room 16: obj
+   19  call rooms(%17, %18) bool: bool
+   20  unless %19 -> 22
+   21  jump -> 16
+   22: return %1
+--- gives
+fn f() i64 {
+    v1 = room 16
+    v2 = room 16
+b0:
+    call same(i64 1, i64 1, bool true, bool false, obj null, str null, str *lab_str_a, str *lab_str_a, obj *lab_str_a, obj &sl_drop, i64 &sl_drop, obj &weak sl_drop, obj &thread sl_unwinding, i64 "a \"b\"", obj "a \"b\"") void
+    jump b1
+b1 head:
+    v3 = call rooms(obj v1, obj v2) bool
+    branch v3, b2, b3
+b2:
+    jump b1
+b3:
+    return 1
+}
+
+=== arguments that aren't first or in order, and one that's taken twice
+passes: read
+f(i64, bool, obj, f64, stack, str) i64
+    0  const 1: i64
+    1  arg 2: obj
+    2  arg 0: i64
+    3  call first(%1, %2) void
+    4  arg 1: bool
+    5  unless %4 -> 9
+    6  arg 2: obj
+    7  arg 3: i64
+    8  call second(%6, %7 f64) void
+    9: arg 4: i64
+   10  arg 5: str
+   11  call third(%9 stack, %10) void
+   12  return %9
+--- gives
+fn f(i64, bool, obj, f64, stack, str) i64 {
+b0:
+    call first(obj p2, i64 p0) void
+    branch p1, b1, b2
+b1:
+    call second(obj p2, f64 p3) void
+    jump b2
+b2:
+    call third(stack p4, str p5) void
+    return p4
+}
+
+=== calls: one with a `...`, one of an address, and all that a word can travel as
+passes: read
+f(obj, i64) i64
+    0  arg 0: obj
+    1  arg 1: i64
+    2  text "%d %f": obj
+    3  call printf(%2, %1, %1 f64) variadic after 1 i64: i64
+    4  call_ptr %0(%1, %0) variadic after 0 i64: i64
+    5  call_ptr %1(%0) void
+    6  call passes(%1 stack, %1 f64, %0 str) f64: i64
+    7  call located("a.slop:3", %6) void
+    8  call twice("a.slop:3", "why", %6) bool: bool
+    9  room 24: obj
+   10  call large(%9 sret, %1) obj: obj
+   11  return %6
+--- gives
+fn f(obj, i64) i64 {
+    v1 = room 24
+b0:
+    v2 = call printf(obj "%d %f", ..., i64 p1, f64 p1) i64
+    v3 = call_ptr p0(..., i64 p1, obj p0) i64
+    call_ptr p1(obj p0) void
+    v4 = call passes(stack p1, f64 p1, str p0) f64
+    call located(addr "a.slop:3", i64 v4) void
+    v5 = call twice(addr "a.slop:3", addr "why", i64 v4) bool
+    v6 = call large(sret v1, i64 p1) obj
+    return v4
+}
+
+=== two words
+passes: read
+f(i64) optional
+    0  arg 0: i64
+    1  call find(%0) optional: i64
+    2  payload %1: i64
+    3  guard -> 23
+    4  const 0: i64
+    5  eq %1, %4: bool
+    6  unless %5 -> 8
+    7  some %2
+    8: call half(%0) pair_f64: i64
+    9  payload %8: i64
+   10  call floats(%8, %9 f64) f64_f64: i64
+   11  payload %10: i64
+   12  call_ptr %0(%10 f64, %11 f64) f64_i64: i64
+   13  payload %12: i64
+   14  eq %12, %13: bool
+   15  unless %14 -> 17
+   16  pair %12, %13
+   17  none
+   23: unwind
+--- gives
+fn f(i64) optional {
+b0:
+    v1 = call find(i64 p0) optional
+    v2 = second v1
+    v3 = unwound
+    branch v3, b6, b1
+b1:
+    v4 = eq v1, 0
+    branch v4, b2, b3
+b2:
+    return_two 0, v2
+b3:
+    v5 = call half(i64 p0) pair_f64
+    v6 = second v5
+    v7 = call floats(i64 v5, f64 v6) f64_f64
+    v8 = second v7
+    v9 = call_ptr p0(f64 v7, f64 v8) f64_i64
+    v10 = second v9
+    v11 = eq v9, v10
+    branch v11, b4, b5
+b4:
+    return_two v9, v10
+b5:
+    return_two 1, 0
+b6 cold:
+    return_two 0, 0
+}
+
+=== the other results of two words
+passes: read
+f(i64) f64_i64
+    0  arg 0: i64
+    1  call more() bool: bool
+    2  guard -> 4
+    3  pair %0, %1
+    4: unwind
+--- gives
+fn f(i64) f64_i64 {
+b0:
+    v1 = call more() bool
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    v3 = extend1 v1
+    return_two p0, v3
+b2 cold:
+    return_two 0, 0
+}
+
+=== unwinding gives zeros of what there is
+passes: read
+v() void
+    0  call a() void
+    1  guard -> 3
+    2  return
+    3: unwind
+
+b() bool
+    0  call a() bool: bool
+    1  guard -> 3
+    2  return %0
+    3: unwind
+
+o() obj
+    0  call a() obj: obj
+    1  guard -> 3
+    2  return %0
+    3: unwind
+
+d() f64
+    0  call a() f64: i64
+    1  guard -> 3
+    2  return %0
+    3: unwind
+--- gives
+fn v() void {
+b0:
+    call a() void
+    v1 = unwound
+    branch v1, b2, b1
+b1:
+    return
+b2 cold:
+    return
+}
+
+fn b() bool {
+b0:
+    v1 = call a() bool
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    return v1
+b2 cold:
+    return false
+}
+
+fn o() obj {
+b0:
+    v1 = call a() obj
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    return v1
+b2 cold:
+    return null
+}
+
+fn d() f64 {
+b0:
+    v1 = call a() f64
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    return v1
+b2 cold:
+    return 0
+}
+
+=== a result that's written to where it's told
+passes: read
+arm64
+f(sret, i64) obj
+    0  arg 0: obj
+    1  arg 1: i64
+    2  write.8 %0, %1
+    3  write.8 %0 + 8, %1
+    4  write.8 %0 + 16, %1
+    5  return %0
+--- gives
+fn f(sret, i64) obj {
+b0:
+    store8 p0, p1
+    store8 p0 + 8, p1
+    store8 p0 + 16, p1
+    return p0
+}
+
+=== what's cold: a panic, what's done while one is unwound, and what only leads there
+passes: read
+f(str, i64, bool) i64
+    0  arg 0: str
+    1  arg 1: i64
+    2  arg 2: bool
+    3  call lab_retain(%0 obj) void
+    4  byte_at lab_byte_at("a.slop:1", %0, %1) i64 -> 20: i64
+    5  add %4, %1 -> 18: i64
+    6  call work(%5) i64: i64
+    7  guard -> 20
+    8  unless %2 -> 12
+    9  call only_leads_there() void
+   10  guard -> 20
+   11  jump -> 22
+   12: call lab_release(%0 obj) void
+   13  return %6
+   18: panic lab_panic("a.slop:1", "integer overflow in +") void
+   19  jump -> 20
+   20: call lab_release(%0 obj) void
+   21  jump -> 23
+   22: call lab_release(%0 obj) void
+   23: unwind
+--- gives
+fn f(str, i64, bool) i64 {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = call lab_byte_at(addr "a.slop:1", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b8, b1
+b1:
+    v3 = add_over8 signed v1, p1
+    branch v3, b7, b2
+b2:
+    v4 = add v1, p1
+    v5 = call work(i64 v4) i64
+    v6 = unwound
+    branch v6, b8, b3
+b3:
+    branch p2, b4, b6
+b4 cold:
+    call only_leads_there() void
+    v7 = unwound
+    branch v7, b8, b5
+b5 cold:
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    jump b9
+b6:
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    return v5
+b7 cold:
+    call lab_panic(addr "a.slop:1", addr "integer overflow in +") void
+    jump b8
+b8 cold:
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    jump b9
+b9 cold:
+    return 0
+}
+
+=== and what comes after the runtime was told to panic
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  const 0: i64
+    3  eq %1, %2: bool
+    4  unless %3 -> 8
+    5  text "division by zero": i64
+    6  call sl_panic_soft(%5, %5) void
+    7  return %2
+    8: lt %0, %1: bool
+    9  unless %8 -> 12
+   10  text "a.slop:2": i64
+   14  call sl_index_unfit(%10, %0, %1) void
+   11  return %2
+   12: call sl_out_div(%0, %1) i64: i64
+   13  return %12
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = eq p1, 0
+    branch v1, b1, b2
+b1 cold:
+    call sl_panic_soft(i64 "division by zero", i64 "division by zero") void
+    return 0
+b2:
+    v2 = lt p0, p1
+    branch v2, b3, b4
+b3 cold:
+    call sl_index_unfit(i64 "a.slop:2", i64 p0, i64 p1) void effects(reads, unwinds, stays, runtime)
+    return 0
+b4:
+    v3 = call sl_out_div(i64 p0, i64 p1) i64 effects()
+    return v3
+}
+
+=== nothing runs after a call that never comes back
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  const 0: i64
+    3  slot %1: slot
+    4  eq %1, %2: bool
+    5  unless %4 -> 13
+    6  text "a.slop:3": i64
+    7  text "nothing to divide by": i64
+    8  call sl_panic(%6, %7) void
+    9  store %3, %2
+   10  lt %0, %2: bool
+   11  unless %10 -> 13
+   12  call never() void
+   13: load %3: i64
+   14  call sl_out_div(%0, %13) i64: i64
+   15  eq %14, %2: bool
+   16  unless %15 -> 18
+   17  call sl_exit(%0) void
+   18: return %14
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = eq p1, 0
+    branch v1, b1, b2
+b1 cold:
+    call sl_panic(i64 "a.slop:3", i64 "nothing to divide by") void effects(reads, writes, stays)
+    trap
+b2:
+    v2 = call sl_out_div(i64 p0, i64 p1) i64 effects()
+    v3 = eq v2, 0
+    branch v3, b3, b4
+b3 cold:
+    call sl_exit(i64 p0) void
+    trap
+b4:
+    return v2
+}
+
+=== a panic that ends the program, after which the code goes on as if one could be caught
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  const 0: i64
+    3  slot %2: slot
+    4  lt %0, %1: bool
+    5  unless %4 -> 8
+    6  store %3, %0
+    7  jump -> 13
+    8: text "x.slop:1": i64
+    9  text "out of range": i64
+   10  call sl_panic(%8, %9) void
+   11  store %3, %2
+   12  jump -> 13
+   13: load %3: i64
+   14  return %13
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1, b2
+b1:
+    return p0
+b2 cold:
+    call sl_panic(i64 "x.slop:1", i64 "out of range") void effects(reads, writes, stays)
+    trap
+}
+
+=== the same in a program with tasks, where that comes back
+passes: read
+f(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  const 0: i64
+    3  slot %2: slot
+    4  lt %0, %1: bool
+    5  unless %4 -> 8
+    6  store %3, %0
+    7  jump -> 13
+    8: text "x.slop:1": i64
+    9  text "out of range": i64
+   10  call sl_panic_soft(%8, %9) void
+   11  store %3, %2
+   12  jump -> 13
+   13: load %3: i64
+   14  return %13
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1, b2
+b1:
+    jump b3(p0)
+b2 cold:
+    call sl_panic_soft(i64 "x.slop:1", i64 "out of range") void
+    jump b3(0)
+b3(v2):
+    return v2
+}
+
+=== a panic that never comes back
+passes: read
+lab_panic(i64, i64) i64
+    0  arg 0: i64
+    1  arg 1: i64
+    2  panic sl_panic(%0, %1) void
+    3  const 0: i64
+    4  return %3
+--- gives
+fn lab_panic(i64, i64) i64 {
+b0 cold:
+    call sl_panic(i64 p0, i64 p1) void effects(reads, writes, stays)
+    trap
+}
+
+=== a trap in the middle, after which only what something else goes to can run
+passes: read
+f(i64) i64
+    0  arg 0: i64
+    1  const 0: i64
+    2  slot %1: slot
+    3  lt %0, %1: bool
+    4  unless %3 -> 9
+    5  trap
+    6  const 1: i64
+    7  store %2, %6
+    8  call never() void
+    9: load %2: i64
+   10  return %9
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1 cold:
+    trap
+b2:
+    return 0
+}
+
+=== a trap that something else comes after, and one that's all there is
+passes: read
+f() i64
+    0  trap
+    1  const 0: i64
+    2  return %1
+--- gives
+fn f() i64 {
+b0 cold:
+    trap
+}
+
+=== a branch to the next instruction
+passes: read
+f(bool) void
+    0  arg 0: bool
+    1  when %0 -> 2
+    2: call a() void
+    3  unless %0 -> 4
+    4: guard -> 5
+    5: return
+--- gives
+fn f(bool) void {
+b0:
+    call a() void
+    return
+}
+
+=== a cleanup that isn't one, as a loop goes on after it
+passes: read
+f(bool) void
+    0  arg 0: bool
+    1: loop
+    2  call work() void
+    3  guard -> 6
+    4  when %0 -> 6
+    5  return
+    6: jump -> 1
+--- gives
+fn f(bool) void {
+b0:
+    jump b1
+b1 head:
+    call work() void
+    v1 = unwound
+    branch v1, b4, b2
+b2:
+    branch p0, b4, b3
+b3:
+    return
+b4:
+    jump b1
+}

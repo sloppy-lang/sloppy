@@ -1,0 +1,2039 @@
+// `write` in opt/write.odin: a function, and the module's code it becomes, as lab_text.odin says that's written. What it gives is also read
+// again and checked, and held to what a writer takes.
+
+=== where two ways meet, the block above both makes the slot with what it gives, and the other way stores
+passes: write
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b1, b2(5)
+b1:
+    v1 = call g(i64 p1) i64
+    jump b2(v1)
+b2(v2):
+    return v2
+}
+--- gives
+f(bool, i64) i64
+  0  arg 0: bool
+  1  arg 1: i64
+  2  const 5: i64
+  3  slot %2: slot
+  4  unless %0 -> 7
+  5  call g(%1) i64: i64
+  6  store %3, %5
+  7: load %3: i64
+  8  return %7
+
+=== where the block above goes to neither directly, both ways store
+passes: write
+fn f(bool, i64) i64 {
+b0:
+    branch p0, b1, b2
+b1:
+    v1 = call g(i64 p1) i64
+    jump b3(v1)
+b2:
+    v2 = call h(i64 p1) i64
+    jump b3(v2)
+b3(v3):
+    return v3
+}
+--- gives
+f(bool, i64) i64
+   0  arg 0: bool
+   1  arg 1: i64
+   2  const 0: i64
+   3  slot %2: slot
+   4  unless %0 -> 8
+   5  call g(%1) i64: i64
+   6  store %3, %5
+   7  jump -> 10
+   8: call h(%1) i64: i64
+   9  store %3, %8
+  10: load %3: i64
+  11  return %10
+
+=== a loop's slots are made before it, and each turn loads them where it starts
+passes: write
+fn f(i64) i64 {
+b0:
+    jump b1(0, 1)
+b1(v1, v2) head:
+    v3 = lt v1, p0
+    branch v3, b2, b3
+b2:
+    v4 = add v1, 1
+    v5 = mul v2, 3
+    jump b1(v4, v5)
+b3:
+    return v2
+}
+--- gives
+f(i64) i64
+   0  arg 0: i64
+   1  const 0: i64
+   2  slot %1: slot
+   3  const 1: i64
+   4  slot %3: slot
+   5: loop
+   6  load %2: i64
+   7  load %4: i64
+   8  lt %6, %0: bool
+   9  unless %8 -> 16
+  10  at %6 + 1: i64
+  11  const 3: i64
+  12  wmul %7, %11: i64
+  13  store %2, %10
+  14  store %4, %12
+  15  jump -> 5
+  16: return %7
+
+=== two that are swapped on the way around, and three that move on by one
+passes: write
+fn swap(i64) i64 {
+b0:
+    jump b1(1, 2)
+b1(v1, v2) head:
+    v3 = call more(i64 v1) bool
+    branch v3, b1(v2, v1), b2
+b2:
+    return v1
+}
+
+fn move(i64) i64 {
+b0:
+    jump b1(1, 2, 3)
+b1(v1, v2, v3) head:
+    v4 = call more(i64 v1) bool
+    branch v4, b1(v2, v3, v1), b2
+b2:
+    return v1
+}
+--- gives
+swap(i64) i64
+   0  arg 0: i64
+   1  const 1: i64
+   2  slot %1: slot
+   3  const 2: i64
+   4  slot %3: slot
+   5: loop
+   6  load %2: i64
+   7  load %4: i64
+   8  call more(%6) bool: bool
+   9  unless %8 -> 13
+  10  store %2, %7
+  11  store %4, %6
+  12  jump -> 5
+  13: return %6
+
+move(i64) i64
+   0  arg 0: i64
+   1  const 1: i64
+   2  slot %1: slot
+   3  const 2: i64
+   4  slot %3: slot
+   5  const 3: i64
+   6  slot %5: slot
+   7: loop
+   8  load %2: i64
+   9  load %4: i64
+  10  load %6: i64
+  11  call more(%8) bool: bool
+  12  unless %11 -> 17
+  13  store %2, %9
+  14  store %4, %10
+  15  store %6, %8
+  16  jump -> 7
+  17: return %8
+
+=== what a parameter was before it's changed is still used after that
+passes: write
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = add v1, 1
+    v3 = lt v2, p0
+    branch v3, b1(v2), b2
+b2:
+    v4 = call g(i64 v1, i64 v2) i64
+    return v4
+}
+--- gives
+f(i64) i64
+   0  arg 0: i64
+   1  const 0: i64
+   2  slot %1: slot
+   3: loop
+   4  load %2: i64
+   5  at %4 + 1: i64
+   6  lt %5, %0: bool
+   7  unless %6 -> 10
+   8  store %2, %5
+   9  jump -> 3
+  10: call g(%4, %5) i64: i64
+  11  return %10
+
+=== a parameter that keeps what it has on one way around isn't stored
+passes: write
+fn f(i64) i64 {
+b0:
+    jump b1(0, 0)
+b1(v1, v2) head:
+    v3 = call more() bool
+    branch v3, b2, b4
+b2:
+    v4 = add v1, 1
+    v5 = call skips(i64 v1) bool
+    branch v5, b1(v4, v2), b3
+b3:
+    v6 = add v2, v1
+    jump b1(v4, v6)
+b4:
+    return v2
+}
+--- gives
+f(i64) i64
+   0  arg 0: i64
+   1  const 0: i64
+   2  slot %1: slot
+   3  slot %1: slot
+   4: loop
+   5  load %2: i64
+   6  load %3: i64
+   7  call more() bool: bool
+   8  unless %7 -> 18
+   9  at %5 + 1: i64
+  10  call skips(%5) bool: bool
+  11  unless %10 -> 14
+  12  store %2, %9
+  13  jump -> 4
+  14: offset %6 + %5 * 1: i64
+  15  store %2, %9
+  16  store %3, %14
+  17  jump -> 4
+  18: return %6
+
+=== both ways out of a branch store, and go to the same block or back
+passes: write
+fn same(i64, i64) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1(p0), b1(p1)
+b1(v2):
+    return v2
+}
+
+fn around(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = call more() bool
+    branch v2, b2, b3
+b2:
+    v3 = call even(i64 v1) bool
+    v4 = add v1, 1
+    v5 = add v1, 2
+    branch v3, b1(v4), b1(v5)
+b3:
+    return v1
+}
+--- gives
+same(i64, i64) i64
+  0  arg 0: i64
+  1  arg 1: i64
+  2  slot %0: slot
+  3  lt %0, %1: bool
+  4  when %3 -> 6
+  5  store %2, %1
+  6: load %2: i64
+  7  return %6
+
+around(i64) i64
+   0  arg 0: i64
+   1  const 0: i64
+   2  slot %1: slot
+   3: loop
+   4  load %2: i64
+   5  call more() bool: bool
+   6  unless %5 -> 15
+   7  call even(%4) bool: bool
+   8  at %4 + 1: i64
+   9  at %4 + 2: i64
+  10  unless %7 -> 13
+  11  store %2, %8
+  12  jump -> 3
+  13: store %2, %9
+  14  jump -> 3
+  15: return %4
+
+=== a branch that stores the same on both ways makes it on each, as only one of them runs
+passes: write
+fn f(bool, bool) i64 {
+b0:
+    branch p0, b1, b2
+b1:
+    branch p1, b3(7), b4(7)
+b2:
+    branch p1, b3(8), b4(9)
+b3(v1):
+    v3 = call g(i64 v1) i64
+    return v3
+b4(v2):
+    return v2
+}
+--- gives
+f(bool, bool) i64
+   0  arg 0: bool
+   1  arg 1: bool
+   2  const 0: i64
+   3  slot %2: slot
+   4  slot %2: slot
+   5  unless %0 -> 13
+   6  unless %1 -> 10
+   7  const 7: i64
+   8  store %3, %7
+   9  jump -> 19
+  10: const 7: i64
+  11  store %4, %10
+  12  jump -> 22
+  13: when %1 -> 17
+  14  const 9: i64
+  15  store %4, %14
+  16  jump -> 22
+  17: const 8: i64
+  18  store %3, %17
+  19: load %3: i64
+  20  call g(%19) i64: i64
+  21  return %20
+  22: load %4: i64
+  23  return %22
+
+=== only a jump goes back, also where nothing's stored
+passes: write
+fn f() void {
+b0:
+    jump b1
+b1 head:
+    v1 = call more() bool
+    branch v1, b1, b2
+b2:
+    v2 = call more() bool
+    branch v2, b3, b1
+b3:
+    return
+}
+--- gives
+f() void
+  0: loop
+  1  call more() bool: bool
+  2  unless %1 -> 4
+  3  jump -> 0
+  4: call more() bool: bool
+  5  when %4 -> 7
+  6  jump -> 0
+  7: return
+
+=== a slot for after a loop is made before it, where the loop's last block has more than one way there
+passes: write
+fn f(obj, i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = load8 p0 + 16
+    v3 = lt v1, v2
+    branch v3, b2, b5
+b2:
+    v4 = call at(obj p0, i64 v1) i64
+    v5 = eq v4, p1
+    branch v5, b3, b4
+b3:
+    v6 = add v1, 100
+    jump b6(v6)
+b4:
+    v7 = add v1, 1
+    jump b1(v7)
+b5:
+    v8 = sub 0, v2
+    jump b6(v8)
+b6(v9):
+    return v9
+}
+--- gives
+f(obj, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  const 0: i64
+   3  slot %2: slot
+   4  slot %2: slot
+   5: loop
+   6  load %3: i64
+   7  read.8 %0 + 16: i64
+   8  lt %6, %7: bool
+   9  unless %8 -> 19
+  10  call at(%0, %6) i64: i64
+  11  eq %10, %1: bool
+  12  unless %11 -> 16
+  13  at %6 + 100: i64
+  14  store %4, %13
+  15  jump -> 22
+  16: at %6 + 1: i64
+  17  store %3, %16
+  18  jump -> 5
+  19: const 0: i64
+  20  offset %19 + %7 * -1: i64
+  21  store %4, %20
+  22: load %4: i64
+  23  return %22
+
+=== a parameter nobody uses has no slot
+passes: write
+fn f(bool, i64) i64 {
+b0:
+    v1 = mul p1, 3
+    branch p0, b1, b2(v1)
+b1:
+    call g() void
+    jump b2(5)
+b2(v2):
+    return p1
+}
+--- gives
+f(bool, i64) i64
+  0  arg 0: bool
+  1  arg 1: i64
+  2  const 3: i64
+  3  wmul %1, %2: i64
+  4  unless %0 -> 6
+  5  call g() void
+  6: return %1
+
+=== a Bool in a slot is a word there
+passes: write
+fn f(bool, i64) bool {
+b0:
+    v1 = lt p1, 5
+    branch p0, b1, b2(v1, true)
+b1:
+    v2 = call g() bool
+    jump b2(v2, p0)
+b2(v3: bool, v4: bool):
+    v5 = eq v3, v4
+    return v5
+}
+--- gives
+f(bool, i64) bool
+   0  arg 0: bool
+   1  arg 1: i64
+   2  const 5: i64
+   3  lt %1, %2: bool
+   4  slot %3: slot
+   5  const 1: bool
+   6  slot %5: slot
+   7  unless %0 -> 11
+   8  call g() bool: bool
+   9  store %4, %8
+  10  store %6, %0
+  11: load %4: i64
+  12  const 0: i64
+  13  ne %11, %12: bool
+  14  load %6: i64
+  15  ne %14, %12: bool
+  16  eq %13, %15: bool
+  17  return %16
+
+=== what floats is made where it's first needed, once for a stretch of code
+passes: write
+fn f(bool, i64) i64 {
+b0:
+    call g(i64 7, str *lab_str_1, i64 7) void
+    call h(obj &table, obj "a text", str *lab_str_1, i64 9) void
+    branch p0, b1(7), b2
+b1(v1):
+    call g(i64 v1, str *lab_str_1, i64 9) void
+    return 7
+b2:
+    call g(i64 9, str null, i64 &thread sl_task) void
+    call i(bool true, bool false, obj &weak maybe) void
+    return 9
+}
+--- gives
+f(bool, i64) i64
+   0  arg 0: bool
+   1  arg 1: i64
+   2  const 7: i64
+   3  literal lab_str_1: str
+   4  call g(%2, %3, %2) void
+   5  symbol table: obj
+   6  text "a text": obj
+   7  const 9: i64
+   8  call h(%5, %6, %3, %7) void
+   9  slot %2: slot
+  10  unless %0 -> 17
+  11  load %9: i64
+  12  literal lab_str_1: str
+  13  const 9: i64
+  14  call g(%11, %12, %13) void
+  15  const 7: i64
+  16  return %15
+  17: const 9: i64
+  18  const 0: obj
+  19  symbol sl_task thread: obj
+  20  call g(%17, %18, %19) void
+  21  const 1: bool
+  22  const 0: bool
+  23  symbol maybe weak: obj
+  24  call i(%21, %22, %23) void
+  25  return %17
+
+=== rooms are made at the start, and one that nobody uses isn't
+passes: write
+fn f(i64) i64 {
+    v1 = room 16
+    v2 = room 8
+    v3 = room 16
+b0:
+    store8 v3, p0
+    store8 v1 + 8, v3
+    v4 = load8 v1 + 8
+    return v4
+}
+--- gives
+f(i64) i64
+  0  arg 0: i64
+  1  room 16: obj
+  2  room 16: obj
+  3  write.8 %2, %0
+  4  write.8 %1 + 8, %2
+  5  read.8 %1 + 8: i64
+  6  return %5
+
+=== a checked operation is the branch on whether it overflows and the number where it fits
+passes: write
+fn f(i64, i64) i64 {
+b0:
+    v1 = add_over8 signed p0, p1
+    branch v1, b3, b1
+b1:
+    v2 = add p1, p0
+    v3 = sub_over8 signed v2, 1
+    branch v3, b4, b2
+b2:
+    v4 = sub v2, 1
+    v5 = mul_over8 signed v4, v2
+    branch v5, b5, b6
+b3 cold:
+    call lab_panic(addr "a.slop:1", addr "integer overflow in +") void
+    return 0
+b4 cold:
+    call lab_panic(addr "a.slop:2", addr "integer overflow in -") void
+    return 0
+b5 cold:
+    call lab_panic(addr "a.slop:3", addr "integer overflow in *") void
+    return 0
+b6:
+    v6 = mul v4, v2
+    return v6
+}
+--- gives
+f(i64, i64) i64
+   0  arg 0: i64
+   1  arg 1: i64
+   2  add %0, %1 -> 7: i64
+   3  const 1: i64
+   4  sub %2, %3 -> 10: i64
+   5  mul %4, %2 -> 13: i64
+   6  jump -> 16
+   7: panic lab_panic("a.slop:1", "integer overflow in +") void
+   8  const 0: i64
+   9  return %8
+  10: panic lab_panic("a.slop:2", "integer overflow in -") void
+  11  const 0: i64
+  12  return %11
+  13: panic lab_panic("a.slop:3", "integer overflow in *") void
+  14  const 0: i64
+  15  return %14
+  16: return %5
+
+=== one of 4 bytes, with a sign and without
+passes: write
+fn f(i64, i64) i64 {
+b0:
+    v1 = extend4 signed p0
+    v2 = extend4 signed p1
+    v3 = add_over4 signed v1, v2
+    branch v3, b3, b1
+b1:
+    v4 = add v1, v2
+    v5 = extend4 p0
+    v6 = extend4 p1
+    v7 = mul_over4 v5, v6
+    branch v7, b3, b2
+b2:
+    v8 = mul v5, v6
+    v9 = add v4, v8
+    return v9
+b3:
+    return -1
+}
+--- gives
+f(i64, i64) i64
+   0  arg 0: i64
+   1  arg 1: i64
+   2  extend.4s %0: i64
+   3  extend.4s %1: i64
+   4  add.4s %2, %3 -> 10: i64
+   5  extend.4 %0: i64
+   6  extend.4 %1: i64
+   7  mul.4 %5, %6 -> 10: i64
+   8  offset %4 + %7 * 1: i64
+   9  return %8
+  10: const -1: i64
+  11  return %10
+
+=== the number of a checked operation, where it isn't the same one, or can be come to from somewhere else
+passes: write
+fn other(i64, i64) i64 {
+b0:
+    v1 = sub_over8 signed p0, p1
+    branch v1, b2, b1
+b1:
+    v2 = sub p1, p0
+    return v2
+b2:
+    return 0
+}
+
+fn difference(i64, i64) i64 {
+b0:
+    v1 = add_over8 signed p0, p1
+    branch v1, b2, b1
+b1:
+    v2 = sub p0, p1
+    return v2
+b2:
+    return 0
+}
+
+fn meets(i64, i64, bool) i64 {
+b0:
+    branch p2, b1, b2
+b1:
+    v1 = add_over8 signed p0, p1
+    branch v1, b3, b2
+b2:
+    v2 = add p0, p1
+    return v2
+b3:
+    return 0
+}
+
+fn both(i64, i64) i64 {
+b0:
+    v1 = add p0, p1
+    v2 = add_over8 signed p0, p1
+    branch v2, b1, b2
+b1:
+    v3 = add p0, p1
+    return v3
+b2:
+    v4 = add p0, p1
+    v5 = add v4, v1
+    return v5
+}
+--- gives
+other(i64, i64) i64
+  0  arg 0: i64
+  1  arg 1: i64
+  2  sub %0, %1 -> 5: i64
+  3  offset %1 + %0 * -1: i64
+  4  return %3
+  5: const 0: i64
+  6  return %5
+
+difference(i64, i64) i64
+  0  arg 0: i64
+  1  arg 1: i64
+  2  add %0, %1 -> 5: i64
+  3  offset %0 + %1 * -1: i64
+  4  return %3
+  5: const 0: i64
+  6  return %5
+
+meets(i64, i64, bool) i64
+  0  arg 0: i64
+  1  arg 1: i64
+  2  arg 2: bool
+  3  unless %2 -> 5
+  4  add %0, %1 -> 7: i64
+  5: offset %0 + %1 * 1: i64
+  6  return %5
+  7: const 0: i64
+  8  return %7
+
+both(i64, i64) i64
+  0  arg 0: i64
+  1  arg 1: i64
+  2  offset %0 + %1 * 1: i64
+  3  add %0, %1 -> 5: i64
+  4  jump -> 7
+  5: offset %0 + %1 * 1: i64
+  6  return %5
+  7: offset %3 + %2 * 1: i64
+  8  return %7
+
+=== whether something overflows, asked before the branch on it, twice, or as a value
+passes: write
+fn before(i64, i64) i64 {
+b0:
+    v1 = add_over8 signed p0, p1
+    call g() void
+    branch v1, b2, b1
+b1:
+    v2 = add p0, p1
+    return v2
+b2:
+    return 0
+}
+
+fn twice(i64, i64) i64 {
+b0:
+    v1 = add_over8 signed p0, p1
+    branch v1, b2, b1
+b1:
+    call g() void
+    branch v1, b2, b3
+b2:
+    return 0
+b3:
+    v2 = add p0, p1
+    return v2
+}
+
+fn value(i64, i64) bool {
+b0:
+    v1 = mul_over8 signed p0, p1
+    return v1
+}
+--- gives
+before(i64, i64) i64
+  0  arg 0: i64
+  1  arg 1: i64
+  2  call g() void
+  3  add %0, %1 -> 5: i64
+  4  return %3
+  5: const 0: i64
+  6  return %5
+
+twice(i64, i64) i64
+   0  arg 0: i64
+   1  arg 1: i64
+   2  const 0: i64
+   3  const 1: i64
+   4  slot %3: slot
+   5  add %0, %1 -> 7: i64
+   6  store %4, %2
+   7: load %4: i64
+   8  ne %7, %2: bool
+   9  when %8 -> 12
+  10  call g() void
+  11  unless %8 -> 14
+  12: const 0: i64
+  13  return %12
+  14: offset %0 + %1 * 1: i64
+  15  return %14
+
+value(i64, i64) bool
+   0  arg 0: i64
+   1  arg 1: i64
+   2  const 0: i64
+   3  const 1: i64
+   4  slot %3: slot
+   5  mul %0, %1 -> 7: i64
+   6  store %4, %2
+   7: load %4: i64
+   8  ne %7, %2: bool
+   9  return %8
+
+=== a comparison is made with the branch on it, if that's all it's for
+passes: write
+fn f(i64, i64, obj) i64 {
+b0:
+    v1 = lt p0, p1
+    v2 = le p0, p1
+    call g() void
+    branch v1, b1, b2
+b1:
+    branch v2, b5, b3
+b2:
+    v3 = eq p2, null
+    branch v3, b5, b3
+b3:
+    v4 = ule p0, p1
+    v5 = ne v4, v2
+    branch v5, b4, b5
+b4:
+    return 5
+b5:
+    v6 = ult p0, p1
+    v7 = extend1 v6
+    return v7
+}
+--- gives
+f(i64, i64, obj) i64
+   0  arg 0: i64
+   1  arg 1: i64
+   2  arg 2: obj
+   3  le %0, %1: bool
+   4  call g() void
+   5  lt %0, %1: bool
+   6  unless %5 -> 9
+   7  when %3 -> 17
+   8  jump -> 12
+   9: const 0: obj
+  10  eq %2, %9: bool
+  11  when %10 -> 17
+  12: ule %0, %1: bool
+  13  ne %12, %3: bool
+  14  unless %13 -> 17
+  15  const 5: i64
+  16  return %15
+  17: ult %0, %1: bool
+  18  extend.1 %17: i64
+  19  return %18
+
+=== a comparison for a branch in another block stays where it is, as that can be in a loop
+passes: write
+fn f(i64, i64) void {
+b0:
+    v1 = lt p0, p1
+    jump b1
+b1 head:
+    call g() void
+    branch v1, b1, b2
+b2:
+    return
+}
+--- gives
+f(i64, i64) void
+  0  arg 0: i64
+  1  arg 1: i64
+  2  lt %0, %1: bool
+  3: loop
+  4  call g() void
+  5  unless %2 -> 7
+  6  jump -> 3
+  7: return
+
+=== whether a byte is anything but 0 is never a read of a Bool, as the byte can be more than 1
+passes: write
+fn f(obj) i64 {
+b0:
+    v1 = load1 p0 + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load1 p0 + 17
+    v4 = ne 0, v3
+    call g(i64 v3) void
+    branch v4, b2, b3
+b2:
+    v5 = load2 p0 + 18
+    v6 = ne v5, 0
+    branch v6, b3, b4
+b3:
+    v7 = load1 signed p0 + 18
+    v8 = ne v7, 0
+    v9 = extend1 v8
+    return v9
+b4:
+    v10 = load1 p0 + 19
+    v11 = ne v10, 1
+    v12 = load1 p0 + 20
+    call h() void
+    v13 = ne v12, 0
+    call i(bool v11, bool v13) void
+    return 0
+}
+--- gives
+f(obj) i64
+   0  arg 0: obj
+   1  read.1 %0 + 16: i64
+   2  const 0: i64
+   3  ne %1, %2: bool
+   4  unless %3 -> 10
+   5  read.1 %0 + 17: i64
+   6  call g(%5) void
+   7  const 0: i64
+   8  ne %7, %5: bool
+   9  unless %8 -> 14
+  10: read.2 %0 + 18: i64
+  11  const 0: i64
+  12  ne %10, %11: bool
+  13  unless %12 -> 19
+  14: read.1s %0 + 18: i64
+  15  const 0: i64
+  16  ne %14, %15: bool
+  17  extend.1 %16: i64
+  18  return %17
+  19: read.1 %0 + 19: i64
+  20  const 1: i64
+  21  ne %19, %20: bool
+  22  read.1 %0 + 20: i64
+  23  call h() void
+  24  const 0: i64
+  25  ne %22, %24: bool
+  26  call i(%21, %25) void
+  27  return %24
+
+=== arithmetic is made in as many bytes as are read of it
+passes: write
+fn f(obj, i64, i64) i64 {
+b0:
+    v1 = add p1, p2
+    v2 = extend1 v1
+    v3 = sub v2, p1
+    store2 p0, v3
+    v4 = mul p1, p2
+    v5 = xor v4, 255
+    v6 = extend4 signed v5
+    v7 = and p1, p2
+    v8 = or v7, p1
+    store4 p0 + 4, v8
+    store2 p0 + 8, v8
+    v9 = shl p1, 3
+    v10 = extend1 v9
+    v11 = and p2, 7
+    v12 = shl p1, v11
+    store1 p0 + 10, v12
+    v13 = add v6, v10
+    return v13
+}
+--- gives
+f(obj, i64, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  arg 2: i64
+   3  offset.1 %1 + %2 * 1: i64
+   4  extend.1 %3: i64
+   5  offset.2 %4 + %1 * -1: i64
+   6  write.2 %0, %5
+   7  wmul.4 %1, %2: i64
+   8  const 255: i64
+   9  xor.4 %7, %8: i64
+  10  extend.4s %9: i64
+  11  and.4 %1, %2: i64
+  12  or.4 %11, %1: i64
+  13  write.4 %0 + 4, %12
+  14  write.2 %0 + 8, %12
+  15  const 3: i64
+  16  shl.1 %1, %15: i64
+  17  extend.1 %16: i64
+  18  const 7: i64
+  19  and %2, %18: i64
+  20  shl.1 %1, %19: i64
+  21  write.1 %0 + 10, %20
+  22  offset %10 + %17 * 1: i64
+  23  return %22
+
+=== but the word's where more is read, or a shift may be by more
+passes: write
+fn f(obj, i64, i64) i64 {
+b0:
+    v1 = add p1, p2
+    v2 = extend1 v1
+    store8 p0, v1
+    v3 = shl p1, p2
+    v4 = extend1 v3
+    v5 = shl p1, 8
+    store1 p0 + 8, v5
+    v6 = and p2, 8
+    v7 = shl p1, v6
+    store1 p0 + 9, v7
+    v8 = xor p1, p2
+    store4 p0 + 12, v8
+    v9 = shr p1, v8
+    v10 = add v2, v4
+    v11 = add v10, v9
+    return v11
+}
+--- gives
+f(obj, i64, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  arg 2: i64
+   3  offset %1 + %2 * 1: i64
+   4  extend.1 %3: i64
+   5  write.8 %0, %3
+   6  shl %1, %2: i64
+   7  extend.1 %6: i64
+   8  const 8: i64
+   9  shl %1, %8: i64
+  10  write.1 %0 + 8, %9
+  11  and %2, %8: i64
+  12  shl %1, %11: i64
+  13  write.1 %0 + 9, %12
+  14  xor %1, %2: i64
+  15  write.4 %0 + 12, %14
+  16  shr %1, %14: i64
+  17  offset %4 + %7 * 1: i64
+  18  offset %17 + %16 * 1: i64
+  19  return %18
+
+=== a division of 8 bytes stays one where both numbers fit in 4, as the least of those by -1 doesn't
+passes: write
+fn f() i64 {
+b0:
+    v1 = div8 -2147483648, -1
+    return v1
+}
+
+fn g(i64, i64) i64 {
+b0:
+    v1 = extend4 signed p0
+    v2 = extend4 signed p1
+    v3 = div8 v1, v2
+    v4 = rem8 v1, v2
+    v5 = xor v3, v4
+    return v5
+}
+--- gives
+f() i64
+  0  const -2147483648: i64
+  1  const -1: i64
+  2  div %0, %1: i64
+  3  return %2
+
+g(i64, i64) i64
+  0  arg 0: i64
+  1  arg 1: i64
+  2  extend.4s %0: i64
+  3  extend.4s %1: i64
+  4  div %2, %3: i64
+  5  rem %2, %3: i64
+  6  xor %4, %5: i64
+  7  return %6
+
+=== shifts to the right and divisions take numbers that are extended
+passes: write
+fn f(obj, i64) i64 {
+b0:
+    v1 = load4 p0
+    v2 = shr v1, 3
+    v3 = load2 signed p0 + 4
+    v4 = sar v3, 15
+    v5 = sar v3, 16
+    v6 = sar v1, 3
+    v7 = shr v3, 3
+    v8 = shr v1, p1
+    v9 = and p1, 31
+    v10 = shr v1, v9
+    v11 = call sum(i64 v2, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, i64 v10) i64
+    return v11
+}
+
+fn divide(obj, i64) i64 {
+b0:
+    v1 = load4 p0
+    v2 = load1 p0 + 4
+    v3 = load1 signed p0 + 5
+    v4 = load4 signed p0 + 8
+    v5 = udiv4 v1, v2
+    v6 = urem4 v2, 10
+    v7 = div4 v3, 10
+    v8 = rem4 v3, v4
+    v9 = div4 v3, -1
+    v10 = div8 v1, 10
+    v11 = urem8 v1, 10
+    v12 = udiv8 p1, v2
+    v13 = rem8 p1, 7
+    v14 = urem4 v2, v1
+    v15 = call sum(i64 v5, i64 v6, i64 v7, i64 v8, i64 v9, i64 v10, i64 v11, i64 v12, i64 v13, i64 v14) i64
+    return v15
+}
+
+fn by_what_can_be_minus_1(obj) i64 {
+b0:
+    v1 = load1 signed p0
+    v2 = load1 signed p0 + 1
+    v3 = div4 v1, v2
+    return v3
+}
+--- gives
+f(obj, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  read.4 %0: i64
+   3  const 3: i64
+   4  shr.4 %2, %3: i64
+   5  read.2s %0 + 4: i64
+   6  const 15: i64
+   7  sar.2 %5, %6: i64
+   8  const 16: i64
+   9  sar %5, %8: i64
+  10  sar %2, %3: i64
+  11  shr %5, %3: i64
+  12  shr %2, %1: i64
+  13  const 31: i64
+  14  and %1, %13: i64
+  15  shr.4 %2, %14: i64
+  16  call sum(%4, %7, %9, %10, %11, %12, %15) i64: i64
+  17  return %16
+
+divide(obj, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  read.4 %0: i64
+   3  read.1 %0 + 4: i64
+   4  read.1s %0 + 5: i64
+   5  read.4s %0 + 8: i64
+   6  div.4 %2, %3: i64
+   7  const 10: i64
+   8  rem.1 %3, %7: i64
+   9  div.1s %4, %7: i64
+  10  rem.4s %4, %5: i64
+  11  const -1: i64
+  12  div.4s %4, %11: i64
+  13  div %2, %7: i64
+  14  urem %2, %7: i64
+  15  udiv %1, %3: i64
+  16  const 7: i64
+  17  rem %1, %16: i64
+  18  rem.4 %3, %2: i64
+  19  call sum(%6, %8, %9, %10, %12, %13, %14, %15, %17, %18) i64: i64
+  20  return %19
+
+by_what_can_be_minus_1(obj) i64
+  0  arg 0: obj
+  1  read.1s %0: i64
+  2  read.1s %0 + 1: i64
+  3  div.4s %1, %2: i64
+  4  return %3
+
+=== an address and a number times 2, 4 or 8 is one operation, and by something else only where it's multiplied right there
+passes: write
+fn f(obj, i64, i64) i64 {
+b0:
+    v1 = shl p1, 3
+    v2: address = add p0, v1
+    v3 = load8 v2 + 16
+    v4 = mul p1, 4
+    v5: address = add p0, v4
+    v6 = load4 v5 + 16
+    v7 = mul p2, 24
+    v8: address = add p0, v7
+    v9 = load8 v8
+    v10 = mul p2, 40
+    v11 = mul p2, 2
+    v12 = add v11, p1
+    v13 = shl p2, 1
+    v14 = add v13, v11
+    v15 = call sum(i64 v3, i64 v6, i64 v9, i64 v12, i64 v14) i64
+    jump b1(0)
+b1(v16) head:
+    v17: address = add p0, v10
+    v18: address = add p0, v4
+    v19 = add v4, 16
+    v20 = call more(obj v17, obj v18, i64 v19, i64 v16) i64
+    v21 = lt v20, v15
+    branch v21, b1(v20), b2
+b2:
+    return v16
+}
+--- gives
+f(obj, i64, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  arg 2: i64
+   3  offset %0 + %1 * 8: obj
+   4  read.8 %3 + 16: i64
+   5  const 4: i64
+   6  wmul %1, %5: i64
+   7  offset %0 + %1 * 4: obj
+   8  read.4 %7 + 16: i64
+   9  offset %0 + %2 * 24: obj
+  10  read.8 %9: i64
+  11  const 40: i64
+  12  wmul %2, %11: i64
+  13  offset %1 + %2 * 2: i64
+  14  const 1: i64
+  15  shl %2, %14: i64
+  16  offset %15 + %2 * 2: i64
+  17  call sum(%4, %8, %10, %13, %16) i64: i64
+  18  const 0: i64
+  19  slot %18: slot
+  20: loop
+  21  load %19: i64
+  22  offset %0 + %12 * 1: obj
+  23  offset %0 + %1 * 4: obj
+  24  at %6 + 16: i64
+  25  call more(%22, %23, %24, %21) i64: i64
+  26  lt %25, %17: bool
+  27  unless %26 -> 30
+  28  store %19, %25
+  29  jump -> 20
+  30: return %21
+
+=== a word and a number
+passes: write
+fn f(i64, obj) i64 {
+b0:
+    v1 = add p0, 1
+    v2 = add 5, v1
+    v3 = sub v2, 1
+    v4 = sub 1, v3
+    v5 = add v4, 0x7fffffff
+    v6 = add v5, 0x80000000
+    v7 = sub v6, 0x80000000
+    v8 = add v7, -0x80000000
+    v9 = sub v8, v1
+    v10 = sub v9, p1
+    v11 = add v10, p1
+    return v11
+}
+--- gives
+f(i64, obj) i64
+   0  arg 0: i64
+   1  arg 1: obj
+   2  at %0 + 1: i64
+   3  at %2 + 5: i64
+   4  at %3 - 1: i64
+   5  const 1: i64
+   6  offset %5 + %4 * -1: i64
+   7  at %6 + 2147483647: i64
+   8  const 2147483648: i64
+   9  offset %7 + %8 * 1: i64
+  10  offset %9 + %8 * -1: i64
+  11  const -2147483648: i64
+  12  offset %10 + %11 * 1: i64
+  13  offset %12 + %2 * -1: i64
+  14  offset %13 + %1 * -1: i64
+  15  offset %14 + %1 * 1: i64
+  16  return %15
+
+=== an address and a number, and an address made of words
+passes: write
+fn f(obj, i64) obj {
+b0:
+    v1: address = add p0, 16
+    v2: address = add v1, 16
+    v3: address = sub v2, p1
+    v4: address = add v3, p1
+    v5: address = add p1, 8
+    v6: address = add null, p1
+    v7: address = add v6, v5
+    call g(obj v3, obj v4, obj v5) void
+    return v7
+}
+--- gives
+f(obj, i64) obj
+   0  arg 0: obj
+   1  arg 1: i64
+   2  const 16: i64
+   3  offset %0 + %2 * 1: obj
+   4  offset %3 + %2 * 1: obj
+   5  offset %4 + %1 * -1: obj
+   6  offset %5 + %1 * 1: obj
+   7  const 0: obj
+   8  offset %7 + %1 * 1: obj
+   9  const 8: i64
+  10  offset %8 + %9 * 1: obj
+  11  offset %7 + %1 * 1: obj
+  12  offset %11 + %10 * 1: obj
+  13  call g(%5, %6, %10) void
+  14  return %12
+
+=== an address is one of the same thing as its a, also where that's a number times 8 and the other one could be an address
+passes: write
+fn f(obj, i64) obj {
+b0:
+    v1 = shr p0, 3
+    v2 = shl v1, 3
+    v3: address = add v2, p1
+    return v3
+}
+--- gives
+f(obj, i64) obj
+  0  arg 0: obj
+  1  arg 1: i64
+  2  const 3: i64
+  3  shr %0, %2: i64
+  4  shl %3, %2: i64
+  5  const 0: obj
+  6  offset %5 + %4 * 1: obj
+  7  offset %6 + %1 * 1: obj
+  8  return %7
+
+=== memory: what's added to an address, where there's no room for all of it, and an address that's a word
+passes: write
+fn f(obj, i64) i64 {
+b0:
+    v1 = load8 p0 - 8
+    v2 = load8 p0 - 0x40000000
+    v3 = load8 p0 + 0x40000000
+    v4 = load8 p0 + 0x40000001
+    v5 = load8 p0 - 0x40000001
+    v6 = load8 p1 + 8
+    v7 = load8 p1 + 0x100000000
+    store4 p1 + 0x100000000, v1
+    v8 = load2 signed &table + 6
+    v9 = load8 atomic p0 + 16
+    v10: address = load8 p0 + 24
+    store8 v10, v10
+    store1 v10 + 8, true
+    v11 = call sum(i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, i64 v9) i64
+    return v11
+}
+--- gives
+f(obj, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  read.8 %0 - 8: i64
+   3  read.8 %0 - 1073741824: i64
+   4  read.8 %0 + 1073741824: i64
+   5  const 1073741825: i64
+   6  offset %0 + %5 * 1: obj
+   7  read.8 %6: i64
+   8  const -1073741825: i64
+   9  offset %0 + %8 * 1: obj
+  10  read.8 %9: i64
+  11  read.8 %1 + 8: i64
+  12  const 0: obj
+  13  offset %12 + %1 * 1: obj
+  14  const 4294967296: i64
+  15  offset %13 + %14 * 1: obj
+  16  read.8 %15: i64
+  17  offset %12 + %1 * 1: obj
+  18  const 4294967296: i64
+  19  offset %17 + %18 * 1: obj
+  20  write.4 %19, %2
+  21  symbol table: obj
+  22  read.2s %21 + 6: i64
+  23  read.8 atomic %0 + 16: i64
+  24  read.8 %0 + 24: obj
+  25  write.8 %24, %24
+  26  const 1: bool
+  27  write.1 %24 + 8, %26
+  28  call sum(%3, %4, %7, %10, %11, %16, %22, %23) i64: i64
+  29  return %28
+
+=== what's atomic, which takes whole words
+passes: write
+fn f(obj, i64) i64 {
+b0:
+    v1 = swap8 p0, p1
+    v2 = swap_add4 p0, 1
+    v3 = add p1, 1
+    v4 = cas1 p0, v3 if v2
+    v5 = swap8 p1, p0
+    v6 = call sum(i64 v1, i64 v2, i64 v4, i64 v5) i64
+    return v6
+}
+--- gives
+f(obj, i64) i64
+   0  arg 0: obj
+   1  arg 1: i64
+   2  swap.8 %0, %1: i64
+   3  const 1: i64
+   4  swap_add.4 %0, %3: i64
+   5  at %1 + 1: i64
+   6  cas.1 %0, %4 to %5: i64
+   7  swap.8 %1, %0: i64
+   8  call sum(%2, %4, %6, %7) i64: i64
+   9  return %8
+
+=== floats
+passes: write
+fn f(f64, i64) f64 {
+b0:
+    v1 = fadd8 p0, 0x3ff0000000000000
+    v2 = fsub8 v1, p0
+    v3 = fmul8 v2, v1
+    v4 = fdiv8 v3, v1
+    v5 = flt8 v4, v1
+    v6 = fle8 v4, v1
+    v7 = feq8 v4, v1
+    v8 = fne8 v4, v1
+    call g(bool v5, bool v6, bool v7, bool v8) void
+    v9 = from_int8 p1
+    v10 = from_int4 p1
+    v11 = to_float8 v9 as 4
+    v12 = to_float4 v10 as 8
+    v13 = to_int8 v12 as 4
+    v14 = to_int4 v11 as 8
+    v15 = fadd4 v10, v11
+    v16 = flt4 v15, v10
+    branch v16, b1, b2
+b1:
+    v17 = call sum(i64 v13, i64 v14, i64 v15) f64
+    return v17
+b2:
+    return v9
+}
+--- gives
+f(f64, i64) f64
+   0  arg 0: i64
+   1  arg 1: i64
+   2  const 4607182418800017408: i64
+   3  fadd.8 %0, %2: i64
+   4  fsub.8 %3, %0: i64
+   5  fmul.8 %4, %3: i64
+   6  fdiv.8 %5, %3: i64
+   7  flt.8 %6, %3: bool
+   8  fle.8 %6, %3: bool
+   9  feq.8 %6, %3: bool
+  10  fne.8 %6, %3: bool
+  11  call g(%7, %8, %9, %10) void
+  12  from_int.8 %1: i64
+  13  from_int.4 %1: i64
+  14  to_float.8.4 %12: i64
+  15  to_float.4.8 %13: i64
+  16  to_int.8.4 %15: i64
+  17  to_int.4.8 %14: i64
+  18  fadd.4 %13, %14: i64
+  19  flt.4 %18, %13: bool
+  20  unless %19 -> 23
+  21  call sum(%16, %17, %18) f64: i64
+  22  return %21
+  23: return %12
+
+=== calls: one with a `...`, one of an address, one with more arguments than fit, and all that a word can travel as
+passes: write
+fn f(i64, obj, f64, stack) obj {
+    v1 = room 32
+b0:
+    v2 = call snprintf(obj p1, i64 5, obj "%d", ..., i64 p0) i64
+    v3 = call nothing(...) i64
+    v4: address = load8 p1 + 8
+    v5 = call_ptr v4(obj p1, i64 v2) f64
+    v6 = call_ptr v3(i64 v5) bool
+    call many(i64 1, i64 2, i64 3, i64 1, i64 2, i64 3, i64 1, i64 2, i64 3, i64 1, i64 2, i64 3, bool v6, f64 p2, stack p3) void
+    v8: address = call large(sret v1, i64 v3) obj
+    v9: address = add v8, 8
+    call takes(addr "a.slop:3", obj v9) void
+    call warns(addr "a.slop:3", addr "it isn't a panic") void
+    return v9
+}
+--- gives
+f(i64, obj, f64, stack) obj
+   0  arg 0: i64
+   1  arg 1: obj
+   2  arg 2: i64
+   3  arg 3: i64
+   4  room 32: obj
+   5  const 5: i64
+   6  text "%d": obj
+   7  call snprintf(%1, %5, %6, %0) variadic after 3 i64: i64
+   8  call nothing() variadic after 0 i64: i64
+   9  read.8 %1 + 8: obj
+  10  call_ptr %9(%1, %7) f64: i64
+  11  call_ptr %8(%10) bool: bool
+  12  const 1: i64
+  13  const 2: i64
+  14  const 3: i64
+  15  call many(%12, %13, %14, %12, %13, %14, %12, %13, %14, %12, %13, %14, %11, %2 f64, %3 stack) void
+  16  call large(%4 sret, %8) obj: obj
+  17  const 0: obj
+  18  offset %17 + %16 * 1: obj
+  19  const 8: i64
+  20  offset %18 + %19 * 1: obj
+  21  call takes("a.slop:3", %20) void
+  22  call warns("a.slop:3", "it isn't a panic") void
+  23  return %20
+
+=== two words, one or none of which is used
+passes: write
+fn f(i64) optional {
+b0:
+    v1 = call pair(i64 p0) optional
+    v2 = second v1
+    v3 = call pair(i64 v2) f64_f64
+    v4 = call pair(i64 1) pair_f64
+    v5 = second v4
+    v6 = call_ptr &other(i64 v5) f64_i64
+    v7 = second v6
+    v8 = eq v1, 0
+    branch v8, b1, b2
+b1:
+    return_two 0, v5
+b2:
+    return_two v6, v7
+}
+--- gives
+f(i64) optional
+   0  arg 0: i64
+   1  call pair(%0) optional: i64
+   2  payload %1: i64
+   3  call pair(%2) f64_f64: i64
+   4  payload %3: i64
+   5  const 1: i64
+   6  call pair(%5) pair_f64: i64
+   7  payload %6: i64
+   8  symbol other: obj
+   9  call_ptr %8(%7) f64_i64: i64
+  10  payload %9: i64
+  11  const 0: i64
+  12  eq %1, %11: bool
+  13  unless %12 -> 16
+  14  const 0: i64
+  15  pair %14, %7
+  16: pair %9, %10
+
+=== a guard is a call and the branch on whether something's being unwound
+passes: write
+fn f(obj) i64 {
+b0:
+    v1 = call g(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call lab_release(obj p0) void
+    return 0
+b2:
+    call lab_release(obj p0) void
+    return v1
+}
+--- gives
+f(obj) i64
+  0  arg 0: obj
+  1  call g(%0) i64: i64
+  2  guard -> 4
+  3  jump -> 7
+  4: call lab_release(%0) void
+  5  const 0: i64
+  6  return %5
+  7: call lab_release(%0) void
+  8  return %1
+
+=== and one after which both ways store, or that goes on where nothing's unwound to a block others come to
+passes: write
+fn f(i64) i64 {
+b0:
+    jump b1(0, 0)
+b1(v1, v2) head:
+    v3 = call g(i64 v1) i64
+    v4 = unwound
+    branch v4, b3(v2), b2
+b2:
+    v5 = add v2, v3
+    v6 = call h(i64 v5) i64
+    v7 = unwound
+    branch v7, b3(v5), b1(v6, v5)
+b3(v8) cold:
+    call left(i64 v8) void
+    return 0
+}
+--- gives
+f(i64) i64
+   0  arg 0: i64
+   1  const 0: i64
+   2  slot %1: slot
+   3  slot %1: slot
+   4: loop
+   5  load %2: i64
+   6  load %3: i64
+   7  call g(%5) i64: i64
+   8  slot %6: slot
+   9  guard -> 17
+  10  offset %6 + %7 * 1: i64
+  11  call h(%10) i64: i64
+  12  guard -> 16
+  13  store %2, %11
+  14  store %3, %10
+  15  jump -> 4
+  16: store %8, %10
+  17: load %8: i64
+  18  call left(%17) void
+  19  const 0: i64
+  20  return %19
+
+=== a byte of a string, with what's gone to where there's none
+passes: write
+fn f(str, i64) i64 {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b3, b1
+b1:
+    v3 = call lab_byte_at(addr "a.slop:4", str p0, i64 v1) i64
+    call g() void
+    v4 = lt v3, 0
+    branch v4, b3, b2
+b2:
+    v5 = add v1, v3
+    return v5
+b3 cold:
+    return 0
+}
+--- gives
+f(str, i64) i64
+   0  arg 0: str
+   1  arg 1: i64
+   2  byte_at lab_byte_at("a.slop:3", %0, %1) i64 -> 10: i64
+   3  call lab_byte_at("a.slop:4", %0, %2) i64: i64
+   4  call g() void
+   5  const 0: i64
+   6  lt %3, %5: bool
+   7  when %6 -> 10
+   8  offset %2 + %3 * 1: i64
+   9  return %8
+  10: const 0: i64
+  11  return %10
+
+=== two bytes, and then whether the first was there
+passes: write
+fn f(str, i64) i64 {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = call lab_byte_at(addr "a.slop:3", str p0, i64 0) i64
+    v3 = lt v1, 0
+    branch v3, b2, b1
+b1:
+    return v2
+b2 cold:
+    return 0
+}
+--- gives
+f(str, i64) i64
+   0  arg 0: str
+   1  arg 1: i64
+   2  call lab_byte_at("a.slop:3", %0, %1) i64: i64
+   3  const 0: i64
+   4  call lab_byte_at("a.slop:3", %0, %3) i64: i64
+   5  lt %2, %3: bool
+   6  when %5 -> 8
+   7  return %4
+   8: const 0: i64
+   9  return %8
+
+=== a byte that's also used where there's none, which a BYTE_AT doesn't have
+passes: write
+fn f(str, i64) i64 {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b2, b1
+b1:
+    v3 = add v1, 1
+    return v3
+b2 cold:
+    return v1
+}
+--- gives
+f(str, i64) i64
+  0  arg 0: str
+  1  arg 1: i64
+  2  call lab_byte_at("a.slop:3", %0, %1) i64: i64
+  3  const 0: i64
+  4  lt %2, %3: bool
+  5  when %4 -> 8
+  6  at %2 + 1: i64
+  7  return %6
+  8: return %2
+
+=== one that's given on where there's none
+passes: write
+fn f(str, i64) i64 {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b2(v1), b1
+b1:
+    v3 = add v1, 1
+    jump b2(v3)
+b2(v4):
+    return v4
+}
+--- gives
+f(str, i64) i64
+   0  arg 0: str
+   1  arg 1: i64
+   2  call lab_byte_at("a.slop:3", %0, %1) i64: i64
+   3  slot %2: slot
+   4  const 0: i64
+   5  lt %2, %4: bool
+   6  when %5 -> 9
+   7  at %2 + 1: i64
+   8  store %3, %7
+   9: load %3: i64
+  10  return %9
+
+=== one that's used after both ways have met
+passes: write
+fn f(str, i64) i64 {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b1, b2
+b1:
+    call g() void
+    jump b2
+b2:
+    return v1
+}
+--- gives
+f(str, i64) i64
+  0  arg 0: str
+  1  arg 1: i64
+  2  call lab_byte_at("a.slop:3", %0, %1) i64: i64
+  3  const 0: i64
+  4  lt %2, %3: bool
+  5  unless %4 -> 7
+  6  call g() void
+  7: return %2
+
+=== a byte that goes around a loop, all of it where there is one
+passes: write
+fn f(str, i64) i64 {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b4, b1(v1)
+b1(v3) head:
+    v4 = lt v3, 100
+    branch v4, b2, b3
+b2:
+    v5 = add v3, v1
+    jump b1(v5)
+b3:
+    v6 = add v3, v1
+    return v6
+b4 cold:
+    return 0
+}
+--- gives
+f(str, i64) i64
+   0  arg 0: str
+   1  arg 1: i64
+   2  const 0: i64
+   3  slot %2: slot
+   4  byte_at lab_byte_at("a.slop:3", %0, %1) i64 -> 16: i64
+   5  store %3, %4
+   6: loop
+   7  load %3: i64
+   8  const 100: i64
+   9  lt %7, %8: bool
+  10  unless %9 -> 14
+  11  offset %7 + %4 * 1: i64
+  12  store %3, %11
+  13  jump -> 6
+  14: offset %7 + %4 * 1: i64
+  15  return %14
+  16: const 0: i64
+  17  return %16
+
+=== a byte, or 0
+passes: write
+fn f(str, i64) i64 {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b1, b2(v1)
+b1:
+    call g() void
+    jump b2(0)
+b2(v3):
+    return v3
+}
+--- gives
+f(str, i64) i64
+   0  arg 0: str
+   1  arg 1: i64
+   2  const 0: i64
+   3  slot %2: slot
+   4  byte_at lab_byte_at("a.slop:3", %0, %1) i64 -> 7: i64
+   5  store %3, %4
+   6  jump -> 10
+   7: call g() void
+   8  const 0: i64
+   9  store %3, %8
+  10: load %3: i64
+  11  return %10
+
+=== a byte, and a slot that starts with whether there was one
+passes: write
+fn f(str, i64) bool {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b1, b2(v2)
+b1:
+    call g() void
+    jump b2(true)
+b2(v3: bool):
+    return v3
+}
+--- gives
+f(str, i64) bool
+   0  arg 0: str
+   1  arg 1: i64
+   2  call lab_byte_at("a.slop:3", %0, %1) i64: i64
+   3  const 0: i64
+   4  lt %2, %3: bool
+   5  slot %4: slot
+   6  unless %4 -> 10
+   7  call g() void
+   8  const 1: bool
+   9  store %5, %8
+  10: load %5: i64
+  11  const 0: i64
+  12  ne %10, %11: bool
+  13  return %12
+
+=== a byte that's compared with something else right after
+passes: write
+fn f(str, i64) bool {
+b0:
+    v1 = call lab_byte_at(addr "a.slop:3", str p0, i64 p1) i64
+    v2 = lt v1, 0
+    branch v2, b4, b1
+b1:
+    v3 = lt v1, 48
+    branch v3, b3, b2
+b2:
+    v4 = lt 57, v1
+    return v4
+b3:
+    return true
+b4 cold:
+    return false
+}
+--- gives
+f(str, i64) bool
+   0  arg 0: str
+   1  arg 1: i64
+   2  byte_at lab_byte_at("a.slop:3", %0, %1) i64 -> 11: i64
+   3  const 48: i64
+   4  lt %2, %3: bool
+   5  when %4 -> 9
+   6  const 57: i64
+   7  lt %6, %2: bool
+   8  return %7
+   9: const 1: bool
+  10  return %9
+  11: const 0: bool
+  12  return %11
+
+=== a panic, and what's done after one
+passes: write
+fn f(bool) void {
+b0:
+    branch p0, b1, b2
+b1 cold:
+    call lab_panic(addr "a.slop:3", addr "no") void
+    jump b2
+b2:
+    return
+}
+--- gives
+f(bool) void
+  0  arg 0: bool
+  1  unless %0 -> 3
+  2  panic lab_panic("a.slop:3", "no") void
+  3: return
+
+=== the program stops, whatever the function gives
+passes: write
+fn nothing() void {
+b0:
+    trap
+}
+
+fn truth(bool) bool {
+b0:
+    branch p0, b1, b2
+b1:
+    trap
+b2:
+    return p0
+}
+
+fn word() i64 {
+b0:
+    trap
+}
+
+fn text() str {
+b0:
+    trap
+}
+
+fn float() f64 {
+b0:
+    trap
+}
+
+fn two() pair_f64 {
+b0:
+    trap
+}
+--- gives
+nothing() void
+  0  trap
+  1  return
+
+truth(bool) bool
+  0  arg 0: bool
+  1  unless %0 -> 5
+  2  trap
+  3  const 0: bool
+  4  return %3
+  5: return %0
+
+word() i64
+  0  trap
+  1  const 0: i64
+  2  return %1
+
+text() str
+  0  trap
+  1  const 0: str
+  2  return %1
+
+float() f64
+  0  trap
+  1  const 0: i64
+  2  return %1
+
+two() pair_f64
+  0  trap
+  1  const 0: i64
+  2  pair %1, %1
+
+=== one of two values, which nothing in a module says
+passes: write
+fn f(bool, i64, obj) i64 {
+b0:
+    v1 = select p0, p1, 5
+    v2: bool = select p0, false, true
+    v3: address = select v2, p2, null
+    v4 = call g(i64 v1, bool v2, obj v3) i64
+    return v4
+}
+--- gives
+f(bool, i64, obj) i64
+   0  arg 0: bool
+   1  arg 1: i64
+   2  arg 2: obj
+   3  const 5: i64
+   4  slot %3: slot
+   5  unless %0 -> 7
+   6  store %4, %1
+   7: load %4: i64
+   8  const 0: bool
+   9  const 1: bool
+  10  slot %9: slot
+  11  const 0: i64
+  12  unless %0 -> 14
+  13  store %10, %8
+  14: load %10: i64
+  15  ne %14, %11: bool
+  16  const 0: obj
+  17  slot %16: slot
+  18  unless %15 -> 20
+  19  store %17, %2
+  20: load %17: obj
+  21  call g(%7, %15, %20) i64: i64
+  22  return %21
+
+=== a branch both ways of which are the next block
+passes: write
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b1
+b1:
+    return p0
+}
+--- gives
+f(i64) i64
+  0  arg 0: i64
+  1  const 5: i64
+  2  lt %0, %1: bool
+  3  unless %2 -> 4
+  4: return %0
+
+=== loops inside each other, with a way out of both
+passes: write
+fn f(i64) i64 {
+b0:
+    jump b1(0, 0)
+b1(v1, v2) head:
+    v3 = lt v1, p0
+    branch v3, b2, b7(v2)
+b2:
+    v4 = add v1, 1
+    jump b3(0, v2)
+b3(v5, v6) head:
+    v7 = lt v5, v1
+    branch v7, b4, b1(v4, v6)
+b4:
+    v8 = add v5, 1
+    v9 = call stops(i64 v5) bool
+    branch v9, b7(v5), b5
+b5:
+    v10 = call skips(i64 v5) bool
+    branch v10, b3(v8, v6), b6
+b6:
+    v11 = add v6, v5
+    jump b3(v8, v11)
+b7(v12):
+    return v12
+}
+--- gives
+f(i64) i64
+   0  arg 0: i64
+   1  const 0: i64
+   2  slot %1: slot
+   3  slot %1: slot
+   4: loop
+   5  load %2: i64
+   6  load %3: i64
+   7  slot %6: slot
+   8  lt %5, %0: bool
+   9  unless %8 -> 35
+  10  at %5 + 1: i64
+  11  const 0: i64
+  12  slot %11: slot
+  13  slot %6: slot
+  14: loop
+  15  load %12: i64
+  16  load %13: i64
+  17  lt %15, %5: bool
+  18  when %17 -> 22
+  19  store %2, %10
+  20  store %3, %16
+  21  jump -> 4
+  22: at %15 + 1: i64
+  23  call stops(%15) bool: bool
+  24  unless %23 -> 27
+  25  store %7, %15
+  26  jump -> 35
+  27: call skips(%15) bool: bool
+  28  unless %27 -> 31
+  29  store %12, %22
+  30  jump -> 14
+  31: offset %16 + %15 * 1: i64
+  32  store %12, %22
+  33  store %13, %31
+  34  jump -> 14
+  35: load %7: i64
+  36  return %35
+
+=== what a pass can leave that no compiler's code is read as: a function that gives a value nobody uses, a load nobody uses
+passes: write
+fn f(obj) void {
+b0:
+    v1 = load8 p0
+    v2 = add v1, 1
+    v3 = call g() i64
+    v4 = load4 p0 + 8
+    return
+}
+--- gives
+f(obj) void
+  0  arg 0: obj
+  1  read.8 %0: i64
+  2  call g() i64: i64
+  3  read.4 %0 + 8: i64
+  4  return

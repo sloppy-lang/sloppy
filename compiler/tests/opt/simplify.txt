@@ -1,0 +1,3356 @@
+// `simplify` in opt/simplify.odin: what a value comes out as by what's made and known above it. What single operations come out as is in
+// simplify_fold_test.odin.
+
+=== what's made twice is made once, under where it was made and not beside it
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = add p0, p1
+    v2 = lt p0, 5
+    branch v2, b1, b2
+b1:
+    v3 = add p1, p0
+    v4 = mul p0, p1
+    v5 = call out_g(i64 v3, i64 v4) i64
+    jump b3
+b2:
+    v6 = mul p0, p1
+    v7 = call out_g(i64 v1, i64 v6) i64
+    jump b3
+b3:
+    v8 = mul p0, p1
+    return v8
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = add p0, p1
+    v2 = lt p0, 5
+    branch v2, b1, b2
+b1:
+    v3 = mul p0, p1
+    v4 = call out_g(i64 v1, i64 v3) i64
+    jump b3
+b2:
+    v5 = mul p0, p1
+    v6 = call out_g(i64 v1, i64 v5) i64
+    jump b3
+b3:
+    v7 = mul p0, p1
+    return v7
+}
+
+=== an address that's a sum isn't given for a word that's the same sum, nor the other way around
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1: address = add p0, p1
+    v2 = add p0, p1
+    v3: address = add p0, p1
+    store4 v1, 1
+    store4 v2, 2
+    store2 v3, 3
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1: address = add p0, p1
+    v2 = add p0, p1
+    store4 v1, 1
+    store4 v2, 2
+    store2 v1, 3
+    return 0
+}
+
+=== a condition is known where only its branch goes, and what it says is equal to a number is that
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = eq p0, 3
+    branch v1, b1, b2
+b1:
+    v2 = add p0, p1
+    branch v1, b3, b4
+b2:
+    v3 = ne p0, 3
+    branch v3, b3, b4
+b3:
+    v4 = call out_g(i64 p0, bool v1) i64
+    return v4
+b4:
+    return p1
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = eq p0, 3
+    v2 = call out_g(i64 p0, bool v1) i64
+    return v2
+}
+
+=== that a word isn't a number says it is, on the other side
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_g(i64 p0, bool v1) i64
+    return v2
+b2:
+    v3 = call out_g(i64 p0, bool v1) i64
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_g(i64 p0, bool true) i64
+    return v2
+b2:
+    v3 = call out_g(i64 0, bool false) i64
+    return v3
+}
+
+=== it's known on the edge that it goes along, though not in the block
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = eq p0, 7
+    branch v1, b2(p0, v1), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    jump b2(p1, v1)
+b2(v3, v4: bool):
+    v5 = call out_g(i64 v3, bool v4, i64 p0, bool v1) i64
+    return v5
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = eq p0, 7
+    branch v1, b2(p0, true), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    jump b2(p1, false)
+b2(v3, v4: bool):
+    v5 = call out_g(i64 v3, bool v4, i64 p0, bool v1) i64
+    return v5
+}
+
+=== floats that are equal can be 0 and -0, so nothing's known of them
+passes: simplify
+fn f(f64) i64 {
+b0:
+    v1 = feq8 p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_g(f64 p0) i64
+    return v2
+b2:
+    return 1
+}
+--- gives
+fn f(f64) i64 {
+b0:
+    v1 = feq8 p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_g(f64 p0) i64
+    return v2
+b2:
+    return 1
+}
+
+=== a branch that does the same either way says nothing of its condition
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = eq p0, 3
+    branch v1, b1, b1
+b1:
+    v2 = call out_g(i64 p0, bool v1) i64
+    return v2
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = eq p0, 3
+    v2 = call out_g(i64 p0, bool v1) i64
+    return v2
+}
+
+=== a branch on what's known goes one way, and what only the other went to isn't there
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = call out_g(i64 p0) i64
+    v2 = extend1 v1
+    v3 = lt v2, 256
+    branch v3, b1, b2
+b1:
+    jump b3(v1)
+b2:
+    v4 = call out_h(i64 p0) i64
+    jump b3(v4)
+b3(v5):
+    v6 = add v5, 1
+    return v6
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call out_g(i64 p0) i64
+    v2 = add v1, 1
+    return v2
+}
+
+=== asking for the opposite goes the other way
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = call out_g(i64 p0) bool
+    v2 = eq v1, false
+    branch v2, b1, b2
+b1:
+    v3 = call out_g(i64 1) i64
+    return v3
+b2:
+    v4 = call out_g(i64 2) i64
+    return v4
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call out_g(i64 p0) bool
+    branch v1, b2, b1
+b1:
+    v2 = call out_g(i64 1) i64
+    return v2
+b2:
+    v3 = call out_g(i64 2) i64
+    return v3
+}
+
+=== a parameter that's given one value is that, also around a loop
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    jump b1(p0, 0, p0)
+b1(v1, v2, v3) head:
+    v4 = call out_g(i64 v1, i64 v2, i64 v3) i64
+    v5 = add v2, 1
+    v6 = lt v5, 10
+    branch v6, b1(v1, v5, p0), b2
+b2:
+    return v1
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = call out_g(i64 p0, i64 v1, i64 p0) i64
+    v3 = add v1, 1
+    v4 = lt v3, 10
+    branch v4, b1(v3), b2
+b2:
+    return p0
+}
+
+=== parameters that are always given the same are one
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0, 0)
+b1(v1, v2) head:
+    v3 = call out_g(i64 v1, i64 v2) i64
+    v4 = add v1, 8
+    v5 = lt v3, 10
+    branch v5, b1(v4, v4), b2
+b2:
+    return v2
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = call out_g(i64 v1, i64 v1) i64
+    v3 = add v1, 8
+    v4 = lt v2, 10
+    branch v4, b1(v3), b2
+b2:
+    return v1
+}
+
+=== what a loop's first time says of a parameter isn't so the next time
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(1)
+b1(v1) head:
+    v2 = lt v1, 5
+    branch v2, b2, b3
+b2:
+    v3 = call out_g(i64 v1) i64
+    jump b1(v3)
+b3:
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(1)
+b1(v1) head:
+    v2 = lt v1, 5
+    branch v2, b2, b3
+b2:
+    v3 = call out_g(i64 v1) i64
+    jump b1(v3)
+b3:
+    return v1
+}
+
+=== what all ways to a block give says what its parameter can be
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = call out_g(i64 p0) i64
+    v2 = lt v1, 0
+    branch v2, b1, b2
+b1:
+    jump b3(3)
+b2:
+    v3 = and v1, 7
+    jump b3(v3)
+b3(v4):
+    v5 = lt v4, 8
+    v6 = lt v4, 7
+    v7 = call out_g(i64 v4, bool v5, bool v6) i64
+    return v7
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call out_g(i64 p0) i64
+    v2 = lt v1, 0
+    branch v2, b2(3), b1
+b1:
+    v3 = and v1, 7
+    jump b2(v3)
+b2(v4):
+    v5 = ne v4, 7
+    v6 = call out_g(i64 v4, bool true, bool v5) i64
+    return v6
+}
+
+=== a sum that was checked stays the sum of the same two, for `write` to make it by what checks it
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = add_over8 signed p0, 1
+    branch v1, b9, b1
+b1:
+    v2 = add p0, 1
+    v3 = add_over8 signed v2, 1
+    branch v3, b9, b2
+b2:
+    v4 = add v2, 1
+    v5 = mul_over8 signed v4, 8
+    branch v5, b9, b3
+b3:
+    v6 = mul v4, 8
+    v7 = sub_over8 signed v6, 5
+    branch v7, b9, b4
+b4:
+    v8 = sub v6, 5
+    return v8
+b9 cold:
+    call out_fail() void
+    return 0
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = add_over8 signed p0, 1
+    branch v1, b5, b1
+b1:
+    v2 = add p0, 1
+    v3 = add_over8 signed v2, 1
+    branch v3, b5, b2
+b2:
+    v4 = add v2, 1
+    v5 = mul_over8 signed v4, 8
+    branch v5, b5, b3
+b3:
+    v6 = mul v4, 8
+    v7 = add_over8 signed v6, -5
+    branch v7, b5, b4
+b4:
+    v8 = add v6, -5
+    return v8
+b5 cold:
+    call out_fail() void
+    return 0
+}
+
+=== what's less than something can have 1 added, and what's under a length and isn't negative is in it
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1, b9
+b1:
+    v2 = add_over8 signed p0, 1
+    branch v2, b8, b2
+b2:
+    v3 = add p0, 1
+    v4 = lt p0, 0
+    branch v4, b9, b3
+b3:
+    v5 = le p1, p0
+    v6 = ult p0, p1
+    v7 = eq p0, p1
+    v8 = ne p1, p0
+    v9 = ult p1, p0
+    call out_g(i64 v3, bool v5, bool v6, bool v7, bool v8, bool v9) void
+    return 0
+b8 cold:
+    call out_fail() void
+    return 1
+b9:
+    v10 = add_over8 signed p0, 1
+    v11 = lt p1, p0
+    call out_g(bool v10, bool v11) void
+    return 2
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1, b3
+b1:
+    v2 = add p0, 1
+    v3 = lt p0, 0
+    branch v3, b3, b2
+b2:
+    call out_g(i64 v2, bool false, bool true, bool false, bool true, bool false) void
+    return 0
+b3:
+    v4 = add_over8 signed p0, 1
+    v5 = lt p1, p0
+    call out_g(bool v4, bool v5) void
+    return 2
+}
+
+=== a loop's counter that starts at 0 and has 1 added isn't negative, and doesn't overflow under a length
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, p0
+    branch v2, b2, b5
+b2:
+    v3 = add_over8 signed v1, 1
+    branch v3, b6, b3
+b3:
+    v4 = add v1, 1
+    v5 = lt v1, 0
+    branch v5, b6, b4
+b4:
+    call out_g(i64 v1) void
+    jump b1(v4)
+b5:
+    return v1
+b6 cold:
+    call out_fail() void
+    return 1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, p0
+    branch v2, b2, b3
+b2:
+    v3 = add v1, 1
+    call out_g(i64 v1) void
+    jump b1(v3)
+b3:
+    return v1
+}
+
+=== one that's checked itself isn't negative either, whichever way it comes around
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(3)
+b1(v1) head:
+    v2 = lt v1, 3
+    call out_g(bool v2) void
+    v3 = add_over8 signed v1, 1
+    branch v3, b7, b2
+b2:
+    v4 = add v1, 1
+    v5 = call out_h(i64 v4) bool
+    branch v5, b3, b4
+b3:
+    jump b5(v1)
+b4:
+    v6 = add_over8 signed v4, 5
+    branch v6, b7, b6
+b6:
+    v7 = add v4, 5
+    jump b5(v7)
+b5(v8):
+    v9 = eq v8, p0
+    branch v9, b8, b1(v8)
+b7 cold:
+    call out_fail() void
+    return 1
+b8:
+    return v8
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(3)
+b1(v1) head:
+    call out_g(bool false) void
+    v2 = add_over8 signed v1, 1
+    branch v2, b6, b2
+b2:
+    v3 = add v1, 1
+    v4 = call out_h(i64 v3) bool
+    branch v4, b5(v1), b3
+b3:
+    v5 = add_over8 signed v3, 5
+    branch v5, b6, b4
+b4:
+    v6 = add v3, 5
+    jump b5(v6)
+b5(v7):
+    v8 = eq v7, p0
+    branch v8, b7, b1(v7)
+b6 cold:
+    call out_fail() void
+    return 1
+b7:
+    return v7
+}
+
+=== a counter whose sum can wrap can be anything
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, 0
+    call out_g(bool v2) void
+    v3 = add v1, 1
+    v4 = eq v3, p0
+    branch v4, b2, b1(v3)
+b2:
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, 0
+    call out_g(bool v2) void
+    v3 = add v1, 1
+    v4 = eq v3, p0
+    branch v4, b2, b1(v3)
+b2:
+    return v1
+}
+
+=== nor is it known of one that's compared to something as an unsigned number, which could have a sign
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = ult v1, p0
+    branch v2, b2, b3
+b2:
+    v3 = lt v1, 0
+    call out_g(bool v3) void
+    v4 = add v1, 1
+    jump b1(v4)
+b3:
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = ult v1, p0
+    branch v2, b2, b3
+b2:
+    v3 = lt v1, 0
+    call out_g(bool v3) void
+    v4 = add v1, 1
+    jump b1(v4)
+b3:
+    return v1
+}
+
+=== what a word is on each way says what it is where they meet
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(0), b1
+b1:
+    v2 = lt 100, p0
+    branch v2, b2(100), b2(p0)
+b2(v3):
+    v4 = lt v3, 0
+    v5 = lt v3, 101
+    v6 = lt v3, 100
+    call out_g(bool v4, bool v5, bool v6) void
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(0), b1
+b1:
+    v2 = lt 100, p0
+    branch v2, b2(100), b2(p0)
+b2(v3):
+    v4 = ne v3, 100
+    call out_g(bool false, bool true, bool v4) void
+    return v3
+}
+
+=== equal words can be anything that both can be
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = and p0, 7
+    v2 = and p1, 12
+    v3 = eq v1, v2
+    branch v3, b1, b2
+b1:
+    v4 = lt v2, 8
+    v5 = lt v1, 8
+    call out_g(bool v4, bool v5) void
+    return 0
+b2:
+    v6 = lt v2, 8
+    call out_g(bool v6) void
+    return 1
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = and p0, 7
+    v2 = and p1, 12
+    v3 = eq v1, v2
+    branch v3, b1, b2
+b1:
+    call out_g(bool true, bool true) void
+    return 0
+b2:
+    v4 = lt v2, 8
+    call out_g(bool v4) void
+    return 1
+}
+
+=== a way that's known to go on by one end of a block goes there itself, as the parts of an `and` do
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b2(false)
+b1:
+    v2 = lt p1, 5
+    jump b2(v2)
+b2(v3: bool):
+    branch v3, b3, b4
+b3:
+    call out_g(i64 p0) void
+    jump b4
+b4:
+    return 0
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b3
+b1:
+    v2 = lt p1, 5
+    branch v2, b2, b3
+b2:
+    call out_g(i64 p0) void
+    jump b3
+b3:
+    return 0
+}
+
+=== what the block makes that it goes by is given to where the ways meet again
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(0), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    jump b2(v2)
+b2(v3):
+    v4 = add v3, 7
+    v5 = lt v3, 10
+    branch v5, b3, b4
+b3:
+    call out_g(i64 v4) void
+    jump b4
+b4:
+    v6 = mul v4, v3
+    return v6
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(7, 0), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    v3 = add v2, 7
+    v4 = lt v2, 10
+    branch v4, b2(v3, v2), b3(v3, v2)
+b2(v5, v6):
+    call out_g(i64 v5) void
+    jump b3(v5, v6)
+b3(v7, v8):
+    v9 = mul v7, v8
+    return v9
+}
+
+=== also where it comes around a loop
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = call out_g(i64 v1) i64
+    v3 = lt v2, 5
+    branch v3, b3(1), b2
+b2:
+    v4 = call out_h(i64 v2) i64
+    jump b3(v4)
+b3(v5):
+    v6 = shl v5, 4
+    v7 = eq v5, 1
+    branch v7, b4, b5
+b4:
+    v8 = call out_i(i64 v1) bool
+    branch v8, b1(v6), b5
+b5:
+    v9 = add v6, v5
+    return v9
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = call out_g(i64 v1) i64
+    v3 = lt v2, 5
+    branch v3, b3(16), b2
+b2:
+    v4 = call out_h(i64 v2) i64
+    v5 = shl v4, 4
+    v6 = eq v4, 1
+    branch v6, b3(v5), b4(v5, v4)
+b3(v7):
+    v8 = call out_i(i64 v1) bool
+    branch v8, b1(v7), b4(v7, 1)
+b4(v9, v10):
+    v11 = add v9, v10
+    return v11
+}
+
+=== a way that would leave a block where nothing can go can't be gone itself, so it stays, and what's there is changed without it
+passes: simplify
+fn asked(i64) i64 {
+b0:
+    v1 = lt p0, 3
+    v2 = eq v1, false
+    branch v2, b1, b2
+b1:
+    return 0
+b2:
+    branch v1, b3, b4
+b3:
+    jump b5
+b4:
+    jump b5
+b5:
+    v3 = eq v1, false
+    branch v3, b7(1), b6
+b6:
+    v4 = call out_a() i64
+    jump b7(v4)
+b7(v5):
+    call out_b(i64 v5) void
+    return v5
+}
+fn unreached(i64, obj, obj) void {
+b0:
+    v1 = ult 1, p0
+    v2 = eq p0, 0
+    branch v2, b1, b6
+b1:
+    branch v1, b2, b3
+b2:
+    jump b4(p1)
+b3:
+    jump b4(p2)
+b4(v3: address):
+    v4 = eq v1, false
+    branch v4, b6, b5
+b5:
+    store8 v3 + 8, 1
+    jump b6
+b6:
+    return
+}
+--- gives
+fn asked(i64) i64 {
+b0:
+    v1 = lt 2, p0
+    branch v1, b1, b2
+b1:
+    return 0
+b2:
+    v2 = call out_a() i64
+    call out_b(i64 v2) void
+    return v2
+}
+
+fn unreached(i64, obj, obj) void {
+b0:
+    return
+}
+
+=== a way goes by one block after another, and what the first one made is known in the next
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(3), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    jump b2(v2)
+b2(v3):
+    v4 = add v3, 1
+    v5 = lt v3, 10
+    branch v5, b4, b3
+b3:
+    call out_g(i64 p1) void
+    jump b4
+b4:
+    v6 = lt v4, 5
+    branch v6, b5, b6
+b5:
+    return v4
+b6:
+    return v3
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b4(4), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    v3 = add v2, 1
+    v4 = lt v2, 10
+    branch v4, b3, b2
+b2:
+    call out_g(i64 p1) void
+    jump b3
+b3:
+    v5 = lt v3, 5
+    branch v5, b4(v3), b5
+b4(v6):
+    return v6
+b5:
+    return v2
+}
+
+=== it goes through a block that has to make what's used further down
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(p1, true), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    v3 = call out_h(i64 p0) bool
+    jump b2(v2, v3)
+b2(v4, v5: bool):
+    v6 = mul v4, p0
+    branch v5, b3, b4
+b3:
+    return v6
+b4:
+    return v4
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(p1, true), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    v3 = call out_h(i64 p0) bool
+    jump b2(v2, v3)
+b2(v4, v5: bool):
+    v6 = mul v4, p0
+    branch v5, b3, b4
+b3:
+    return v6
+b4:
+    return v4
+}
+
+=== and through one that writes, or that divides
+passes: simplify
+fn f(i64, i64, obj) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(true), b1
+b1:
+    v2 = call out_h(i64 p0) bool
+    jump b2(v2)
+b2(v3: bool):
+    store8 p2, p0
+    branch v3, b4(true), b3
+b3:
+    v4 = call out_h(i64 p1) bool
+    jump b4(v4)
+b4(v5: bool):
+    v6 = div8 p1, p0
+    branch v5, b5, b6
+b5:
+    return v6
+b6:
+    return 0
+}
+--- gives
+fn f(i64, i64, obj) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(true), b1
+b1:
+    v2 = call out_h(i64 p0) bool
+    jump b2(v2)
+b2(v3: bool):
+    store8 p2, p0
+    branch v3, b4(true), b3
+b3:
+    v4 = call out_h(i64 p1) bool
+    jump b4(v4)
+b4(v5: bool):
+    v6 = div8 p1, p0
+    branch v5, b5, b6
+b5:
+    return v6
+b6:
+    return 0
+}
+
+=== a branch that only says which way it went is what it's on
+passes: simplify
+fn f(i64, i64, obj) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1, b2
+b1:
+    jump b3(1, 0, true, 5)
+b2:
+    jump b3(0, 1, false, 5)
+b3(v2, v3, v4: bool, v5):
+    store8 p2, v2
+    store8 p2 + 8, v3
+    store1 p2 + 16, v4
+    store8 p2 + 24, v5
+    return 0
+}
+--- gives
+fn f(i64, i64, obj) i64 {
+b0:
+    v1 = lt p0, p1
+    v2 = extend1 v1
+    v3 = le p1, p0
+    v4 = extend1 v3
+    store8 p2, v2
+    store8 p2 + 8, v4
+    store1 p2 + 16, v1
+    store8 p2 + 24, 5
+    return 0
+}
+
+=== and stays where it says more than that
+passes: simplify
+fn f(i64, i64, obj) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1, b2
+b1:
+    jump b3(1, 2)
+b2:
+    jump b3(0, 0)
+b3(v2, v3):
+    store8 p2, v2
+    store8 p2 + 8, v3
+    call out_g(i64 p0) void
+    v4 = unwound
+    branch v4, b4(1), b4(0)
+b4(v5):
+    return v5
+}
+--- gives
+fn f(i64, i64, obj) i64 {
+b0:
+    v1 = lt p0, p1
+    branch v1, b1(1, 2), b1(0, 0)
+b1(v2, v3):
+    store8 p2, v2
+    store8 p2 + 8, v3
+    call out_g(i64 p0) void
+    v4 = unwound
+    branch v4, b2(1), b2(0)
+b2(v5):
+    return v5
+}
+
+=== what a value is on a way can be from a block that another way goes by
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(5), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    jump b2(v2)
+b2(v3):
+    v4 = add v3, 1
+    v5 = lt v4, 10
+    branch v5, b3, b7
+b3:
+    v6 = call out_g(i64 p1) i64
+    v7 = lt v6, 0
+    branch v7, b5(v3, true), b4
+b4:
+    v8 = call out_h(i64 p0) i64
+    v9 = lt v8, 3
+    jump b5(v8, v9)
+b5(v10, v11: bool):
+    v12 = add v10, 1
+    branch v11, b6, b7
+b6:
+    return v12
+b7:
+    return 0
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b2(6), b1
+b1:
+    v2 = call out_g(i64 p0) i64
+    v3 = add v2, 1
+    v4 = lt v3, 10
+    branch v4, b2(v3), b5
+b2(v5):
+    v6 = call out_g(i64 p1) i64
+    v7 = lt v6, 0
+    branch v7, b4(v5), b3
+b3:
+    v8 = call out_h(i64 p0) i64
+    v9 = lt v8, 3
+    v10 = add v8, 1
+    branch v9, b4(v10), b5
+b4(v11):
+    return v11
+b5:
+    return 0
+}
+
+=== what's in a room that only loads and stores know the address of is a value, on each way there
+passes: simplify
+fn f(i64, i64) optional {
+    v1 = room 16
+b0:
+    store8 v1, p0
+    store8 v1 + 8, 7
+    v2 = lt p1, 0
+    branch v2, b1, b2
+b1:
+    v3 = call out_g(i64 p1) i64
+    store8 v1, v3
+    jump b2
+b2:
+    v4 = load8 v1
+    v5 = load8 v1 + 8
+    return_two v4, v5
+}
+--- gives
+fn f(i64, i64) optional {
+b0:
+    v1 = lt p1, 0
+    branch v1, b1, b2(p0)
+b1:
+    v2 = call out_g(i64 p1) i64
+    jump b2(v2)
+b2(v3):
+    return_two v3, 7
+}
+
+=== also around a loop, and what isn't there on the way in is never read
+passes: simplify
+fn f(i64) i64 {
+    v1 = room 24
+b0:
+    store8 v1, p0
+    jump b1
+b1 head:
+    v2 = load8 v1
+    v3 = call out_g(i64 v2) i64
+    store8 v1, v3
+    store4 v1 + 8, v2
+    v4 = load4 signed v1 + 8
+    store8 v1 + 16, v4
+    v5 = lt v3, 0
+    branch v5, b1, b2
+b2:
+    v6 = load8 v1 + 16
+    return v6
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = call out_g(i64 v1) i64
+    v3 = extend4 signed v1
+    v4 = lt v2, 0
+    branch v4, b1(v2), b2
+b2:
+    return v3
+}
+
+=== some of its bytes are put among the others, and taken out from between them
+passes: simplify
+fn f(i64, i64, bool) i64 {
+    v1 = room 8
+b0:
+    store8 v1, p0
+    store1 v1 + 3, p1
+    store1 v1 + 7, p2
+    v2 = load2 signed v1 + 2
+    v3 = load8 v1
+    v4 = load4 v1 + 4
+    call out_g(i64 v2, i64 v3, i64 v4) void
+    store4 v1, p1
+    store4 v1 + 4, 0
+    v5 = load8 v1
+    return v5
+}
+--- gives
+fn f(i64, i64, bool) i64 {
+b0:
+    v1 = and p0, -4278190081
+    v2 = extend1 p1
+    v3 = shl v2, 24
+    v4 = or v1, v3
+    v5 = extend1 p2
+    v6 = and v4, 0xffffffffffffff
+    v7 = shl v5, 56
+    v8 = or v6, v7
+    v9 = shr v8, 16
+    v10 = extend2 signed v9
+    v11 = shr v8, 32
+    call out_g(i64 v10, i64 v8, i64 v11) void
+    v12 = and v8, 0xffffffff00000000
+    v13 = extend4 p1
+    v14 = or v12, v13
+    v15 = extend4 v14
+    return v15
+}
+
+=== a room whose address goes anywhere else stays, and so do bytes that can't be one word
+passes: simplify
+fn f(i64, i64, obj) i64 {
+    v1 = room 8
+    v2 = room 8
+    v3 = room 8
+    v4 = room 24
+b0:
+    store8 v1, p0
+    call out_g(obj v1) void
+    v5 = load8 v1
+    store8 v2, p0
+    store8 p2, v2
+    v6 = load8 v2
+    store8 v3, p0
+    store8 v3 + 4, p1
+    v7 = load8 v3
+    store8 v4, p0
+    store8 v4 + 4, p1
+    store8 v4 + 16, v5
+    v8 = load8 v4
+    v9 = load8 v4 + 16
+    v10 = add v5, v6
+    v11 = add v10, v7
+    v12 = add v11, v8
+    v13 = add v12, v9
+    return v13
+}
+--- gives
+fn f(i64, i64, obj) i64 {
+    v1 = room 8
+    v2 = room 8
+    v3 = room 8
+    v4 = room 24
+b0:
+    store8 v1, p0
+    call out_g(obj v1) void
+    v5 = load8 v1
+    store8 v2, p0
+    store8 p2, v2
+    v6 = load8 v2
+    store8 v3, p0
+    store8 v3 + 4, p1
+    v7 = load8 v3
+    store8 v4, p0
+    store8 v4 + 4, p1
+    store8 v4 + 16, v5
+    v8 = load8 v4
+    v9 = add v5, v6
+    v10 = add v9, v7
+    v11 = add v10, v8
+    v12 = add v11, v5
+    return v12
+}
+
+=== a room can have the address of another one in it
+passes: simplify
+fn f(i64) i64 {
+    v1 = room 8
+    v2 = room 16
+b0:
+    store8 v2 + 8, p0
+    v3: address = add v2, 8
+    store8 v1, v3
+    v4: address = load8 v1
+    v5 = load8 v4
+    return v5
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    return p0
+}
+
+=== a room stays when another block is given its address, and when something is read past its end
+passes: simplify
+fn f(i64, obj) i64 {
+    v1 = room 8
+    v2 = room 8
+b0:
+    store8 v1, p0
+    v3 = lt p0, 0
+    branch v3, b1(v1), b1(p1)
+b1(v4: address):
+    v5 = load8 v4
+    store8 v2, v5
+    v6 = lt v5, 0
+    branch v6, b2, b3
+b2:
+    v7 = load8 v2 + 8
+    return v7
+b3:
+    v8 = load8 v1
+    v9 = add v5, v8
+    return v9
+}
+--- gives
+fn f(i64, obj) i64 {
+    v1 = room 8
+    v2 = room 8
+b0:
+    store8 v1, p0
+    v3 = lt p0, 0
+    branch v3, b1(v1), b1(p1)
+b1(v4: address):
+    v5 = load8 v4
+    store8 v2, v5
+    v6 = lt v5, 0
+    branch v6, b2, b3
+b2:
+    v7 = load8 v2 + 8
+    return v7
+b3:
+    v8 = add v5, p0
+    return v8
+}
+
+=== counting null or a literal does nothing, also where that's all the ways to a block give
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    call lab_retain(str *lab_str_1) void
+    call lab_release(obj 0) void
+    v1 = lt p1, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_g(i64 p1) i64
+    jump b3(*lab_str_1, 0, v2)
+b2:
+    v3 = call out_h(i64 p1) i64
+    jump b3(0, p0, 0)
+b3(v4: address, v5: address, v6):
+    call lab_release(obj v4) void
+    call lab_release(obj v5) void
+    v7 = call out_i(obj v4, obj v5, i64 v6) i64
+    call lab_retain(obj 8) void
+    return v7
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = lt p1, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_g(i64 p1) i64
+    jump b3(*lab_str_1, 0, v2)
+b2:
+    v3 = call out_h(i64 p1) i64
+    jump b3(0, p0, 0)
+b3(v4: address, v5: address, v6):
+    call lab_release(obj v5) void
+    v7 = call out_i(obj v4, obj v5, i64 v6) i64
+    call lab_retain(obj 8) void
+    return v7
+}
+
+=== around a loop too, unless something that's counted comes back
+passes: simplify
+fn f(i64) i64 {
+b0:
+    jump b1(0, 0)
+b1(v1: address, v2: address) head:
+    v3 = call out_g(obj v1, obj v2) i64
+    call lab_release(obj v1) void
+    call lab_release(obj v2) void
+    v4 = call out_o(i64 v3) obj
+    v5 = eq v3, 0
+    branch v5, b1(*lab_str_1, v4), b2
+b2:
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(0, 0)
+b1(v1: address, v2: address) head:
+    v3 = call out_g(obj v1, obj v2) i64
+    call lab_release(obj v2) void
+    v4 = call out_o(i64 v3) obj
+    v5 = eq v3, 0
+    branch v5, b1(*lab_str_1, v4), b2
+b2:
+    return v3
+}
+
+=== a way goes by a block that counts only what's null or a literal on it
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1 = lt p1, 0
+    branch v1, b1(p0, *lab_str_1, p1), b1(0, *lab_str_2, 7)
+b1(v2: address, v3: address, v4):
+    call lab_release(obj v2) void
+    v5 = add v4, 1
+    call lab_release(str v3) void
+    jump b2(v5)
+b2(v6) head:
+    v7 = call out_g(i64 v6, i64 v4) i64
+    v8 = lt v7, 0
+    branch v8, b2(v7), b3
+b3:
+    return v7
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = lt p1, 0
+    branch v1, b1, b2(8, 7)
+b1:
+    call lab_release(obj p0) void
+    v2 = add p1, 1
+    jump b2(v2, p1)
+b2(v3, v4) head:
+    v5 = call out_g(i64 v3, i64 v4) i64
+    v6 = lt v5, 0
+    branch v6, b2(v5, v4), b3
+b3:
+    return v5
+}
+
+=== but not where it does count one of them, or what it makes itself, nor by what else a block does
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1 = lt p1, 0
+    branch v1, b1(p0, 0), b1(0, p0)
+b1(v2: address, v3: address):
+    call lab_release(obj v2) void
+    call lab_release(obj v3) void
+    v4 = lt p1, 9
+    branch v4, b2(p0), b2(0)
+b2(v5: address):
+    call lab_release(obj v5) void
+    call out_g(i64 p1) void
+    v6 = lt p1, 99
+    branch v6, b3(8), b3(16)
+b3(v7):
+    v8: address = add p0, v7
+    call lab_release(obj v8) void
+    jump b4(1)
+b4(v9) head:
+    v10 = call out_g(i64 v9) i64
+    v11 = lt v10, 0
+    branch v11, b4(v10), b5
+b5:
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = lt p1, 0
+    branch v1, b1(p0, 0), b1(0, p0)
+b1(v2: address, v3: address):
+    call lab_release(obj v2) void
+    call lab_release(obj v3) void
+    v4 = lt p1, 9
+    branch v4, b2(p0), b2(0)
+b2(v5: address):
+    call lab_release(obj v5) void
+    call out_g(i64 p1) void
+    v6 = lt p1, 99
+    branch v6, b3(8), b3(16)
+b3(v7):
+    v8: address = add p0, v7
+    call lab_release(obj v8) void
+    jump b4(1)
+b4(v9) head:
+    v10 = call out_g(i64 v9) i64
+    v11 = lt v10, 0
+    branch v11, b4(v10), b5
+b5:
+    return 0
+}
+
+=== how long a literal is, where its text is known, and what comes out where two of them are compared
+passes: simplify
+data lab_str_1: "sloppy"
+data lab_str_2: "slop"
+data lab_str_3: "ppy"
+data lab_str_4: ""
+data lab_str_5: "floppy"
+fn f(str) void {
+b0:
+    v1 = load8 *lab_str_1 + 16
+    call out_a(i64 v1) void
+    v2 = load8 *lab_str_4 + 16
+    call out_a(i64 v2) void
+    v3 = call sl_string_eq(str *lab_str_1, str *lab_str_2) bool
+    call out_equal(bool v3) void
+    v4 = call sl_string_eq(str *lab_str_1, str *lab_str_1) bool
+    call out_equal(bool v4) void
+    v5 = call sl_string_starts_with(str *lab_str_1, str *lab_str_2) bool
+    call out_starts(bool v5) void
+    v6 = call sl_string_starts_with(str *lab_str_2, str *lab_str_1) bool
+    call out_starts(bool v6) void
+    v7 = call sl_string_starts_with(str *lab_str_1, str *lab_str_3) bool
+    call out_starts(bool v7) void
+    v8 = call sl_string_ends_with(str *lab_str_1, str *lab_str_3) bool
+    call out_ends(bool v8) void
+    v9 = call sl_string_ends_with(str *lab_str_3, str *lab_str_1) bool
+    call out_ends(bool v9) void
+    v10 = call sl_string_ends_with(str *lab_str_1, str *lab_str_2) bool
+    call out_ends(bool v10) void
+    v11 = call sl_string_ends_with(str *lab_str_4, str *lab_str_4) bool
+    call out_ends(bool v11) void
+    v12 = call sl_string_eq(str p0, str p0) bool
+    call out_equal(bool v12) void
+    v13 = call sl_string_eq(str *lab_str_1, str *lab_str_5) bool
+    call out_equal(bool v13) void
+    return
+}
+--- gives
+fn f(str) void {
+b0:
+    call out_a(i64 6) void
+    call out_a(i64 0) void
+    call out_equal(bool false) void
+    call out_equal(bool true) void
+    call out_starts(bool true) void
+    call out_starts(bool false) void
+    call out_starts(bool false) void
+    call out_ends(bool true) void
+    call out_ends(bool false) void
+    call out_ends(bool false) void
+    call out_ends(bool true) void
+    call out_equal(bool true) void
+    call out_equal(bool false) void
+    return
+}
+
+=== and nothing more than that, and nothing of one whose text isn't known or of the symbol that it's at
+passes: simplify
+data lab_str_1: "sloppy"
+fn f(str) void {
+b0:
+    v1 = load8 *lab_str_2 + 16
+    call out_a(i64 v1) void
+    v2 = load8 *lab_str_1 + 24
+    call out_a(i64 v2) void
+    v3 = load8 *lab_str_1 + 8
+    call out_a(i64 v3) void
+    v4 = load8 &lab_str_1 + 16
+    call out_a(i64 v4) void
+    v5 = call sl_string_eq(str *lab_str_1, str *lab_str_2) bool
+    call out_equal(bool v5) void
+    v6 = call sl_string_starts_with(str p0, str *lab_str_1) bool
+    call out_starts(bool v6) void
+    v7 = call sl_string_contains(str *lab_str_1, str *lab_str_1) bool
+    call out_contains(bool v7) void
+    return
+}
+--- gives the same
+
+=== what's in data that never changes is known, at any width, and so is the address of what's further on in it
+passes: simplify
+data con_a: 1:4, 2:2, 0xfff6:2, -7, &lab_fn_g, &con_b, 0x8877665544332211, 1:1
+data con_b: 5, 6, &con_a + 8
+fn f(i64) i64 {
+b0:
+    v1 = load2 &con_a + 6
+    call out_a(i64 v1) void
+    v2 = load2 signed &con_a + 6
+    call out_a(i64 v2) void
+    v3 = load4 &con_a + 8
+    call out_a(i64 v3) void
+    v4 = load4 signed &con_a + 8
+    call out_a(i64 v4) void
+    v5 = load8 &con_a + 8
+    call out_a(i64 v5) void
+    v6 = load4 &con_a + 35
+    call out_a(i64 v6) void
+    v7 = load1 &con_a + 40
+    v70 = ne v7, 0
+    call out_b(bool v70) void
+    v8: address = load8 &con_a + 16
+    v9 = call_ptr v8(i64 p0) i64
+    v10: address = load8 &con_a + 24
+    v11 = load8 v10 + 8
+    call out_a(i64 v11) void
+    v12: address = load8 v10 + 16
+    v13 = load8 v12
+    call out_a(i64 v13) void
+    call out_o(obj v12) void
+    return v9
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    call out_a(i64 65526) void
+    call out_a(i64 -10) void
+    call out_a(i64 4294967289) void
+    call out_a(i64 -7) void
+    call out_a(i64 -7) void
+    call out_a(i64 2003195204) void
+    call out_b(bool true) void
+    v1 = call_ptr &lab_fn_g(i64 p0) i64
+    call out_a(i64 6) void
+    v2: address = add &con_a, 8
+    call out_a(i64 -7) void
+    call out_o(obj v2) void
+    return v1
+}
+
+=== but not past its end, nor part of an address, nor what can be another, or isn't known
+passes: simplify
+data con_a: 1:4, 2:2, 0:2, &con_b, 7:4
+fn f(i64) i64 {
+b0:
+    v1 = load8 &con_a + 16
+    call out_a(i64 v1) void
+    v2 = load4 &con_a + 20
+    call out_a(i64 v2) void
+    v3 = load4 &con_a + 12
+    call out_a(i64 v3) void
+    v4 = load8 &con_a + 4
+    call out_a(i64 v4) void
+    v5 = load1 &con_a + 8
+    call out_a(i64 v5) void
+    v6 = load8 &con_a - 8
+    call out_a(i64 v6) void
+    v7 = load8 &weak con_a
+    call out_a(i64 v7) void
+    v8 = load8 atomic &con_a
+    call out_a(i64 v8) void
+    v9 = load8 &con_b
+    call out_a(i64 v9) void
+    v10 = add &con_a, p0
+    v11 = load4 v10
+    return v11
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = load8 &con_a + 16
+    call out_a(i64 v1) void
+    v2 = load4 &con_a + 20
+    call out_a(i64 v2) void
+    v3 = load4 &con_a + 12
+    call out_a(i64 v3) void
+    v4 = load8 &con_a + 4
+    call out_a(i64 v4) void
+    v5 = load1 &con_a + 8
+    call out_a(i64 v5) void
+    v6 = load8 &con_a - 8
+    call out_a(i64 v6) void
+    v7 = load8 &weak con_a
+    call out_a(i64 v7) void
+    v8 = load8 atomic &con_a
+    call out_a(i64 v8) void
+    v9 = load8 &con_b
+    call out_a(i64 v9) void
+    v10 = add &con_a, p0
+    v11 = load4 v10
+    return v11
+}
+
+=== an object in it is counted if its flags don't say that it never is
+passes: simplify
+data lab_static_f: 1:4, 2:2, 0:2, 0, &lab_fn_f
+data unit_1: 1:4, 18:2, 0:2, 0, 1
+data con_c: 1:4, 1:2, 2:2, 2
+data con_d: 2:4, 2:1
+fn f(obj, bool) i64 {
+b0:
+    call lab_retain(obj &lab_static_f) void
+    call lab_release(obj &unit_1) void
+    call lab_release(obj &con_c) void
+    call lab_release(obj &con_d) void
+    call lab_release(obj &con_e) void
+    v1: address = add &unit_1, 8
+    call lab_release(obj v1) void
+    branch p1, b1(&unit_1, &unit_1), b1(&lab_static_f, &con_e)
+b1(v2: address, v3: address):
+    call lab_release(obj v2) void
+    call lab_release(obj v3) void
+    return 0
+}
+--- gives
+fn f(obj, bool) i64 {
+b0:
+    call lab_release(obj &con_c) void
+    call lab_release(obj &con_d) void
+    call lab_release(obj &con_e) void
+    v1: address = add &unit_1, 8
+    call lab_release(obj v1) void
+    branch p1, b1(&unit_1), b1(&con_e)
+b1(v2: address):
+    call lab_release(obj v2) void
+    return 0
+}
+
+=== a load gives what was stored or loaded there, or a part of that which one instruction makes
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    store8 p0 + 16, p1
+    v1 = load8 p0 + 16
+    call out_a(i64 v1) void effects(reads, stays)
+    v2 = load4 signed p0 + 16
+    call out_a(i64 v2) void effects(reads, stays)
+    v3 = load4 p0 + 20
+    call out_a(i64 v3) void effects(reads, stays)
+    v4 = load2 signed p0 + 22
+    call out_a(i64 v4) void effects(reads, stays)
+    v5 = load2 p0 + 18
+    call out_a(i64 v5) void effects(reads, stays)
+    store1 p0 + 24, p2
+    v6 = load1 signed p0 + 24
+    v7 = ne v6, 0
+    call out_b(bool v7) void effects(reads, stays)
+    v8 = load4 p0 + 32
+    v9 = load1 p0 + 32
+    v10 = load4 signed p0 + 32
+    v11 = load8 p0 + 32
+    call out_c(i64 v8, i64 v9, i64 v10, i64 v11) void effects(reads, stays)
+    v12: address = add p0, 40
+    store8 v12, -2
+    v13 = load4 p0 + 44
+    v14 = load1 signed p0 + 40
+    v15 = load2 p0 + 41
+    call out_c(i64 v13, i64 v14, i64 v15) void effects(reads, stays)
+    return 0
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    store8 p0 + 16, p1
+    call out_a(i64 p1) void effects(reads, stays)
+    v1 = extend4 signed p1
+    call out_a(i64 v1) void effects(reads, stays)
+    v2 = shr p1, 32
+    call out_a(i64 v2) void effects(reads, stays)
+    v3 = sar p1, 48
+    call out_a(i64 v3) void effects(reads, stays)
+    v4 = load2 p0 + 18
+    call out_a(i64 v4) void effects(reads, stays)
+    store1 p0 + 24, p2
+    call out_b(bool p2) void effects(reads, stays)
+    v5 = load4 p0 + 32
+    v6 = extend1 v5
+    v7 = extend4 signed v5
+    v8 = load8 p0 + 32
+    call out_c(i64 v5, i64 v6, i64 v7, i64 v8) void effects(reads, stays)
+    store8 p0 + 40, -2
+    call out_c(i64 4294967295, i64 -2, i64 65535) void effects(reads, stays)
+    return 0
+}
+
+=== a store may have changed it unless its bytes or what it's of can't be the same
+passes: simplify
+fn f(obj, obj, i64, i64) i64 {
+    v1 = room 16
+b0:
+    store8 p0 + 16, p2
+    store8 p0 + 24, p3
+    store4 p0 + 12, 7
+    v2 = load8 p0 + 16
+    call out_a(i64 v2) void effects(reads, stays)
+    store1 p0 + 23, 7
+    v3 = load8 p0 + 16
+    call out_a(i64 v3) void effects(reads, stays)
+    store8 p1 + 64, 7
+    v4 = load8 p0 + 16
+    call out_a(i64 v4) void effects(reads, stays)
+    store8 v1 + 8, 7
+    store8 &a, 7
+    v5 = load8 &b
+    call out_a(i64 v5) void effects(reads, stays)
+    store8 &a, 8
+    store8 &thread a + 8, 8
+    store8 v1, 8
+    v6 = load8 &b
+    call out_a(i64 v6) void effects(reads, stays)
+    store8 &weak c, 9
+    v7 = load8 &b
+    call out_a(i64 v7) void effects(reads, stays)
+    v8 = add &c, p3
+    store8 v8, 10
+    v9 = load8 &b
+    v10 = load8 v1 + 8
+    call out_b(obj v1, i64 v9, i64 v10) void effects(reads, stays)
+    return 0
+}
+--- gives
+fn f(obj, obj, i64, i64) i64 {
+    v1 = room 16
+b0:
+    store8 p0 + 16, p2
+    store8 p0 + 24, p3
+    store4 p0 + 12, 7
+    call out_a(i64 p2) void effects(reads, stays)
+    store1 p0 + 23, 7
+    v2 = load8 p0 + 16
+    call out_a(i64 v2) void effects(reads, stays)
+    store8 p1 + 64, 7
+    v3 = load8 p0 + 16
+    call out_a(i64 v3) void effects(reads, stays)
+    store8 v1 + 8, 7
+    store8 &a, 7
+    v4 = load8 &b
+    call out_a(i64 v4) void effects(reads, stays)
+    store8 &a, 8
+    store8 &thread a + 8, 8
+    store8 v1, 8
+    call out_a(i64 v4) void effects(reads, stays)
+    store8 &weak c, 9
+    v5 = load8 &b
+    call out_a(i64 v5) void effects(reads, stays)
+    v6 = add &c, p3
+    store8 v6, 10
+    v7 = load8 &b
+    call out_b(obj v1, i64 v7, i64 7) void effects(reads, stays)
+    return 0
+}
+
+=== what a call may do says what it can have changed
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1 = load4 p0
+    v2 = load8 p0 + 16
+    v3: address = load8 &a
+    v4 = load8 v3 + 16
+    v5: address = load8 p0 + 24
+    v6 = load8 v5 + 16
+    v7 = add p0, p1
+    v8 = load8 v7 + 32
+    call out_a(i64 v1, i64 v2, obj v3, i64 v4, obj v5, i64 v6, i64 v8) void effects(reads, stays)
+    v9 = load4 p0
+    v10 = load8 p0 + 16
+    v11: address = load8 &a
+    v12 = load8 v11 + 16
+    v13: address = load8 p0 + 24
+    v14 = load8 v13 + 16
+    v15 = load8 v7 + 32
+    call out_b(i64 v9, i64 v10, obj v11, i64 v12, obj v13, i64 v14, i64 v15) void effects(reads, counts)
+    v16 = load4 p0
+    v17 = load8 p0 + 16
+    v18: address = load8 &a
+    v19 = load8 v18 + 16
+    v20: address = load8 p0 + 24
+    v21 = load8 v20 + 16
+    v22 = load8 v7 + 32
+    call out_c(i64 v16, i64 v17, obj v18, i64 v19, obj v20, i64 v21, i64 v22) void effects(reads, runtime)
+    v23 = load4 p0
+    v24 = load8 p0 + 16
+    v25: address = load8 &a
+    v26 = load8 v25 + 16
+    v27: address = load8 p0 + 24
+    v28 = load8 v27 + 16
+    v29 = load8 v7 + 32
+    call out_d(i64 v23, i64 v24, obj v25, i64 v26, obj v27, i64 v28, i64 v29) void effects(writes)
+    v30 = load4 p0
+    v31 = load8 p0 + 16
+    v32: address = load8 &a
+    v33: address = load8 p0 + 24
+    call out_e(i64 v30, i64 v31, obj v32, obj v33) void effects(stays)
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = load4 p0
+    v2 = load8 p0 + 16
+    v3: address = load8 &a
+    v4 = load8 v3 + 16
+    v5: address = load8 p0 + 24
+    v6 = load8 v5 + 16
+    v7 = add p0, p1
+    v8 = load8 v7 + 32
+    call out_a(i64 v1, i64 v2, obj v3, i64 v4, obj v5, i64 v6, i64 v8) void effects(reads, stays)
+    call out_b(i64 v1, i64 v2, obj v3, i64 v4, obj v5, i64 v6, i64 v8) void effects(reads, counts)
+    v9 = load4 p0
+    v10: address = load8 &a
+    v11 = load8 v10 + 16
+    v12 = load8 v7 + 32
+    call out_c(i64 v9, i64 v2, obj v10, i64 v11, obj v5, i64 v6, i64 v12) void effects(reads, runtime)
+    v13: address = load8 &a
+    v14 = load8 v13 + 16
+    call out_d(i64 v9, i64 v2, obj v13, i64 v14, obj v5, i64 v6, i64 v12) void effects(writes)
+    v15 = load4 p0
+    v16 = load8 p0 + 16
+    v17: address = load8 &a
+    v18: address = load8 p0 + 24
+    call out_e(i64 v15, i64 v16, obj v17, obj v18) void effects(stays)
+    return 0
+}
+
+=== and one that counts can have changed what's at an address that's one of several, if one of those is a word
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    branch p3, b1(p0, p0), b1(p1, p2)
+b1(v1: address, v2: address):
+    v3 = load8 v1 + 16
+    v4 = load8 v2 + 16
+    call out_a() void effects(counts)
+    v5 = load8 v1 + 16
+    v6 = load8 v2 + 16
+    call out_b(i64 v3, i64 v4, i64 v5, i64 v6) void
+    return 0
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    branch p3, b1(p0, p0), b1(p1, p2)
+b1(v1: address, v2: address):
+    v3 = load8 v1 + 16
+    v4 = load8 v2 + 16
+    call out_a() void effects(counts)
+    v5 = load8 v2 + 16
+    call out_b(i64 v3, i64 v4, i64 v3, i64 v5) void
+    return 0
+}
+
+=== the runtime has for itself what's at a symbol, and at an address that was loaded from there, on whichever way that came
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    v1: address = load8 &a + 8
+    v2: address = load8 v1 + 16
+    store8 &a, 1
+    store8 v2 + 24, 2
+    store8 p0 + 24, 3
+    call sl_out() void effects(runtime, stays)
+    v3 = load8 &a
+    v4 = load8 v2 + 24
+    v5 = load8 p0 + 24
+    call out_a(i64 v3, i64 v4, i64 v5) void effects(reads, stays)
+    branch p2, b1, b2(p0)
+b1:
+    v6 = add v2, 8
+    jump b2(v6)
+b2(v7: address):
+    store8 v7 + 32, 4
+    call sl_out() void effects(runtime, stays)
+    v8 = load8 v7 + 32
+    call out_a(i64 v8) void effects(reads, stays)
+    return 0
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    v1: address = load8 &a + 8
+    v2: address = load8 v1 + 16
+    store8 &a, 1
+    store8 v2 + 24, 2
+    store8 p0 + 24, 3
+    call sl_out() void effects(stays, runtime)
+    v3 = load8 &a
+    v4 = load8 v2 + 24
+    call out_a(i64 v3, i64 v4, i64 3) void effects(reads, stays)
+    branch p2, b1, b2(p0)
+b1:
+    v5 = add v2, 8
+    jump b2(v5)
+b2(v6: address):
+    store8 v6 + 32, 4
+    call sl_out() void effects(stays, runtime)
+    v7 = load8 v6 + 32
+    call out_a(i64 v7) void effects(reads, stays)
+    return 0
+}
+
+=== a call that unwinds changes what's at a symbol, as it says there whether something is unwound
+passes: simplify
+fn f(obj) i64 {
+b0:
+    v1 = load1 &thread sl_unwinding
+    v2 = load8 p0 + 16
+    call out_a(i64 v1, i64 v2) void effects(unwinds)
+    v3 = load1 &thread sl_unwinding
+    v4 = load8 p0 + 16
+    call out_a(i64 v3, i64 v4) void effects(unwinds)
+    return 0
+}
+--- gives
+fn f(obj) i64 {
+b0:
+    v1 = load1 &thread sl_unwinding
+    v2 = load8 p0 + 16
+    call out_a(i64 v1, i64 v2) void effects(unwinds)
+    v3 = load1 &thread sl_unwinding
+    call out_a(i64 v3, i64 v2) void effects(unwinds)
+    return 0
+}
+
+=== what's atomic can show what others wrote, and nothing that was known holds after it
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 32, i64 0) obj effects(fresh, runtime)
+    store8 v1 + 16, p1
+    store8 p0 + 16, p1
+    v2 = load8 atomic p0 + 24
+    v3 = load8 p0 + 16
+    v4 = load8 v1 + 16
+    v5 = swap8 p0, v3
+    v6 = load8 p0 + 16
+    v7 = load8 v1 + 16
+    v8: address = add v1, 16
+    v9 = swap_add8 v8, 1
+    v10 = load8 v1 + 16
+    v11 = load8 v1 + 24
+    v12 = swap8 p0, v1
+    v13 = swap8 p0, 0
+    v14 = load8 v1 + 24
+    call out_a(i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v9, i64 v10, i64 v11, i64 v12, i64 v13, i64 v14) void
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 32, i64 0) obj effects(fresh, runtime)
+    store8 v1 + 16, p1
+    store8 p0 + 16, p1
+    v2 = load8 atomic p0 + 24
+    v3 = load8 p0 + 16
+    v4 = swap8 p0, v3
+    v5 = load8 p0 + 16
+    v6: address = add v1, 16
+    v7 = swap_add8 v6, 1
+    v8 = load8 v1 + 16
+    v9 = swap8 p0, v1
+    v10 = swap8 p0, 0
+    v11 = load8 v1 + 24
+    call out_a(i64 v2, i64 v3, i64 p1, i64 v4, i64 v5, i64 p1, i64 v7, i64 v8, i64 0, i64 v9, i64 v10, i64 v11) void
+    return 0
+}
+
+=== a new object is counted once and has no flags, and all is 0 in it up to its size
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 &drop_f) obj effects(fresh, runtime)
+    v2 = load2 v1 + 4
+    v3 = load4 v1
+    v4: address = load8 v1 + 8
+    v5 = load8 v1 + 16
+    v6 = load4 v1 + 44
+    call out_a(i64 v2, i64 v3, obj v4, i64 v5, i64 v6) void effects(reads, stays)
+    v7 = load8 v1
+    v8 = load2 v1 + 6
+    v9 = load8 v1 + 48
+    v10 = load8 v1 + 44
+    v11 = load1 v1
+    call out_b(i64 v7, i64 v8, i64 v9, i64 v10, i64 v11) void effects(reads, stays)
+    v12 = call sl_alloc_more(i64 32, i64 p0, i64 0) obj effects(fresh, runtime)
+    v13 = load4 v12
+    v14 = load8 v12 + 24
+    v15 = load8 v12 + 32
+    v16 = load8 v12 + 8
+    call out_a(i64 v13, i64 v14, i64 v15, i64 v16) void effects(reads, stays)
+    v17 = call sl_alloc(i64 p0, i64 0) obj effects(fresh, runtime)
+    v18 = load4 v17
+    v19 = load8 v17 + 16
+    v20 = call out_new() obj effects(fresh, runtime)
+    v21 = load4 v20
+    v22 = eq v20, null
+    v23 = eq v17, null
+    call out_c(i64 v18, i64 v19, i64 v21, bool v22, bool v23) void
+    return 0
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 &drop_f) obj effects(fresh, runtime)
+    call out_a(i64 0, i64 1, obj &drop_f, i64 0, i64 0) void effects(reads, stays)
+    v2 = load8 v1
+    v3 = shr v2, 48
+    v4 = load8 v1 + 48
+    v5 = load8 v1 + 44
+    v6 = extend1 v2
+    call out_b(i64 v2, i64 v3, i64 v4, i64 v5, i64 v6) void effects(reads, stays)
+    v7 = call sl_alloc_more(i64 32, i64 p0, i64 0) obj effects(fresh, runtime)
+    v8 = load8 v7 + 32
+    call out_a(i64 1, i64 0, i64 v8, i64 0) void effects(reads, stays)
+    v9 = call sl_alloc(i64 p0, i64 0) obj effects(fresh, runtime)
+    v10 = load8 v9 + 16
+    v11 = call out_new() obj effects(fresh, runtime)
+    v12 = load4 v11
+    call out_c(i64 1, i64 v10, i64 v12, bool false, bool false) void
+    return 0
+}
+
+=== nobody else can change what's in a new object until somebody has its address
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    store8 p0 + 16, 1
+    call out_a() void
+    v2 = load8 v1 + 16
+    call lab_retain(obj v1) void effects(reads, counts)
+    v3 = load8 v1 + 16
+    v4 = load4 v1
+    call out_b(i64 v2, i64 v3, i64 v4) void
+    v5: address = add v1, 24
+    v6 = load8 v5
+    call out_a() void
+    v7 = load8 v5
+    store8 p0 + 24, v5
+    v8 = load8 v5
+    call out_b(i64 v6, i64 v7, i64 v8) void
+    v9 = load8 v1 + 16
+    return v9
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    store8 p0 + 16, 1
+    call out_a() void
+    call lab_retain(obj v1) void effects(reads, counts)
+    v2 = load4 v1
+    call out_b(i64 0, i64 0, i64 v2) void
+    v3: address = add v1, 24
+    call out_a() void
+    store8 p0 + 24, v3
+    call out_b(i64 0, i64 0, i64 0) void
+    v4 = load8 v1 + 16
+    return v4
+}
+
+=== an address that was loaded since an object was made can be that object's
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1: address = load8 p0 + 16
+    v2 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    call out_a(obj v2) void
+    v3: address = load8 p0 + 16
+    store8 v2 + 24, 5
+    store8 v1 + 24, 1
+    v4 = load8 v2 + 24
+    store8 v3 + 24, 1
+    v5 = load8 v2 + 24
+    store8 v2 + 24, 6
+    v6 = load8 v3 + 24
+    call out_b(i64 v4, i64 v5, i64 v6) void effects(reads, stays)
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1: address = load8 p0 + 16
+    v2 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    call out_a(obj v2) void
+    v3: address = load8 p0 + 16
+    store8 v2 + 24, 5
+    store8 v1 + 24, 1
+    store8 v3 + 24, 1
+    v4 = load8 v2 + 24
+    store8 v2 + 24, 6
+    v5 = load8 v3 + 24
+    call out_b(i64 5, i64 v4, i64 v5) void effects(reads, stays)
+    return 0
+}
+
+=== it's kept by a call that's given it, by one that gives it back, and by a word that's made of it
+passes: simplify
+fn f(obj) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    call out_a(obj v1) void effects(runtime)
+    call out_b() void
+    v2 = load8 v1 + 16
+    v3 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v4 = call out_c(obj v3) i64 effects(reads)
+    store8 v4 + 16, 1
+    v5 = load8 v3 + 16
+    v6 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v7 = add v6, 16
+    store8 v7, 1
+    v8 = load8 v6 + 16
+    store8 p0 + 24, v7
+    call out_b() void
+    v9 = load8 v6 + 24
+    v10 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v11 = call out_d(obj v10) bool effects(reads)
+    store8 p0 + 16, 1
+    v12 = load8 v10 + 16
+    call out_e(i64 v2, i64 v5, i64 v8, i64 v9, bool v11, i64 v12) void
+    return 0
+}
+--- gives
+fn f(obj) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    call out_a(obj v1) void effects(runtime)
+    call out_b() void
+    v2 = load8 v1 + 16
+    v3 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v4 = call out_c(obj v3) i64 effects(reads)
+    store8 v4 + 16, 1
+    v5 = load8 v3 + 16
+    v6 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v7 = add v6, 16
+    store8 v6 + 16, 1
+    store8 p0 + 24, v7
+    call out_b() void
+    v8 = load8 v6 + 24
+    v9 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v10 = call out_d(obj v9) bool effects(reads)
+    store8 p0 + 16, 1
+    call out_e(i64 v2, i64 v5, i64 1, i64 v8, bool v10, i64 0) void
+    return 0
+}
+
+=== or by a parameter, on whichever way it's given to that
+passes: simplify
+fn f(obj, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    branch p1, b1, b2
+b1:
+    store8 p0 + 16, 1
+    v2 = load8 v1 + 16
+    call out_a(i64 v2) void
+    jump b2
+b2:
+    v3 = load8 v1 + 16
+    branch p1, b3(v1), b3(p0)
+b3(v4: address):
+    store8 v4 + 16, 2
+    v5 = load8 v1 + 16
+    v6 = load8 v1 + 24
+    call out_b(i64 v3, i64 v5, i64 v6) void
+    return 0
+}
+--- gives
+fn f(obj, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    branch p1, b1, b2
+b1:
+    store8 p0 + 16, 1
+    call out_a(i64 0) void
+    jump b2
+b2:
+    branch p1, b3(v1), b3(p0)
+b3(v2: address):
+    store8 v2 + 16, 2
+    v3 = load8 v1 + 16
+    v4 = load8 v1 + 24
+    call out_b(i64 0, i64 v3, i64 v4) void
+    return 0
+}
+
+=== what's asked for after ways meet can have been written on any of them, but not on one that can't be gone
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    v1 = load8 p0 + 16
+    v2 = load8 p0 + 24
+    v3 = ult p2, 10
+    branch p3, b1, b2
+b1:
+    store8 p0 + 16, 1
+    jump b2
+b2:
+    v4 = load8 p0 + 16
+    v5 = load8 p0 + 24
+    call out_a(i64 v1, i64 v2, i64 v4, i64 v5) void effects(reads, stays)
+    branch v3, b3, b6
+b3:
+    v6 = ult p2, 20
+    branch v6, b5, b4
+b4:
+    call out_b() void
+    jump b5
+b5:
+    v7 = load8 p0 + 16
+    call out_a(i64 v7) void effects(reads, stays)
+    return 1
+b6:
+    return 2
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    v1 = load8 p0 + 16
+    v2 = load8 p0 + 24
+    v3 = ult p2, 10
+    branch p3, b1, b2
+b1:
+    store8 p0 + 16, 1
+    jump b2
+b2:
+    v4 = load8 p0 + 16
+    call out_a(i64 v1, i64 v2, i64 v4, i64 v2) void effects(reads, stays)
+    branch v3, b3, b4
+b3:
+    call out_a(i64 v4) void effects(reads, stays)
+    return 1
+b4:
+    return 2
+}
+
+=== a loop can have written it the last time round, wherever in it that's done
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v2 = load8 p0 + 16
+    v3 = load8 p0 + 24
+    jump b1(0)
+b1(v4) head:
+    v5 = load8 p0 + 16
+    v6 = load8 p0 + 24
+    v7 = load8 v1 + 16
+    v8 = load8 v1 + 24
+    v9 = ult v4, p1
+    branch v9, b2, b3
+b2:
+    call out_a(i64 v5, i64 v6, i64 v7, i64 v8) void effects(reads, stays)
+    store8 p0 + 16, 1
+    store8 v1 + 16, 2
+    v10 = add v4, 1
+    jump b1(v10)
+b3:
+    call out_a(i64 v2, i64 v3, i64 v5, i64 v6) void effects(reads, stays)
+    return v7
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    v2 = load8 p0 + 16
+    v3 = load8 p0 + 24
+    jump b1(0)
+b1(v4) head:
+    v5 = load8 p0 + 16
+    v6 = load8 v1 + 16
+    v7 = ult v4, p1
+    branch v7, b2, b3
+b2:
+    call out_a(i64 v5, i64 v3, i64 v6, i64 0) void effects(reads, stays)
+    store8 p0 + 16, 1
+    store8 v1 + 16, 2
+    v8 = add v4, 1
+    jump b1(v8)
+b3:
+    call out_a(i64 v2, i64 v3, i64 v5, i64 v3) void effects(reads, stays)
+    return v6
+}
+
+=== or have kept an object that's older than it, and then each call can write to that
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    jump b1(0)
+b1(v2) head:
+    v3 = load8 v1 + 16
+    v4 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    call out_a(i64 v3) void
+    v5 = load8 v4 + 16
+    v6 = load8 v1 + 24
+    call out_a(i64 v5, i64 v6) void
+    store8 p0 + 16, v1
+    store8 p0 + 24, v4
+    v7 = add v2, 1
+    v8 = ult v7, p1
+    branch v8, b1(v7), b2
+b2:
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    jump b1(0)
+b1(v2) head:
+    v3 = load8 v1 + 16
+    v4 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    call out_a(i64 v3) void
+    v5 = load8 v1 + 24
+    call out_a(i64 0, i64 v5) void
+    store8 p0 + 16, v1
+    store8 p0 + 24, v4
+    v6 = add v2, 1
+    v7 = ult v6, p1
+    branch v7, b1(v6), b2
+b2:
+    return 0
+}
+
+=== an object that's made each time round isn't the one of the last time
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    jump b1(0, p0)
+b1(v1, v2: address) head:
+    v3 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    store8 v2 + 16, 7
+    v4 = load8 v3 + 16
+    store8 v3 + 24, v2
+    call out_a(i64 v4) void
+    v5 = add v1, 1
+    v6 = ult v5, p1
+    branch v6, b1(v5, v3), b2
+b2:
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    jump b1(0, p0)
+b1(v1, v2: address) head:
+    v3 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    store8 v2 + 16, 7
+    store8 v3 + 24, v2
+    call out_a(i64 0) void
+    v4 = add v1, 1
+    v5 = ult v4, p1
+    branch v5, b1(v4, v3), b2
+b2:
+    return 0
+}
+
+=== a store of what's there already does nothing, and nor does one that's written over before anybody reads it
+passes: simplify
+fn f(obj, obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    store8 v1 + 16, 0
+    v2 = load8 p0 + 16
+    store8 p0 + 16, v2
+    store4 p0 + 24, 0x100000005
+    store4 p0 + 24, 5
+    store8 v1 + 24, 1
+    store8 v1 + 32, p2
+    call out_a() void
+    store8 v1 + 24, 2
+    store4 v1 + 32, 1
+    store4 v1 + 36, 1
+    store8 v1 + 40, 1
+    store4 v1 + 40, 2
+    call out_b(obj v1) void
+    store8 p0 + 16, 1
+    v3 = load8 p1 + 16
+    store8 p0 + 16, 2
+    call out_c(i64 v3) void effects(reads, stays)
+    store8 p0 + 16, 3
+    call out_d() void effects()
+    store4 p0 + 12, 3
+    store8 p0 + 12, 4
+    store8 p0 + 16, 5
+    return 0
+}
+--- gives
+fn f(obj, obj, i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    store4 p0 + 24, 0x100000005
+    store8 v1 + 32, p2
+    call out_a() void
+    store8 v1 + 24, 2
+    store4 v1 + 32, 1
+    store4 v1 + 36, 1
+    store8 v1 + 40, 1
+    store4 v1 + 40, 2
+    call out_b(obj v1) void
+    store8 p0 + 16, 1
+    v2 = load8 p1 + 16
+    store8 p0 + 16, 2
+    call out_c(i64 v2) void effects(reads, stays)
+    store8 p0 + 12, 4
+    store8 p0 + 16, 5
+    return 0
+}
+
+=== but only if all that it stores is there, and nobody has read what was before
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    store8 p0 + 16, 5
+    store8 p0 + 16, 0x105
+    call out_a() void effects(reads, stays)
+    store8 p0 + 24, p1
+    store4 p0 + 28, p1
+    store8 p0 + 32, 1
+    v1 = call out_b() i64 effects(reads)
+    store8 p0 + 32, 2
+    return v1
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    store8 p0 + 16, 261
+    call out_a() void effects(reads, stays)
+    store8 p0 + 24, p1
+    store4 p0 + 28, p1
+    store8 p0 + 32, 1
+    v1 = call out_b() i64 effects(reads)
+    store8 p0 + 32, 2
+    return v1
+}
+
+=== but it's read by a count, by the runtime, by what may not come back, by what's atomic, and in another block
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    store4 p0, 2
+    call lab_retain(obj p0) void effects(reads, counts)
+    store4 p0, 3
+    call out_a() void effects(counts)
+    store4 p0, 4
+    store8 &a, 1
+    call out_b() void effects(runtime)
+    store8 &a, 2
+    store8 p0 + 16, 1
+    call out_b() void effects(runtime)
+    store8 p0 + 16, 2
+    call out_c() void effects(stays)
+    store8 p0 + 16, 3
+    v3: address = add p0, 8
+    v1 = swap8 v3, 1
+    store8 p0 + 16, 4
+    v2 = eq v1, 1
+    branch v2, b1, b2
+b1:
+    store8 p0 + 16, 5
+    jump b2
+b2:
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    store4 p0, 2
+    call lab_retain(obj p0) void effects(reads, counts)
+    store4 p0, 3
+    call out_a() void effects(counts)
+    store4 p0, 4
+    store8 &a, 1
+    call out_b() void effects(runtime)
+    store8 &a, 2
+    call out_b() void effects(runtime)
+    store8 p0 + 16, 2
+    call out_c() void effects(stays)
+    store8 p0 + 16, 3
+    v1: address = add p0, 8
+    v2 = swap8 v1, 1
+    store8 p0 + 16, 4
+    v3 = eq v2, 1
+    branch v3, b1, b2
+b1:
+    store8 p0 + 16, 5
+    jump b2
+b2:
+    return 0
+}
+
+=== whether something is unwound stays as it is until a call can change it
+passes: simplify
+fn f(obj, i64) i64 {
+b0:
+    call out_a() void
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    call out_b() void effects(reads, stays)
+    v2 = unwound
+    branch v2, b3, b4
+b2:
+    call out_c() void effects(writes)
+    v3 = unwound
+    branch v3, b3, b5
+b4:
+    return 1
+b5:
+    call out_d() void effects(unwinds)
+    v4 = unwound
+    branch v4, b3, b6
+b6:
+    return 2
+b3 cold:
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    call out_a() void
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    call out_b() void effects(reads, stays)
+    jump b4
+b2:
+    call out_c() void effects(writes)
+    call out_d() void effects(unwinds)
+    v2 = unwound
+    branch v2, b4, b3
+b3:
+    return 2
+b4 cold:
+    return 0
+}
+
+=== and in a loop its own calls can
+passes: simplify
+fn f(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b5, b1(0)
+b1(v2) head:
+    v3 = unwound
+    branch v3, b5, b2
+b2:
+    v4 = unwound
+    branch v4, b5, b3
+b3:
+    call out_a() void
+    v5 = add v2, 1
+    v6 = ult v5, p0
+    branch v6, b1(v5), b4
+b4:
+    return 0
+b5 cold:
+    return 1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b4, b1(0)
+b1(v2) head:
+    v3 = unwound
+    branch v3, b4, b2
+b2:
+    call out_a() void
+    v4 = add v2, 1
+    v5 = ult v4, p0
+    branch v5, b1(v4), b3
+b3:
+    return 0
+b4 cold:
+    return 1
+}
+
+=== an object that only one way still brings to a parameter was made in a block that isn't above that
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = load8 p0 + 24
+    v2 = ult p1, 0
+    branch v2, b4(p0), b1
+b1:
+    branch p2, b2, b3
+b2:
+    store8 p0 + 40, p1
+    store8 p0 + 48, p1
+    jump b3
+b3:
+    v3 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    store8 v3 + 24, p1
+    jump b4(v3)
+b4(v4: address):
+    v5 = load8 v4 + 24
+    v6 = load8 v4 + 32
+    call out_b(i64 v1, i64 v5, i64 v6) void
+    return 0
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = load8 p0 + 24
+    branch p2, b1, b2
+b1:
+    store8 p0 + 40, p1
+    store8 p0 + 48, p1
+    jump b2
+b2:
+    v2 = call sl_alloc(i64 40, i64 0) obj effects(fresh, runtime)
+    store8 v2 + 24, p1
+    call out_b(i64 v1, i64 p1, i64 0) void
+    return 0
+}
+
+=== a word that turns out to be a new object's address can be written by, on a way between two blocks too
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    v2 = load8 v1 + 24
+    branch p2, b1, b2
+b1:
+    v3 = shl p1, 3
+    v4 = sub v1, v3
+    store8 v4 + 40, 1
+    jump b2
+b2:
+    v5 = load8 v1 + 24
+    call out_a(i64 v2, i64 v5) void effects(reads, stays)
+    return 0
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    branch p2, b1, b2
+b1:
+    v2 = shl p1, 3
+    v3 = sub v1, v2
+    store8 v3 + 40, 1
+    jump b2
+b2:
+    v4 = load8 v1 + 24
+    call out_a(i64 0, i64 v4) void effects(reads, stays)
+    return 0
+}
+
+=== and so can a parameter that's one of two objects
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    v2 = load8 v1 + 24
+    branch p2, b1, b4
+b1:
+    v3 = lt p1, 0
+    branch v3, b2(p0), b2(v1)
+b2(v4: address):
+    store8 v4 + 24, 1
+    v5 = call out_b(i64 p1) i64
+    v6 = eq v5, 0
+    branch v6, b3, b4
+b3:
+    call out_c() void
+    jump b4
+b4:
+    v7 = load8 v1 + 24
+    v8 = load8 v1 + 32
+    call out_a(i64 v2, i64 v7, i64 v8) void effects(reads, stays)
+    return 0
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    branch p2, b1, b4
+b1:
+    v2 = lt p1, 0
+    branch v2, b2(p0), b2(v1)
+b2(v3: address):
+    store8 v3 + 24, 1
+    v4 = call out_b(i64 p1) i64
+    v5 = eq v4, 0
+    branch v5, b3, b4
+b3:
+    call out_c() void
+    jump b4
+b4:
+    v6 = load8 v1 + 24
+    v7 = load8 v1 + 32
+    call out_a(i64 0, i64 v6, i64 v7) void effects(reads, stays)
+    return 0
+}
+
+=== a new object that only one that reads was given can be written by what that gives, and nobody else knows
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    v2 = call out_b(obj v1) i64 effects(reads)
+    branch p2, b1, b2
+b1:
+    store8 v2 + 24, 1
+    jump b2
+b2:
+    v3 = load8 v1 + 24
+    v4 = load8 v1 + 32
+    call out_a(i64 v2, i64 v3, i64 v4) void effects(reads, stays)
+    return 0
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    v2 = call out_b(obj v1) i64 effects(reads)
+    branch p2, b1, b2
+b1:
+    store8 v2 + 24, 1
+    jump b2
+b2:
+    v3 = load8 v1 + 24
+    v4 = load8 v1 + 32
+    call out_a(i64 v2, i64 v3, i64 v4) void effects(reads, stays)
+    return 0
+}
+
+=== a room's address that's given away on a way between is somebody else's from then on, though nothing was in it yet
+passes: simplify
+fn f(obj, i64, bool) i64 {
+    v1 = room 16
+b0:
+    branch p2, b1, b2
+b1:
+    call out_b(i64 v1) void
+    jump b2
+b2:
+    store8 v1, 5
+    call out_c() void
+    v2 = load8 v1
+    return v2
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+    v1 = room 16
+b0:
+    branch p2, b1, b2
+b1:
+    call out_b(i64 v1) void
+    jump b2
+b2:
+    store8 v1, 5
+    call out_c() void
+    v2 = load8 v1
+    return v2
+}
+
+=== a word that turned out to be a new object's address before a loop is one in the loop
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    v2 = or v1, 0
+    jump b1(0)
+b1(v3) head:
+    v4 = load8 v1 + 24
+    v5 = shl v3, 3
+    v6 = add v2, v5
+    store8 v6 + 16, 7
+    v7 = add v3, 1
+    v8 = lt v7, 4
+    branch v8, b1(v7), b2
+b2:
+    return v4
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    v1 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    jump b1(0)
+b1(v2) head:
+    v3 = load8 v1 + 24
+    v4 = shl v2, 3
+    v5 = add v1, v4
+    store8 v5 + 16, 7
+    v6 = add v2, 1
+    v7 = lt v6, 4
+    branch v7, b1(v6), b2
+b2:
+    return v3
+}
+
+=== and one that turns out to be one in a loop keeps it where more was made of it
+passes: simplify
+fn f(obj, i64, bool) i64 {
+b0:
+    store8 p0 + 24, 1
+    jump b1(0)
+b1(v1) head:
+    v2 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    branch p2, b2, b3
+b2:
+    v3 = or v2, 0
+    v4 = shl p1, 3
+    v5 = add v3, v4
+    store8 p0 + 16, v5
+    jump b3
+b3:
+    store8 v2 + 24, 1
+    call out_b() void effects(reads, writes)
+    v6 = load8 v2 + 24
+    call out_a(i64 v6) void effects(reads, stays)
+    v7 = add v1, 1
+    v8 = lt v7, 3
+    branch v8, b1(v7), b4
+b4:
+    return 0
+}
+--- gives
+fn f(obj, i64, bool) i64 {
+b0:
+    store8 p0 + 24, 1
+    jump b1(0)
+b1(v1) head:
+    v2 = call sl_alloc(i64 48, i64 0) obj effects(fresh, runtime)
+    branch p2, b2, b3
+b2:
+    v3 = shl p1, 3
+    v4 = add v2, v3
+    store8 p0 + 16, v4
+    jump b3
+b3:
+    store8 v2 + 24, 1
+    call out_b() void effects(reads, writes)
+    v5 = load8 v2 + 24
+    call out_a(i64 v5) void effects(reads, stays)
+    v6 = add v1, 1
+    v7 = lt v6, 3
+    branch v7, b1(v6), b4
+b4:
+    return 0
+}
+
+=== a retain and a release of the same in one block do nothing, whatever's between that can't tell
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load8 p0 + 16
+    v2 = load4 p1 + 4
+    store8 p0 + 24, v2
+    v3 = call sl_alloc(i64 32, i64 0) obj effects(fresh, runtime)
+    store8 v3 + 16, v1
+    call out_a() void effects(runtime)
+    call lab_release(obj p0) void
+    call out_b(obj v3) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p1) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p0) void
+    call lab_release(obj p1) void
+    call out_c() void
+    call lab_release(obj p0) void
+    return v1
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    v1 = load8 p0 + 16
+    v2 = load4 p1 + 4
+    store8 p0 + 24, v2
+    v3 = call sl_alloc(i64 32, i64 0) obj effects(fresh, runtime)
+    store8 v3 + 16, v1
+    call out_a() void effects(runtime)
+    call out_b(obj v3) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call out_c() void
+    call lab_release(obj p0) void
+    return v1
+}
+
+=== but not where it's counted once more than it's let go of, or the other way around
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p0) void
+    call lab_release(obj p0) void
+    call out_a() void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p0) void
+    call out_b() void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p1) void
+    return 0
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    call lab_release(obj p0) void
+    call out_a() void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call out_b() void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p1) void
+    return 0
+}
+
+=== a look at its count can tell, by its own address or by another, and so can what's written there
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load4 p0
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load8 p0
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v3 = load4 p1
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v4 = load4 p2 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    store4 p0, 1
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    store4 p1, 1
+    call lab_release(obj p0) void
+    call out_a(i64 v1, i64 v2, i64 v3, i64 v4) void
+    return 0
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load4 p0
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load8 p0
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v3 = load4 p1
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v4 = load4 p2 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    store4 p0, 1
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    store4 p1, 1
+    call lab_release(obj p0) void
+    call out_a(i64 v1, i64 v2, i64 v3, i64 v4) void
+    return 0
+}
+
+=== and so can one by an address that's one of several, if any of those can be from before an object. If each is of something it's past the count
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    v1: address = add p1, p2
+    branch p3, b1(p1, p2, v1), b1(p0, p1, p0)
+b1(v2: address, v3: address, v4: address):
+    call lab_retain(obj p0) void effects(reads, counts)
+    v5 = load8 v2 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v6 = load8 v3 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v7 = load8 v4 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    store8 v3 + 16, 1
+    call lab_release(obj p0) void
+    call out_a(i64 v5, i64 v6, i64 v7) void
+    return 0
+}
+fn chosen(obj, obj, i64, bool) i64 {
+b0:
+    v1: address = select p3, p1, p0
+    v2: address = select p3, p2, p1
+    v3: address = select p3, p1, p2
+    call lab_retain(obj p0) void effects(reads, counts)
+    v4 = load8 v1 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v5 = load8 v2 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v6 = load8 v3 + 16
+    call lab_release(obj p0) void
+    call out_a(i64 v4, i64 v5, i64 v6) void
+    return 0
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    v1: address = add p1, p2
+    branch p3, b1(p1, p2, v1), b1(p0, p1, p0)
+b1(v2: address, v3: address, v4: address):
+    v5 = load8 v2 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    v6 = load8 v3 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v7 = load8 v4 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    store8 v3 + 16, 1
+    call lab_release(obj p0) void
+    call out_a(i64 v5, i64 v6, i64 v7) void
+    return 0
+}
+
+fn chosen(obj, obj, i64, bool) i64 {
+b0:
+    v1: address = select p3, p1, p0
+    v2: address = select p3, p2, p1
+    v3: address = select p3, p1, p2
+    v4 = load8 v1 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    v5 = load8 v2 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v6 = load8 v3 + 16
+    call lab_release(obj p0) void
+    call out_a(i64 v4, i64 v5, i64 v6) void
+    return 0
+}
+
+=== also around a loop, and where one of those is one of several itself. But only a few are looked at
+passes: simplify
+fn around(obj, obj, i64, bool) i64 {
+b0:
+    jump b1(p1, p1, 0)
+b1(v1: address, v2: address, v3) head:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v4 = load8 v1 + 16
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v5 = load8 v2 + 16
+    call lab_release(obj p0) void
+    call out_a(i64 v4, i64 v5) void
+    v6: address = load8 v1 + 24
+    v7 = load8 v2 + 24
+    v8 = add v3, 1
+    v9 = lt v8, p2
+    branch v9, b1(v6, v7, v8), b2
+b2:
+    return 0
+}
+fn few(obj, obj, obj, obj, bool, bool, bool) i64 {
+b0:
+    v1: address = select p6, p2, p3
+    v2: address = select p5, p1, v1
+    v3: address = select p4, p0, v2
+    call lab_retain(obj p0) void effects(reads, counts)
+    v4 = load8 v3 + 16
+    call lab_release(obj p0) void
+    return v4
+}
+fn many(obj, obj, obj, obj, obj, bool, bool, bool, bool) i64 {
+b0:
+    v1: address = select p8, p3, p4
+    v2: address = select p7, p2, v1
+    v3: address = select p6, p1, v2
+    v4: address = select p5, p0, v3
+    call lab_retain(obj p0) void effects(reads, counts)
+    v5 = load8 v4 + 16
+    call lab_release(obj p0) void
+    return v5
+}
+--- gives
+fn around(obj, obj, i64, bool) i64 {
+b0:
+    jump b1(p1, p1, 0)
+b1(v1: address, v2: address, v3) head:
+    v4 = load8 v1 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    v5 = load8 v2 + 16
+    call lab_release(obj p0) void
+    call out_a(i64 v4, i64 v5) void
+    v6: address = load8 v1 + 24
+    v7 = load8 v2 + 24
+    v8 = add v3, 1
+    v9 = lt v8, p2
+    branch v9, b1(v6, v7, v8), b2
+b2:
+    return 0
+}
+
+fn few(obj, obj, obj, obj, bool, bool, bool) i64 {
+b0:
+    v1: address = select p6, p2, p3
+    v2: address = select p5, p1, v1
+    v3: address = select p4, p0, v2
+    v4 = load8 v3 + 16
+    return v4
+}
+
+fn many(obj, obj, obj, obj, obj, bool, bool, bool, bool) i64 {
+b0:
+    v1: address = select p8, p3, p4
+    v2: address = select p7, p2, v1
+    v3: address = select p6, p1, v2
+    v4: address = select p5, p0, v3
+    call lab_retain(obj p0) void effects(reads, counts)
+    v5 = load8 v4 + 16
+    call lab_release(obj p0) void
+    return v5
+}
+
+=== a call can tell if it reads, and it can let go of the object if it writes or counts. What's atomic can tell others that they may
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    v5: address = add p1, 24
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = call lab_con_unique(obj p0) bool effects(reads)
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call out_a() void effects(writes)
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call out_a() void effects(counts)
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p1) void
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call_ptr p2() void
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load8 atomic p1 + 24
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v3 = swap8 v5, 1
+    call lab_release(obj p0) void
+    v4 = extend1 v1
+    call out_b(i64 v4, i64 v2, i64 v3) void
+    return 0
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    v1: address = add p1, 24
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = call lab_con_unique(obj p0) bool effects(reads)
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call out_a() void effects(writes)
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call out_a() void effects(counts)
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p1) void
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    call_ptr p2() void
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v3 = load8 atomic p1 + 24
+    call lab_release(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    v4 = swap8 v1, 1
+    call lab_release(obj p0) void
+    v5 = extend1 v2
+    call out_b(i64 v5, i64 v3, i64 v4) void
+    return 0
+}
+
+=== and what's in another block than the retain can be come to without it, or not be come to from it
+passes: simplify
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    branch p3, b1, b2
+b1:
+    call lab_release(obj p0) void
+    jump b2
+b2:
+    call lab_release(obj p0) void
+    call lab_retain(obj p1) void effects(reads, counts)
+    v1 = add_over8 signed p2, 1
+    branch v1, b3, b4
+b3 cold:
+    call lab_panic(i64 0, i64 0) void
+    return 0
+b4:
+    call lab_release(obj p1) void
+    return 1
+}
+--- gives
+fn f(obj, obj, i64, bool) i64 {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    branch p3, b1, b2
+b1:
+    call lab_release(obj p0) void
+    jump b2
+b2:
+    call lab_release(obj p0) void
+    call lab_retain(obj p1) void effects(reads, counts)
+    v1 = add_over8 signed p2, 1
+    branch v1, b3, b4
+b3 cold:
+    call lab_panic(i64 0, i64 0) void
+    return 0
+b4:
+    call lab_release(obj p1) void
+    return 1
+}
+
+=== a division that the runtime does is one like any other, and takes less where what's divided isn't below 0
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = call sl_out_div(i64 p0, i64 10) i64 effects()
+    v2 = call sl_out_rem(i64 p0, i64 10) i64 effects()
+    v3 = call sl_out_div(i64 p0, i64 10) i64 effects()
+    v4 = extend1 p1
+    v5 = call sl_out_div(i64 v4, i64 8) i64 effects()
+    v6 = call sl_out_rem(i64 v4, i64 8) i64 effects()
+    v7 = call sl_out_div(i64 100, i64 7) i64 effects()
+    v8 = call sl_out_div(obj p0, i64 10) i64 effects()
+    v9 = call sl_out_div(i64 p0, i64 10, i64 0) i64 effects()
+    call out_a(i64 v1, i64 v2, i64 v3, i64 v5, i64 v6, i64 v7, i64 v8, i64 v9) void
+    return 0
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = div8 p0, 10
+    v2 = rem8 p0, 10
+    v3 = extend1 p1
+    v4 = shr v3, 3
+    v5 = and p1, 7
+    v6 = call sl_out_div(obj p0, i64 10) i64 effects()
+    v7 = call sl_out_div(i64 p0, i64 10, i64 0) i64 effects()
+    call out_a(i64 v1, i64 v2, i64 v1, i64 v4, i64 v5, i64 14, i64 v6, i64 v7) void
+    return 0
+}
+
+=== whether what's left by 2^n is some number, the low bits and the sign say
+passes: simplify
+fn f(i64, i64) i64 {
+b0:
+    v1 = rem8 p0, 8
+    v2 = eq v1, 0
+    v3 = ne v1, 5
+    v4 = eq v1, -5
+    v5 = eq v1, 8
+    v6 = extend4 signed p1
+    v7 = rem4 v6, 256
+    v8 = ne v7, 0
+    v9 = eq v7, 1
+    v10 = eq v7, -1
+    v11 = rem8 p0, 10
+    v12 = eq v11, 0
+    v13 = lt v1, 5
+    v14 = rem8 p0, p1
+    v15 = eq v14, 0
+    call out_a(bool v2, bool v3, bool v4, bool v5, bool v8, bool v9, bool v10, bool v12, bool v13, bool v15) void
+    return 0
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = rem8 p0, 8
+    v2 = and p0, 7
+    v3 = eq v2, 0
+    v4 = and p0, 0x8000000000000007
+    v5 = ne v4, 5
+    v6 = eq v4, 0x8000000000000003
+    v7 = extend4 signed p1
+    v8 = extend1 p1
+    v9 = ne v8, 0
+    v10 = and v7, -2147483393
+    v11 = eq v10, 1
+    v12 = eq v10, -2147483393
+    v13 = rem8 p0, 10
+    v14 = eq v13, 0
+    v15 = lt v1, 5
+    v16 = rem8 p0, p1
+    v17 = eq v16, 0
+    call out_a(bool v3, bool v5, bool v6, bool false, bool v9, bool v11, bool v12, bool v14, bool v15, bool v17) void
+    return 0
+}

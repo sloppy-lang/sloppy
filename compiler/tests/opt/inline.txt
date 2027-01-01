@@ -1,0 +1,1684 @@
+// `inline` in opt/program.odin and inline.odin: which calls are replaced, and what's there then. Each function is simplified once something was put
+// into it, so a case shows what's left after that. A function that's `unkept` is gone once nothing comes to it.
+
+=== a small one goes where it's called, and with it what its constant arguments decide
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0, i64 3) i64
+    v2 = call g(i64 v1, i64 0) i64
+    return v2
+}
+fn g(i64, i64) i64 unkept {
+b0:
+    v1 = ne p1, 0
+    branch v1, b1, b2
+b1:
+    v2 = mul p0, p1
+    return v2
+b2:
+    v3 = call out_h(i64 p0) i64
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = mul p0, 3
+    v2 = call out_h(i64 v1) i64
+    return v2
+}
+
+=== where it returns in more than one place, what it gives meets there
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = call out_h(i64 v1, i64 v1) i64
+    return v2
+}
+fn g(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_h(i64 p0) i64
+    return v2
+b2:
+    v3 = load8 &tab_shared
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_h(i64 p0) i64
+    jump b3(v2)
+b2:
+    v3 = load8 &tab_shared
+    jump b3(v3)
+b3(v4):
+    v5 = call out_h(i64 v4, i64 v4) i64
+    return v5
+}
+
+fn g(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_h(i64 p0) i64
+    return v2
+b2:
+    v3 = load8 &tab_shared
+    return v3
+}
+
+=== both of two words, where one of them is always the same
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) optional
+    v2 = second v1
+    v3 = add v1, v2
+    return v3
+}
+fn g(i64) optional {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_h(i64 p0) i64
+    return_two 7, v2
+b2:
+    return_two 7, 0
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2(0)
+b1:
+    v2 = call out_h(i64 p0) i64
+    jump b2(v2)
+b2(v3):
+    v4 = add v3, 7
+    return v4
+}
+
+fn g(i64) optional {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call out_h(i64 p0) i64
+    return_two 7, v2
+b2:
+    return_two 7, 0
+}
+
+=== a call can drop what it's given, and has every argument in the kind it's called with
+passes: inline
+fn f(i64, obj, bool) void {
+b0:
+    call g(addr "a.slop:3", i64 p0, obj p1, bool p2) void
+    return
+}
+fn g(obj, bool, obj, i64) i64 unkept {
+b0:
+    store1 p2, p1
+    store8 p2 + 8, p0
+    store8 p2 + 16, p3
+    return 5
+}
+--- gives
+fn f(i64, obj, bool) void effects(writes) {
+b0:
+    v1 = extend1 p0
+    v2 = ne v1, 0
+    v3 = extend1 p2
+    store1 p1, v2
+    store8 p1 + 8, "a.slop:3"
+    store8 p1 + 16, v3
+    return
+}
+
+=== a call with two texts gives each to its own parameter
+passes: inline
+fn f() void {
+b0:
+    call g(addr "one", addr "two") void
+    return
+}
+fn g(addr, addr) void unkept {
+b0:
+    call out_g(i64 p1, i64 p0) void
+    return
+}
+--- gives
+fn f() void {
+b0:
+    call out_g(i64 "two", i64 "one") void
+    return
+}
+
+=== a bool is given back for a word, and a word for a bool, of which only the low byte is one
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2: bool = call h(i64 p0) bool
+    branch v2, b1, b2
+b1:
+    return v1
+b2:
+    return 0
+}
+fn g(i64) bool unkept {
+b0:
+    v1 = lt p0, 5
+    return v1
+}
+fn h(i64) i64 unkept {
+b0:
+    v1 = load8 p0
+    return v1
+}
+--- gives
+fn f(i64) i64 effects(reads) {
+b0:
+    v1 = lt p0, 5
+    v2 = extend1 v1
+    v3 = load8 p0
+    v4 = extend1 v3
+    v5 = ne v4, 0
+    branch v5, b1, b2
+b1:
+    return v2
+b2:
+    return 0
+}
+
+=== its loop, and its room, which is one place however often that loop goes around
+passes: inline
+fn f(i64) i64 {
+b0:
+    jump b1(0, 0)
+b1(v1, v2) head:
+    v3 = lt v1, p0
+    branch v3, b2, b3
+b2:
+    v4 = call g(i64 v1) i64
+    v5 = add v2, v4
+    v6 = add v1, 1
+    jump b1(v6, v5)
+b3:
+    return v2
+}
+fn g(i64) i64 unkept {
+    v90 = room 16
+b0:
+    store8 v90 + 8, 0
+    jump b1(p0)
+b1(v1) head:
+    v2 = ne v1, 0
+    branch v2, b2, b3
+b2:
+    v3 = call out_h(obj v90, i64 v1) i64
+    v4 = sub v1, 1
+    jump b1(v4)
+b3:
+    v5 = load8 v90 + 8
+    return v5
+}
+--- gives
+fn f(i64) i64 {
+    v1 = room 16
+b0:
+    jump b1(0, 0)
+b1(v2, v3) head:
+    v4 = lt v2, p0
+    branch v4, b2, b6
+b2:
+    store8 v1 + 8, 0
+    jump b3(v2)
+b3(v5) head:
+    v6 = ne v5, 0
+    branch v6, b4, b5
+b4:
+    v7 = call out_h(obj v1, i64 v5) i64
+    v8 = add v5, -1
+    jump b3(v8)
+b5:
+    v9 = load8 v1 + 8
+    v10 = add v3, v9
+    v11 = add v2, 1
+    jump b1(v11, v10)
+b6:
+    return v3
+}
+
+=== a checked sum has the number too, where it fits
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = add p0, 3
+    v2 = call g(i64 v1) i64
+    return v2
+}
+fn g(i64) i64 unkept {
+b0:
+    v1 = add_over8 signed p0, 5
+    branch v1, b1, b2
+b1 cold:
+    call sl_panic(addr "too much") void
+    trap
+b2:
+    v2 = add p0, 5
+    return v2
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = add p0, 3
+    v2 = add_over8 signed v1, 5
+    branch v2, b1, b2
+b1 cold:
+    call sl_panic(addr "too much") void
+    trap
+b2:
+    v3 = add v1, 5
+    return v3
+}
+
+=== one that never comes back
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call g(i64 p0) i64
+    v3 = add v2, 1
+    jump b3(v3)
+b2:
+    jump b3(p0)
+b3(v4):
+    return v4
+}
+fn g(i64) i64 unkept {
+b0:
+    call out_h(i64 p0) void
+    trap
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    call out_h(i64 p0) void
+    trap
+b2:
+    return p0
+}
+
+=== nor does one whose answer is branched on, so neither side of that is gone to from there
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call g(i64 p0) bool
+    branch v2, b5(v2, 1), b6(2)
+b2:
+    v3 = eq p0, 7
+    branch v3, b3, b6(p0)
+b3:
+    v4 = call g(i64 5) i64
+    v5 = extend1 v4
+    v6 = eq v5, 0
+    branch v6, b4, b6(v4)
+b4:
+    return 3
+b5(v7: bool, v8):
+    v9 = extend1 v7
+    v10 = add v9, v8
+    return v10
+b6(v11):
+    return v11
+}
+fn g(i64) bool unkept {
+b0:
+    call out_h(i64 p0) void
+    trap
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    call out_h(i64 p0) void
+    trap
+b2:
+    v2 = eq p0, 7
+    branch v2, b3, b4
+b3:
+    call out_h(i64 5) void
+    trap
+b4:
+    return p0
+}
+
+=== the last thing it did was to look at whether something failed, so that isn't looked at again
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call out_done(i64 v1) void
+    return 0
+b2:
+    v3 = add v1, 1
+    return v3
+}
+fn g(i64) i64 unkept {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3 = mul v1, 3
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call out_done(i64 0) void
+    return 0
+b2:
+    v3 = mul v1, 3
+    v4 = add v3, 1
+    return v4
+}
+
+=== it did something after it looked, so it's looked at again, and only there
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3 = add v1, 1
+    return v3
+}
+fn g(i64) i64 unkept {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call out_done(i64 v1) void
+    return 0
+b2:
+    v3 = mul v1, 3
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call out_done(i64 v1) void
+    v3 = unwound
+    branch v3, b4, b3(0)
+b2:
+    v4 = mul v1, 3
+    jump b3(v4)
+b3(v5):
+    v6 = add v5, 1
+    return v6
+b4 cold:
+    return 0
+}
+
+=== what it gave is used after both ways have met again, so it has to be one value there
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call out_done() void
+    jump b3
+b2:
+    call out_h(i64 v1) void
+    jump b3
+b3:
+    return v1
+}
+fn g(i64) i64 unkept {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3 = mul v1, 3
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b2(0), b1
+b1:
+    v3 = mul v1, 3
+    jump b2(v3)
+b2(v4):
+    v5 = unwound
+    branch v5, b3, b4
+b3 cold:
+    call out_done() void
+    jump b5
+b4:
+    call out_h(i64 v4) void
+    jump b5
+b5:
+    return v4
+}
+
+=== one that comes to itself is never put into itself, and into another once
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    return v1
+}
+fn g(i64) i64 {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = sub p0, 1
+    v3 = call g(i64 v2) i64
+    v4 = mul v3, p0
+    return v4
+b2:
+    return 1
+}
+--- gives
+fn f(i64) i64 effects(stays) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2(1)
+b1:
+    v2 = add p0, -1
+    v3 = call g(i64 v2) i64 effects(stays)
+    v4 = mul v3, p0
+    jump b2(v4)
+b2(v5):
+    return v5
+}
+
+fn g(i64) i64 effects(stays) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = add p0, -1
+    v3 = call g(i64 v2) i64 effects(stays)
+    v4 = mul v3, p0
+    return v4
+b2:
+    return 1
+}
+
+=== nor two that come to each other into either
+passes: inline
+fn even(i64) bool {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return true
+b2:
+    v2 = sub p0, 1
+    v3: bool = call odd(i64 v2) bool
+    return v3
+}
+fn odd(i64) bool {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return false
+b2:
+    v2 = sub p0, 1
+    v3: bool = call even(i64 v2) bool
+    return v3
+}
+--- gives
+fn even(i64) bool effects(stays) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return true
+b2:
+    v2 = add p0, -1
+    v3 = call odd(i64 v2) bool effects(stays)
+    return v3
+}
+
+fn odd(i64) bool effects(stays) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return false
+b2:
+    v2 = add p0, -1
+    v3 = call even(i64 v2) bool effects(stays)
+    return v3
+}
+
+=== an address that turns out to be a function's is called by its name, and that goes in too
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call each(obj &one, i64 p0) i64
+    return v1
+}
+fn each(obj, i64) i64 unkept {
+b0:
+    v1 = call_ptr p0(i64 p1) i64
+    v2 = call_ptr p0(i64 v1) i64
+    return v2
+}
+fn one(i64) i64 unkept {
+b0:
+    v1 = mul p0, 5
+    return v1
+}
+--- gives
+fn f(i64) i64 effects() {
+b0:
+    v1 = mul p0, 25
+    return v1
+}
+
+=== and so does one that only data has the address of, once it's known which data that is
+passes: inline
+data lab_static_one: 1:4, 2:2, 0:2, 0, &one
+data has_both: 1:4, 2:2, 0:2, 0, &lab_static_one, &lab_static_two
+data lab_static_two: 1:4, 2:2, 0:2, 0, &two
+fn f(i64) i64 {
+b0:
+    v1 = call each(obj &lab_static_one, i64 p0) i64
+    return v1
+}
+fn g(i64) i64 {
+b0:
+    v1: address = load8 &has_both + 24
+    v2 = call each(obj v1, i64 p0) i64
+    return v2
+}
+fn each(obj, i64) i64 unkept {
+b0:
+    v1: address = load8 p0 + 16
+    v2 = call_ptr v1(obj p0, i64 p1) i64
+    v3 = call_ptr v1(obj p0, i64 v2) i64
+    return v3
+}
+fn one(obj, i64) i64 {
+b0:
+    v1 = mul p1, 5
+    return v1
+}
+fn two(obj, i64) i64 {
+b0:
+    v1 = add p1, 7
+    return v1
+}
+--- gives
+fn f(i64) i64 effects() {
+b0:
+    v1 = mul p0, 25
+    return v1
+}
+
+fn g(i64) i64 effects() {
+b0:
+    v1 = add p0, 14
+    return v1
+}
+
+fn one(obj, i64) i64 taken effects() {
+b0:
+    v1 = mul p1, 5
+    return v1
+}
+
+fn two(obj, i64) i64 taken effects() {
+b0:
+    v1 = add p1, 7
+    return v1
+}
+
+=== also where it has to wait for another itself, and a caller that waits for nothing else could be first
+passes: inline
+data lab_static_one: 1:4, 2:2, 0:2, 0, &one
+fn f(i64) i64 {
+b0:
+    v1: address = load8 &lab_static_one + 16
+    v2 = call_ptr v1(obj &lab_static_one, i64 p0) i64
+    return v2
+}
+fn one(obj, i64) i64 {
+b0:
+    v1 = call two(i64 p1) i64
+    v2 = add v1, 1
+    return v2
+}
+fn two(i64) i64 {
+b0:
+    v1 = call three(i64 p0) i64
+    v2 = mul v1, 3
+    return v2
+}
+fn three(i64) i64 {
+b0:
+    v1 = xor p0, 5
+    return v1
+}
+--- gives
+fn f(i64) i64 effects() {
+b0:
+    v1 = xor p0, 5
+    v2 = mul v1, 3
+    v3 = add v2, 1
+    return v3
+}
+
+fn one(obj, i64) i64 taken effects() {
+b0:
+    v1 = xor p1, 5
+    v2 = mul v1, 3
+    v3 = add v2, 1
+    return v3
+}
+
+fn two(i64) i64 effects() {
+b0:
+    v1 = xor p0, 5
+    v2 = mul v1, 3
+    return v2
+}
+
+fn three(i64) i64 effects() {
+b0:
+    v1 = xor p0, 5
+    return v1
+}
+
+=== but not one that calls what has that data in turn, where the other goes into it
+passes: inline
+data lab_static_down: 1:4, 2:2, 0:2, 0, &down
+fn f(i64) i64 {
+b0:
+    v1: address = load8 &lab_static_down + 16
+    v2 = call_ptr v1(obj &lab_static_down, i64 p0) i64
+    return v2
+}
+fn down(obj, i64) i64 {
+b0:
+    v1 = eq p1, 0
+    branch v1, b1, b2
+b1:
+    return 0
+b2:
+    v2 = sub p1, 1
+    v3 = call f(i64 v2) i64
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call down(obj &lab_static_down, i64 p0) i64
+    return v1
+}
+
+fn down(obj, i64) i64 taken effects(stays) {
+b0:
+    v1 = eq p1, 0
+    branch v1, b1, b2
+b1:
+    return 0
+b2:
+    v2 = add p1, -1
+    v3 = call down(obj &lab_static_down, i64 v2) i64 effects(stays)
+    return v3
+}
+
+=== and one that comes to itself that way may never return
+passes: inline
+data lab_static_down: 1:4, 2:2, 0:2, 0, &down
+fn down(obj, i64) i64 {
+b0:
+    v1 = eq p1, 0
+    branch v1, b1, b2
+b1:
+    return 0
+b2:
+    v2 = sub p1, 1
+    v3: address = load8 &lab_static_down + 16
+    v4 = call_ptr v3(obj &lab_static_down, i64 v2) i64
+    return v4
+}
+fn f(i64) i64 {
+b0:
+    v1 = call down(obj &lab_static_down, i64 p0) i64
+    return 1
+}
+--- gives
+fn down(obj, i64) i64 taken effects(stays) {
+b0:
+    v1 = eq p1, 0
+    branch v1, b1, b2
+b1:
+    return 0
+b2:
+    v2 = add p1, -1
+    v3 = call down(obj &lab_static_down, i64 v2) i64 effects(stays)
+    return v3
+}
+
+fn f(i64) i64 effects(stays) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = add p0, -1
+    v3 = call down(obj &lab_static_down, i64 v2) i64 effects(stays)
+    jump b2
+b2:
+    return 1
+}
+
+=== but not where that call is gone already
+passes: simplify, inline
+fn f(i64) i64 {
+b0:
+    v1 = eq 1, 2
+    branch v1, b1, b2
+b1:
+    v2 = call f(i64 p0) i64
+    return v2
+b2:
+    return p0
+}
+--- gives
+fn f(i64) i64 effects() {
+b0:
+    return p0
+}
+
+=== whose address is taken stays, and so does what something else may call
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call taken(i64 p0) i64
+    v2 = call kept(i64 v1) i64
+    v3 = call gone(i64 v2) i64
+    call out_h(obj &taken, i64 v3) void
+    return v3
+}
+fn taken(i64) i64 unkept {
+b0:
+    v1 = add p0, 1
+    return v1
+}
+fn kept(i64) i64 {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+fn gone(i64) i64 unkept {
+b0:
+    v1 = xor p0, 5
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = add p0, 1
+    v2 = mul v1, 3
+    v3 = xor v2, 5
+    call out_h(obj &taken, i64 v3) void
+    return v3
+}
+
+fn taken(i64) i64 unkept taken effects() {
+b0:
+    v1 = add p0, 1
+    return v1
+}
+
+fn kept(i64) i64 effects() {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+
+=== what a call gave can be null when it's replaced too, unless it said that it's always new
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call found(i64 p0) obj
+    v2 = call is_there(obj v1) i64
+    return v2
+}
+fn found(i64) obj {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return null
+b2:
+    v2: address = load8 &kept
+    return v2
+}
+fn is_there(obj) i64 {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return 0
+b2:
+    v2 = load8 p0 + 16
+    return v2
+}
+--- gives
+fn f(i64) i64 effects(reads) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b3(0), b1
+b1:
+    v2: address = load8 &kept
+    v3 = eq v2, 0
+    branch v3, b3(0), b2
+b2:
+    v4 = load8 v2 + 16
+    jump b3(v4)
+b3(v5):
+    return v5
+}
+
+fn found(i64) obj effects(reads) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return null
+b2:
+    v2: address = load8 &kept
+    return v2
+}
+
+fn is_there(obj) i64 effects(reads) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    return 0
+b2:
+    v2 = load8 p0 + 16
+    return v2
+}
+
+=== also where the address only goes on to another block
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1:
+    jump b3(&one)
+b2:
+    jump b3(&two)
+b3(v2: address):
+    v3 = call_ptr v2(i64 p0) i64
+    return v3
+}
+fn one(i64) i64 unkept {
+b0:
+    v1 = add p0, 1
+    return v1
+}
+fn two(i64) i64 unkept {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1(&one), b1(&two)
+b1(v2: address):
+    v3 = call_ptr v2(i64 p0) i64
+    return v3
+}
+
+fn one(i64) i64 unkept taken effects() {
+b0:
+    v1 = add p0, 1
+    return v1
+}
+
+fn two(i64) i64 unkept taken effects() {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+
+=== where it hardly ever runs only what's about as small as the call goes in
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1 cold:
+    v2 = call large(i64 p0) i64
+    v3 = call small(i64 v2) i64
+    return v3
+b2:
+    return p0
+}
+fn small(i64) i64 {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+fn large(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = call out_h(i64 v1) i64
+    v3 = call out_h(i64 v2) i64
+    v4 = call out_h(i64 v3) i64
+    v5 = call out_h(i64 v4) i64
+    return v5
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1 cold:
+    v2 = call large(i64 p0) i64
+    v3 = mul v2, 3
+    return v3
+b2:
+    return p0
+}
+
+fn small(i64) i64 effects() {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+
+fn large(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = call out_h(i64 v1) i64
+    v3 = call out_h(i64 v2) i64
+    v4 = call out_h(i64 v3) i64
+    v5 = call out_h(i64 v4) i64
+    return v5
+}
+
+=== whether it's worth it goes by what a function does: a sum that's checked is one, and what only runs once it has failed is nothing
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call sums(i64 p0) i64
+    return v1
+}
+fn sums(i64) i64 {
+b0:
+    v1 = mul p0, p0
+    v2 = mul v1, p0
+    v3 = mul v2, p0
+    v4 = mul v3, p0
+    v5 = mul v4, p0
+    v6 = mul v5, p0
+    v7 = mul v6, p0
+    v8 = mul v7, p0
+    v9 = mul v8, p0
+    v10 = mul v9, p0
+    v11 = mul v10, p0
+    v12 = mul v11, p0
+    v13 = mul v12, p0
+    v14 = mul v13, p0
+    v15 = mul v14, p0
+    v16 = mul v15, p0
+    v17 = mul v16, p0
+    v18 = mul v17, p0
+    v19 = add_over8 signed v18, p0
+    branch v19, b9, b1
+b1:
+    v20 = add v18, p0
+    v21 = add_over8 signed v20, p0
+    branch v21, b9, b2
+b2:
+    v22 = add v20, p0
+    v23 = add_over8 signed v22, p0
+    branch v23, b9, b3
+b3:
+    v24 = add v22, p0
+    v25 = add_over8 signed v24, p0
+    branch v25, b9, b4
+b4:
+    v26 = add v24, p0
+    return v26
+b9 cold:
+    call sl_panic(addr "too much") void
+    trap
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = mul p0, p0
+    v2 = mul v1, p0
+    v3 = mul v2, p0
+    v4 = mul v3, p0
+    v5 = mul v4, p0
+    v6 = mul v5, p0
+    v7 = mul v6, p0
+    v8 = mul v7, p0
+    v9 = mul v8, p0
+    v10 = mul v9, p0
+    v11 = mul v10, p0
+    v12 = mul v11, p0
+    v13 = mul v12, p0
+    v14 = mul v13, p0
+    v15 = mul v14, p0
+    v16 = mul v15, p0
+    v17 = mul v16, p0
+    v18 = mul v17, p0
+    v19 = add_over8 signed v18, p0
+    branch v19, b5, b1
+b1:
+    v20 = add v18, p0
+    v21 = add_over8 signed v20, p0
+    branch v21, b5, b2
+b2:
+    v22 = add v20, p0
+    v23 = add_over8 signed v22, p0
+    branch v23, b5, b3
+b3:
+    v24 = add v22, p0
+    v25 = add_over8 signed v24, p0
+    branch v25, b5, b4
+b4:
+    v26 = add v24, p0
+    return v26
+b5 cold:
+    call sl_panic(addr "too much") void
+    trap
+}
+
+fn sums(i64) i64 {
+b0:
+    v1 = mul p0, p0
+    v2 = mul v1, p0
+    v3 = mul v2, p0
+    v4 = mul v3, p0
+    v5 = mul v4, p0
+    v6 = mul v5, p0
+    v7 = mul v6, p0
+    v8 = mul v7, p0
+    v9 = mul v8, p0
+    v10 = mul v9, p0
+    v11 = mul v10, p0
+    v12 = mul v11, p0
+    v13 = mul v12, p0
+    v14 = mul v13, p0
+    v15 = mul v14, p0
+    v16 = mul v15, p0
+    v17 = mul v16, p0
+    v18 = mul v17, p0
+    v19 = add_over8 signed v18, p0
+    branch v19, b5, b1
+b1:
+    v20 = add v18, p0
+    v21 = add_over8 signed v20, p0
+    branch v21, b5, b2
+b2:
+    v22 = add v20, p0
+    v23 = add_over8 signed v22, p0
+    branch v23, b5, b3
+b3:
+    v24 = add v22, p0
+    v25 = add_over8 signed v24, p0
+    branch v25, b5, b4
+b4:
+    v26 = add v24, p0
+    return v26
+b5 cold:
+    call sl_panic(addr "too much") void
+    trap
+}
+
+=== and a call in it is more than it takes here, so who calls others four times only goes into a loop
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call asks(i64 p0) i64
+    jump b1(v1)
+b1(v2) head:
+    v3 = call asks(i64 v2) i64
+    v4 = lt v3, p0
+    branch v4, b1(v3), b2
+b2:
+    return v3
+}
+fn asks(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = call out_h(i64 v1) i64
+    v3 = call out_h(i64 v2) i64
+    v4 = call out_h(i64 v3) i64
+    return v4
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call asks(i64 p0) i64
+    jump b1(v1)
+b1(v2) head:
+    v3 = call out_h(i64 v2) i64
+    v4 = call out_h(i64 v3) i64
+    v5 = call out_h(i64 v4) i64
+    v6 = call out_h(i64 v5) i64
+    v7 = lt v6, p0
+    branch v7, b1(v6), b2
+b2:
+    return v6
+}
+
+fn asks(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = call out_h(i64 v1) i64
+    v3 = call out_h(i64 v2) i64
+    v4 = call out_h(i64 v3) i64
+    return v4
+}
+
+=== a result in memory is where that is, on ARM64 too
+passes: inline
+arm64
+fn f(obj, i64) i64 {
+    v90 = room 24
+b0:
+    v1 = call g(sret v90, i64 p1) i64
+    call out_w(i64 v1) void
+    v2 = load8 v1 + 16
+    return v2
+}
+fn g(sret, i64) i64 unkept {
+b0:
+    v1 = load8 &tab_shared
+    store8 p0, v1
+    store8 p0 + 8, 1
+    store8 p0 + 16, p1
+    return 0
+}
+--- gives
+fn f(obj, i64) i64 {
+    v1 = room 24
+b0:
+    v2 = load8 &tab_shared
+    store8 v1, v2
+    store8 v1 + 8, 1
+    store8 v1 + 16, p1
+    call out_w(i64 v1) void
+    v3 = load8 v1 + 16
+    return v3
+}
+
+=== a variadic call isn't one of the function by that name, nor is one that says it gives something else
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0, ...) i64
+    v2 = call g(i64 p0) f64
+    v3 = add v1, v2
+    return v3
+}
+fn g(i64) i64 {
+b0:
+    return p0
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0, ...) i64
+    v2 = call g(i64 p0) f64
+    v3 = add v1, v2
+    return v3
+}
+
+fn g(i64) i64 effects() {
+b0:
+    return p0
+}
+
+=== two calls after one another, and one of which the other's result is the argument, in a block that's gone back to
+passes: inline
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = call g(i64 v1) i64
+    v3 = call g(i64 v2) i64
+    v4 = call out_h(i64 v3) i64
+    v5 = ne v4, 0
+    branch v5, b1(v3), b2
+b2:
+    return v3
+}
+fn g(i64) i64 unkept {
+b0:
+    v1 = lt p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = load8 &tab_shared
+    return v2
+b2:
+    v3 = add p0, 1
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = lt v1, 0
+    branch v2, b2, b3
+b2:
+    v3 = load8 &tab_shared
+    jump b4(v3)
+b3:
+    v4 = add v1, 1
+    jump b4(v4)
+b4(v5):
+    v6 = lt v5, 0
+    branch v6, b5, b6
+b5:
+    v7 = load8 &tab_shared
+    jump b7(v7)
+b6:
+    v8 = add v5, 1
+    jump b7(v8)
+b7(v9):
+    v10 = call out_h(i64 v9) i64
+    v11 = ne v10, 0
+    branch v11, b1(v9), b8
+b8:
+    return v9
+}
+
+=== what changes a count stays a call, for `lower`
+passes: inline
+fn f(obj) obj {
+b0:
+    v1 = call lab_ref_get_obj(obj p0) obj
+    return v1
+}
+fn lab_ref_get_obj(obj) obj unkept {
+b0:
+    call lab_retain(obj p0) void
+    return p0
+}
+fn lab_retain(obj) void unkept {
+b0:
+    call sl_retain_slow(obj p0) void
+    return
+}
+--- gives
+fn f(obj) obj effects(reads, counts) {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    return p0
+}
+
+fn lab_retain(obj) void unkept effects(reads, counts) {
+b0:
+    call sl_retain_slow(obj p0) void
+    return
+}
+
+=== where it unwinds, what it gave is given to a block further on
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    return v1
+b2 cold:
+    v3 = ne p0, 0
+    branch v3, b3, b4(v1)
+b3 cold:
+    call other() void
+    jump b4(0)
+b4(v4) cold:
+    return v4
+}
+fn g(i64) i64 unkept {
+b0:
+    v1 = call h(i64 p0) i64
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    v3 = add v1, 5
+    return v3
+b2 cold:
+    v4 = add v1, 7
+    return v4
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call h(i64 p0) i64
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    v3 = add v1, 5
+    return v3
+b2 cold:
+    v4 = add v1, 7
+    v5 = ne p0, 0
+    branch v5, b3, b4(v4)
+b3 cold:
+    call other() void
+    jump b4(0)
+b4(v6) cold:
+    return v6
+}
+
+=== or to the next one, where something else comes to that as well
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b3(p0), b1
+b1:
+    v2 = call g(i64 p0) i64
+    v3 = unwound
+    branch v3, b3(v2), b2
+b2:
+    return v2
+b3(v4) cold:
+    v5 = call out_done(i64 v4) i64
+    return v5
+}
+fn g(i64) i64 unkept {
+b0:
+    v1 = call h(i64 p0) i64
+    v2 = unwound
+    branch v2, b2, b1
+b1:
+    v3 = add v1, 5
+    return v3
+b2 cold:
+    v4 = add v1, 7
+    return v4
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 0
+    branch v1, b4(p0), b1
+b1:
+    v2 = call h(i64 p0) i64
+    v3 = unwound
+    branch v3, b3, b2
+b2:
+    v4 = add v2, 5
+    return v4
+b3 cold:
+    v5 = add v2, 7
+    jump b4(v5)
+b4(v6) cold:
+    v7 = call out_done(i64 v6) i64
+    return v7
+}
+
+=== what the call before it in the same block did counts for whether something is being unwound, not how the block started
+passes: inline
+fn f(i64) i64 {
+b0:
+    call out_w(i64 p0) void
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    return 0
+b2:
+    call out_w(i64 1) void
+    v2 = call looks() i64
+    call out_w(i64 v2) void
+    v3 = call does_not(i64 p0) i64
+    v4 = unwound
+    branch v4, b3, b4
+b3 cold:
+    return 3
+b4:
+    return v3
+}
+fn looks() i64 unkept {
+b0:
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    return 1
+b2:
+    return 2
+}
+fn does_not(i64) i64 unkept {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    call out_w(i64 p0) void
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    return 0
+b2:
+    call out_w(i64 1) void
+    v2 = unwound
+    branch v2, b3(1), b3(2)
+b3(v3):
+    call out_w(i64 v3) void
+    v4 = mul p0, 3
+    v5 = unwound
+    branch v5, b4, b5
+b4 cold:
+    return 3
+b5:
+    return v4
+}
+
+=== also where that one was replaced itself
+passes: inline
+fn f(i64) i64 {
+b0:
+    call out_w(i64 p0) void
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    return 0
+b2:
+    call g(i64 p0) void
+    v2 = call does_not(i64 p0) i64
+    v3 = unwound
+    branch v3, b3, b4
+b3 cold:
+    return 3
+b4:
+    return v2
+}
+fn g(i64) void unkept {
+b0:
+    call out_w(i64 1) void
+    return
+}
+fn does_not(i64) i64 unkept {
+b0:
+    v1 = mul p0, 3
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    call out_w(i64 p0) void
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    return 0
+b2:
+    call out_w(i64 1) void
+    v2 = mul p0, 3
+    v3 = unwound
+    branch v3, b3, b4
+b3 cold:
+    return 3
+b4:
+    return v2
+}
+
+=== a call that nobody looks at after can have unwound, which the next one leaves as it is on the way where it does nothing
+passes: inline
+fn f(i64) i64 {
+b0:
+    call g(i64 p0) void
+    call h(i64 p0) void
+    v1 = unwound
+    branch v1, b2, b1
+b1:
+    return 1
+b2 cold:
+    return 0
+}
+fn g(i64) void unkept {
+b0:
+    v1 = lt p0, 9
+    branch v1, b1, b2
+b1:
+    call out_g(i64 p0) void
+    return
+b2:
+    call out_h(i64 p0) void
+    return
+}
+fn h(i64) void unkept {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b2
+b1:
+    call out_i(i64 p0) void
+    v2 = unwound
+    branch v2, b3, b2
+b2:
+    return
+b3 cold:
+    call out_j(i64 p0) void
+    return
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 9
+    branch v1, b1, b2
+b1:
+    call out_g(i64 p0) void
+    v2 = lt p0, 5
+    branch v2, b3, b5
+b2:
+    call out_h(i64 p0) void
+    jump b5
+b3:
+    call out_i(i64 p0) void
+    v3 = unwound
+    branch v3, b4, b5
+b4 cold:
+    call out_j(i64 p0) void
+    jump b5
+b5:
+    v4 = unwound
+    branch v4, b7, b6
+b6:
+    return 1
+b7 cold:
+    return 0
+}
+
+=== a word that isn't 0 can be false as a Bool, which has only its low byte
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = call opposite(i64 p0) bool
+    v3 = select v2, 5, 6
+    return v3
+b2:
+    return 7
+}
+fn opposite(bool) bool unkept {
+b0:
+    v1 = eq p0, false
+    return v1
+}
+--- gives
+fn f(i64) i64 effects() {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2
+b1:
+    v2 = extend1 p0
+    v3 = eq v2, 0
+    v4 = select v3, 5, 6
+    return v4
+b2:
+    return 7
+}

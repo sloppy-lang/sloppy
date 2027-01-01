@@ -1,0 +1,2973 @@
+// `lower` in opt/lower.odin: what a machine does for what was kept whole until the end.
+
+=== whether something is being unwound is a byte of this thread's
+passes: lower
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b3, b1
+b1:
+    v3 = call g(i64 v1) i64
+    v4 = unwound
+    branch v4, b3, b2
+b2:
+    return v3
+b3 cold:
+    return 0
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = load1 &thread sl_unwinding
+    v3 = ne v2, 0
+    branch v3, b3, b1
+b1:
+    v4 = call g(i64 v1) i64
+    v5 = load1 &thread sl_unwinding
+    v6 = ne v5, 0
+    branch v6, b3, b2
+b2:
+    return v4
+b3 cold:
+    return 0
+}
+
+=== and is asked of a function until then, which stays that long
+passes: inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    return v1
+}
+fn lab_unwound() i64 unkept {
+b0:
+    v1 = load1 &thread sl_unwinding
+    return v1
+}
+fn lab_other() i64 unkept {
+b0:
+    return 0
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    return v1
+}
+
+fn lab_unwound() i64 unkept effects(reads, stays) {
+b0:
+    v1 = load1 &thread sl_unwinding
+    return v1
+}
+
+=== and not after
+passes: lower, inline
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    return v1
+}
+fn lab_unwound() i64 unkept {
+b0:
+    v1 = load1 &thread sl_unwinding
+    return v1
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1 = call g(i64 p0) i64
+    v2 = load1 &thread sl_unwinding
+    v3 = ne v2, 0
+    branch v3, b1, b2
+b1 cold:
+    return 0
+b2:
+    return v1
+}
+
+=== a count is changed where it's needed in a small function, but not where it's cold
+passes: lower
+fn f(obj, i64) void {
+b0:
+    call lab_release(obj p0) void
+    v1 = ne p1, 0
+    branch v1, b1, b2
+b1 cold:
+    call lab_release(obj p0) void
+    return
+b2:
+    return
+}
+fn lab_release(obj) void unkept {
+b0:
+    v1 = eq p0, null
+    branch v1, b5, b1
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b4
+b2:
+    v4 = load4 p0
+    v5 = sub v4, 1
+    store4 p0, v5
+    v6 = eq v4, 1
+    branch v6, b3, b5
+b3:
+    call sl_free(obj p0) void
+    jump b5
+b4:
+    call sl_release_slow(obj p0) void
+    jump b5
+b5:
+    return
+}
+--- gives
+fn f(obj, i64) void {
+b0:
+    v1 = eq p0, 0
+    branch v1, b5, b1
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b4
+b2:
+    v4 = load4 p0
+    v5 = add v4, -1
+    store4 p0, v5
+    v6 = eq v4, 1
+    branch v6, b3, b5
+b3:
+    call sl_free(obj p0) void
+    jump b5
+b4:
+    call sl_release_slow(obj p0) void
+    jump b5
+b5:
+    v7 = ne p1, 0
+    branch v7, b6, b7
+b6 cold:
+    call lab_release(obj p0) void
+    return
+b7:
+    return
+}
+
+fn lab_release(obj) void unkept {
+b0:
+    v1 = eq p0, null
+    branch v1, b5, b1
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b4
+b2:
+    v4 = load4 p0
+    v5 = sub v4, 1
+    store4 p0, v5
+    v6 = eq v4, 1
+    branch v6, b3, b5
+b3:
+    call sl_free(obj p0) void
+    jump b5
+b4:
+    call sl_release_slow(obj p0) void
+    jump b5
+b5:
+    return
+}
+
+=== what a branch above has shown isn't null isn't asked again, on the side that it's shown for
+passes: lower
+fn f(obj, obj) void {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2
+b1:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p1) void effects(reads, counts)
+    v2 = eq p1, 0
+    branch v2, b3, b4
+b2:
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+b3:
+    call lab_retain(obj p1) void effects(reads, counts)
+    return
+b4:
+    call lab_retain(obj p1) void effects(reads, counts)
+    return
+}
+fn lab_retain(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    jump b2
+b2:
+    return
+}
+--- gives
+fn f(obj, obj) void {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b4
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    v4 = eq p1, 0
+    branch v4, b3, b2
+b2:
+    v5 = load4 p1
+    v6 = add v5, 1
+    store4 p1, v6
+    jump b3
+b3:
+    v7 = eq p1, 0
+    branch v7, b7, b10
+b4:
+    v8 = eq p0, 0
+    branch v8, b6, b5
+b5:
+    v9 = load4 p0
+    v10 = add v9, 1
+    store4 p0, v10
+    jump b6
+b6:
+    return
+b7:
+    v11 = eq p1, 0
+    branch v11, b9, b8
+b8:
+    v12 = load4 p1
+    v13 = add v12, 1
+    store4 p1, v13
+    jump b9
+b9:
+    return
+b10:
+    v14 = load4 p1
+    v15 = add v14, 1
+    store4 p1, v15
+    return
+}
+
+=== but where another way comes in too it's asked
+passes: lower
+fn f(obj) void {
+b0:
+    v1 = ne p0, 0
+    branch v1, b2, b1
+b1:
+    call out() void
+    jump b2
+b2:
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn lab_retain(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    jump b2
+b2:
+    return
+}
+--- gives
+fn f(obj) void {
+b0:
+    v1 = ne p0, 0
+    branch v1, b2, b1
+b1:
+    call out() void
+    jump b2
+b2:
+    v2 = eq p0, 0
+    branch v2, b4, b3
+b3:
+    v3 = load4 p0
+    v4 = add v3, 1
+    store4 p0, v4
+    jump b4
+b4:
+    return
+}
+
+=== nor is what's been read or written through, from there on
+passes: lower
+fn f(obj, obj, i64) void {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load8 p0 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = ne p2, 0
+    branch v2, b1, b2
+b1:
+    store8 p1 + 24, v1
+    call lab_retain(obj p1) void effects(reads, counts)
+    jump b2
+b2:
+    call lab_retain(obj p1) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn lab_retain(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    jump b2
+b2:
+    return
+}
+--- gives
+fn f(obj, obj, i64) void {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    jump b2
+b2:
+    v4 = load8 p0 + 16
+    v5 = load4 p0
+    v6 = add v5, 1
+    store4 p0, v6
+    v7 = ne p2, 0
+    branch v7, b3, b4
+b3:
+    store8 p1 + 24, v4
+    v8 = load4 p1
+    v9 = add v8, 1
+    store4 p1, v9
+    jump b4
+b4:
+    v10 = eq p1, 0
+    branch v10, b6, b5
+b5:
+    v11 = load4 p1
+    v12 = add v11, 1
+    store4 p1, v12
+    jump b6
+b6:
+    v13 = load4 p0
+    v14 = add v13, 1
+    store4 p0, v14
+    return
+}
+
+=== but a read far from it shows nothing, as there can be something there
+passes: lower
+fn f(obj) i64 {
+b0:
+    v1 = load8 p0 + 4096
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load8 p0 - 8
+    call lab_retain(obj p0) void effects(reads, counts)
+    v3 = add v1, v2
+    return v3
+}
+fn lab_retain(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    jump b2
+b2:
+    return
+}
+--- gives
+fn f(obj) i64 {
+b0:
+    v1 = load8 p0 + 4096
+    v2 = eq p0, 0
+    branch v2, b2, b1
+b1:
+    v3 = load4 p0
+    v4 = add v3, 1
+    store4 p0, v4
+    jump b2
+b2:
+    v5 = load8 p0 - 8
+    v6 = eq p0, 0
+    branch v6, b4, b3
+b3:
+    v7 = load4 p0
+    v8 = add v7, 1
+    store4 p0, v8
+    jump b4
+b4:
+    v9 = add v1, v5
+    return v9
+}
+
+=== the slow way to count has a quicker one too, and that's looked for once, in what counts and wherever it goes
+passes: lower
+runtime
+fn lab_retain(obj) void effects(reads, counts) {
+b0:
+    v1 = load2 p0 + 4
+    v2 = eq v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load4 p0
+    v4 = add v3, 1
+    store4 p0, v4
+    jump b3
+b2:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    jump b3
+b3:
+    return
+}
+fn f(obj) void {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives
+fn lab_retain(obj) void effects(reads, counts) {
+b0:
+    v1 = load2 p0 + 4
+    v2 = eq v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load4 p0
+    v4 = add v3, 1
+    store4 p0, v4
+    jump b6
+b2:
+    v5 = load2 p0 + 4
+    v6 = and v5, 2
+    v7 = ne v6, 0
+    branch v7, b4, b3
+b3:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    jump b5
+b4:
+    jump b5
+b5:
+    jump b6
+b6:
+    return
+}
+
+fn f(obj) void {
+b0:
+    v1 = load2 p0 + 4
+    v2 = eq v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load4 p0
+    v4 = add v3, 1
+    store4 p0, v4
+    jump b6
+b2:
+    v5 = load2 p0 + 4
+    v6 = and v5, 2
+    v7 = ne v6, 0
+    branch v7, b4, b3
+b3:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    jump b5
+b4:
+    jump b5
+b5:
+    jump b6
+b6:
+    return
+}
+
+=== two counts of an object in one block are one of two, with one test for null and one of its flags
+passes: lower
+runtime
+fn f(obj) void {
+b0:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives
+fn f(obj) void {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b5
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b3
+b2:
+    v4 = load4 p0
+    v5 = add v4, 2
+    store4 p0, v5
+    jump b6
+b3:
+    v6 = and v2, 2
+    v7 = eq v6, 0
+    branch v7, b4, b5
+b4 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    jump b6
+b5:
+    jump b6
+b6:
+    return
+}
+
+=== three are one of three, four one of four, and five that and one more, for each object by itself
+passes: lower
+runtime
+fn three(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn four(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn five(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn both(obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p1) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p1) void effects(reads, counts)
+    call lab_retain(obj p1) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives
+fn three(obj) void {
+b0 cold:
+    call lab_retain_3(obj p0) void effects(reads, counts)
+    return
+}
+
+fn four(obj) void {
+b0 cold:
+    call lab_retain_4(obj p0) void effects(reads, counts)
+    return
+}
+
+fn five(obj) void {
+b0 cold:
+    call lab_retain_4(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+
+fn both(obj, obj) void {
+b0 cold:
+    call lab_retain_3(obj p0) void effects(reads, counts)
+    call lab_retain_3(obj p1) void effects(reads, counts)
+    return
+}
+
+fn lab_retain_3(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b5
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b3
+b2:
+    v4 = load4 p0
+    v5 = add v4, 3
+    store4 p0, v5
+    return
+b3:
+    v6 = and v2, 2
+    v7 = eq v6, 0
+    branch v7, b4, b5
+b4 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return
+b5:
+    return
+}
+
+fn lab_retain_4(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b5
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b3
+b2:
+    v4 = load4 p0
+    v5 = add v4, 4
+    store4 p0, v5
+    return
+b3:
+    v6 = and v2, 2
+    v7 = eq v6, 0
+    branch v7, b4, b5
+b4 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return
+b5:
+    return
+}
+
+=== and of six the last two are one of two
+passes: lower
+runtime
+fn f(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives
+fn f(obj) void {
+b0 cold:
+    call lab_retain_4(obj p0) void effects(reads, counts)
+    call lab_retain_2(obj p0) void effects(reads, counts)
+    return
+}
+
+fn lab_retain_2(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b5
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b3
+b2:
+    v4 = load4 p0
+    v5 = add v4, 2
+    store4 p0, v5
+    return
+b3:
+    v6 = and v2, 2
+    v7 = eq v6, 0
+    branch v7, b4, b5
+b4 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return
+b5:
+    return
+}
+
+fn lab_retain_4(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b5
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b3
+b2:
+    v4 = load4 p0
+    v5 = add v4, 4
+    store4 p0, v5
+    return
+b3:
+    v6 = and v2, 2
+    v7 = eq v6, 0
+    branch v7, b4, b5
+b4 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return
+b5:
+    return
+}
+
+=== one of several goes into a large loop too, as a single one does
+passes: lower
+runtime
+fn f(obj, i64) void {
+b0:
+    jump b1(0)
+b1(v1: word) head:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    v2 = add v1, 1
+    v3 = lt v2, p1
+    branch v3, b1(v2), b2
+b2:
+    return
+}
+--- gives
+fn f(obj, i64) void {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = ne p0, 0
+    branch v2, b2, b6
+b2:
+    v3 = load2 p0 + 4
+    v4 = eq v3, 0
+    branch v4, b3, b4
+b3:
+    v5 = load4 p0
+    v6 = add v5, 2
+    store4 p0, v6
+    jump b7
+b4:
+    v7 = and v3, 2
+    v8 = eq v7, 0
+    branch v8, b5, b6
+b5 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    jump b7
+b6:
+    jump b7
+b7:
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    v9 = add v1, 1
+    v10 = lt v9, p1
+    branch v10, b1(v9), b8
+b8:
+    return
+}
+
+=== also over what has nothing to do with a count: what comes after it in an object, or in one of several, a new object, and a call that only gives a result
+passes: lower
+runtime
+fn f(obj, obj, i64) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load2 p1 + 4
+    v2 = load8 p0 + 16
+    store8 p1 + 24, p2
+    v3 = add v1, v2
+    v4 = call sl_buf_alloc(i64 v3) obj effects(fresh, runtime)
+    v5 = call pure(i64 v3) i64 effects()
+    store8 v4 + 16, v5
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn several(obj, obj, bool) void {
+b0 cold:
+    branch p2, b1(p0, p1), b1(p1, p0)
+b1(v1: address, v2: address) cold:
+    v3: address = select p2, v1, v2
+    call lab_retain(obj p0) void effects(reads, counts)
+    v4 = load8 v1 + 16
+    store8 v3 + 24, v4
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives
+fn f(obj, obj, i64) void {
+b0 cold:
+    call lab_retain_2(obj p0) void effects(reads, counts)
+    v1 = load2 p1 + 4
+    v2 = load8 p0 + 16
+    store8 p1 + 24, p2
+    v3 = add v1, v2
+    v4 = call sl_buf_alloc(i64 v3) obj effects(fresh, runtime)
+    v5 = call pure(i64 v3) i64 effects()
+    store8 v4 + 16, v5
+    return
+}
+
+fn several(obj, obj, bool) void {
+b0 cold:
+    branch p2, b1(p0, p1), b1(p1, p0)
+b1(v1: address, v2: address) cold:
+    v3: address = select p2, v1, v2
+    call lab_retain_2(obj p0) void effects(reads, counts)
+    v4 = load8 v1 + 16
+    store8 v3 + 24, v4
+    return
+}
+
+fn lab_retain_2(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b5
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b3
+b2:
+    v4 = load4 p0
+    v5 = add v4, 2
+    store4 p0, v5
+    return
+b3:
+    v6 = and v2, 2
+    v7 = eq v6, 0
+    branch v7, b4, b5
+b4 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return
+b5:
+    return
+}
+
+=== but not over a call that reads memory, as it can look at the count
+passes: lower
+runtime
+fn f(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = call g(obj p0) i64 effects(reads)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor one that writes to it, as it can let go of the object
+passes: lower
+runtime
+fn f(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call g(obj p0) void effects(writes)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor one that changes counts, as a release does
+passes: lower
+runtime
+fn f(obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_release(obj p1) void effects(counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor one that unwinds, or in which other tasks can run
+passes: lower
+runtime
+fn f(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call g() void effects(unwinds)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn h(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call g() void effects(stays)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor one through a pointer that nothing is known of
+passes: lower
+runtime
+fn f(obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call_ptr p1(obj p0) void
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor over a load that can be of the count
+passes: lower
+runtime
+fn f(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load4 p0
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn low(obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load1 p1 + 3
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn word(obj, i64) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load8 p1 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn sum(obj, i64) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1: address = add p0, p1
+    v2 = load8 v1 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor over a store that can be to it
+passes: lower
+runtime
+fn f(obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    store4 p1, 1
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn word(obj, i64) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    store8 p1 + 16, 1
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor over either by an address that's one of several, if one of those can be from before the object
+passes: lower
+runtime
+fn f(obj, obj, i64, bool) void {
+b0 cold:
+    branch p3, b1(p1), b1(p2)
+b1(v1: address) cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load8 v1 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn sum(obj, obj, i64, bool) void {
+b0 cold:
+    v1: address = add p1, p2
+    branch p3, b1, b2(v1)
+b1 cold:
+    call out_a() void
+    jump b2(p1)
+b2(v2: address) cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v3 = load8 v2 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn chosen(obj, obj, i64, bool) void {
+b0 cold:
+    v1: address = select p3, p1, p2
+    call lab_retain(obj p0) void effects(reads, counts)
+    v2 = load8 v1 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn stores(obj, obj, i64, bool) void {
+b0 cold:
+    branch p3, b1(p1), b1(p2)
+b1(v1: address) cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    store8 v1 + 16, 1
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor over what's atomic, as another thread can be told of the object by that
+passes: lower
+runtime
+fn read(obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = load8 atomic p1 + 16
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+fn swaps(obj, obj, i64) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = swap8 p1, p2
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== nor over the end of a block
+passes: lower
+runtime
+fn f(obj, i64) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    v1 = ne p1, 0
+    branch v1, b1, b2
+b1 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    jump b2
+b2 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== sixteen objects are known of at a time, and the one that it's longest ago for is forgotten first
+passes: lower
+runtime
+fn f(obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p1) void effects(reads, counts)
+    call lab_retain(obj p2) void effects(reads, counts)
+    call lab_retain(obj p3) void effects(reads, counts)
+    call lab_retain(obj p4) void effects(reads, counts)
+    call lab_retain(obj p5) void effects(reads, counts)
+    call lab_retain(obj p6) void effects(reads, counts)
+    call lab_retain(obj p7) void effects(reads, counts)
+    call lab_retain(obj p8) void effects(reads, counts)
+    call lab_retain(obj p9) void effects(reads, counts)
+    call lab_retain(obj p10) void effects(reads, counts)
+    call lab_retain(obj p11) void effects(reads, counts)
+    call lab_retain(obj p12) void effects(reads, counts)
+    call lab_retain(obj p13) void effects(reads, counts)
+    call lab_retain(obj p14) void effects(reads, counts)
+    call lab_retain(obj p15) void effects(reads, counts)
+    call lab_retain(obj p16) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p2) void effects(reads, counts)
+    call lab_retain(obj p16) void effects(reads, counts)
+    return
+}
+--- gives
+fn f(obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj, obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p1) void effects(reads, counts)
+    call lab_retain_2(obj p2) void effects(reads, counts)
+    call lab_retain(obj p3) void effects(reads, counts)
+    call lab_retain(obj p4) void effects(reads, counts)
+    call lab_retain(obj p5) void effects(reads, counts)
+    call lab_retain(obj p6) void effects(reads, counts)
+    call lab_retain(obj p7) void effects(reads, counts)
+    call lab_retain(obj p8) void effects(reads, counts)
+    call lab_retain(obj p9) void effects(reads, counts)
+    call lab_retain(obj p10) void effects(reads, counts)
+    call lab_retain(obj p11) void effects(reads, counts)
+    call lab_retain(obj p12) void effects(reads, counts)
+    call lab_retain(obj p13) void effects(reads, counts)
+    call lab_retain(obj p14) void effects(reads, counts)
+    call lab_retain(obj p15) void effects(reads, counts)
+    call lab_retain_2(obj p16) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+
+fn lab_retain_2(obj) void unkept effects(reads, counts) {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b5
+b1:
+    v2 = load2 p0 + 4
+    v3 = eq v2, 0
+    branch v3, b2, b3
+b2:
+    v4 = load4 p0
+    v5 = add v4, 2
+    store4 p0, v5
+    return
+b3:
+    v6 = and v2, 2
+    v7 = eq v6, 0
+    branch v7, b4, b5
+b4 cold:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return
+b5:
+    return
+}
+
+=== and where the runtime isn't the kit's release one, each is counted by itself
+passes: lower
+fn f(obj) void {
+b0 cold:
+    call lab_retain(obj p0) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return
+}
+--- gives the same
+
+=== a new object is the first block on the list of its size, where there's one, with what the program doesn't write itself cleared
+passes: lower
+runtime
+fn f(obj, i64) obj {
+b0:
+    v1 = call sl_alloc(i64 40, obj &lab_drop_f) obj effects(runtime, fresh)
+    store8 v1 + 16, p0
+    store4 v1 + 32, p1
+    return v1
+}
+--- gives
+fn f(obj, i64) obj {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_3_6(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    store8 v9 + 16, p0
+    store4 v9 + 32, p1
+    return v9
+}
+
+fn lab_object_3_6(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 40, i64 8, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and it's never null, whichever way it was made, so a count of it is changed without a look at that
+passes: lower
+runtime
+fn f(obj) obj {
+b0:
+    v1 = call sl_alloc(i64 24, obj p0) obj effects(runtime, fresh)
+    store8 v1 + 16, p0
+    call lab_retain(obj v1) void effects(reads, counts)
+    call lab_retain(obj p0) void effects(reads, counts)
+    return v1
+}
+fn lab_retain(obj) void effects(reads, counts) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    jump b2
+b2:
+    return
+}
+--- gives
+fn f(obj) obj {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_2_0(obj p0) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    store8 v9 + 16, p0
+    v10 = load4 v9
+    v11 = add v10, 1
+    store4 v9, v11
+    v12 = eq p0, 0
+    branch v12, b5, b4
+b4:
+    v13 = load4 p0
+    v14 = add v13, 1
+    store4 p0, v14
+    jump b5
+b5:
+    return v9
+}
+
+fn lab_retain(obj) void effects(reads, counts) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b2, b1
+b1:
+    v2 = load4 p0
+    v3 = add v2, 1
+    store4 p0, v3
+    jump b2
+b2:
+    return
+}
+
+fn lab_object_2_0(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 16, i64 16, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and a word that's read before it's written is cleared, also where the object is found through what it was stored in
+passes: lower
+runtime
+fn direct(i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, obj &lab_drop_f) obj effects(runtime, fresh)
+    v2 = load8 v1 + 24
+    store8 v1 + 16, p0
+    store8 v1 + 24, p0
+    store8 v1 + 32, p0
+    return v2
+}
+fn itself(i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(runtime, fresh)
+    store8 v1 + 16, v1
+    v2 = load8 v1 + 16
+    v3 = load8 v2 + 24
+    store8 v1 + 24, p0
+    return v3
+}
+fn elsewhere(i64, obj) i64 {
+b0:
+    v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(runtime, fresh)
+    store8 p1, v1
+    v2 = load8 &somewhere
+    v3 = load8 v2 + 24
+    store8 v1 + 16, p0
+    store8 v1 + 24, p0
+    return v3
+}
+fn told(i64) void {
+b0:
+    v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(runtime, fresh)
+    v2 = add v1, 8
+    store8 v1 + 16, p0
+    call reads(obj v2) void effects(reads, stays)
+    store8 v1 + 24, p0
+    return
+}
+fn told_of(i64, obj) void {
+b0:
+    v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(runtime, fresh)
+    store8 p1, v1
+    store8 v1 + 16, p0
+    call reads(obj p1) void effects(reads, stays)
+    store8 v1 + 24, p0
+    return
+}
+fn made_of_it(i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 40, obj &lab_drop_f) obj effects(runtime, fresh)
+    v2 = and v1, -8
+    store8 v1 + 16, p0
+    v3 = load8 v2 + 24
+    store8 v1 + 24, p0
+    store8 v1 + 32, p0
+    return v3
+}
+fn in_part(i64) void {
+b0:
+    v1 = call sl_alloc(i64 40, obj &lab_drop_f) obj effects(runtime, fresh)
+    store4 v1 + 16, p0
+    store8 v1 + 28, p0
+    store8 v1 + 32, p0
+    return
+}
+--- gives
+fn direct(i64) i64 {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 24, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_3_2(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    v10 = load8 v9 + 24
+    store8 v9 + 16, p0
+    store8 v9 + 24, p0
+    store8 v9 + 32, p0
+    return v10
+}
+
+fn itself(i64) i64 {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 24, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_2_2(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    store8 v9 + 16, v9
+    v10 = load8 v9 + 16
+    v11 = load8 v10 + 24
+    store8 v9 + 24, p0
+    return v11
+}
+
+fn elsewhere(i64, obj) i64 {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_2_3(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    store8 p1, v9
+    v10 = load8 &somewhere
+    v11 = load8 v10 + 24
+    store8 v9 + 16, p0
+    store8 v9 + 24, p0
+    return v11
+}
+
+fn told(i64) void {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 24, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_2_2(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    v10 = add v9, 8
+    store8 v9 + 16, p0
+    call reads(obj v10) void effects(reads, stays)
+    store8 v9 + 24, p0
+    return
+}
+
+fn told_of(i64, obj) void {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 24, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_2_2(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    store8 p1, v9
+    store8 v9 + 16, p0
+    call reads(obj p1) void effects(reads, stays)
+    store8 v9 + 24, p0
+    return
+}
+
+fn made_of_it(i64) i64 {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_3_6(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    v10 = and v9, -8
+    store8 v9 + 16, p0
+    v11 = load8 v10 + 24
+    store8 v9 + 24, p0
+    store8 v9 + 32, p0
+    return v11
+}
+
+fn in_part(i64) void {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_3_3(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    store4 v9 + 16, p0
+    store8 v9 + 28, p0
+    store8 v9 + 32, p0
+    return
+}
+
+fn lab_object_3_2(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 24, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 32, i64 16, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+fn lab_object_2_2(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 24, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 32, i64 0, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+fn lab_object_2_3(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 32, i64 0, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+fn lab_object_3_6(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 40, i64 8, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+fn lab_object_3_3(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 32, i64 16, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== a read that goes on into the next word reads that too
+passes: lower
+runtime
+fn f(obj, i64) obj {
+b0 cold:
+    v1 = call sl_alloc(i64 40, obj p0) obj effects(runtime, fresh)
+    v2 = load8 v1 + 20
+    store8 v1 + 16, v2
+    store8 v1 + 24, p1
+    store8 v1 + 32, p1
+    return v1
+}
+--- gives
+fn f(obj, i64) obj {
+b0 cold:
+    v1 = call lab_object_3_3(obj p0) obj effects(fresh, runtime)
+    v2 = load8 v1 + 20
+    store8 v1 + 16, v2
+    store8 v1 + 24, p1
+    store8 v1 + 32, p1
+    return v1
+}
+
+fn lab_object_3_3(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 32, i64 16, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and after a swap it isn't known any more who reads what
+passes: lower
+runtime
+fn f(obj, obj, i64) obj {
+b0 cold:
+    v1 = call sl_alloc(i64 32, obj p0) obj effects(runtime, fresh)
+    store8 v1 + 16, p2
+    v2 = swap_add8 p1, 1
+    store8 v1 + 24, v2
+    return v1
+}
+--- gives
+fn f(obj, obj, i64) obj {
+b0 cold:
+    v1 = call lab_object_2_2(obj p0) obj effects(fresh, runtime)
+    store8 v1 + 16, p2
+    v2 = swap_add8 p1, 1
+    store8 v1 + 24, v2
+    return v1
+}
+
+fn lab_object_2_2(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 24, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 32, i64 0, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== a word is also written by an address that's made of the object's, unless that's from before it or a megabyte on
+passes: lower
+runtime
+fn f(obj, i64) obj {
+b0 cold:
+    v1 = call sl_alloc(i64 40, obj p0) obj effects(runtime, fresh)
+    v2: address = add v1, 0xffff8
+    v3: address = add v1, 0x100000
+    v4: address = add v1, -8
+    store8 v2 - 0xfffe8, p1
+    store8 v3 - 0xfffe8, p1
+    store8 v4 + 40, p1
+    return v1
+}
+--- gives
+fn f(obj, i64) obj {
+b0 cold:
+    v1 = call lab_object_3_6(obj p0) obj effects(fresh, runtime)
+    v2: address = add v1, 1048568
+    v3: address = add v1, 1048576
+    v4: address = add v1, -8
+    store8 v2 - 1048552, p1
+    store8 v3 - 1048552, p1
+    store8 v4 + 40, p1
+    return v1
+}
+
+fn lab_object_3_6(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 24
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 24, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 12
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 12, v7
+    store8 v1, 0x3000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 40, i64 8, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and one of a size with others after it, where that's known and where it isn't
+passes: lower
+runtime
+fn f(i64) obj {
+b0:
+    v1 = call sl_alloc_more(i64 40, i64 24, obj &lab_drop_f) obj effects(runtime, fresh)
+    v2 = call sl_alloc_more(i64 40, i64 p0, obj v1) obj effects(runtime, fresh)
+    return v2
+}
+--- gives
+fn f(i64) obj {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 32
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 32, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 16
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 16, v7
+    store8 v1, 0x4000000000001
+    store8 v1 + 8, &lab_drop_f
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_4_7(obj &lab_drop_f) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9: address):
+    v10 = add p0, 55
+    v11 = shr v10, 4
+    v12 = lt v11, 16
+    branch v12, b4, b6
+b4:
+    v13 = shl v11, 3
+    v14: address = add &thread sl_free_lists.sloppy, v13
+    v15: address = load8 v14
+    v16 = ne v15, 0
+    branch v16, b5, b6
+b5:
+    v17 = load8 &thread sl_alloc_count.sloppy
+    v18 = add v17, 1
+    store8 &thread sl_alloc_count.sloppy, v18
+    v19: address = load8 v15
+    store8 v14, v19
+    v20 = shl v11, 2
+    v21: address = add &thread sl_free_counts.sloppy, v20
+    v22 = load4 v21
+    v23 = add v22, -1
+    store4 v21, v23
+    v24 = shl v11, 48
+    v25 = or v24, 1
+    store8 v15, v25
+    store8 v15 + 8, v9
+    store8 v15 + 16, 0
+    store8 v15 + 24, 0
+    store8 v15 + 32, 0
+    jump b7(v15)
+b6 cold:
+    v26 = call sl_alloc_more(i64 40, i64 p0, obj v9) obj effects(fresh, runtime)
+    jump b7(v26)
+b7(v27: address):
+    return v27
+}
+
+fn lab_object_4_7(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 32
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 32, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 16
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 16, v7
+    store8 v1, 0x4000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 40, i64 24, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and one that a helper took for a word goes on being one
+passes: lower
+runtime
+fn f(i64) i64 {
+b0:
+    v1 = call sl_alloc(i64 24, i64 p0) i64 effects(runtime, fresh)
+    v2 = add v1, 16
+    store8 v2, 0
+    branch true, b1, b2
+b1:
+    return v1
+b2 cold:
+    v3 = call sl_alloc_more(i64 24, i64 0, i64 p0) i64 effects(runtime, fresh)
+    return v3
+}
+--- gives
+fn f(i64) i64 {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    jump b3(v1)
+b2 cold:
+    v8 = call lab_object_2_0(obj p0) obj effects(fresh, runtime)
+    jump b3(v8)
+b3(v9):
+    v10 = add v9, 16
+    store8 v10, 0
+    branch true, b4, b5
+b4:
+    return v9
+b5 cold:
+    v11 = call lab_object_2_1(i64 p0) i64 effects(fresh, runtime)
+    return v11
+}
+
+fn lab_object_2_0(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 16, i64 16, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+fn lab_object_2_1(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 24, i64 8, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and one that's too large for the lists is the runtime's
+passes: lower
+runtime
+fn f() obj {
+b0:
+    v1 = call sl_alloc(i64 240, obj &lab_drop_f) obj effects(runtime, fresh)
+    v2 = call sl_alloc(i64 248, obj v1) obj effects(runtime, fresh)
+    v3 = call sl_alloc_more(i64 40, i64 1000, obj v2) obj effects(runtime, fresh)
+    return v3
+}
+--- gives
+fn f() obj {
+b0:
+    v1 = call lab_object_15_fffffff(obj &lab_drop_f) obj effects(fresh, runtime)
+    v2 = call sl_alloc(i64 248, obj v1) obj effects(fresh, runtime)
+    v3 = call sl_alloc_more(i64 40, i64 1000, obj v2) obj effects(fresh, runtime)
+    return v3
+}
+
+fn lab_object_15_fffffff(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 120
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 120, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 60
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 60, v7
+    store8 v1, 0xf000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    store8 v1 + 32, 0
+    store8 v1 + 40, 0
+    store8 v1 + 48, 0
+    store8 v1 + 56, 0
+    store8 v1 + 64, 0
+    store8 v1 + 72, 0
+    store8 v1 + 80, 0
+    store8 v1 + 88, 0
+    store8 v1 + 96, 0
+    store8 v1 + 104, 0
+    store8 v1 + 112, 0
+    store8 v1 + 120, 0
+    store8 v1 + 128, 0
+    store8 v1 + 136, 0
+    store8 v1 + 144, 0
+    store8 v1 + 152, 0
+    store8 v1 + 160, 0
+    store8 v1 + 168, 0
+    store8 v1 + 176, 0
+    store8 v1 + 184, 0
+    store8 v1 + 192, 0
+    store8 v1 + 200, 0
+    store8 v1 + 208, 0
+    store8 v1 + 216, 0
+    store8 v1 + 224, 0
+    store8 v1 + 232, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 240, i64 0, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== so is one whose size isn't whole words, or less than what every object starts with
+passes: lower
+runtime
+fn f(obj) obj {
+b0 cold:
+    v1 = call sl_alloc(i64 20, obj p0) obj effects(runtime, fresh)
+    v2 = call sl_alloc(i64 8, obj v1) obj effects(runtime, fresh)
+    v3 = call sl_alloc(i64 16, obj v2) obj effects(runtime, fresh)
+    return v3
+}
+--- gives
+fn f(obj) obj {
+b0 cold:
+    v1 = call sl_alloc(i64 20, obj p0) obj effects(fresh, runtime)
+    v2 = call sl_alloc(i64 8, obj v1) obj effects(fresh, runtime)
+    v3 = call lab_object_1_0(obj v2) obj effects(fresh, runtime)
+    return v3
+}
+
+fn lab_object_1_0(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 8
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 8, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 4
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 4, v7
+    store8 v1, 0x1000000000001
+    store8 v1 + 8, p0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 16, i64 0, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and one where it's cold, or where the runtime isn't the kit's release one
+passes: lower
+runtime
+fn f(bool) obj {
+b0:
+    branch p0, b1, b2
+b1 cold:
+    v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(runtime, fresh)
+    return v1
+b2:
+    return null
+}
+--- gives
+fn f(bool) obj {
+b0:
+    branch p0, b1, b2
+b1 cold:
+    v1 = call lab_object_2_3(obj &lab_drop_f) obj effects(fresh, runtime)
+    return v1
+b2:
+    return null
+}
+
+fn lab_object_2_3(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 16
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 16, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 8
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 8, v7
+    store8 v1, 0x2000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    store8 v1 + 24, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 32, i64 0, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== and where there are others after it all of it has to fit, or what's known of that
+passes: lower
+runtime
+fn f(obj) obj {
+b0 cold:
+    v1 = call sl_alloc_more(i64 24, i64 216, obj p0) obj effects(runtime, fresh)
+    v2 = call sl_alloc_more(i64 24, i64 217, obj v1) obj effects(runtime, fresh)
+    v3 = call sl_alloc_more(i64 24, i64 -1, obj v2) obj effects(runtime, fresh)
+    return v3
+}
+fn g(obj, i64) void {
+b0:
+    jump b1(p1)
+b1(v1: word) head:
+    v2 = call sl_alloc_more(i64 248, i64 v1, obj p0) obj effects(runtime, fresh)
+    v3 = add v1, 1
+    v4 = lt v3, 10
+    branch v4, b1(v3), b2
+b2:
+    return
+}
+--- gives
+fn f(obj) obj {
+b0 cold:
+    v1 = call lab_object_15_1(obj p0) obj effects(fresh, runtime)
+    v2 = call sl_alloc_more(i64 24, i64 217, obj v1) obj effects(fresh, runtime)
+    v3 = call sl_alloc_more(i64 24, i64 -1, obj v2) obj effects(fresh, runtime)
+    return v3
+}
+
+fn g(obj, i64) void {
+b0:
+    jump b1(p1)
+b1(v1) head:
+    v2 = call sl_alloc_more(i64 248, i64 v1, obj p0) obj effects(fresh, runtime)
+    v3 = add v1, 1
+    v4 = lt v3, 10
+    branch v4, b1(v3), b2
+b2:
+    return
+}
+
+fn lab_object_15_1(obj) obj unkept effects(fresh, runtime) {
+b0:
+    v1: address = load8 &thread sl_free_lists.sloppy + 120
+    v2 = ne v1, 0
+    branch v2, b1, b2
+b1:
+    v3 = load8 &thread sl_alloc_count.sloppy
+    v4 = add v3, 1
+    store8 &thread sl_alloc_count.sloppy, v4
+    v5: address = load8 v1
+    store8 &thread sl_free_lists.sloppy + 120, v5
+    v6 = load4 &thread sl_free_counts.sloppy + 60
+    v7 = add v6, -1
+    store4 &thread sl_free_counts.sloppy + 60, v7
+    store8 v1, 0xf000000000001
+    store8 v1 + 8, p0
+    store8 v1 + 16, 0
+    return v1
+b2 cold:
+    v8 = call sl_alloc_more(i64 24, i64 216, obj p0) obj effects(fresh, runtime)
+    return v8
+}
+
+=== text goes to the end of a builder's, and a count of a literal's isn't kept
+passes: lower
+runtime
+fn f(obj) void {
+    v1 = room 144
+b0:
+    call sl_b_init(obj v1) void effects(reads, writes, stays)
+    call sl_b_string(obj v1, obj p0) void effects(reads, writes, stays)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return
+}
+--- gives
+fn f(obj) void {
+    v1 = room 144
+b0:
+    v2: address = add v1, 32
+    store8 v1, v2
+    store8 v1 + 8, 0
+    store8 v1 + 16, 112
+    store8 v1 + 24, 0
+    v3 = load8 p0 + 16
+    v4 = load8 v1 + 8
+    v5 = add v4, v3
+    v6 = load8 v1 + 16
+    v7 = lt v5, v6
+    branch v7, b1, b2
+b1:
+    v8: address = load8 v1
+    v9: address = add v8, v4
+    v10: address = load8 p0 + 24
+    v11 = call memcpy(obj v9, obj v10, i64 v3) obj effects(reads, writes)
+    store8 v1 + 8, v5
+    jump b3
+b2 cold:
+    call sl_b_string(obj v1, obj p0) void effects(reads, writes, stays)
+    jump b3
+b3:
+    v12 = load2 p0 + 4
+    v13 = and v12, 2
+    v14 = ne v13, 0
+    branch v14, b5, b4
+b4:
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    jump b6
+b5:
+    jump b6
+b6:
+    return
+}
+
+=== nothing is known of the runtime's variables where it's not said that it's the kit's release one
+passes: lower
+fn f(obj) obj {
+b0:
+    v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(runtime, fresh)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return v1
+}
+--- gives
+fn f(obj) obj {
+b0:
+    v1 = call sl_alloc(i64 32, obj &lab_drop_f) obj effects(fresh, runtime)
+    call sl_retain_slow(obj p0) void effects(reads, counts)
+    return v1
+}
+
+=== to compare with a literal takes its length and then its bytes, in as few reads as there can be
+passes: lower
+data lab_str_0: ""
+data lab_str_1: "a"
+data lab_str_3: "abc"
+data lab_str_8: "12345678"
+data lab_str_13: "a sloppy text"
+data lab_str_17: "it's a longer one"
+fn nothing(str) bool {
+b0:
+    v1 = call sl_string_eq(str p0, str *lab_str_0) bool
+    return v1
+}
+
+fn one_byte(str) bool {
+b0:
+    v1 = call sl_string_eq(str p0, str *lab_str_1) bool
+    return v1
+}
+
+fn two_reads(str) bool {
+b0:
+    v1 = call sl_string_eq(str *lab_str_3, str p0) bool
+    return v1
+}
+
+fn eight_bytes_at_the_start(str) bool {
+b0:
+    v1 = call sl_string_starts_with(str p0, str *lab_str_8) bool
+    return v1
+}
+
+fn two_reads_at_the_end(str) bool {
+b0:
+    v1 = call sl_string_ends_with(str p0, str *lab_str_13) bool
+    return v1
+}
+
+fn more_than_two_reads(str) bool {
+b0:
+    v1 = call sl_string_ends_with(str p0, str *lab_str_17) bool
+    return v1
+}
+
+fn it_always_starts_with_nothing(str) bool {
+b0:
+    v1 = call sl_string_starts_with(str p0, str *lab_str_0) bool
+    return v1
+}
+--- gives
+fn nothing(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = eq v1, 0
+    return v2
+}
+
+fn one_byte(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = eq v1, 1
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4 = load1 v3
+    v5 = eq v4, 97
+    jump b3(v5)
+b2:
+    jump b3(false)
+b3(v6: bool):
+    return v6
+}
+
+fn two_reads(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = eq v1, 3
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4 = load2 v3
+    v5 = eq v4, 25185
+    branch v5, b3, b2
+b2:
+    jump b4(false)
+b3:
+    v6 = load2 v3 + 1
+    v7 = eq v6, 25442
+    jump b4(v7)
+b4(v8: bool):
+    return v8
+}
+
+fn eight_bytes_at_the_start(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = lt 7, v1
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4 = load8 v3
+    v5 = eq v4, 0x3837363534333231
+    jump b3(v5)
+b2:
+    jump b3(false)
+b3(v6: bool):
+    return v6
+}
+
+fn two_reads_at_the_end(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = lt 12, v1
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4: address = add v3, v1
+    v5 = load8 v4 - 13
+    v6 = eq v5, 0x7970706f6c732061
+    branch v6, b3, b2
+b2:
+    jump b4(false)
+b3:
+    v7 = load8 v4 - 8
+    v8 = eq v7, 0x7478657420797070
+    jump b4(v8)
+b4(v9: bool):
+    return v9
+}
+
+fn more_than_two_reads(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = lt 16, v1
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4: address = add v3, v1
+    v5: address = add v4, -17
+    v6: address = load8 *lab_str_17 + 24
+    v7 = call memcmp(obj v5, obj v6, i64 17) i64 effects(reads)
+    v8 = extend4 v7
+    v9 = eq v8, 0
+    jump b3(v9)
+b2:
+    jump b3(false)
+b3(v10: bool):
+    return v10
+}
+
+fn it_always_starts_with_nothing(str) bool {
+b0:
+    return true
+}
+
+=== and sixteen bytes are still two reads
+passes: lower
+data lab_str_16: "sixteen in a row"
+fn f(str) bool {
+b0:
+    v1 = call sl_string_eq(str p0, str *lab_str_16) bool
+    return v1
+}
+--- gives
+fn f(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = eq v1, 16
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4 = load8 v3
+    v5 = eq v4, 0x206e656574786973
+    branch v5, b3, b2
+b2:
+    jump b4(false)
+b3:
+    v6 = load8 v3 + 8
+    v7 = eq v6, 0x776f722061206e69
+    jump b4(v7)
+b4(v8: bool):
+    return v8
+}
+
+=== and it's the other one that's looked at, whichever way round they are
+passes: lower
+data lab_str_2: "ok"
+fn f(str, str) i64 {
+b0:
+    v1 = call sl_string_eq(str p0, str *lab_str_2) bool
+    v2 = call sl_string_eq(str *lab_str_2, str p1) bool
+    v3 = select v1, 1, 0
+    v4 = select v2, 2, 0
+    v5 = or v3, v4
+    return v5
+}
+--- gives
+fn f(str, str) i64 {
+b0:
+    v1 = load8 p0 + 16
+    v2 = eq v1, 2
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4 = load2 v3
+    v5 = eq v4, 27503
+    jump b3(v5)
+b2:
+    jump b3(false)
+b3(v6: bool):
+    v7 = load8 p1 + 16
+    v8 = eq v7, 2
+    branch v8, b4, b5
+b4:
+    v9: address = load8 p1 + 24
+    v10 = load2 v9
+    v11 = eq v10, 27503
+    jump b6(v11)
+b5:
+    jump b6(false)
+b6(v12: bool):
+    v13 = select v6, 1, 0
+    v14 = select v12, 2, 0
+    v15 = or v13, v14
+    return v15
+}
+
+=== and where the first one is a literal, what another starts or ends with isn't known
+passes: lower
+data lab_str_3: "abc"
+fn f(str) bool {
+b0:
+    v1 = call sl_string_starts_with(str *lab_str_3, str p0) bool
+    return v1
+}
+--- gives
+fn f(str) bool {
+b0:
+    v1 = load8 p0 + 16
+    v2 = lt v1, 4
+    branch v2, b1, b2
+b1:
+    v3: address = load8 *lab_str_3 + 24
+    v4: address = load8 p0 + 24
+    v5 = call memcmp(obj v3, obj v4, i64 v1) i64 effects(reads)
+    v6 = extend4 v5
+    v7 = eq v6, 0
+    jump b3(v7)
+b2:
+    jump b3(false)
+b3(v8: bool):
+    return v8
+}
+
+=== two strings are the same one, or as long and the same bytes
+passes: lower
+fn f(str, str) bool {
+b0:
+    v1 = call sl_string_eq(str p0, str p1) bool
+    return v1
+}
+
+fn ends(str, str) bool {
+b0:
+    v1 = call sl_string_ends_with(str p0, str p1) bool
+    return v1
+}
+--- gives
+fn f(str, str) bool {
+b0:
+    v1 = eq p0, p1
+    branch v1, b4, b1
+b1:
+    v2 = load8 p1 + 16
+    v3 = load8 p0 + 16
+    v4 = eq v2, v3
+    branch v4, b2, b3
+b2:
+    v5: address = load8 p0 + 24
+    v6: address = load8 p1 + 24
+    v7 = call memcmp(obj v5, obj v6, i64 v2) i64 effects(reads)
+    v8 = extend4 v7
+    v9 = eq v8, 0
+    jump b5(v9)
+b3:
+    jump b5(false)
+b4:
+    jump b5(true)
+b5(v10: bool):
+    return v10
+}
+
+fn ends(str, str) bool {
+b0:
+    v1 = load8 p1 + 16
+    v2 = load8 p0 + 16
+    v3 = le v1, v2
+    branch v3, b1, b2
+b1:
+    v4: address = load8 p0 + 24
+    v5 = sub v2, v1
+    v6: address = add v4, v5
+    v7: address = load8 p1 + 24
+    v8 = call memcmp(obj v6, obj v7, i64 v1) i64 effects(reads)
+    v9 = extend4 v8
+    v10 = eq v9, 0
+    jump b3(v10)
+b2:
+    jump b3(false)
+b3(v11: bool):
+    return v11
+}
+
+=== where the answer is branched on next, what's known of it goes straight on, also through what makes a truth of it
+passes: lower
+fn f(str) i64 {
+b0:
+    v1 = call sl_string_eq(str p0, str *lab_str_2) bool
+    branch v1, b1, b2
+b1:
+    return 1
+b2:
+    v2 = call sl_string_eq(str p0, str *lab_str_8) i64
+    v3 = extend1 v2
+    v4 = eq v3, 0
+    branch v4, b3, b4
+b3:
+    return 2
+b4:
+    return 3
+}
+--- gives
+fn f(str) i64 {
+b0:
+    v1 = eq p0, *lab_str_2
+    branch v1, b4, b1
+b1:
+    v2 = load8 *lab_str_2 + 16
+    v3 = load8 p0 + 16
+    v4 = eq v2, v3
+    branch v4, b2, b3
+b2:
+    v5: address = load8 p0 + 24
+    v6: address = load8 *lab_str_2 + 24
+    v7 = call memcmp(obj v5, obj v6, i64 v2) i64 effects(reads)
+    v8 = extend4 v7
+    v9 = eq v8, 0
+    branch v9, b5, b6
+b3:
+    jump b6
+b4:
+    jump b5
+b5:
+    return 1
+b6:
+    v10 = eq p0, *lab_str_8
+    branch v10, b10, b7
+b7:
+    v11 = load8 *lab_str_8 + 16
+    v12 = load8 p0 + 16
+    v13 = eq v11, v12
+    branch v13, b8, b9
+b8:
+    v14: address = load8 p0 + 24
+    v15: address = load8 *lab_str_8 + 24
+    v16 = call memcmp(obj v14, obj v15, i64 v11) i64 effects(reads)
+    v17 = extend4 v16
+    v18 = ne v17, 0
+    branch v18, b11, b12
+b9:
+    jump b11
+b10:
+    jump b12
+b11:
+    return 2
+b12:
+    return 3
+}
+
+=== and so does what's given along
+passes: lower
+fn f(str, i64) bool {
+b0:
+    v1 = call sl_string_eq(str p0, str *lab_str_2) bool
+    branch v1, b2(v1, p1), b1
+b1:
+    v2 = lt p1, 3
+    jump b2(v2, 5)
+b2(v3: bool, v4):
+    call out(i64 v4) void
+    return v3
+}
+--- gives
+fn f(str, i64) bool {
+b0:
+    v1 = eq p0, *lab_str_2
+    branch v1, b4, b1
+b1:
+    v2 = load8 *lab_str_2 + 16
+    v3 = load8 p0 + 16
+    v4 = eq v2, v3
+    branch v4, b2, b3
+b2:
+    v5: address = load8 p0 + 24
+    v6: address = load8 *lab_str_2 + 24
+    v7 = call memcmp(obj v5, obj v6, i64 v2) i64 effects(reads)
+    v8 = extend4 v7
+    v9 = eq v8, 0
+    branch v9, b6(v9, p1), b5
+b3:
+    jump b5
+b4:
+    jump b6(true, p1)
+b5:
+    v10 = lt p1, 3
+    jump b6(v10, 5)
+b6(v11: bool, v12):
+    call out(i64 v12) void
+    return v11
+}
+
+=== but not where the answer is needed later, or what was made of it
+passes: lower
+fn f(str) i64 {
+b0:
+    v1 = call sl_string_eq(str p0, str *lab_str_2) i64
+    v2 = extend1 v1
+    v3 = eq v2, 0
+    branch v3, b1, b2
+b1:
+    return v2
+b2:
+    v4 = call sl_string_eq(str p0, str *lab_str_8) bool
+    v5 = eq v4, false
+    branch v5, b3(v5), b4
+b3(v6: bool):
+    v7 = extend1 v6
+    return v7
+b4:
+    return 3
+}
+--- gives
+fn f(str) i64 {
+b0:
+    v1 = eq p0, *lab_str_2
+    branch v1, b4, b1
+b1:
+    v2 = load8 *lab_str_2 + 16
+    v3 = load8 p0 + 16
+    v4 = eq v2, v3
+    branch v4, b2, b3
+b2:
+    v5: address = load8 p0 + 24
+    v6: address = load8 *lab_str_2 + 24
+    v7 = call memcmp(obj v5, obj v6, i64 v2) i64 effects(reads)
+    v8 = extend4 v7
+    v9 = eq v8, 0
+    v10 = extend1 v9
+    jump b5(v10)
+b3:
+    jump b5(0)
+b4:
+    jump b5(1)
+b5(v11):
+    v12 = extend1 v11
+    v13 = eq v12, 0
+    branch v13, b6, b7
+b6:
+    return v12
+b7:
+    v14 = eq p0, *lab_str_8
+    branch v14, b11, b8
+b8:
+    v15 = load8 *lab_str_8 + 16
+    v16 = load8 p0 + 16
+    v17 = eq v15, v16
+    branch v17, b9, b10
+b9:
+    v18: address = load8 p0 + 24
+    v19: address = load8 *lab_str_8 + 24
+    v20 = call memcmp(obj v18, obj v19, i64 v15) i64 effects(reads)
+    v21 = extend4 v20
+    v22 = eq v21, 0
+    jump b12(v22)
+b10:
+    jump b12(false)
+b11:
+    jump b12(true)
+b12(v23: bool):
+    v24 = eq v23, false
+    branch v24, b13, b14
+b13:
+    v25 = extend1 v24
+    return v25
+b14:
+    return 3
+}
+
+=== in a large function that's a call, unless it's with a literal and not where it's cold
+passes: lower
+data lab_str_8: "12345678"
+fn f(str, str, i64) void {
+b0:
+    v1 = call sl_string_eq(str p0, str p1) bool
+    branch v1, b1, b2
+b1:
+    v2 = call sl_string_eq(str p0, str *lab_str_8) bool
+    branch v2, b2, b3
+b2 cold:
+    v3 = call sl_string_eq(str p1, str *lab_str_8) bool
+    call out_equal(bool v3) void
+    jump b3
+b3:
+    v10 = add p2, 1
+    call out_0(i64 v10, i64 0, i64 p2) void
+    v12 = add p2, 2
+    call out_1(i64 v12, i64 1, i64 p2) void
+    v14 = add p2, 3
+    call out_2(i64 v14, i64 2, i64 p2) void
+    v16 = add p2, 4
+    call out_3(i64 v16, i64 3, i64 p2) void
+    v18 = add p2, 5
+    call out_4(i64 v18, i64 4, i64 p2) void
+    v20 = add p2, 6
+    call out_5(i64 v20, i64 5, i64 p2) void
+    v22 = add p2, 7
+    call out_6(i64 v22, i64 6, i64 p2) void
+    v24 = add p2, 8
+    call out_7(i64 v24, i64 7, i64 p2) void
+    v26 = add p2, 9
+    call out_8(i64 v26, i64 8, i64 p2) void
+    v28 = add p2, 10
+    call out_9(i64 v28, i64 9, i64 p2) void
+    v30 = add p2, 11
+    call out_10(i64 v30, i64 10, i64 p2) void
+    v32 = add p2, 12
+    call out_11(i64 v32, i64 11, i64 p2) void
+    v34 = add p2, 13
+    call out_12(i64 v34, i64 12, i64 p2) void
+    v36 = add p2, 14
+    call out_13(i64 v36, i64 13, i64 p2) void
+    v38 = add p2, 15
+    call out_14(i64 v38, i64 14, i64 p2) void
+    v40 = add p2, 16
+    call out_15(i64 v40, i64 15, i64 p2) void
+    return
+}
+--- gives
+fn f(str, str, i64) void {
+b0:
+    v1 = call sl_string_eq(str p0, str p1) bool
+    branch v1, b1, b4
+b1:
+    v2 = load8 p0 + 16
+    v3 = eq v2, 8
+    branch v3, b2, b3
+b2:
+    v4: address = load8 p0 + 24
+    v5 = load8 v4
+    v6 = eq v5, 0x3837363534333231
+    branch v6, b4, b5
+b3:
+    jump b5
+b4 cold:
+    v7 = call sl_string_eq(str p1, str *lab_str_8) bool
+    call out_equal(bool v7) void
+    jump b5
+b5:
+    v8 = add p2, 1
+    call out_0(i64 v8, i64 0, i64 p2) void
+    v9 = add p2, 2
+    call out_1(i64 v9, i64 1, i64 p2) void
+    v10 = add p2, 3
+    call out_2(i64 v10, i64 2, i64 p2) void
+    v11 = add p2, 4
+    call out_3(i64 v11, i64 3, i64 p2) void
+    v12 = add p2, 5
+    call out_4(i64 v12, i64 4, i64 p2) void
+    v13 = add p2, 6
+    call out_5(i64 v13, i64 5, i64 p2) void
+    v14 = add p2, 7
+    call out_6(i64 v14, i64 6, i64 p2) void
+    v15 = add p2, 8
+    call out_7(i64 v15, i64 7, i64 p2) void
+    v16 = add p2, 9
+    call out_8(i64 v16, i64 8, i64 p2) void
+    v17 = add p2, 10
+    call out_9(i64 v17, i64 9, i64 p2) void
+    v18 = add p2, 11
+    call out_10(i64 v18, i64 10, i64 p2) void
+    v19 = add p2, 12
+    call out_11(i64 v19, i64 11, i64 p2) void
+    v20 = add p2, 13
+    call out_12(i64 v20, i64 12, i64 p2) void
+    v21 = add p2, 14
+    call out_13(i64 v21, i64 13, i64 p2) void
+    v22 = add p2, 15
+    call out_14(i64 v22, i64 14, i64 p2) void
+    v23 = add p2, 16
+    call out_15(i64 v23, i64 15, i64 p2) void
+    return
+}
+
+=== and to ask about the end is a call there with any more than sixteen bytes
+passes: lower
+data lab_str_17: "it's a longer one"
+fn f(str, i64) void {
+b0:
+    v1 = call sl_string_starts_with(str p0, str *lab_str_17) bool
+    v2 = call sl_string_ends_with(str p0, str *lab_str_17) bool
+    call both(bool v1, bool v2) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    return
+}
+--- gives
+fn f(str, i64) void {
+b0:
+    v1 = load8 p0 + 16
+    v2 = lt 16, v1
+    branch v2, b1, b2
+b1:
+    v3: address = load8 p0 + 24
+    v4: address = load8 *lab_str_17 + 24
+    v5 = call memcmp(obj v3, obj v4, i64 17) i64 effects(reads)
+    v6 = extend4 v5
+    v7 = eq v6, 0
+    jump b3(v7)
+b2:
+    jump b3(false)
+b3(v8: bool):
+    v9 = call sl_string_ends_with(str p0, str *lab_str_17) bool
+    call both(bool v8, bool v9) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    call large(i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1, i64 p1) void
+    return
+}

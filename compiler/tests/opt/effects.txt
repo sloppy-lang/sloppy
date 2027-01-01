@@ -1,0 +1,957 @@
+// What `inline` finds that a call of each function may do, and which tests after a call that answers: opt/effects.odin and program.odin. A function
+// says it in `effects()`, and one without that may do Anything. `lab_release` is one that's never put where it's called, whatever is in it.
+
+=== what a function may do is what's in it
+passes: inline
+fn nothing(i64) i64 {
+b0:
+    v1 = add p0, 1
+    return v1
+}
+fn reads(obj) i64 {
+b0:
+    v1 = load8 p0 + 16
+    return v1
+}
+fn writes(obj, i64) void {
+b0:
+    store8 p0 + 16, p1
+    return
+}
+fn reads_what_others_write(obj) i64 {
+b0:
+    v1 = load8 atomic p0 + 16
+    return v1
+}
+fn counts_with_others(obj) i64 {
+b0:
+    v1 = swap_add8 p0, 1
+    return v1
+}
+fn ends(i64) i64 {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1 cold:
+    trap
+b2:
+    return p0
+}
+fn goes_around(i64) i64 {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = mul v1, 3
+    v3 = ne v2, p0
+    branch v3, b1(v2), b2
+b2:
+    return v2
+}
+fn calls_a_known_one(str, str) bool {
+b0:
+    v1 = call sl_string_eq(str p0, str p1) bool effects(reads)
+    return v1
+}
+fn calls_an_unknown_one(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    return v1
+}
+fn calls_whatever_is_there(obj) void {
+b0:
+    v1 = load8 p0 + 16
+    call_ptr v1(obj p0) void
+    return
+}
+--- gives
+fn nothing(i64) i64 effects() {
+b0:
+    v1 = add p0, 1
+    return v1
+}
+
+fn reads(obj) i64 effects(reads) {
+b0:
+    v1 = load8 p0 + 16
+    return v1
+}
+
+fn writes(obj, i64) void effects(writes) {
+b0:
+    store8 p0 + 16, p1
+    return
+}
+
+fn reads_what_others_write(obj) i64 effects(reads, writes, stays) {
+b0:
+    v1 = load8 atomic p0 + 16
+    return v1
+}
+
+fn counts_with_others(obj) i64 effects(reads, writes, stays) {
+b0:
+    v1 = swap_add8 p0, 1
+    return v1
+}
+
+fn ends(i64) i64 effects(stays) {
+b0:
+    v1 = eq p0, 0
+    branch v1, b1, b2
+b1 cold:
+    trap
+b2:
+    return p0
+}
+
+fn goes_around(i64) i64 effects(stays) {
+b0:
+    jump b1(p0)
+b1(v1) head:
+    v2 = mul v1, 3
+    v3 = ne v2, p0
+    branch v3, b1(v2), b2
+b2:
+    return v2
+}
+
+fn calls_a_known_one(str, str) bool effects(reads) {
+b0:
+    v1 = call sl_string_eq(str p0, str p1) bool effects(reads)
+    return v1
+}
+
+fn calls_an_unknown_one(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    return v1
+}
+
+fn calls_whatever_is_there(obj) void {
+b0:
+    v1 = load8 p0 + 16
+    call_ptr v1(obj p0) void
+    return
+}
+
+=== what's in a room of its own, or in an object that it makes, nobody knew before
+passes: inline
+fn in_a_room(i64, i64) i64 {
+    v1 = room 16
+b0:
+    v2 = and p1, 8
+    v3: address = add v1, v2
+    store8 v1, p0
+    store8 v3, p1
+    v4 = load8 v1
+    return v4
+}
+fn in_a_new_object(i64, i64) obj {
+b0:
+    v1 = call sl_alloc(i64 32, obj null) obj effects(runtime, fresh)
+    store8 v1 + 16, p0
+    v2 = and p1, 8
+    v3: address = add v1, v2
+    v4 = load8 v3 + 16
+    store8 v1 + 24, v4
+    return v1
+}
+fn further_into_it(i64) obj {
+b0:
+    v1 = call sl_alloc(i64 64, obj null) obj effects(runtime, fresh)
+    v2: address = add v1, p0
+    store8 v2 + 16, p0
+    return v1
+}
+fn at_what_is_a_word(i64) obj {
+b0:
+    v1 = call sl_alloc(i64 64, obj null) obj effects(runtime, fresh)
+    v2 = sub v1, p0
+    store8 v2, p0
+    return v1
+}
+fn in_one_that_may_not_be_new(i64) obj {
+b0:
+    v1 = call sl_buf_alloc(i64 64) obj effects(runtime)
+    store8 v1, p0
+    return v1
+}
+--- gives
+fn in_a_room(i64, i64) i64 effects() {
+    v1 = room 16
+b0:
+    v2 = and p1, 8
+    v3: address = add v1, v2
+    store8 v1, p0
+    store8 v3, p1
+    v4 = load8 v1
+    return v4
+}
+
+fn in_a_new_object(i64, i64) obj effects(runtime) {
+b0:
+    v1 = call sl_alloc(i64 32, obj null) obj effects(fresh, runtime)
+    store8 v1 + 16, p0
+    v2 = and p1, 8
+    v3: address = add v1, v2
+    v4 = load8 v3 + 16
+    store8 v1 + 24, v4
+    return v1
+}
+
+fn further_into_it(i64) obj effects(runtime) {
+b0:
+    v1 = call sl_alloc(i64 64, obj null) obj effects(fresh, runtime)
+    v2: address = add v1, p0
+    store8 v2 + 16, p0
+    return v1
+}
+
+fn at_what_is_a_word(i64) obj effects(writes, runtime) {
+b0:
+    v1 = call sl_alloc(i64 64, obj null) obj effects(fresh, runtime)
+    v2 = sub v1, p0
+    store8 v2, p0
+    return v1
+}
+
+fn in_one_that_may_not_be_new(i64) obj effects(writes, runtime) {
+b0:
+    v1 = call sl_buf_alloc(i64 64) obj effects(runtime)
+    store8 v1, p0
+    return v1
+}
+
+=== one that writes to the flag itself doesn't know what it left there, and neither does who it's put into
+passes: inline
+fn raises(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b3, b1
+b1:
+    store1 &thread sl_unwinding, p0
+    v2 = unwound
+    branch v2, b3, b2
+b2:
+    return 2
+b3 cold:
+    return 1
+}
+fn catches(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    v3 = swap1 &thread sl_unwinding, 0
+    call out_h(i64 v3) void effects(reads)
+    v4 = unwound
+    branch v4, b3, b2
+b2:
+    return 2
+b3 cold:
+    return 1
+}
+fn puts_it_in(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b3, b1
+b1:
+    v2 = call only_raises(i64 p0) i64
+    v3 = unwound
+    branch v3, b3, b2
+b2:
+    return v2
+b3 cold:
+    return 1
+}
+fn only_raises(i64) i64 {
+b0:
+    store1 &thread sl_unwinding, p0
+    return 7
+}
+--- gives
+fn raises(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b3, b1
+b1:
+    store1 &thread sl_unwinding, p0
+    v2 = unwound
+    branch v2, b3, b2
+b2:
+    return 2
+b3 cold:
+    return 1
+}
+
+fn catches(i64) i64 {
+b0:
+    v1 = call out_h(i64 p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    v3 = swap1 &thread sl_unwinding, 0
+    v4 = unwound
+    branch v4, b3, b2
+b2:
+    return 2
+b3 cold:
+    return 1
+}
+
+fn puts_it_in(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b3, b1
+b1:
+    store1 &thread sl_unwinding, p0
+    v2 = unwound
+    branch v2, b3, b2
+b2:
+    return 7
+b3 cold:
+    return 1
+}
+
+fn only_raises(i64) i64 {
+b0:
+    store1 &thread sl_unwinding, p0
+    return 7
+}
+
+=== whether something is being unwound can change without a write, so one that asks says that it stays
+passes: inline
+fn asks() i64 {
+b0:
+    v1 = unwound
+    branch v1, b1, b2
+b1:
+    return 1
+b2:
+    return 0
+}
+fn reads_the_flag() i64 {
+b0:
+    v1 = load1 &thread sl_unwinding
+    return v1
+}
+fn sets_it() void {
+b0:
+    store1 &thread sl_unwinding, 1
+    return
+}
+fn swaps_it() i64 {
+b0:
+    v1 = swap1 &thread sl_unwinding, 1
+    return v1
+}
+--- gives
+fn asks() i64 effects(reads, stays) {
+b0:
+    v1 = unwound
+    branch v1, b1, b2
+b1:
+    return 1
+b2:
+    return 0
+}
+
+fn reads_the_flag() i64 effects(reads, stays) {
+b0:
+    v1 = load1 &thread sl_unwinding
+    return v1
+}
+
+fn sets_it() void {
+b0:
+    store1 &thread sl_unwinding, 1
+    return
+}
+
+fn swaps_it() i64 {
+b0:
+    v1 = swap1 &thread sl_unwinding, 1
+    return v1
+}
+
+=== a test after a call goes where it's known how it was before and the call leaves that as it was
+passes: inline
+fn f(obj, obj) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    call lab_release(obj p1) void
+    v3 = unwound
+    branch v3, b3, b4
+b3 cold:
+    return 1
+b4:
+    return v1
+}
+fn lab_release(obj) void unkept {
+b0:
+    store4 p0, 0
+    return
+}
+--- gives
+fn f(obj, obj) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    call lab_release(obj p1) void effects(reads, writes, stays)
+    return v1
+}
+
+fn lab_release(obj) void unkept effects(reads, writes, stays) {
+b0:
+    store4 p0, 0
+    return
+}
+
+=== whatever goes with the last of something, letting go of it can't start unwinding
+passes: inline
+fn f(obj) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    call lets_go(obj p0) void
+    v3 = unwound
+    branch v3, b3, b4
+b3 cold:
+    return 1
+b4:
+    return v1
+}
+fn lets_go(obj) void {
+b0:
+    v1: address = load8 p0 + 16
+    call lab_release(obj v1) void
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return
+b2:
+    v3: address = load8 p0 + 24
+    call lab_release(obj v3) void
+    return
+}
+fn lab_release(obj) void unkept {
+b0:
+    v1 = load4 p0
+    v2 = eq v1, 1
+    branch v2, b1, b2
+b1:
+    call sl_free(obj p0) void
+    return
+b2:
+    call sl_release_slow(obj p0) void
+    return
+}
+--- gives
+fn f(obj) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3: address = load8 p0 + 16
+    call lab_release(obj v3) void effects(reads, writes, stays)
+    v4: address = load8 p0 + 24
+    call lab_release(obj v4) void effects(reads, writes, stays)
+    return v1
+}
+
+fn lets_go(obj) void effects(reads, writes, stays) {
+b0:
+    v1: address = load8 p0 + 16
+    call lab_release(obj v1) void effects(reads, writes, stays)
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return
+b2:
+    v3: address = load8 p0 + 24
+    call lab_release(obj v3) void effects(reads, writes, stays)
+    return
+}
+
+fn lab_release(obj) void unkept effects(reads, writes, stays) {
+b0:
+    v1 = load4 p0
+    v2 = eq v1, 1
+    branch v2, b1, b2
+b1:
+    call sl_free(obj p0) void
+    return
+b2:
+    call sl_release_slow(obj p0) void
+    return
+}
+
+=== not the first one in a function, which can be called while something is being unwound
+passes: inline
+fn f(obj) i64 {
+b0:
+    call lab_release(obj p0) void
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    return 1
+b2:
+    return 0
+}
+fn lab_release(obj) void unkept {
+b0:
+    store4 p0, 0
+    return
+}
+--- gives
+fn f(obj) i64 effects(reads, writes, stays) {
+b0:
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    v1 = unwound
+    branch v1, b1, b2
+b1 cold:
+    return 1
+b2:
+    return 0
+}
+
+fn lab_release(obj) void unkept effects(reads, writes, stays) {
+b0:
+    store4 p0, 0
+    return
+}
+
+=== and where something is it still is after the call
+passes: inline
+fn f(obj, obj) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call lab_release(obj p1) void
+    v3 = unwound
+    branch v3, b3, b4
+b2:
+    return v1
+b3 cold:
+    return 1
+b4:
+    return 2
+}
+fn lab_release(obj) void unkept {
+b0:
+    store4 p0, 0
+    return
+}
+--- gives
+fn f(obj, obj) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    call lab_release(obj p1) void effects(reads, writes, stays)
+    return 1
+b2:
+    return v1
+}
+
+fn lab_release(obj) void unkept effects(reads, writes, stays) {
+b0:
+    store4 p0, 0
+    return
+}
+
+=== where ways meet it's known if all of them say the same
+passes: inline
+fn f(obj, i64) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3 = lt p1, 0
+    branch v3, b3, b5(v1)
+b3:
+    v4 = call out_h(obj p0) i64
+    v5 = unwound
+    branch v5, b4, b5(v4)
+b4 cold:
+    return 1
+b5(v6):
+    call lab_release(obj p0) void
+    v7 = unwound
+    branch v7, b6, b7
+b6 cold:
+    return 2
+b7:
+    return v6
+}
+fn lab_release(obj) void unkept {
+b0:
+    store4 p0, 0
+    return
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3 = lt p1, 0
+    branch v3, b3, b5(v1)
+b3:
+    v4 = call out_h(obj p0) i64
+    v5 = unwound
+    branch v5, b4, b5(v4)
+b4 cold:
+    return 1
+b5(v6):
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    return v6
+}
+
+fn lab_release(obj) void unkept effects(reads, writes, stays) {
+b0:
+    store4 p0, 0
+    return
+}
+
+=== and isn't if on one of them nobody looked
+passes: inline
+fn f(obj, i64) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3 = lt p1, 0
+    branch v3, b3, b4(v1)
+b3:
+    v4 = call out_h(obj p0) i64
+    jump b4(v4)
+b4(v5):
+    call lab_release(obj p0) void
+    v6 = unwound
+    branch v6, b5, b6
+b5 cold:
+    return 2
+b6:
+    return v5
+}
+fn lab_release(obj) void unkept {
+b0:
+    store4 p0, 0
+    return
+}
+--- gives
+fn f(obj, i64) i64 {
+b0:
+    v1 = call out_h(obj p0) i64
+    v2 = unwound
+    branch v2, b1, b2
+b1 cold:
+    return 0
+b2:
+    v3 = lt p1, 0
+    branch v3, b3, b4(v1)
+b3:
+    v4 = call out_h(obj p0) i64
+    jump b4(v4)
+b4(v5):
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    v6 = unwound
+    branch v6, b5, b6
+b5 cold:
+    return 2
+b6:
+    return v5
+}
+
+fn lab_release(obj) void unkept effects(reads, writes, stays) {
+b0:
+    store4 p0, 0
+    return
+}
+
+=== around a loop it's as the last turn left it
+passes: inline
+fn known(obj, i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b1, b2(p1)
+b1 cold:
+    return 0
+b2(v2) head:
+    call lab_release(obj p0) void
+    v3 = unwound
+    branch v3, b3, b4
+b3 cold:
+    return 1
+b4:
+    v4 = sub v2, 1
+    v5 = ne v4, 0
+    branch v5, b2(v4), b5
+b5:
+    return 2
+}
+fn not_known(obj, i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b1, b2(p1)
+b1 cold:
+    return 0
+b2(v2) head:
+    call lab_release(obj p0) void
+    v3 = unwound
+    branch v3, b3, b4
+b3 cold:
+    return 1
+b4:
+    call out_h(obj p0) void
+    v4 = sub v2, 1
+    v5 = ne v4, 0
+    branch v5, b2(v4), b5
+b5:
+    return 2
+}
+fn lab_release(obj) void unkept {
+b0:
+    store4 p0, 0
+    return
+}
+--- gives
+fn known(obj, i64) i64 effects(reads, writes, stays) {
+b0:
+    v1 = unwound
+    branch v1, b1, b2(p1)
+b1 cold:
+    return 0
+b2(v2) head:
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    v3 = add v2, -1
+    v4 = ne v2, 1
+    branch v4, b2(v3), b3
+b3:
+    return 2
+}
+
+fn not_known(obj, i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b1, b2(p1)
+b1 cold:
+    return 0
+b2(v2) head:
+    call lab_release(obj p0) void effects(reads, writes, stays)
+    v3 = unwound
+    branch v3, b3, b4
+b3 cold:
+    return 1
+b4:
+    call out_h(obj p0) void
+    v4 = add v2, -1
+    v5 = ne v2, 1
+    branch v5, b2(v4), b5
+b5:
+    return 2
+}
+
+fn lab_release(obj) void unkept effects(reads, writes, stays) {
+b0:
+    store4 p0, 0
+    return
+}
+
+=== of two that come to each other each may do what the other does, whichever is gone over first
+passes: inline
+fn even(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b5, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    v3 = call out_h(i64 p0) i64
+    return v3
+b3:
+    v4 = sub p0, 1
+    v5 = call odd(i64 v4) i64
+    v6 = unwound
+    branch v6, b5, b4
+b4:
+    v7 = add v5, 10
+    return v7
+b5 cold:
+    return 0
+}
+fn odd(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b5, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    return 1
+b3:
+    v3 = sub p0, 1
+    v4 = call even(i64 v3) i64
+    v5 = unwound
+    branch v5, b5, b4
+b4:
+    v6 = add v4, 20
+    return v6
+b5 cold:
+    return 0
+}
+--- gives
+fn even(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b5, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    v3 = call out_h(i64 0) i64
+    return v3
+b3:
+    v4 = add p0, -1
+    v5 = call odd(i64 v4) i64
+    v6 = unwound
+    branch v6, b5, b4
+b4:
+    v7 = add v5, 10
+    return v7
+b5 cold:
+    return 0
+}
+
+fn odd(i64) i64 {
+b0:
+    v1 = unwound
+    branch v1, b5, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    return 1
+b3:
+    v3 = add p0, -1
+    v4 = call even(i64 v3) i64
+    v5 = unwound
+    branch v5, b5, b4
+b4:
+    v6 = add v4, 20
+    return v6
+b5 cold:
+    return 0
+}
+
+=== and if neither can start unwinding there's nothing to look for after either, which is only known once both are done
+passes: inline
+fn even(i64, obj) i64 {
+b0:
+    v1 = unwound
+    branch v1, b5, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    return 1
+b3:
+    v3 = sub p0, 1
+    v4 = call odd(i64 v3, obj p1) i64
+    v5 = unwound
+    branch v5, b5, b4
+b4:
+    v6 = add v4, 10
+    return v6
+b5 cold:
+    return 0
+}
+fn odd(i64, obj) i64 {
+b0:
+    v1 = unwound
+    branch v1, b5, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    store8 p1 + 16, p0
+    return 0
+b3:
+    v3 = sub p0, 1
+    v4 = call even(i64 v3, obj p1) i64
+    v5 = unwound
+    branch v5, b5, b4
+b4:
+    v6 = add v4, 20
+    return v6
+b5 cold:
+    return 0
+}
+--- gives
+fn even(i64, obj) i64 effects(reads, writes, stays) {
+b0:
+    v1 = unwound
+    branch v1, b4, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    return 1
+b3:
+    v3 = add p0, -1
+    v4 = call odd(i64 v3, obj p1) i64 effects(reads, writes, stays)
+    v5 = add v4, 10
+    return v5
+b4 cold:
+    return 0
+}
+
+fn odd(i64, obj) i64 effects(reads, writes, stays) {
+b0:
+    v1 = unwound
+    branch v1, b4, b1
+b1:
+    v2 = eq p0, 0
+    branch v2, b2, b3
+b2:
+    store8 p1 + 16, 0
+    return 0
+b3:
+    v3 = add p0, -1
+    v4 = call even(i64 v3, obj p1) i64 effects(reads, writes, stays)
+    v5 = add v4, 20
+    return v5
+b4 cold:
+    return 0
+}

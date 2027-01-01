@@ -1,0 +1,349 @@
+// The form of opt/text.odin. Each case that's a function is also written and read once more, which has to give the same.
+
+=== everything a function can have
+fn lab_fn_all(bool, i64, str, obj, addr, f64, stack, sret) optional unkept taken effects(reads, unwinds) {
+    v90 = room 16
+    v91 = room 16
+b0:
+    v1 = add p1, 5
+    v2 = sub v1, -1
+    v3 = mul v2, 0xff
+    v4 = and v3, 0xffffffffffffff00
+    v5 = or v4, p6
+    v6 = xor v5, v1
+    v7 = shl v6, 3
+    v8 = shr v7, 63
+    v9 = sar v8, 1
+    v10 = div4 v9, 7
+    v11 = rem8 v10, 7
+    v12 = udiv8 v11, 7
+    v13 = urem4 v12, 7
+    v14 = extend4 v13
+    v15 = extend2 signed v14
+    v16 = extend1 p0
+    v17 = eq v15, v16
+    v18 = ne p2, null
+    v19 = lt v15, 0
+    v20 = le v15, 0
+    v21 = ult v15, 0
+    v22 = ule v15, 0
+    v23 = eq v17, true
+    v24 = ne v18, false
+    v25 = add_over8 signed v1, v2
+    v26 = sub_over4 v1, v2
+    v27 = mul_over4 signed v1, v2
+    v28 = select v17, v1, v2
+    v29: bool = select v17, v19, false
+    v30: address = select v17, p2, p3
+    v31 = fadd8 p5, 0x3ff0000000000000
+    v32 = fsub4 v31, v31
+    v33 = fmul8 v31, v31
+    v34 = fdiv8 v33, v31
+    v35 = flt8 v33, v31
+    v36 = fle8 v33, v31
+    v37 = feq4 v33, v31
+    v38 = fne8 v33, v31
+    v39 = from_int8 v1
+    v40 = to_int8 v39 as 4
+    v41 = to_float8 v39 as 4
+    v42 = to_float4 v41 as 8
+    branch v23, b1, b2(v24, v25, v26)
+b1:
+    v43 = load8 p3 + 16
+    v44: address = load8 p3 + 24
+    v45 = load4 signed v44
+    v46 = load8 atomic v44 - 8
+    v47 = load1 "a text\n\t\"\\\x01\x7f and é"
+    v48 = load8 *lab_str_1
+    v49 = load8 &lab_table.1 + 0x7fffffffffffffff
+    v50 = load8 &weak sl_maybe - 0x8000000000000000
+    v51 = load8 &thread sl_task
+    v52 = load8 &"odd name"
+    v53 = load8 &weak
+    v54 = load8 &"weak" + 8
+    v55 = load8 &thread thread
+    store4 v90 + 8, v43
+    store1 v91, v29
+    store8 v90 + 8, v91
+    v56 = swap8 p3, v43
+    v57 = swap_add4 p3, v43
+    v58: address = cas8 p3, v44 if null
+    trap
+b2(v60: bool, v61: bool, v62: bool) cold:
+    v63: address = call lab_fn_other(i64 v1, bool v60, obj p3) obj
+    call lab_panic(addr "a.slop:3", addr "integer overflow in +") void effects()
+    v64 = call lab_byte_at(addr "a.slop:3", str p2, i64 v1) i64 effects(reads, stays)
+    v65 = call snprintf(obj v63, i64 5, obj "%d", ..., i64 v64) i64
+    v66 = call lab_pair() optional effects(reads, writes, unwinds)
+    v67 = second v66
+    v68 = call nothing(...) f64 effects(fresh, counts, runtime)
+    v69 = call_ptr v63(obj v63) bool
+    call "a name with spaces"(stack v1, f64 v68, sret p7) void
+    v70 = call_ptr &sl_drop() f64_i64
+    v71 = second v70
+    v72 = call no_effects_said() i64 effects(reads, writes, unwinds, stays)
+    v73 = unwound
+    branch v73, b3, b4(v66, v67, v70)
+b3 cold:
+    return_two 0, 0
+b4(v80, v81, v82) head:
+    v83 = lt v80, v81
+    branch v83, b4(v82, v71, v80), b5
+b5:
+    return_two v80, v81
+}
+--- gives the same
+
+=== the numbers are given as it's written, whatever they were
+fn lab_fn_f(i64) i64 {
+    v500 = room 8 // a comment goes to the end of a line
+b7:
+    // and has one of its own
+    v3 = add p0, 1
+    store8 v500, v3
+    v1 = add v3,
+        5 // only parentheses let it go on
+    jump b2(v1)
+b2(v9):
+    return v9
+}
+--- gives
+wrong: line 7: expected a value, not the end of the line
+
+=== parentheses let a line go on
+fn lab_fn_f(i64) i64 {
+    v500 = room 8 // a comment goes to the end of a line
+b7:
+    // and has one of its own
+    v3 = add p0, 1
+    store8 v500, v3
+    v1 = call lab_fn_g(
+        i64 v3,    // the first
+        i64 p0     // the second
+    ) i64
+    jump b2(v1)
+b2(v9):
+    return v9
+}
+--- gives
+fn lab_fn_f(i64) i64 {
+    v1 = room 8
+b0:
+    v2 = add p0, 1
+    store8 v1, v2
+    v3 = call lab_fn_g(i64 v2, i64 p0) i64
+    jump b1(v3)
+b1(v4):
+    return v4
+}
+
+=== two functions, and the values a loop needs before they're made
+fn lab_fn_f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, p0
+    branch v2, b2, b3
+b2:
+    v3 = add v1, 1
+    jump b1(v3)
+b3:
+    return v1
+}
+fn main() void {
+b0:
+    call lab_fn_f(i64 5) i64
+    return
+}
+--- gives
+fn lab_fn_f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = lt v1, p0
+    branch v2, b2, b3
+b2:
+    v3 = add v1, 1
+    jump b1(v3)
+b3:
+    return v1
+}
+
+fn main() void {
+b0:
+    v1 = call lab_fn_f(i64 5) i64
+    return
+}
+
+=== no functions
+--- gives
+
+=== an operation there isn't
+fn f() void {
+b0:
+    v1 = plus 1, 2
+    return
+}
+--- gives
+wrong: line 3: there's no operation `plus`
+
+=== a value nothing makes
+fn f() i64 {
+b0:
+    v1 = add v2, v3
+    return v1
+}
+--- gives
+wrong: line 3: v2 isn't made anywhere
+
+=== a value that's made twice
+fn f() i64 {
+b0:
+    v1 = add 1, 2
+    v1 = add 1, 2
+    return v1
+}
+--- gives
+wrong: line 4: v1 is made twice
+
+=== a block there isn't
+fn f() void {
+b0:
+    jump b1
+}
+--- gives
+wrong: line 3: there's no b1
+
+=== a block that's there twice
+fn f() void {
+b0:
+    jump b1
+b1:
+    return
+b1:
+    return
+}
+--- gives
+wrong: line 6: there are two of b1
+
+=== a name for what makes nothing
+fn f() void {
+b0:
+    v1 = store8 null, 1
+    return
+}
+--- gives
+wrong: line 3: a `store` makes nothing here
+
+=== a name for a call that gives nothing
+fn f() void {
+b0:
+    v1 = call g() void
+    return
+}
+--- gives
+wrong: line 3: a `call` makes nothing here
+
+=== a floating value as an instruction
+fn f() void {
+b0:
+    v1 = const 5
+    return
+}
+--- gives
+wrong: line 3: a `const` isn't in a block: see the top of text.odin
+
+=== an instruction before the first block
+fn f() void {
+    v1 = add 1, 2
+b0:
+    return
+}
+--- gives
+wrong: line 2: only a `room` comes before the first block
+
+=== a function that doesn't end
+fn f() void {
+b0:
+    return
+--- gives
+wrong: line 4: a function without its `}`
+
+=== a function with nothing in it
+fn f() void {
+}
+--- gives
+wrong: line 2: a function without a block
+
+=== a number that's too large
+fn f() i64 {
+b0:
+    return 0x1ffffffffffffffff
+}
+--- gives
+wrong: line 3: a number of more than 64 bits
+
+=== a number that's too small
+fn f() i64 {
+b0:
+    return -9223372036854775809
+}
+--- gives
+wrong: line 3: a number of more than 64 bits
+
+=== the least number there is
+fn f() i64 {
+b0:
+    return -9223372036854775808
+}
+--- gives
+fn f() i64 {
+b0:
+    return 0x8000000000000000
+}
+
+=== a text that doesn't end
+fn f() i64 {
+b0:
+    v1 = load8 "a
+    return v1
+}
+--- gives
+wrong: line 3: text without an end
+
+=== a text that isn't among a call's first two arguments
+fn f() void {
+b0:
+    call g(i64 1, i64 2, addr "a") void
+    return
+}
+--- gives
+wrong: line 3: only the first two can be an `addr`
+
+=== a kind there isn't
+fn f(i32) void {
+b0:
+    return
+}
+--- gives
+wrong: line 1: expected a kind of a signature's, as `i64`, not `i32`
+
+=== an effect there isn't
+fn f() void effects(sleeps) {
+b0:
+    return
+}
+--- gives
+wrong: line 1: expected something a call can do, as `reads`, not `sleeps`
+
+=== two functions with one name
+fn f() void {
+b0:
+    return
+}
+fn f() void {
+b0:
+    return
+}
+--- gives
+wrong: there are two of f

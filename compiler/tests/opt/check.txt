@@ -1,0 +1,911 @@
+// Each rule of opt/check.odin that the text can break. What it can't is in check_test.odin. Without a line `passes:`, a case is only checked.
+
+=== a value that isn't made on every way
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b2
+b1:
+    v2 = add p0, 1
+    jump b2
+b2:
+    return v2
+}
+--- gives
+wrong: f: b2: `return v2`: v2 isn't made on every way here
+
+=== a value that's used before it's made
+fn f(i64) i64 {
+b0:
+    v1 = add v2, 1
+    v2 = add p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add v2, 1`: v2 isn't made on every way here
+
+=== a value that takes itself
+fn f(i64) i64 {
+b0:
+    v1 = add v1, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add v1, 1`: v1 isn't made on every way here
+
+=== a parameter that's used where its block hasn't run
+fn f(i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1(1), b2
+b1(v2):
+    jump b2
+b2:
+    return v2
+}
+--- gives
+wrong: f: b2: `return v2`: v2 isn't made on every way here
+
+=== an edge that gives what isn't made there yet
+fn f(i64) i64 {
+b0:
+    jump b1(v2)
+b1(v1) head:
+    v2 = add v1, 1
+    v3 = lt v2, p0
+    branch v3, b1(v2), b2
+b2:
+    return v1
+}
+--- gives
+wrong: f: b0: `jump b1(v2)`: v2 isn't made on every way here
+
+=== a value that goes around a loop is there once it's been made
+fn f(i64) i64 {
+b0:
+    jump b1(0)
+b1(v1) head:
+    v2 = add v1, 1
+    v3 = lt v2, p0
+    branch v3, b1(v2), b2(v2)
+b2(v4):
+    return v4
+}
+--- gives the same
+
+=== there's more after a block's end
+fn f() void {
+b0:
+    return
+    return
+}
+--- gives
+wrong: f: b0: `return`: there's more after what ends the block
+
+=== a block with no end
+fn f() void {
+b0:
+    store8 null, 1
+}
+--- gives
+wrong: f: b0: it has no end
+
+=== a block with nothing in it
+fn f() void {
+b0:
+    jump b1
+b1:
+}
+--- gives
+wrong: f: b1: nothing is in it
+
+=== an edge back to a block that doesn't say it's a head
+fn f() void {
+b0:
+    jump b1
+b1:
+    jump b1
+}
+--- gives
+wrong: f: b1: `jump b1`: it goes back to a block that isn't a loop's head
+
+=== a head that nothing goes back to
+fn f() void {
+b0:
+    jump b1
+b1 head:
+    return
+}
+--- gives
+wrong: f: b1: it's a loop's head, and nothing goes back to it
+
+=== a loop with two ways in
+fn f(bool) void {
+b0:
+    branch p0, b1, b2
+b1 head:
+    jump b2
+b2:
+    branch p0, b1, b3
+b3:
+    return
+}
+--- gives
+wrong: f: b1: a loop's head that some way into the loop doesn't go through
+
+=== a loop around where the function starts
+fn f(bool) void {
+b0 head:
+    branch p0, b0, b1
+b1:
+    return
+}
+--- gives
+wrong: f: b0: `branch p0, b0, b1`: it goes to where the function starts
+
+=== parameters where the function starts
+fn f(bool) i64 {
+b0(v1):
+    return v1
+}
+--- gives
+wrong: f: where the function starts has parameters, and nothing to give them
+
+=== a block that nothing goes to
+fn f() void {
+b0:
+    return
+b1:
+    return
+}
+--- gives
+wrong: f: b1: no block before it goes to it
+
+=== blocks out of order
+fn f(bool) void {
+b0:
+    branch p0, b2, b3
+b1 head:
+    return
+b2:
+    jump b1
+b3:
+    return
+}
+--- gives
+wrong: f: b1: no block before it goes to it
+
+=== an edge that gives too little
+fn f() i64 {
+b0:
+    jump b1(1)
+b1(v1, v2):
+    return v1
+}
+--- gives
+wrong: f: b0: `jump b1(1)`: it doesn't give as many values as the block has parameters
+
+=== an edge that gives too much
+fn f() i64 {
+b0:
+    jump b1(1, 2)
+b1(v1):
+    return v1
+}
+--- gives
+wrong: f: b0: `jump b1(1, 2)`: it doesn't give as many values as the block has parameters
+
+=== an edge that gives a Bool for a word
+fn f(bool) i64 {
+b0:
+    jump b1(p0)
+b1(v1):
+    return v1
+}
+--- gives
+wrong: f: b0: `jump b1(p0)`: it gives a Bool for a word, or a word for a Bool
+
+=== an edge that gives a word for a Bool
+fn f(i64) bool {
+b0:
+    jump b1(p0)
+b1(v1: bool):
+    return v1
+}
+--- gives
+wrong: f: b0: `jump b1(p0)`: it gives a Bool for a word, or a word for a Bool
+
+=== an address is given for a word, and a word for an address
+fn f(i64, obj) i64 {
+b0:
+    jump b1(p1, p0)
+b1(v1, v2: address):
+    v3 = add v1, v2
+    return v3
+}
+--- gives the same
+
+=== a parameter the function doesn't have
+fn f(i64) i64 {
+b0:
+    return p1
+}
+--- gives
+wrong: f: b0: `return p1`: p1 isn't one of the function's parameters, of its kind
+
+=== a Bool that's neither 0 nor 1
+fn f() bool {
+b0:
+    return bool:2
+}
+--- gives
+wrong: f: b0: `return bool:2`: bool:2 isn't a value of its kind
+
+=== an address that's a number
+fn f() i64 {
+b0:
+    return address:8
+}
+--- gives
+wrong: f: b0: `return address:8`: address:8 isn't a value of its kind
+
+=== a symbol that's weak and a thread's
+fn f() i64 {
+b0:
+    v1 = load8 &"weak" + 8
+    v2 = load8 &weak thread
+    return v2
+}
+--- gives the same
+
+=== a room of nothing
+fn f() i64 {
+    v1 = room 0
+b0:
+    return v1
+}
+--- gives
+wrong: f: b0: `return v1`: v1 isn't of 1 byte to a MiB
+
+=== a room that's too large
+fn f() i64 {
+    v1 = room 1048577
+b0:
+    return v1
+}
+--- gives
+wrong: f: b0: `return v1`: v1 isn't of 1 byte to a MiB
+
+=== a Bool that's added
+fn f(bool) i64 {
+b0:
+    v1 = add p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add p0, 1`: it's given a Bool where it takes a word
+
+=== a word that's branched on
+fn f(i64) void {
+b0:
+    branch p0, b1, b2
+b1:
+    return
+b2:
+    return
+}
+--- gives
+wrong: f: b0: `branch p0, b1, b2`: it's given a word where it takes a Bool
+
+=== a sum that's a Bool
+fn f(i64) bool {
+b0:
+    v1: bool = add p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: bool = add p0, 1`: it can't make a value of that kind, or none
+
+=== a comparison that's a word
+fn f(i64) i64 {
+b0:
+    v1: word = lt p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: word = lt p0, 1`: it can't make a value of that kind, or none
+
+=== a comparison of a Bool to a word
+fn f(i64, bool) bool {
+b0:
+    v1 = eq p0, p1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = eq p0, p1`: it compares a Bool to a word
+
+=== an order of Bools
+fn f(bool) bool {
+b0:
+    v1 = lt p0, true
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = lt p0, true`: it's given a Bool where it takes a word
+
+=== a sum with a width
+fn f(i64) i64 {
+b0:
+    v1 = add4 p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add4 p0, 1`: it can't have that width
+
+=== a division without one
+fn f(i64) i64 {
+b0:
+    v1 = div p0, 3
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = div p0, 3`: it can't have that width
+
+=== a division of 2 bytes
+fn f(i64) i64 {
+b0:
+    v1 = div2 p0, 3
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = div2 p0, 3`: it can't have that width
+
+=== a division that never runs can be of any two numbers: this is what's left of the compiler's own test where both are known
+fn f() i64 {
+b0:
+    v1 = eq -1, -1
+    branch v1, b1, b2
+b1:
+    trap
+b2:
+    v2 = div4 -2147483648, -1
+    return v2
+}
+--- gives the same
+
+=== a load of 3 bytes
+fn f(obj) i64 {
+b0:
+    v1 = load3 p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = load3 p0`: it can't have that width
+
+=== a load of 16 bytes
+fn f(obj) i64 {
+b0:
+    v1 = load16 p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = load16 p0`: it can't have that width
+
+=== an extension of a word
+fn f(i64) i64 {
+b0:
+    v1 = extend8 p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = extend8 p0`: it can't have that width
+
+=== an overflow of 2 bytes
+fn f(i64) bool {
+b0:
+    v1 = add_over2 signed p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add_over2 signed p0, 1`: it can't have that width
+
+=== an overflow of 8 bytes that isn't signed
+fn f(i64) bool {
+b0:
+    v1 = add_over8 p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add_over8 p0, 1`: of 8 bytes it's always signed
+
+=== a float of 2 bytes
+fn f(f64) f64 {
+b0:
+    v1 = fadd2 p0, p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = fadd2 p0, p0`: it can't have that width
+
+=== a sum with a sign
+fn f(i64) i64 {
+b0:
+    v1 = add signed p0, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add signed p0, 1`: it can't have those flags
+
+=== a store that's atomic
+fn f(obj) void {
+b0:
+    store8 atomic p0, 1
+    return
+}
+--- gives
+wrong: f: b0: `store8 atomic p0, 1`: it can't have those flags
+
+=== a load of 8 bytes with a sign
+fn f(obj) i64 {
+b0:
+    v1 = load8 signed p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = load8 signed p0`: 8 bytes have nothing above them for the sign
+
+=== a load of 4 bytes that's atomic
+fn f(obj) i64 {
+b0:
+    v1 = load4 atomic p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = load4 atomic p0`: only 8 bytes are read atomically
+
+=== a load that makes a Bool
+fn f(obj) bool {
+b0:
+    v1: bool = load1 p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: bool = load1 p0`: it can't make a value of that kind, or none
+
+=== an address of 4 bytes
+fn f(obj) obj {
+b0:
+    v1: address = load4 p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: address = load4 p0`: an address has 8 bytes
+
+=== a load through a Bool
+fn f(bool) i64 {
+b0:
+    v1 = load8 p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = load8 p0`: it's given a Bool where it takes a word
+
+=== a store through a Bool
+fn f(bool) void {
+b0:
+    store8 p0, 1
+    return
+}
+--- gives
+wrong: f: b0: `store8 p0, 1`: a Bool isn't an address
+
+=== a Bool that's stored in 8 bytes
+fn f(bool, obj) void {
+b0:
+    store1 p1, p0
+    store8 p1, p0
+    return
+}
+--- gives
+wrong: f: b0: `store8 p1, p0`: a Bool has 1 byte
+
+=== an exchange with an offset
+fn f(obj) i64 {
+b0:
+    v1 = swap8 p0 + 8, 1
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = swap8 p0 + 8, 1`: it has an imm, and no use for it
+
+=== an exchange that gives an address of 4 bytes
+fn f(obj) obj {
+b0:
+    v1: address = cas4 p0, 1 if 2
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: address = cas4 p0, 1 if 2`: an address has 8 bytes
+
+=== a sum with an imm
+fn f(i64) i64 {
+b0:
+    v1 = add p0, 1 imm 5
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add p0, 1 imm 5`: it has an imm, and no use for it
+
+=== a sum that makes an address and has it second
+fn f(obj, i64) obj {
+b0:
+    v1: address = add p0, p1
+    v2: address = add p1, 8
+    v3: address = add p1, p0
+    return v3
+}
+--- gives
+wrong: f: b0: `v3: address = add p1, p0`: it makes an address of what its a is of, and only its b is one
+
+=== a sum of three
+fn f(i64) i64 {
+b0:
+    v1 = add p0, 1, 2
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add p0, 1, 2`: it's given a value it has no use for
+
+=== a sum of one
+fn f(i64) i64 {
+b0:
+    v1 = add p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = add p0, none`: it takes a value that's none
+
+=== a Bool that's extended with a sign
+fn f(bool) i64 {
+b0:
+    v1 = extend1 signed p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = extend1 signed p0`: a Bool is a word by 1 byte with zeros above it
+
+=== a Bool that's extended from 4 bytes
+fn f(bool) i64 {
+b0:
+    v1 = extend4 p0
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = extend4 p0`: a Bool is a word by 1 byte with zeros above it
+
+=== a choice by a word
+fn f(i64) i64 {
+b0:
+    v1 = select p0, 1, 2
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = select p0, 1, 2`: it's chosen by a word
+
+=== a choice between a Bool and a word
+fn f(bool) i64 {
+b0:
+    v1 = select p0, p0, 2
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = select p0, p0, 2`: it chooses between a Bool and a word, or makes the other
+
+=== a choice between words that's a Bool
+fn f(bool) bool {
+b0:
+    v1: bool = select p0, 1, 2
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: bool = select p0, 1, 2`: it chooses between a Bool and a word, or makes the other
+
+=== an integer of 2 bytes from a float
+fn f(f64) i64 {
+b0:
+    v1 = to_int8 p0 as 2
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = to_int8 p0 as 2`: it makes an integer of 4 or 8 bytes
+
+=== a float made into what it is
+fn f(f64) f64 {
+b0:
+    v1 = to_float8 p0 as 8
+    return v1
+}
+--- gives
+wrong: f: b0: `v1 = to_float8 p0 as 8`: it makes a float of 4 bytes from one of 8, or the other way around
+
+=== a call that's given a word for a Bool
+fn f(i64) void {
+b0:
+    call g(bool p0) void
+    return
+}
+--- gives
+wrong: f: b0: `call g(bool p0) void`: it's given a Bool for a word, or a word for a Bool
+
+=== a call that's given a Bool for a word
+fn f(bool) void {
+b0:
+    call g(i64 p0) void
+    return
+}
+--- gives
+wrong: f: b0: `call g(i64 p0) void`: it's given a Bool for a word, or a word for a Bool
+
+=== a call that's a word where it gives a Bool
+fn f() i64 {
+b0:
+    v1: word = call g() bool
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: word = call g() bool`: it doesn't make what it calls gives
+
+=== a call that's a word where it gives an address
+fn f() i64 {
+b0:
+    v1: word = call g() obj
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: word = call g() obj`: it doesn't make what it calls gives
+
+=== a call that makes something where it gives nothing
+fn f() i64 {
+b0:
+    v1: word = call g() void
+    return v1
+}
+--- gives
+wrong: f: b0: `v1: word = call g() void`: it doesn't make what it calls gives
+
+=== a call of nothing
+fn f() void {
+b0:
+    call ""() void
+    return
+}
+--- gives
+wrong: f: b0: `call ""() void`: what it calls has no name
+
+=== a call through a Bool
+fn f(bool) void {
+b0:
+    call_ptr p0() void
+    return
+}
+--- gives
+wrong: f: b0: `call_ptr p0() void`: it's given a Bool where it takes a word
+
+=== a call with a text after a value
+fn f(i64) void {
+b0:
+    call g(i64 p0, addr "a") void
+    return
+}
+--- gives
+wrong: f: b0: `call g(i64 p0, addr "a") void`: a text that isn't its first argument, or its second after one
+
+=== a call with an argument of a kind that's none
+fn f(i64) void {
+b0:
+    call g(optional p0) void
+    return
+}
+--- gives
+wrong: f: b0: `call g(optional p0) void`: what it calls has a parameter of a kind that's none
+
+=== a call with two results in memory
+fn f(obj) void {
+b0:
+    call g(sret p0, sret p0) void
+    return
+}
+--- gives
+wrong: f: b0: `call g(sret p0, sret p0) void`: what it calls has two results in memory
+
+=== a call that gives an address by a kind only parameters have
+fn f(obj) void {
+b0:
+    call g() addr
+    return
+}
+--- gives
+wrong: f: b0: `v1 = call g() addr`: what it calls has a result of a kind that's none
+
+=== a function that gives a slot
+fn f() slot {
+b0:
+    trap
+}
+--- gives
+wrong: f: the function's signature has a result of a kind that's none
+
+=== a function that's given nothing
+fn f(void) void {
+b0:
+    return
+}
+--- gives
+wrong: f: the function's signature has a parameter of a kind that's none
+
+=== the second word of a call that isn't right before it
+fn f() i64 {
+b0:
+    v1 = call g() optional
+    v2 = add v1, 1
+    v3 = second v1
+    return v3
+}
+--- gives
+wrong: f: b0: `v3 = second v1`: it isn't right after the call it's of
+
+=== the second word of what isn't a call
+fn f() i64 {
+b0:
+    v1 = add 1, 2
+    v2 = second v1
+    return v2
+}
+--- gives
+wrong: f: b0: `v2 = second v1`: it isn't right after the call it's of
+
+=== the second word of a call that gives one
+fn f() i64 {
+b0:
+    v1 = call g() i64
+    v2 = second v1
+    return v2
+}
+--- gives
+wrong: f: b0: `v2 = second v1`: the call gives one word
+
+=== the second word of a call in the block before
+fn f() i64 {
+b0:
+    v1 = call g() optional
+    jump b1
+b1:
+    v2 = second v1
+    return v2
+}
+--- gives
+wrong: f: b1: `v2 = second v1`: it isn't right after the call it's of
+
+=== whether there's a panic, with something before the branch
+fn f() void {
+b0:
+    v1 = unwound
+    v2 = add 1, 2
+    branch v1, b1, b2
+b1:
+    return
+b2:
+    return
+}
+--- gives
+wrong: f: b0: `v1 = unwound`: it isn't right before the Branch that it's for
+
+=== whether there's a panic, with a branch on something else
+fn f(bool) void {
+b0:
+    v1 = unwound
+    branch p0, b1, b2
+b1:
+    return
+b2:
+    return
+}
+--- gives
+wrong: f: b0: `v1 = unwound`: it isn't right before the Branch that it's for
+
+=== whether there was a panic, used later
+fn f() bool {
+b0:
+    v1 = unwound
+    branch v1, b1, b2
+b1:
+    return v1
+b2:
+    return false
+}
+--- gives
+wrong: f: b1: `return v1`: v1 says whether there's a panic now, and is used later
+
+=== whether there's a panic, given to a block
+fn f() bool {
+b0:
+    v1 = unwound
+    branch v1, b1(v1), b2
+b1(v2: bool):
+    return v2
+b2:
+    return false
+}
+--- gives
+wrong: f: b0: `branch v1, b1(v1), b2`: it gives whether there's a panic now to another block
+
+=== nothing returned where there's a result
+fn f() i64 {
+b0:
+    return
+}
+--- gives
+wrong: f: b0: `return`: it takes a value that's none
+
+=== something returned where there's no result
+fn f(i64) void {
+b0:
+    return p0
+}
+--- gives
+wrong: f: b0: `return p0`: it's given a value it has no use for
+
+=== a Bool returned for a word
+fn f(bool) i64 {
+b0:
+    return p0
+}
+--- gives
+wrong: f: b0: `return p0`: it gives a Bool for a word, or a word for a Bool
+
+=== a word returned for a Bool
+fn f(i64) bool {
+b0:
+    return p0
+}
+--- gives
+wrong: f: b0: `return p0`: it gives a Bool for a word, or a word for a Bool
+
+=== one word returned for two
+fn f(i64) optional {
+b0:
+    return p0
+}
+--- gives
+wrong: f: b0: `return p0`: the function gives two words
+
+=== two words returned for one
+fn f(i64) i64 {
+b0:
+    return_two p0, p0
+}
+--- gives
+wrong: f: b0: `return_two p0, p0`: the function gives one word, or none
+
+=== a Bool as one of two words
+fn f(bool) optional {
+b0:
+    return_two p0, 0
+}
+--- gives
+wrong: f: b0: `return_two p0, 0`: it's given a Bool where it takes a word
+
+=== what `text` says of one that's wrong is what's in it
+passes: tidy
+fn f(i64) i64 {
+b0:
+    v1 = add p0, true
+    return v1
+}
+--- gives
+wrong after tidy: f: b0: `v1 = add p0, true`: it's given a Bool where it takes a word
+fn f(i64) i64 {
+b0:
+    v1 = add p0, true
+    return v1
+}
