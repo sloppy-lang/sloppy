@@ -86,12 +86,11 @@ else
     sed 's/^/  | /' "$work/havana.build"
 fi
 
-# Without TZ, the system's zone is where /etc/localtime leads, which is a syscall to find. An offset in another zone looks for it at most once a second, so
-# it takes about as long either way, where looking each time took ten times as long.
+# Without TZ, the system's zone is where /etc/localtime leads, which is a syscall to find, so an offset in another zone looks for it at most once a second.
+# Looking each time took ten times as long. With TZ it isn't looked for at all. The program counts its looks, as how long they take is the machine's to say.
 if build/sloppy build --release -o "$work/lookups" tests/time/lookups.slop >"$work/lookups.build" 2>&1; then
-    with=$(TZ=Europe/Oslo "$work/lookups")
-    without=$(env -u TZ "$work/lookups")
-    check "an offset in another zone takes about as long without TZ as with it: ${without} ns and ${with} ns" [ "$without" -lt $((with * 3 + 50)) ]
+    is "offsets in another zone, without TZ: /etc/localtime is looked at" "once a second at most" "$(env -u TZ "$work/lookups")"
+    is "offsets in another zone, with TZ: /etc/localtime is looked at" "none" "$(TZ=Europe/Oslo "$work/lookups")"
 else
     fail "lookups.slop builds"
     sed 's/^/  | /' "$work/lookups.build"
