@@ -1989,6 +1989,8 @@ void constants(const object::ObjectFile &file, StringMap<Datum> &data) {
             if (auto a = ELFRelocationRef(r).getAddend()) addend = *a; else consumeError(a.takeError());
             list.push_back({r.getOffset(), usable ? name : std::string(), addend});
         }
+        // Whoever goes over a symbol's addresses takes them to be in this order, and nothing in ELF says that they are.
+        llvm::sort(list);
     }
     for (const SymbolRef &symbol : file.symbols()) {
         auto flags = symbol.getFlags();
