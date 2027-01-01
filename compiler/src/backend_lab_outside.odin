@@ -159,11 +159,11 @@ fail :: proc(c: ^Lab_Con, s: Site, why: string) {
 
 // Goes back with nothing if the task is stopping, once what's `held` is let go of.
 @(private = "file")
-unwind :: proc(c: ^Lab_Con, s: Site, held := -1) {
+unwind :: proc(c: ^Lab_Con, s: Site, held: ..int) {
 	if !c.g.tasks || !s.checked do return
 	told := lab_mem_op(&c.b, .And, .I64, lab_con_words(c, "sl_unwound", {}, .I64), lab_mem_const(&c.b, 0xff))
 	on := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, told, 0))
-	if held >= 0 do lab_con_words(c, "lab_release", {held})
+	for object in held do lab_con_words(c, "lab_release", {object})
 	lab_con_zero(c)
 	lab_mem_land(&c.b, on)
 }
@@ -1144,8 +1144,8 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 	for p, i in f.params {
 		if c_struct_of(p.type) != nil || lab_ir_lent_bytes(blocking_param(f, i)) do continue
 		// `Bytes` or `Bytes?` given to the program's own C is handed over as itself, and read as C's `SlBytes` on the pool: they stay
-		// where they are until it's back, as sloppy.h promises.
-		if !runtime && is_c_bytes(p.type) do continue
+		// where they are until it's back, as sloppy.h promises. So does what C takes whole, which is passed on as it is.
+		if !runtime && is_c_bytes(p.type) || blocking_param(f, i).whole do continue
 		t := canon(p.type)
 		// An optional text or handle is a pointer or NULL by the time it's handed over.
 		if t.kind == .Named && t.info == option_info && len(t.args) == 1 {
@@ -1212,7 +1212,7 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 			struct_args(&c, room, use, kinds, &args, true)
 			continue
 		}
-		if !runtime && is_c_bytes(p.type) {
+		if !runtime && is_c_bytes(p.type) && !blocking_param(f, i).whole {
 			bytes := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at[i]), width = 8)
 			if canon(p.type).info != option_info {
 				append(&args, Passed{bytes_of(&c, bytes), 'p'}, Passed{lab_mem_op(&c.b, .Read, .I64, bytes, value = 16, width = 8), 'i'})
@@ -1500,6 +1500,10 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			// A query's rows, which a body holds in a handle whatever they're declared as.
 			if !object do return nil
 			append(&args, Passed{lab_mem_op(&c.b, .Read, .I64, i, value = 16, width = 8), 'p'})
+		case x.whole:
+			// As the program has it, with its length, lent for the call. `None` is NULL there too.
+			if !object || inner != nil && !lab_ref_option(t) do return nil
+			append(&args, Passed{i, 'p'})
 		case sig != nil && x.pointer && lab_ir_lent_bytes(x):
 			// The bytes alone, as C's own functions take them. A `MutBytes` has room for as many as it holds, and C is trusted to write no more.
 			if !object do return nil
@@ -1645,6 +1649,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		objects := make([dynamic]bool, context.temp_allocator)
 		inline_text := make([dynamic]bool, context.temp_allocator) // a `string?`, which a tuple holds whole: see the end
 		ret_text := -1 // a string C returned, copied once every number's been checked
+		held := make([dynamic]int, context.temp_allocator) // what C made, as words, which goes back if the task stops here
 		if returns_struct && thunk != "" {
 			hand_over(&c, thunk, f, args[:], "v", ret_room)
 			append(&parts, -1)
@@ -1667,6 +1672,15 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			append(&parts, -1)
 			append(&objects, true)
 			append(&inline_text, false)
+		} else if sig.ret != nil && sig.whole {
+			// A string or `Bytes` C made with the runtime beside the slots, which is the program's from here on.
+			r := go(&c, thunk, f, name, args[:], "p")
+			option := canon(sig.ret_resolved).info == option_info
+			if !option do not_null(&c, s, r, thunk, null)
+			append(&held, r)
+			append(&parts, r)
+			append(&objects, !option)
+			append(&inline_text, option)
 		} else if sig.ret != nil && lab_ir_slot_text(sig.ret_resolved) {
 			// A string beside the slots, C's own, or one it made that `frees` frees. Off the task's thread only the latter, as it's copied here.
 			if thunk != "" && frees == "" do return nil
@@ -1725,15 +1739,9 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			lab_mem_op(&c.b, .Store, .Void, at, lab_word(&c, handle_of(&c, left, drop)))
 			lab_mem_land(&c.b, none)
 			handles[k] = at
+			append(&held, lab_mem_op(&c.b, .Load, .I64, at))
 		}
-		if len(handles) > 0 && g.tasks && s.checked {
-			// As unwind does, letting go of each.
-			told := lab_mem_op(&c.b, .And, .I64, lab_con_words(&c, "sl_unwound", {}, .I64), lab_mem_const(&c.b, 0xff))
-			on := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, told, 0))
-			for _, at in handles do lab_con_words(&c, "lab_release", {lab_mem_op(&c.b, .Load, .I64, at)})
-			lab_con_zero(&c)
-			lab_mem_land(&c.b, on)
-		} else do unwind(&c, s)
+		unwind(&c, s, ..held[:])
 		// Every number is checked before any record is made, so a panic leaves none behind.
 		if returns_struct do struct_back(&c, s, f, sig.ret_resolved, ret_room, 0, true)
 		for slot in slots {
@@ -1796,6 +1804,13 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	}
 	// An object it made is held before the task can stop.
 	switch {
+	case sig != nil && sig.whole:
+		// A string or `Bytes` C made with the runtime, which is the program's from here on.
+		r := go(&c, thunk, f, name, args[:], "p")
+		unwind(&c, s, r)
+		if ret.info != option_info do not_null(&c, s, r, thunk, null)
+		else if !lab_ref_option(ret) do return nil
+		lab_mem_op(&c.b, .Return, a = r)
 	case !runtime && is_c_bytes(ret) && sig != nil && site.sql == .None:
 		// Room from `sl_bytes_alloc` that becomes the `Bytes` itself, C's `SlBytes` in two registers. It's adopted here, on the task's own thread,
 		// even after a call on the pool: what a task that stops as soon as C is back was given goes back first.

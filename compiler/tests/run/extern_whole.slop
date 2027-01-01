@@ -1,0 +1,71 @@
+// Where a header has `SlString *`, a `checked` block passes a string or `Bytes` as the program has it, with its length and any NUL in it, and
+// `None` as NULL. What C returns as one is the program's own: this runs with leak checking.
+import std/time { Duration }
+
+link "support/extern_whole.c"
+
+extern "support/extern_whole.h" checked {
+  fn whole_length(text: string): int
+  fn whole_reversed(data: Bytes): Bytes
+  fn whole_joined(a: string?, b: string?): string?
+  fn whole_back(text: string): string
+  fn whole_keep(text: string)
+  fn whole_kept(): string?
+  fn whole_before(text: string, mark: string, at: out int): string
+  fn whole_taken(data: Bytes, left: out int): Bytes?
+  blocking fn whole_slow_sum(data: Bytes, more: Bytes?, longest: out int): int
+  fn whole_first(data: Bytes): int
+  type WholeScale = struct { by: float, plus: float, most: float }
+  fn whole_scaled(name: string, scale: WholeScale, value: float): string
+}
+
+extern "support/extern_whole_waits.h" checked {
+  fn whole_after(ms: int): string
+  fn whole_after_beside(ms: int, waited: out int): string?
+}
+
+fn keepOne(n: int) { whole_keep("kept ${n}") }
+
+fn main() {
+  print("${whole_length("a\0b")} ${whole_length("")}") // expect: 3 0
+  print(whole_reversed(Bytes.new([1, 0, 255])).toHex()) // expect: ff0001
+  print(whole_joined(Some("left"), Some(" right")) ?? "nothing") // expect: left right
+  print("${whole_joined(None, Some("right")) ?? "nothing"}, ${whole_joined(None, None) ?? "nothing"}") // expect: right, nothing
+
+  let text = "made ${1 + 1}"
+  print("${whole_back(text)} ${whole_back(text) == text}") // expect: made 2 true
+
+  // C keeps one past the call it was lent for, and hands it over later.
+  print(whole_kept() ?? "nothing") // expect: nothing
+  keepOne(1)
+  keepOne(2)
+  print("${whole_kept() ?? "nothing"}, ${whole_kept() ?? "nothing"}") // expect: kept 2, nothing
+
+  // Beside an `out`.
+  print("${whole_before("name=value", "=")} ${whole_before("name", "=")}") // expect: ("name", 4) ("name", -1)
+  let (some, left) = whole_taken(Bytes.new([1, 2, 3]))
+  print("${some?.toHex() ?? "nothing"} ${left}") // expect: 0102 1
+  let (none, _) = whole_taken(Bytes.new([]))
+  print("${none == None}") // expect: true
+
+  // On the pool, while another task runs.
+  scope s {
+    s.spawn(() => print("meanwhile")) // expect: meanwhile
+    print("${whole_slow_sum(Bytes.new([200, 0, 100]), Some(Bytes.new([1, 2, 3, 4])))}") // expect: (310, 4)
+  }
+  print("${whole_slow_sum(Bytes.new([7]), None)}") // expect: (7, 1)
+
+  // What C makes for a task that's told to stop goes back.
+  scope s {
+    s.spawn(() => print(whole_after(5000)))
+    s.spawn(() => print("${whole_after_beside(5000)}"))
+    sleep(Duration.millis(10))
+    s.cancel()
+  }
+  print("${whole_after(1)} ${whole_after_beside(1)}") // expect: made (Some("made"), 1)
+
+  // One that's only in the header, and one that's called through an entry for its struct.
+  print("${whole_first(Bytes.new([65, 66]))} ${whole_first(Bytes.new([]))}") // expect: 65 -1
+  print("${whole_scaled("a\0b", WholeScale { by: 2.0, plus: 1.0, most: 9.0 }, 30.0).length}") // expect: 5
+  print(whole_scaled("size", WholeScale { by: 2.0, plus: 1.0, most: 9.0 }, 3.0)) // expect: size 7
+}

@@ -287,6 +287,70 @@ fn compress(data: Bytes, level: int = 6): Result<Bytes, Error> {
 
 A `blocking fn` can have all of these. The pool's thread fills each `out` and the buffer while the calling task waits. No other task can change the buffer meanwhile, as a `MutBytes` can't go from one task to another.
 
+## Sloppy's own strings in C
+
+C written for Sloppy can take the program's strings as they are, return new ones, and keep one after the call. `sloppy.h` has their type, `SlString`, and this program's `notebook.h` uses it:
+
+```c from notebook/notebook.h
+SlString *notebook_title(const SlString *note);
+void notebook_keep(SlString *note);
+SlString *notebook_kept(void);
+```
+
+```c from notebook/notebook.c
+static SlString *kept;
+
+SlString *notebook_title(const SlString *note) {
+    const char *end = memchr(note->bytes, '\n', (size_t)note->len);
+    return sl_string_copy(note->bytes, end ? end - note->bytes : note->len);
+}
+
+void notebook_keep(SlString *note) {
+    sl_retain(note);
+    if (kept) sl_release(kept);
+    kept = note;
+}
+
+SlString *notebook_kept(void) {
+    if (kept) sl_retain(kept);
+    return kept;
+}
+```
+
+```slop from notebook/main.slop
+link "notebook.c"
+
+extern "notebook.h" checked {
+  fn notebook_title(note: string): string
+  fn notebook_keep(note: string)
+  fn notebook_kept(): string?
+}
+
+fn main() {
+  print(notebook_kept() ?? "nothing kept")
+  notebook_keep("Shopping\nmilk, bread")
+  print(notebook_title(notebook_kept() ?? ""))
+}
+```
+
+`sloppy run .` printed:
+
+```text
+nothing kept
+Shopping
+```
+
+An `SlString` has its text in `bytes`, and `len` is how many bytes that is. So C sees all of a string, with any NUL in it.
+
+- **What's passed** is lent for the call, and C mustn't change it. C that keeps it calls `sl_retain`, and then `sl_release` when it's done with it.
+- **What's returned** is the program's to release. `sl_string_copy` makes a new string. C that returns one it also keeps calls `sl_retain` first, as `notebook_kept` does.
+- **`Bytes`** are an `SlString` in C too.
+- **`None`** is NULL, for a `string?` or a `Bytes?`, passed or returned.
+- **A `string` has to be valid UTF-8,** and nobody checks the one C returns. `sl_string_copy_valid` copies any bytes, with U+FFFD in place of what isn't valid. Or declare `Bytes`.
+- **A `blocking fn`** can be passed one. It can't keep or return one, as it runs on another thread. Return a `char *` that `frees` frees, or an `SlBytes`.
+
+The declaration is the same whether C takes an `SlString *` or a `char *`, and the compiler reads in the header which one it is. It does that only in a [`checked`](#checking-against-the-header) block.
+
 ## Structs
 
 A struct C passes whole is declared with the fields the program needs, and is a record here:
@@ -447,7 +511,7 @@ main.slop:2:43: error: `write` takes `size_t`, which is `unsigned long` for `siz
 ```
 
 - **A number** passes where every value of its type reaches C as it is. So `cint` passes for a `long`, and `clong` doesn't pass for an `int`, nor `cint` for an `unsigned int`. Any whole number passes for a `bool`, and all but 0 is `true`.
-- **A `string`** passes for a pointer to `char`, `unsigned char` or `void`, `const` or not.
+- **A `string`** passes for a pointer to `char`, `unsigned char` or `void`, `const` or not. It passes for an [`SlString *`](#sloppys-own-strings-in-c) too.
 - **`pointer Bytes`** passes for the same, but only `const`. C that takes a plain `char *` may write there, and a `Bytes` can't change. What C writes into is `pointer MutBytes`, which passes for either.
 - **An `out` or an `inout`** passes for a pointer to its own type, of the same sign.
 - **An opaque type** passes for `T *`, `const T *` and a pointer to `void`.

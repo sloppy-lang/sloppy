@@ -1834,6 +1834,7 @@ kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, n
 		result, _ := lab_ir_macro_spelling(sig.ret_resolved, sig.ret_c_type, u.p.typedefs, true)
 		struct_back := c_struct_of(sig.ret_resolved)
 		if struct_back != nil do result = struct_back.c_name
+		if sig.whole do result = "struct SlString *"
 		results[i] = result
 		formal := make([dynamic]string, context.temp_allocator)
 		actual := make([dynamic]string, context.temp_allocator)
@@ -2053,7 +2054,7 @@ kit_macro_said :: proc(macros: []Lab_IR_Macro, results: []string, said: string) 
 				} else {
 					written := lab_ir_type_written(m.pkg, d.ret, results[i])
 					report(m.pkg.file, ret_at, ret_end, fmt.tprintf("`%s` is a macro in %s that gives `%s`, and this declares `%s`, which is `%s` in C", name, header, returned, written, results[i]),
-					       lab_ir_write_help({returned, returned}))
+					       strings.contains(returned, "struct SlString *") ? lab_ir_macro_result_help(returned) : lab_ir_write_help({returned, returned}))
 				}
 			} else {
 				report(m.pkg.file, d.pos, end, fmt.tprintf("`%s` is a macro in %s, and what it expands to doesn't take what this declares", name, header),
@@ -2066,6 +2067,7 @@ kit_macro_said :: proc(macros: []Lab_IR_Macro, results: []string, said: string) 
 
 // What to write for what a macro gives in a `checked` block: the type that's C's, or what one is where there's none to name.
 lab_ir_macro_result_help :: proc(returned: string) -> string {
+	if strings.contains(returned, "struct SlString *") do return "Call it from a `static inline` function, in a header of your own, and declare that one. A macro has no types, so it can't return an `SlString *`."
 	if written := lab_ir_type_for({returned, returned}); written != "" do return fmt.tprintf("In a `checked` block what C gives back is declared: write `: %s`, C's `%s`.", written, returned)
 	return fmt.tprintf("In a `checked` block what C gives back is declared: declare a result that's C's `%s`.", returned)
 }

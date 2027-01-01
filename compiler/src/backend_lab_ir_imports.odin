@@ -709,6 +709,18 @@ lab_ir_byte_pointer :: proc(canon: string) -> bool {
 	return false
 }
 
+// Whether C has a string or `Bytes` as the program has it, with its length, an `SlString *`, where a declaration says `string`, `Bytes` or
+// either with a `?`. It's lent going in, and may be `const` there, and the program's own coming out, with NULL for `None` both ways. Only a
+// `checked` block goes by it, as only there is it known that C and the declaration mean the same.
+lab_ir_c_takes_whole :: proc(t: ^Type, c_type: Lab_IR_C_Type, result: bool) -> bool {
+	switch lab_ir_unrestricted(c_type.canon) {
+	case "struct SlString *":
+	case "const struct SlString *": if result do return false
+	case: return false
+	}
+	return is_c_bytes(t) || lab_ir_slot_text(t)
+}
+
 // Does one Sloppy parameter or result agree with what the header says?
 // Returns the C type an unchecked declaration must be converted through.
 lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, result: bool, typedefs: map[string]string) -> (through: string, why: string) {
@@ -836,6 +848,16 @@ lab_ir_macro_spelling :: proc(t: ^Type, c_type: string, typedefs: map[string]str
 	return "", false
 }
 
+// What to do about C that has a string as the program has it, in a block that isn't `checked`.
+@(private = "file")
+lab_ir_whole_help :: proc(header: string) -> string {
+	return tprintf("Write `extern \"%s\" checked {{ ... }}`. The whole block is then compared with the header.", header)
+}
+
+// The header a declaration's block names, or where there's none, what's prepared.
+@(private = "file")
+header_named :: proc(d: ^Fn_Decl, prepared: string) -> string {return d.c_header != "" ? d.c_header : prepared}
+
 // Check one declaration against the prepared facts, used or not. An
 // unchecked declaration gets the signature the IR call is lowered from.
 lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -> string {
@@ -906,7 +928,7 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 	fact, found := p.facts[name]
 	if !found {
 		// The block's header, where what's prepared is a C file the package links.
-		named := d.c_header != "" ? d.c_header : header
+		named := header_named(d, header)
 		return lab_ir_mistake(pkg, d.pos, d.pos.offset + len(d.name), tprintf("`%s` isn't declared in %s, so there's nothing to call", name, named),
 		                      tprintf("Check the name against %s, or declare it there.", named))
 	}
@@ -978,7 +1000,8 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 		}
 		ret_struct := sig.ret != nil && c_struct_of(sig.ret_resolved) != nil
 		ret_float := lab_ir_slot_float(sig.ret_resolved) && sig.ret_c_type != "float" && sig.ret_c_type != "double"
-		if outs && sig.ret != nil && !lab_ir_slot_number(sig.ret_resolved) && !lab_ir_slot_text(sig.ret_resolved) && !ret_struct && !ret_float {
+		ret_whole := lab_ir_c_takes_whole(sig.ret_resolved, fact.result, true)
+		if outs && sig.ret != nil && !lab_ir_slot_number(sig.ret_resolved) && !lab_ir_slot_text(sig.ret_resolved) && !ret_struct && !ret_float && !ret_whole {
 			return lab_ir_import_error(pkg, d.pos, name, "what's supported is `out` slots beside a number, a string, a struct or a float C returns, or none, so far")
 		}
 	}
@@ -998,6 +1021,23 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 			why = ""
 		} else if why == "" {
 			if _, passable := lab_ir_struct_result(use); !passable do entry = tprintf("%s returns `%s`, which C gives back in two registers, and that isn't supported yet; pass it in an `out`", fact.at, type_name(ret))
+		}
+	} else if returned := lab_ir_unrestricted(fact.result.canon); (returned == "struct SlString *" || returned == "const struct SlString *") && (is_c_bytes(ret) || lab_ir_slot_text(ret)) {
+		returns := tprintf("`%s` returns %s in %s", name, lab_ir_c_said(fact.result), fact.at)
+		said = true
+		switch {
+		case !checked:
+			lab_ir_mistake(pkg, ret_at, ret_end, tprintf("%s, and only a `checked` block can take one", returns), lab_ir_whole_help(header_named(d, header)))
+		case !lab_ir_c_takes_whole(ret, fact.result, true):
+			lab_ir_mistake(pkg, ret_at, ret_end, tprintf("%s, and the program needs one of its own", returns), "Return an `SlString *`. If C keeps it too, call `sl_retain` on it first.")
+		case d.is_blocking:
+			lab_ir_mistake(pkg, ret_at, ret_end, tprintf("%s, and a `blocking` function can't return one", returns),
+			               lab_ir_slot_text(ret) ? tprintf("Return a `char *`, and name what frees it, as in `%s frees free`. A `blocking` function runs on a thread that can't make the program's strings.", lab_ir_type_written(pkg, ret_te, type_name(ret))) :
+			               "Return an `SlBytes` from `sl_bytes_alloc`. A `blocking` function runs on a thread that can't make the program's `Bytes`.")
+		case sig.frees.text != "":
+			lab_ir_mistake(pkg, sig.frees.pos, sig.frees.end, tprintf("%s, and `%s` can't free one", returns, sig.frees.text),
+			               tprintf("Leave out `frees %s`. The program lets go of this string itself.", sig.frees.text))
+		case: said, sig.whole = false, true
 		}
 	} else {
 		result := fact.result
@@ -1089,7 +1129,11 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 				want := sig.params[i].frees.text != "" ? "char **" : "const char **"
 				if given.canon != want {
 					said = true
-					help := given.canon == "char **" ? "C makes that string for the caller: say what frees it, as `out string frees free`." : ""
+					help := ""
+					switch given.canon {
+					case "char **": help = "C makes that string for the caller: say what frees it, as `out string frees free`."
+					case "struct SlString **": help = "Return the string from the function instead. In an `out`, C can only leave a `char *`."
+					}
 					lab_ir_mistake(pkg, x_at, x_end, tprintf("%s, and this `%s` gives it %s", takes_what, x_written, lab_ir_a(want)), help)
 				}
 				continue
@@ -1112,6 +1156,9 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 			// Outside a `checked` block it goes to a pointer to anything, as samples or pixels do.
 			if checked || !strings.has_suffix(given.canon, "*") do problem = lab_ir_lent_agrees(t, given.canon, checked)
 			mistake, help = lab_ir_lent_mistake(problem, takes_what, x_written)
+			if lab_ir_c_takes_whole(t, given, false) {
+				mistake, help = tprintf("%s, and this `%s` gives it only the bytes", takes_what, x_written), tprintf("Write `%s`, without `pointer`.%s", lab_ir_type_written(pkg, x_type), checked ? "" : tprintf(" %s", lab_ir_whole_help(header_named(d, header))))
+			}
 		} else if c_struct_of(t) != nil {
 			how := Lab_IR_Lent.Value
 			if sig != nil do how = sig.params[i].pointer ? .Pointer : sig.params[i].kind == .Plain ? .Value : .Slot
@@ -1127,6 +1174,9 @@ lab_ir_check_prepared :: proc(pkg: ^Package, d: ^Fn_Decl, p: ^Lab_IR_Prepared) -
 				ints, floats := lab_c_registers()
 				if _, passable := lab_ir_struct_words(use, &ints, &floats); !passable do entry = tprintf("%s argument %d is `%s`, and passing that by value isn't supported yet; pass a `pointer %s`", fact.at, i + 1, type_name(t), type_name(t))
 			}
+		} else if x_kind == .Plain && lab_ir_c_takes_whole(t, given, false) {
+			if checked do sig.params[i].whole = true
+			else do mistake, help = tprintf("%s, and only a `checked` block can pass one", takes_what), lab_ir_whole_help(header_named(d, header))
 		} else {
 			converts: string
 			x_c := sig != nil ? sig.params[i].c_type : ""
@@ -1225,6 +1275,7 @@ lab_ir_entry_param :: proc(x: Extern_Param, typedefs: map[string]string, checked
 	}
 	if slot && lab_ir_slot_text(x.resolved) do return x.frees.text != "" ? "char **" : "const char **", false, x.kind == .Out
 	if x.pointer do return "", false, false
+	if x.whole do return "struct SlString *", false, true
 	formal, ok = lab_ir_macro_spelling(x.resolved, x.c_type, typedefs, false)
 	return slot ? tprintf("%s *", formal) : formal, false, ok
 }
@@ -1243,7 +1294,7 @@ lab_ir_through_entry :: proc(pkg: ^Package, d: ^Fn_Decl, f: ^Fn_Info, p: ^Lab_IR
 	}
 	ret := sig != nil ? sig.ret_resolved : f.ret
 	if c_struct_of(ret) != nil do by_address = true
-	else do lab_ir_macro_spelling(ret, sig != nil ? sig.ret_c_type : "", p.typedefs, true) or_return
+	else if sig == nil || !sig.whole do lab_ir_macro_spelling(ret, sig != nil ? sig.ret_c_type : "", p.typedefs, true) or_return
 	if sig == nil {
 		made := new(Extern_Sig)
 		made.header, made.ret, made.ret_resolved = d.c_header, d.ret, f.ret

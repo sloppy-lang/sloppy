@@ -175,7 +175,7 @@ a_drop_no_block_declares_is_held_to_the_header :: proc(t: ^testing.T) {
 		 wants = {"main.slop:2:34: error: `Thing` drops with `takes_number`, which takes `int` in thing.h:6, and a `Thing` is `thing_t *`", "  help: What drops a `Thing` takes one `thing_t *` and returns nothing or a number."}},
 		{name = "thing_drops_takes_other", run = false, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops takes_other\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
-		 wants = {"main.slop:2:34: error: `Thing` drops with `takes_other`, which takes `other_t *`, which is `struct other_t *` in thing.h:7, and a `Thing` is `thing_t *`", "  help: What drops a `Thing` takes one `thing_t *` and returns nothing or a number."}},
+		 wants = {"main.slop:2:34: error: `Thing` drops with `takes_other`, which takes `other_t *` in thing.h:7, and a `Thing` is `thing_t *`", "  help: What drops a `Thing` takes one `thing_t *` and returns nothing or a number."}},
 		{name = "thing_drops_takes_two", run = false, main = "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops takes_two\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n",
 		 files = {{"thing.h", "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"}},
 		 wants = {"main.slop:2:34: error: `Thing` drops with `takes_two`, and in thing.h:8 that takes 2 parameters, more than the one `Thing`, so there's nothing to pass it for the rest", "  help: Write a small C helper that takes one and calls `takes_two` with the rest, and drop with that."}},
@@ -232,7 +232,7 @@ a_drop_no_block_declares_says_what_is_wrong :: proc(t: ^testing.T) {
 		 wants = {"main.slop:2:28: error: `T` drops with `thing_free_missing`, which d.h:8 declares and nothing that's linked defines", "  help: `link` the C file or the library that has it."}},
 		{name = "d_thing_free_ret_checked", run = false, main = "extern \"d.h\" checked {\n  type T = \"thing *\" drops thing_free_ret\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}\nfn main() {\n  let t = thing_new() else { return }\n  print(\"${thing_n(t)}\")\n}\n",
 		 files = {{"d.h", "#include <stdlib.h>\ntypedef struct thing { int n; } thing;\nstatic inline thing *thing_new(void) { return calloc(1, sizeof(thing)); }\nstatic inline int thing_n(const thing *t) { return t->n; }\nstatic inline void thing_free2(thing *t, int flags) { (void)flags; free(t); }\nstatic inline thing *thing_free_ret(thing *t) { free(t); return NULL; }\nstatic inline int thing_free_int(thing *t) { free(t); return 0; }\nvoid thing_free_missing(thing *t);\n#define thing_free_macro(t) free(t)\n"}},
-		 wants = {"main.slop:2:28: error: `thing_free_ret` can't drop a `T`: in d.h:6 it returns `thing *`, which is `struct thing *`, and what a drop returns is thrown away, so a pointer it returned would never be freed", "  help: Write a small C helper that calls `thing_free_ret` and returns nothing, and drop with that."}},
+		 wants = {"main.slop:2:28: error: `thing_free_ret` can't drop a `T`: in d.h:6 it returns `thing *`, and what a drop returns is thrown away, so a pointer it returned would never be freed", "  help: Write a small C helper that calls `thing_free_ret` and returns nothing, and drop with that."}},
 	})
 }
 
@@ -294,6 +294,33 @@ what_a_struct_keeps_whole_is_a_struct :: proc(t: ^testing.T) {
 		{name = "k_whole_array_checked", run = false, main = "extern \"k.h\" checked {\n  type A = struct \"arr_t\" { .. }\n  fn arr_set(a: inout A)\n}\nfn main() {\n  print(\"${debug(arr_set(A {}))}\")\n}\n",
 		 files = {{"k.h", "typedef struct thing { int n; } thing;\ntypedef int arr_t[4];\nstatic inline void arr_set(arr_t a) { a[0] = 5; }\ntypedef union { int i; float f; } un_t;\ntypedef enum { EA, EB } en_t;\nstatic inline void un_set(un_t *u, int i) { u->i = i; }\nstatic inline int un_get(const un_t *u) { return u->i; }\nstatic inline int en_get(en_t e) { return (int)e; }\nstatic inline int thing_get(thing *t) { return t ? t->n : -1; }\nstatic inline int int_get(int i) { return i; }\n"}},
 		 wants = {"main.slop:2:8: error: `A` keeps C's `arr_t` whole, with `..`, and k.h makes that type an array: C passes one as a pointer to its first item, never by value", "  help: Declare the struct it's an array of, by that struct's own name in C, as `type A = struct \"...\" { .. }`. Passed as `pointer`, `out` or `inout`, it's what C's functions take."}},
+	})
+}
+
+// C that's given the program's own strings, and returns some, for the test below.
+@(private = "file")
+WHOLE_H :: "#include \"sloppy.h\"\nint64_t take(const SlString *text);\nSlString *make(void);\nconst SlString *lend(void);\nvoid left(SlString **text);\nvoid let_go(const char *text);\n"
+@(private = "file")
+WHOLE_C :: "#include \"lib.h\"\nint64_t take(const SlString *text) { return text->len; }\nSlString *make(void) { return sl_string_copy(\"made\", 4); }\nconst SlString *lend(void) { return NULL; }\nvoid left(SlString **text) { *text = NULL; }\nvoid let_go(const char *text) { (void)text; }\n"
+
+@(test)
+a_string_c_takes_whole_is_held_to_the_header :: proc(t: ^testing.T) {
+	files := [][2]string{{"lib.h", WHOLE_H}, {"lib.c", WHOLE_C}}
+	externs_said(t, "whole", {
+		{name = "whole_unchecked", run = false, main = "link \"lib.c\"\nextern \"lib.h\" {\n  fn take(text: string): int\n  fn make(): string?\n}\nfn main() { }\n", files = files,
+		 wants = {"main.slop:3:11: error: `take` takes `const SlString *` for `text` in lib.h:2, and only a `checked` block can pass one", "  help: Write `extern \"lib.h\" checked { ... }`. The whole block is then compared with the header.", "main.slop:4:14: error: `make` returns `SlString *` in lib.h:3, and only a `checked` block can take one"}},
+		{name = "whole_wrong", run = false, main = "link \"lib.c\"\nextern \"lib.h\" checked {\n  fn take(text: int): int\n  fn make(): bool\n  fn lend(): string\n  fn left(text: out string)\n}\nfn main() { }\n", files = files,
+		 wants = {"main.slop:3:11: error: `take` takes `const SlString *` for `text` in lib.h:2, and this declares `int`, which is `int64_t` in C", "main.slop:4:14: error: `make` returns `SlString *` in lib.h:3, and this declares `bool`", "  help: Write `string` for it, or `Bytes` if it isn't text.", "main.slop:5:14: error: `lend` returns `const SlString *` in lib.h:4, and the program needs one of its own", "  help: Return an `SlString *`. If C keeps it too, call `sl_retain` on it first.", "main.slop:6:11: error: `left` takes `SlString **` for `text` in lib.h:5, and this `out string` gives it a `const char **`", "  help: Return the string from the function instead. In an `out`, C can only leave a `char *`."}},
+		{name = "whole_lent", run = false, main = "link \"lib.c\"\nextern \"lib.h\" checked {\n  fn take(text: pointer Bytes): int\n  fn make()\n}\nfn main() { }\n", files = files,
+		 wants = {"main.slop:3:11: error: `take` takes `const SlString *` for `text` in lib.h:2, and this `pointer Bytes` gives it only the bytes", "  help: Write `Bytes`, without `pointer`.", "main.slop:4:6: error: `make` returns `SlString *` in lib.h:3, and this declares no result, so what it returns would be dropped", "  help: In a `checked` block what C returns is declared: write `: string`, C's `SlString *`."}},
+		{name = "whole_blocking", run = false, main = "link \"lib.c\"\nextern \"lib.h\" checked {\n  blocking fn make(): string\n}\nfn main() { }\n", files = files,
+		 wants = {"main.slop:3:23: error: `make` returns `SlString *` in lib.h:3, and a `blocking` function can't return one", "  help: Return a `char *`, and name what frees it, as in `string frees free`. A `blocking` function runs on a thread that can't make the program's strings."}},
+		{name = "whole_blocking_bytes", run = false, main = "link \"lib.c\"\nextern \"lib.h\" checked {\n  blocking fn make(): Bytes?\n}\nfn main() { }\n", files = files,
+		 wants = {"main.slop:3:23: error: `make` returns `SlString *` in lib.h:3, and a `blocking` function can't return one", "  help: Return an `SlBytes` from `sl_bytes_alloc`. A `blocking` function runs on a thread that can't make the program's `Bytes`."}},
+		{name = "whole_frees", run = false, main = "link \"lib.c\"\nextern \"lib.h\" checked {\n  fn let_go(text: string)\n  fn make(): string frees let_go\n}\nfn main() { }\n", files = files,
+		 wants = {"main.slop:4:27: error: `make` returns `SlString *` in lib.h:3, and `let_go` can't free one", "  help: Leave out `frees let_go`. The program lets go of this string itself."}},
+		{name = "whole_macro", run = false, main = "extern \"mac.h\" checked {\n  fn MADE(): string\n}\nfn main() { print(MADE()) }\n", files = {{"mac.h", "#include \"sloppy.h\"\n#define MADE() sl_string_copy(\"made\", 4)\n"}},
+		 wants = {"main.slop:2:14: error: `MADE` is a macro in mac.h that gives `struct SlString *`, and this declares `string`, which is `const char *` in C", "  help: Call it from a `static inline` function, in a header of your own, and declare that one. A macro has no types, so it can't return an `SlString *`."}},
 	})
 }
 

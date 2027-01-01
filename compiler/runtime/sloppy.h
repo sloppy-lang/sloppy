@@ -118,6 +118,18 @@ typedef struct SlObj {
     void (*drop)(struct SlObj *);
 } SlObj;
 
+/*
+ * A `string` or `Bytes` as a program has it, which C is given where the header of a `checked` block takes `SlString *`. There's a 0 after its `len` bytes, and
+ * there can be others among them. A `string?` or a `Bytes?` is NULL for `None`.
+ *
+ * Given: it's lent for the call, and C mustn't change it. C that keeps it calls `sl_retain`, and `sl_release` once it's done with it.
+ *
+ * Returned: it's the program's to release. `sl_string_copy` makes a new one. `sl_string_take` makes one of a block from `malloc`, which then belongs to it, and
+ * the 0 after the bytes has to be there already. A `string` has to be valid UTF-8, and nobody checks that of one that C returns: `sl_string_copy_valid` copies
+ * any bytes, with U+FFFD in place of what isn't valid.
+ *
+ * All of this is for the thread that called C, and not for one that C starts or one of the blocking pool's, as nothing there can count the program's objects.
+ */
 typedef struct SlString {
     SlObj h;
     int64_t len;

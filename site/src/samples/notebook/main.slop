@@ -1,0 +1,13 @@
+link "notebook.c"
+
+extern "notebook.h" checked {
+  fn notebook_title(note: string): string
+  fn notebook_keep(note: string)
+  fn notebook_kept(): string?
+}
+
+fn main() {
+  print(notebook_kept() ?? "nothing kept")
+  notebook_keep("Shopping\nmilk, bread")
+  print(notebook_title(notebook_kept() ?? ""))
+}

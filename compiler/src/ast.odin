@@ -281,6 +281,7 @@ Extern_Param :: struct {
 	// Filled in by the checker.
 	resolved:  ^Type,
 	source:    int, // which of these `length_of` names
+	whole:     bool, // C takes the string or `Bytes` as the program has it, an `SlString *`. The header says so: see lab_ir_c_takes_whole
 }
 
 // A C function as its header has it: every parameter C takes, where `Fn_Decl.args` has only what a caller passes, and what comes back
@@ -295,6 +296,7 @@ Extern_Sig :: struct {
 	frees_fn: ^Fn_Info,
 	checked:  bool, // its block is `checked`, so the C compiler compares it with the header
 	is_const: bool, // `const NAME: T`: read, not called
+	whole:    bool, // what comes back is a string or `Bytes` as the program has it, which is the program's from then on: see lab_ir_c_takes_whole
 	header:   string,
 	runtime:  bool, // a library's that takes the runtime's own strings
 }

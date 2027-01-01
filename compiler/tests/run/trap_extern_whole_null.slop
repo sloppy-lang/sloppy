@@ -1,0 +1,13 @@
+// C that returns no string says so in its declaration, with `string?`. A `checked` block can't tell from the header that it might.
+link "support/extern_whole.c"
+
+extern "support/extern_whole.h" checked {
+  fn whole_joined(a: string?, b: string?): string
+}
+
+fn main() {
+  print(whole_joined(Some("a"), None)) // expect: a
+  print(whole_joined(None, None)) // expect-stderr: trap_extern_whole_null.slop:10: panic: whole_joined returned NULL, but its `extern` declaration doesn't say it can be empty
+  print("not reached")
+}
+// expect-exit: 101

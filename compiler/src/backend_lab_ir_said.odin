@@ -41,7 +41,9 @@ lab_ir_c_spelled :: proc(c_type: Lab_IR_C_Type) -> string {
 lab_ir_c_said :: proc(c_type: Lab_IR_C_Type) -> string {
 	spelled := lab_ir_c_spelled(c_type)
 	canon := lab_ir_unrestricted(c_type.canon)
-	if spelled == "" || spelled == canon do return tprintf("`%s`", canon)
+	// Nor is `SlString *` any clearer for being `struct SlString *`.
+	untagged, _ := strings.remove_all(canon, "struct ", context.temp_allocator)
+	if spelled == "" || spelled == canon || spelled == untagged do return tprintf("`%s`", spelled == "" ? canon : spelled)
 	return tprintf("`%s`, which is `%s`", spelled, canon)
 }
 
@@ -68,7 +70,7 @@ lab_ir_type_for :: proc(c_type: Lab_IR_C_Type) -> string {
 	case "double": return "float"
 	case "float": return "f32"
 	case "bool": return "bool"
-	case "const char *": return "string"
+	case "const char *", "struct SlString *": return "string"
 	case "unsigned": return "cuint"
 	}
 	return ""
@@ -120,6 +122,9 @@ lab_ir_typedef_named :: proc(c_type: Lab_IR_C_Type, typedefs: map[string]string 
 lab_ir_write_help :: proc(c_type: Lab_IR_C_Type, out := "", typedefs: map[string]string = nil) -> string {
 	if local, named := lab_ir_typedef_named(c_type, typedefs); named != "" {
 		return tprintf("Name it as the header does, with `type %s = int \"%s\"` in the block, and write `%s%s` for it.", local, named, out, local)
+	}
+	switch lab_ir_unrestricted(c_type.canon) {
+	case "struct SlString *", "const struct SlString *": return "Write `string` for it, or `Bytes` if it isn't text."
 	}
 	type := lab_ir_type_for(c_type)
 	if type == "" do return ""
