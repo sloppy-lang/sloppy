@@ -450,11 +450,6 @@ LAB_LL_NOT_HERE :: "isn't available in a build for WebAssembly, as the playgroun
 lab_ll_library_of :: proc(p: ^Lab_IR_Program, name: string) -> string {
 	for key, signatures in p.gen.ir_only.bundles do if key != "prelude" && name in signatures do return key
 	for pkg in c.packages do if pkg.lib != nil && pkg.ast != nil do for d in pkg.ast.fns do if d.is_extern && p.gen.ir_only.imports[d] == name do return pkg.lib.name
-	for lib in LIBRARIES {
-		if lib.c_name == "" do continue
-		prefix := strings.has_prefix(lib.c_name, "sl_") ? lib.c_name : tprintf("sl_%s", lib.c_name)
-		if strings.has_prefix(name, tprintf("%s_", prefix)) do return lib.name
-	}
 	for lib in LIBRARIES do if strings.has_prefix(name, tprintf("sl_%s_", lib.name)) do return lib.name
 	return ""
 }

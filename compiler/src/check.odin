@@ -1859,7 +1859,7 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 	// A library that takes the runtime's strings gets `Bytes` as their underlying form, with the length, and can return a `Bytes?` as it does a `string?`,
 	// with NULL for `None`. Any other gets an `SlBytes`, the bytes and their length, and can be given or return a `Bytes?` too.
 	lib := find_library(f.library)
-	keeps_length := lib != nil && (lib.on_tasks || lib.lends_strings)
+	keeps_length := lib != nil && lib.on_tasks
 	is_bytes :: proc(t: ^Type, keeps_length: bool, returning := false) -> bool {
 		t := prune(t)
 		if (!keeps_length || returning) && t.kind == .Named && t.info == option_info do t = prune(t.args[0])

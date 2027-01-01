@@ -248,8 +248,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	}
 	// User declarations can have no c_sig or extra slots for lengths and
 	// out parameters. Only the actual Sloppy arguments cross the IR boundary.
-	adapted := lab_adapted_extern(f) || !is_sql_pkg(f.pkg) && f.pkg.lib != nil && f.pkg.lib.lends_strings && lab_ir_bundled(f)
-		if !adapted && (d.is_blocking || sig == nil || !sig.checked || sig.is_const || sig.ret_c_type != "" ||
+	adapted := lab_adapted_extern(f)
+	if !adapted && (d.is_blocking || sig == nil || !sig.checked || sig.is_const || sig.ret_c_type != "" ||
 	             sig.frees.text != "" || n != len(sig.params)) {
 		return 0, false
 	}

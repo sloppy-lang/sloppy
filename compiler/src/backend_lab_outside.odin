@@ -1146,12 +1146,12 @@ blocking_fields :: proc(f: ^Fn_Info) -> (at, width: []int, size: int) {
 }
 
 // The call itself, from what it's handed, on whichever thread that is. Only for what's passed on as it is.
-lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copied, runtime: bool) -> ^Lab_Function {
+lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copied: bool) -> ^Lab_Function {
 	if !plain(g, f) do return nil
 	ret := blocking_ret(f)
 	inner := ret.kind == .Named && ret.info == option_info ? canon(ret.args[0]) : nil
 	outside := ret.kind == .Named && ret.info.kind == .Foreign || inner != nil && inner.kind == .Named && inner.info.kind == .Foreign
-	made_bytes := !runtime && is_c_bytes(ret)
+	made_bytes := is_c_bytes(ret)
 	// A C struct, in a build, is room on the task's stack the pool is handed the address of. See lab_con_extern.
 	facts := lab_ir_facts_of(g)
 	ret_struct := c_struct_of(ret) != nil
@@ -1162,14 +1162,14 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 		if c_struct_of(p.type) != nil || lab_ir_lent_bytes(blocking_param(f, i)) do continue
 		// `Bytes` or `Bytes?` given to the program's own C is handed over as itself, and read as C's `SlBytes` on the pool: they stay
 		// where they are until it's back, as sloppy.h promises. So does what C takes whole, which is passed on as it is.
-		if !runtime && is_c_bytes(p.type) || blocking_param(f, i).whole do continue
+		if is_c_bytes(p.type) || blocking_param(f, i).whole do continue
 		t := canon(p.type)
 		// An optional text or handle is a pointer or NULL by the time it's handed over.
 		if t.kind == .Named && t.info == option_info && len(t.args) == 1 {
 			inner := canon(t.args[0])
 			if inner.kind == .Prim && inner.prim == .String || is_handle(inner) || lab_raw_pointer(inner) do continue
 		}
-		if t.kind != .Prim && !is_handle(t) && !lab_raw_pointer(t) && !runtime || c_struct_of(t) != nil do return nil
+		if t.kind != .Prim && !is_handle(t) && !lab_raw_pointer(t) || c_struct_of(t) != nil do return nil
 	}
 	at, width, size := blocking_fields(f)
 	c: Lab_Con
@@ -1229,7 +1229,7 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 			struct_args(&c, room, use, kinds, &args, true)
 			continue
 		}
-		if !runtime && is_c_bytes(p.type) && !blocking_param(f, i).whole {
+		if is_c_bytes(p.type) && !blocking_param(f, i).whole {
 			bytes := lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(at[i]), width = 8)
 			if canon(p.type).info != option_info {
 				append(&args, Passed{bytes_of(&c, bytes), 'p'}, Passed{lab_mem_op(&c.b, .Read, .I64, bytes, value = 16, width = 8), 'i'})
@@ -1408,7 +1408,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	runtime := f.decl.c_sig != nil && f.decl.c_sig.runtime
 	if lab_ir_bundled(f) {
 		lib := find_library(f.library)
-		runtime = lib != nil && (lib.on_tasks || lib.lends_strings) || f.library == "prelude"
+		runtime = lib != nil && lib.on_tasks || f.library == "prelude"
 	} else if !adapted && f.decl.c_sig == nil do return nil
 	args := make([dynamic]Passed, context.temp_allocator)
 	sig := f.decl.c_sig

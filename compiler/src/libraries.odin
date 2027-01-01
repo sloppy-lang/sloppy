@@ -7,7 +7,7 @@ import "core:strings"
 
 import sql "../sql"
 
-// What `import` can name. A library is a .slop file, plus optional C (compiled once at -O2) and pkg-config packages.
+// What `import` can name. A library is a .slop file, whose C is beside it.
 Library :: struct {
 	// What `import std/NAME` writes. One that belongs to another library is under that one's name, as `queue/admin` would be the queue's admin routes, and
 	// its entry comes right after that one's. It isn't part of it: it's a package of its own, called `admin` where it's imported, as a project's
@@ -25,6 +25,7 @@ Library :: struct {
 	// Appended to `slop` in a program that also imports another library. Declaring something again replaces it, and `previous(...)` in the new one calls the
 	// old one. So what only that combination needs costs other programs nothing, which a branch couldn't promise for a field or a parameter.
 	with:   []With,
+	// Only for a library whose C is the database drivers', as `dynamicsql`'s is. Any other names its C with `link`, as a program does.
 	// The C file and header are `c_name`.c and .h in the cache. The cache is on the include path ahead of the system's, so a
 	// name like `time` would replace libc's <time.h>.
 	c_name: string,
@@ -35,8 +36,6 @@ Library :: struct {
 	// Written against the scheduler: it's only built if the program reaches tasks, and it runs on a task's stack. Its `extern`
 	// functions take the runtime's types: strings are `SlString *`, lent going in and owned coming out, so text with NUL bytes survives.
 	on_tasks: bool,
-	// Strings passed as with `on_tasks`, in a library that doesn't need the scheduler.
-	lends_strings: bool,
 	// The library its types are shown as part of, which gives them under the same names: `httpstatus.Status` is `http.Status` in a message and
 	// in `sloppy doc`, which documents it there. For what two libraries share that can't be in either, as one imports the other. Only other
 	// libraries import one of these: to a program it isn't a library, and nothing lists it. See `importable`.

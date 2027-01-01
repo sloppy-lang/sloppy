@@ -654,18 +654,16 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		helper = lab_con_format(p.gen, call, t)
 	} else if ext, ok := p.gen.lab_externs[name]; ok {
 		if f := ext.f; f.decl.is_blocking && p.gen.tasks && f not_in p.gen.lab_blocking {
-			own := lab_ir_own_import(p.gen, f)
-			if !lab_ir_bundled(f) && !own do return "unsupported blocking import"
+			if !lab_ir_bundled(f) && !lab_ir_own_import(p.gen, f) do return "unsupported blocking import"
 			// Text C gives back is copied on the thread that called it.
-			runtime := !own && f.pkg.lib.lends_strings
 			ret := canon(f.ret)
 			// What `frees` names frees C's own, so that's what comes back, and it's copied and freed on the task's thread: see lab_con_extern.
 			freed := f.decl.c_sig != nil && f.decl.c_sig.frees_fn != nil
-			copied := !runtime && !freed && (ret.kind == .Prim && ret.prim == .String ||
-			                                 ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim)
+			copied := !freed && (ret.kind == .Prim && ret.prim == .String ||
+			                     ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim)
 			// `T.f` and `f` can both be the same C function, with a thunk each.
 			thunk_name := f.decl.owner != "" ? aprintf("lab_blocking_%s_%s", f.decl.owner, f.name) : aprintf("lab_blocking_%s", f.name)
-			thunk := lab_con_blocking(p.gen, thunk_name, f, ext.name, copied, runtime)
+			thunk := lab_con_blocking(p.gen, thunk_name, f, ext.name, copied)
 			if thunk == nil do return aprintf("unsupported blocking import `%s`", f.name)
 			append(entries, thunk^)
 			p.gen.lab_blocking[f] = thunk.name
