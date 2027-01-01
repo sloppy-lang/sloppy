@@ -874,7 +874,8 @@ struct Writer {
                 if (!known) {
                     auto *made = new GlobalVariable(module, ir.getInt8Ty(), false,
                         ins.value == 1 ? GlobalValue::ExternalWeakLinkage : GlobalValue::ExternalLinkage, nullptr, ins.text[0]);
-                    if (ins.value == 2) made->setThreadLocalMode(GlobalValue::InitialExecTLSModel);
+                    // The runtime's, which is in the program itself. In a library, or for a variable of one, the linker would refuse this.
+                    if (ins.value == 2) made->setThreadLocalMode(GlobalValue::LocalExecTLSModel);
                     known = made;
                 }
                 v = ins.value == 2 ? (Value *)ir.CreateThreadLocalAddress(known) : known;
