@@ -1,5 +1,8 @@
 // A handle of the program's own C that something else can be put in the place of: a `var`, one a closure or a `defer` shares, a field that can
-// be set, a list's item. Whatever C is lent stays until it's back, and each is freed once. And a `T?`, which is NULL for `None`.
+// be set, a list's item. Whatever C is lent stays until it's back, and each is freed once. And a `T?`, which is NULL for `None`. One that's handed
+// over on one path and not on another is freed on both.
+import std/tasks
+
 link "pens.c"
 
 extern "pens.h" checked {
@@ -61,10 +64,141 @@ fn items() {
   print("${pen_ink(p)}") // expect: 41
 } // expect: frees 41
 
+fn pass(p: Pen): Pen { return p } // keeps it, and gives it back
+
+fn branch(ink: int) {
+  let p = pen_new(ink)
+  if ink > 50 {
+    let q = pass(p)
+    print("passed ${pen_ink(q)}")
+  } else {
+    print("kept ${ink}")
+  }
+  print("after ${ink}")
+}
+
+fn either(p: Pen, ink: int): int {
+  if ink > 60 { return int(pen_ink(pass(p))) }
+  print("not passed")
+  return 0
+}
+
+fn chosen(ink: int) {
+  let p = pen_new(ink)
+  let q = if ink > 70 { pass(p) } else { pen_new(7) }
+  print("chosen ${pen_ink(q)}")
+}
+
+fn told(ink: int) {
+  let p = pen_new(ink)
+  match ink {
+    80 => print("${pen_ink(pass(p))}")
+    81 => print("nothing with ${ink}")
+    _ => {
+      let q = Some(p)
+      print("an option with ${pen_or_none(q)}")
+    }
+  }
+}
+
+fn looped() {
+  for ink in 90..93 {
+    let p = pen_new(ink)
+    if ink == 91 {
+      print("passed ${pen_ink(pass(p))}")
+      continue
+    }
+    print("kept ${ink}")
+  }
+}
+
+// What holds one, as a list or a union does, is handed over as the handle is.
+type Case = | Full(Pen) | Empty
+
+fn shut(c: Case): Case { return c }
+fn all(pens: List<Pen>): List<Pen> { return pens }
+
+fn held(ink: int) {
+  let pens = [pen_new(ink), pen_new(ink + 1)]
+  let c = Case.Full(pen_new(ink + 2))
+  if ink > 100 {
+    print("${all(pens).length} pens")
+    print("full: ${shut(c) is .Full}")
+  } else {
+    print("left ${ink}")
+  }
+}
+
+fn fails(p: Pen, ink: int): int { return if ink > 120 { panic("no ink in ${pen_ink(p)}") } else { ink } }
+
+fn panics(ink: int): int {
+  let p = pen_new(ink)
+  if ink > 110 { return int(pen_ink(pass(p))) + fails(pen_new(ink + 1), ink) }
+  return 0
+}
+
 fn main() {
   vars()
   shared()
   closed()
   fields()
   items()
+  branch(50)
+  // expect: kept 50
+  // expect: after 50
+  // expect: frees 50
+  branch(51)
+  // expect: passed 51
+  // expect: frees 51
+  // expect: after 51
+  print("${either(pen_new(60), 60)}")
+  // expect: not passed
+  // expect: frees 60
+  // expect: 0
+  print("${either(pen_new(61), 61)}")
+  // expect: frees 61
+  // expect: 61
+  chosen(70)
+  // expect: chosen 7
+  // expect: frees 7
+  // expect: frees 70
+  chosen(71)
+  // expect: chosen 71
+  // expect: frees 71
+  for ink in 80..83 { told(ink) }
+  // expect: 80
+  // expect: frees 80
+  // expect: nothing with 81
+  // expect: frees 81
+  // expect: an option with 82
+  // expect: frees 82
+  looped()
+  // expect: kept 90
+  // expect: frees 90
+  // expect: passed 91
+  // expect: frees 91
+  // expect: kept 92
+  // expect: frees 92
+  held(100)
+  // expect: left 100
+  // expect: frees 102
+  // expect: frees 101
+  // expect: frees 100
+  held(103)
+  // expect: 2 pens
+  // expect: frees 104
+  // expect: frees 103
+  // expect: full: true
+  // expect: frees 105
+  print("${panics(110)}")
+  // expect: frees 110
+  // expect: 0
+  print(debug(tasks.catchPanic(() => panics(115))))
+  // expect: frees 116
+  // expect: frees 115
+  // expect: Ok(230)
+  print(debug(tasks.catchPanic(() => panics(121))))
+  // expect: frees 122
+  // expect: frees 121
+  // expect: Err("no ink in 122")
 }

@@ -1338,16 +1338,9 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			continue
 		}
 		borrowed := param_borrowed(res.f, i)
-		bound_local, bound := arg.res.(Res_Local)
-		lent := false
-		if bound && lab_moves(l, arg) {
-			if borrowed {
-				lent = true
-			} else if bound_local.binding != nil && lab_handle_owner(body_type) && slice.contains(l.owned[:], l.locals[bound_local.binding]) {
-				lab_move_local(l, arg)
-				lent = true // moved already
-			}
-		}
+		_, bound := arg.res.(Res_Local)
+		lent := bound && borrowed && lab_moves(l, arg)
+		if !borrowed do lab_give_away(l, arg)
 		if !lent && borrowed && k == .Obj && arg in gf.fc.lab_lent {
 			if v, is_index := arg.v.(Index_Expr); is_index {
 				if id, read := lab_list_lend_read(l, arg, v); read {
@@ -2227,9 +2220,10 @@ lab_kept :: proc(l: ^Lab_Lowering, f: ^Fn_Info, e: ^Expr, keeps: bool, moves: ^[
 		if !ok || local.binding == nil || local.binding.boxed || local.binding.no_move do return true
 		// The last read of any local the function owns is moved: a `var` too, and a parameter it isn't lent. Such a
 		// parameter gets a slot at entry (see `lab_lower`), as a moved `let` does. Only in a release build: the slots and moves cost a
-		// debug build of a large program 1.5% more instructions to lower, for counts a debug build doesn't need to save.
+		// debug build of a large program 1.5% more instructions to lower, for counts a debug build doesn't need to save. What holds a
+		// handle moves in both, as a program can see when it's closed.
 		param := local.binding == f.self_binding || slice.contains(f.bindings[:], local.binding)
-		if !ir_only_release && (local.binding.is_var || param) do return true
+		if !ir_only_release && (local.binding.is_var || param) && !lab_handle_owner(lab_binding_type(l, local.binding)) do return true
 		if param && local.binding == f.self_binding {
 			if param_borrowed(f, 0) do return true
 		} else if at, is_param := slice.linear_search(f.bindings[:], local.binding); is_param &&
@@ -2259,6 +2253,8 @@ lab_kept :: proc(l: ^Lab_Lowering, f: ^Fn_Info, e: ^Expr, keeps: bool, moves: ^[
 		for field in v.fields do lab_kept(l, f, field.value, true, moves) or_return
 	case List_Lit:
 		for item in v.items do lab_kept(l, f, item, true, moves) or_return
+	case String_Lit:
+		for part in v.parts do lab_kept(l, f, part, false, moves) or_return
 	case Field_Expr: lab_kept(l, f, v.base, false, moves) or_return
 	case Index_Expr:
 		lab_kept(l, f, v.base, false, moves) or_return

@@ -91,6 +91,12 @@ lab_db_move :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, t: ^Type) -> int {
 	return value
 }
 
+// A call that keeps its argument takes a handle, or what holds one, out of the local at its last use. So nothing in this function keeps it open, and a path
+// that doesn't make the call finds it still there to let go of.
+lab_give_away :: proc(l: ^Lab_Lowering, arg: ^Expr) {
+	if l.assert_values == nil && lab_moves(l, arg) && lab_movable_owner(lab_body_type(l, arg)) && lab_db_local(l, arg) do gf.fc.lab_db_moves[arg] = true
+}
+
 lab_db_local :: proc(l: ^Lab_Lowering, arg: ^Expr) -> bool {
 	local, ok := arg.res.(Res_Local)
 	return ok && local.binding in l.locals && l.fn.code[l.locals[local.binding]].kind == .Obj_Slot

@@ -62,16 +62,9 @@ lab_taken_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, t: ^Type,
 		k := lab_nullable(t) ? .Obj : lab_kind(t)
 		call.params[at], call.takes[at] = k, lab_reference(k) && !borrowed
 		if k == .Obj do call.records[at+1] = lab_record_key(t)
-		local, bound := arg.res.(Res_Local)
-		lent := false
-		if bound && lab_moves(l, arg) {
-			if borrowed {
-				lent = true
-			} else if local.binding != nil && lab_handle_owner(lab_body_type(l, arg)) && slice.contains(l.owned[:], l.locals[local.binding]) {
-				lab_move_local(l, arg)
-				lent = true // moved already
-			}
-		}
+		_, bound := arg.res.(Res_Local)
+		lent := bound && borrowed && lab_moves(l, arg)
+		if !borrowed do lab_give_away(l, arg)
 		if lent do lab_lend(l, arg)
 		id, ok := lab_expr(l, arg)
 		if lent do lab_lent_end(l, arg)
