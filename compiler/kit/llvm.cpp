@@ -15,6 +15,7 @@
 #include <llvm/IR/InstIterator.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/LegacyPassManager.h>
+#include <llvm/IR/MDBuilder.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/NoFolder.h>
 #include <llvm/IR/PassTimingInfo.h>
@@ -513,6 +514,54 @@ static unsigned narrow(const LabInst &ins) {
     return ins.few[0] == 1 || ins.few[0] == 2 || ins.few[0] == 4 ? ins.few[0] : 0;
 }
 
+// The names in LabRelease::narrow, or null where our own optimizer hasn't gone over the module.
+static std::unique_ptr<StringSet<>> narrow_before(const LabRelease *release) {
+    if (!release || !release->optimized)
+        return nullptr;
+    auto names = std::make_unique<StringSet<>>();
+    for (size_t i = 0; i < release->narrow_count; ++i)
+        names->insert(release->narrow[i]);
+    return names;
+}
+
+// Whether nobody else can have the address of something in a function's frame: it's only loaded from and stored to there, or some bytes further. An
+// address that's passed, returned, compared, stored or made a number may be anywhere after that.
+static bool stays_here(const Value *address) {
+    return all_of(address->users(), [&](const User *user) {
+        if (const auto *store = dyn_cast<StoreInst>(user))
+            return store->getValueOperand() != address;
+        return isa<LoadInst>(user) || (isa<GetElementPtrInst>(user) && stays_here(user));
+    });
+}
+
+// Marks the calls in a function `tail`. One that's the last thing the function does is then a jump in the machine code, and what's called goes back
+// to whoever called this function. So one that lets go of an object ends in a jump to what frees it.
+//
+// `tail` promises that what's called touches nothing in this function's frame, which is gone by then, and nobody checks that. So a function gets no
+// marks at all if somebody else could have an address in its frame. What's in the frame when LLVM is given the function is an alloca, or a
+// parameter that comes as words on the stack, and this looks at what's done with every one of them, whatever it's there for:
+//
+// - A SLOT, which only LOAD and STORE can say anything of.
+// - The word where a debugger finds what a variable has, which is only written.
+// - A ROOM. That can be passed on, by its address or by one that's further on, be stored, or be one of two addresses.
+// - What a call takes on the stack, and the ROOM for a result that's returned through memory. The call is always given their addresses.
+// - A parameter that came on the stack. ARG only loads from it.
+//
+// What the machine code adds to the frame, as a register's value over a call, has an address that nothing in the function knows.
+static void mark_tails(Function &fn) {
+    if (!all_of(fn.args(), [](const Argument &arg) { return !arg.hasByValAttr() || stays_here(&arg); }))
+        return;
+    SmallVector<CallInst *, 32> calls;
+    for (Instruction &ins : instructions(fn)) {
+        if (isa<AllocaInst>(ins) && !stays_here(&ins))
+            return;
+        if (auto *call = dyn_cast<CallInst>(&ins); call && !isa<IntrinsicInst>(call))
+            calls.push_back(call);
+    }
+    for (CallInst *call : calls)
+        call->setTailCall();
+}
+
 struct Writer {
     LLVMContext context;
     Module module{"lab.ll", context};
@@ -532,6 +581,10 @@ struct Writer {
     // the native writer does: a debug or sanitized part is then the one it was before ABI 12. Only a checked ADD, SUB or MUL of 32 bits
     // differs, and only release builds send it.
     bool narrowed = false;
+    const StringSet<> *before = nullptr; // see `narrow_before`
+    // Whether it's a release that our own optimizer went over. LLVM is then told what its own passes find in any other one, or the runtime's C says:
+    // which calls can be a jump (`mark_tails`), and which way a branch on an object's flags usually goes (`say_usual`).
+    bool ours = false;
     unsigned width(const LabInst &ins) const {
         const unsigned n = narrow(ins);
         return narrowed || ins.op == OP_ADD || ins.op == OP_SUB || ins.op == OP_MUL ? n : 0;
@@ -626,7 +679,6 @@ struct Writer {
     Value *at(Value *base, int64_t offset) {
         return ir.CreateGEP(ir.getInt8Ty(), as(base, LAB_OBJ), ir.getInt64(offset));
     }
-
     // What an OFFSET and an AT make: a word or an address, and that many bytes further.
     Value *further(Value *base, Value *by, uint8_t kind) {
         if (kind == LAB_I64) return ir.CreateAdd(as(base, LAB_I64), by);
@@ -738,17 +790,34 @@ struct Writer {
         return sig.result == LAB_F64 ? as(back, LAB_I64) : back;
     }
 
+    // Where a branch asks whether an object has flags, this says that it usually has none. They're the 2 bytes at 4 in one (SlObj in sloppy.h), and an
+    // object that has some is a literal, is shared by tasks, has a `Weak` to it, or is waited on.
+    //
+    // The runtime's C says it at each retain and release (SL_UNLIKELY), and our optimizer puts those where they're called without that. Told nothing,
+    // LLVM takes a number for one that isn't 0. It then goes on with what an object with flags needs, and the usual way through each retain and
+    // release is a jump over it. This only says where to put what: either way does what it did.
+    //
+    // It's 4 to 1 and not more, as literals aren't rare. More made programs larger and none faster. Another struct's 2 bytes at 4 look the same here, and
+    // for those it's no more than a guess.
+    void say_usual(const LabFn &f, const LabInst &ins, BranchInst *made) {
+        const LabInst &test = f.code[ins.a];
+        if (!ours || (test.op != OP_EQ && test.op != OP_NE))
+            return;
+        const LabInst &flags = f.code[test.a], &zero = f.code[test.b];
+        if (flags.op != OP_READ || flags.few[0] != 2 || flags.value != 4 || zero.op != OP_CONST || zero.value != 0)
+            return;
+        const bool none = test.op == OP_EQ; // where the branch goes first
+        made->setMetadata(LLVMContext::MD_prof, MDBuilder(context).createBranchWeights(none ? 4 : 1, none ? 1 : 4));
+    }
+
     void body(const LabFn &f) {
         Function *fn = declare(f.sig);
         if (f.sig.result == LAB_BOOL)
             fn->addRetAttr(Attribute::ZExt);
         fn->addFnAttr("probe-stack", "inline-asm");
-        // See `lower`: what's narrow is inlined before anything else is optimized.
-        for (size_t i = 0; i < f.count; ++i)
-            if (width(f.code[i])) {
-                fn->addFnAttr("lab-narrow");
-                break;
-            }
+        // See `InlineNarrow`: what's narrow is inlined before anything else is optimized.
+        if (before ? before->contains(f.sig.name) : std::any_of(f.code, f.code + f.count, [&](const LabInst &ins) { return width(ins) != 0; }))
+            fn->addFnAttr("lab-narrow");
         ir.SetInsertPoint(BasicBlock::Create(context, "", fn));
         DISubprogram *sp = lines ? lines->begin(fn, f) : nullptr;
         if (!sp && (lines || unwind)) {
@@ -808,7 +877,7 @@ struct Writer {
                 DebugLines::at(ir, scopes.empty() ? sp : scopes[i], f.lines[i] || ir.getCurrentDebugLocation() ? f.lines[i] : DebugLines::first_line(f));
             Value *&v = values[i];
             auto branch = [&](Value *cond) {
-                ir.CreateCondBr(cond, blocks[ins.target], label(i + 1));
+                return ir.CreateCondBr(cond, blocks[ins.target], label(i + 1));
             };
             switch (ins.op) {
             case OP_ARG:
@@ -1006,9 +1075,9 @@ struct Writer {
                 branch(ir.CreateExtractValue(pair, 1));
                 break;
             }
-            case OP_WHEN: branch(as(values[ins.a], LAB_BOOL)); break;
+            case OP_WHEN: say_usual(f, ins, branch(as(values[ins.a], LAB_BOOL))); break;
             case OP_UNLESS:
-                ir.CreateCondBr(as(values[ins.a], LAB_BOOL), label(i + 1), blocks[ins.target]);
+                say_usual(f, ins, ir.CreateCondBr(as(values[ins.a], LAB_BOOL), label(i + 1), blocks[ins.target]));
                 break;
             case OP_CALL: case OP_CALL_PTR: case OP_PANIC: v = call(ins, values); break;
             case OP_PAYLOAD: {
@@ -1060,6 +1129,8 @@ struct Writer {
             }
         }
         ir.SetCurrentDebugLocation(DebugLoc());
+        if (ours)
+            mark_tails(*fn);
     }
 };
 
@@ -1154,7 +1225,24 @@ struct CopyHandedOn : PassInfoMixin<CopyHandedOn> {
     }
 };
 
-// The default pipeline at `mode`, then machine code into `output`. `object` names it, for the lab's files above.
+// A function with narrow operations (ABI 12) is one of the compiler's for arithmetic on a number narrower than a word, whose words it takes
+// and gives. Seen alone, InstCombine widens its operations back to 64 bits, on what it truncates; inlined first, where it's used, the
+// numbers stay as narrow as C's are, phis too, and loops on them use 32-bit registers and small constants, as they do for C.
+struct InlineNarrow : PassInfoMixin<InlineNarrow> {
+    PreservedAnalyses run(Module &module, ModuleAnalysisManager &analyses) {
+        bool found = false;
+        for (Function &f : module)
+            if (!f.isDeclaration() && f.hasFnAttribute("lab-narrow") && !f.hasFnAttribute(Attribute::NoInline)) {
+                f.removeFnAttr("lab-narrow");
+                f.addFnAttr(Attribute::AlwaysInline);
+                found = true;
+            }
+        return found ? AlwaysInlinerPass(false).run(module, analyses) : PreservedAnalyses::all();
+    }
+};
+
+// The passes of `mode`, then machine code into `output`. It's `none`, one of LLVM's default pipelines, `O0` to `O2`, or `light`, or else passes by
+// name, as `opt -passes` takes them, where lab-narrow is InlineNarrow and lab-idle DropIdleCounts. `object` names it, for the lab's files above.
 static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pwrite_stream &output,
                   std::string &error, double *optimizing, function_ref<void(Module &)> optimized = nullptr,
                   StringRef object = "") {
@@ -1187,30 +1275,28 @@ static bool lower(Module &module, TargetMachine &machine, StringRef mode, raw_pw
         ModulePassManager pipeline;
         if (mode == "O0") {
             pipeline = builder.buildO0DefaultPipeline(OptimizationLevel::O0);
-        } else if (mode == "light") {
-            if (auto err = builder.parsePassPipeline(pipeline, "function(mem2reg,simplifycfg)")) {
-                error = toString(std::move(err));
-                return false;
-            }
-        } else {
+        } else if (mode == "O1" || mode == "O2") {
             if (mode == "O2")
                 builder.registerPeepholeEPCallback([](FunctionPassManager &passes, OptimizationLevel) { passes.addPass(DropIdleCounts()); });
             builder.registerPipelineEarlySimplificationEPCallback([](ModulePassManager &passes, OptimizationLevel, ThinOrFullLTOPhase) { passes.addPass(CopyHandedOn()); });
-            // A function with narrow operations (ABI 12) is one of the compiler's for arithmetic on a number narrower than a word,
-            // whose words it takes and gives. Seen alone, InstCombine widens its operations back to 64 bits, on what it truncates;
-            // inlined first, where it's used, the numbers stay as narrow as C's are, phis too, and loops on them use 32-bit
-            // registers and small constants, as they do for C.
-            bool inlined = false;
-            for (Function &f : module)
-                if (!f.isDeclaration() && f.hasFnAttribute("lab-narrow") && !f.hasFnAttribute(Attribute::NoInline)) {
-                    f.removeFnAttr("lab-narrow");
-                    f.addFnAttr(Attribute::AlwaysInline);
-                    inlined = true;
-                }
-            if (inlined)
-                pipeline.addPass(AlwaysInlinerPass(false));
+            pipeline.addPass(InlineNarrow());
             pipeline.addPass(builder.buildPerModuleDefaultPipeline(
                 mode == "O1" ? OptimizationLevel::O1 : OptimizationLevel::O2));
+        } else {
+            builder.registerPipelineParsingCallback([](StringRef name, ModulePassManager &passes, ArrayRef<PassBuilder::PipelineElement>) {
+                if (name == "lab-narrow")
+                    passes.addPass(InlineNarrow());
+                return name == "lab-narrow";
+            });
+            builder.registerPipelineParsingCallback([](StringRef name, FunctionPassManager &passes, ArrayRef<PassBuilder::PipelineElement>) {
+                if (name == "lab-idle")
+                    passes.addPass(DropIdleCounts());
+                return name == "lab-idle";
+            });
+            if (auto err = builder.parsePassPipeline(pipeline, mode == "light" ? "function(mem2reg,simplifycfg)" : mode)) {
+                error = toString(std::move(err));
+                return false;
+            }
         }
         pipeline.run(module, modules);
     }
@@ -1253,9 +1339,7 @@ static int emitModule(const LabModule *input, const char *path, char *error, siz
     if (!input || input->version != 12 || input->inst_size != sizeof(LabInst))
         return fail("incompatible lab ABI");
 
-    bool optimized = mode == "O1" || mode == "O2";
-    if (!optimized && mode != "none" && mode != "O0" && mode != "light" && mode != "bitcode")
-        return fail("unknown LAB_LLVM_PIPELINE");
+    const bool optimized = mode != "none" && mode != "O0" && mode != "light" && mode != "bitcode"; // what it doesn't know, `lower` says
     llvm_args();
     auto clock = std::chrono::steady_clock::now();
     X86 target(optimized ? CodeGenOptLevel::Default : CodeGenOptLevel::None);
@@ -1323,8 +1407,17 @@ extern "C" int lab_emit(const LabModule *input, const char *path, char *error, s
     return emitModule(input, path, error, capacity, setting ? setting : "none");
 }
 
+// For the lab, what's left to LLVM in a release:
+//   LAB_LLVM_RELEASE_PIPELINE=PASSES   what's run in place of O2, as `lower` takes it: `function(mem2reg)` after an optimizer of our own
+//   LAB_LLVM_CODEGEN=0 to 3            how much is done for machine code, 2 (CodeGenOptLevel::Default) otherwise. Only in parts.
+// With LAB_LLVM_IMPORT=-1 nothing of the runtime is there to inline either: see import_limit.
+static const char *release_passes() {
+    const char *passes = std::getenv("LAB_LLVM_RELEASE_PIPELINE");
+    return passes && *passes ? passes : "O2";
+}
+
 extern "C" int lab_emit_release(const LabModule *input, const char *path, char *error, size_t capacity) {
-    return emitModule(input, path, error, capacity, "O2");
+    return emitModule(input, path, error, capacity, release_passes());
 }
 
 // A release build in parts. Small functions go with their main caller, and
@@ -2227,7 +2320,9 @@ bool conform(CallInst *call, Function *callee) {
 
 // Imports what `module` calls of the runtime, up to LAB_LLVM_IMPORT
 // instructions, and what that calls, with 0.7 of the room each step. The
-// larger functions in `larger` have up to LAB_LLVM_IMPORTMORE.
+// larger functions in `larger` have up to LAB_LLVM_IMPORTMORE. Below 0
+// there's nothing to inline: none is imported, not even what's marked
+// always_inline, and no leaf is copied from another part.
 double import_limit() {
     static const double limit = setting("LAB_LLVM_IMPORT", 30);
     return limit;
@@ -2325,7 +2420,7 @@ std::string import_runtime(Module &module, const Runtime &runtime, const StringS
     std::unique_ptr<Module> source = std::move(*lazy);
     std::vector<std::pair<Function *, double>> work;
     for (Function &f : module)
-        if (f.isDeclaration() && !f.isIntrinsic())
+        if (limit >= 0 && f.isDeclaration() && !f.isIntrinsic())
             if (Function *from = source->getFunction(f.getName()))
                 work.push_back({from, larger && larger->contains(f.getName()) ? import_more() : limit});
     DenseMap<Function *, double> seen;
@@ -2679,7 +2774,7 @@ bool lower_sanitized(Module &module, TargetMachine &machine, StringRef sanitizer
     return true;
 }
 
-void write_part(const LabModule &input, const Plan &plan, size_t p, const char *path, const char *cache,
+void write_part(const LabModule &input, const StringSet<> *before, const Plan &plan, size_t p, const char *path, const char *cache,
                 const Runtime *runtime, const StringSet<> *larger, const StringSet<> *seen, const StringMap<Datum> *data, Part &out,
                 const Mode &mode) {
     auto clock = std::chrono::steady_clock::now();
@@ -2700,6 +2795,10 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
             hasher.update(StringRef("pad", 4));
         if (mode.copies || runtime || seen || data)
             hash_release(hasher, input, plan, p, copies, runtime, larger, seen, data);
+        if (before) // which are marked lab-narrow can't be told from their code then
+            for (const auto *some : {&plan.own[p], &copies})
+                for (uint32_t i : *some)
+                    hasher.update(StringRef(before->contains(input.functions[i].sig.name) ? "narrow" : "word"));
         kept = std::string(cache) + "/" + hex(hasher.final()) + ".o";
         SmallVector<char, 0> object;
         if (load(kept, object)) {
@@ -2724,6 +2823,8 @@ void write_part(const LabModule &input, const Plan &plan, size_t p, const char *
     writer.unwind = mode.unwind;
     writer.scaled = mode.level != CodeGenOptLevel::None;
     writer.narrowed = mode.level != CodeGenOptLevel::None && mode.sanitizer.empty();
+    writer.before = before;
+    writer.ours = before && writer.narrowed;
     if (DebugLines::wanted(input, plan.own[p]))
         writer.lines = std::make_unique<DebugLines>(writer.module, input);
     out.own = plan.own[p].size();
@@ -2847,6 +2948,7 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
         return fail("no objects to write");
     llvm_args();
     auto clock = std::chrono::steady_clock::now();
+    const auto before = narrow_before(release);
     // The functions in an order of their names, not the order the compiler came to them in, which an edit elsewhere changes: which
     // part each goes in, and what a part holds and in what order, follow it. (Swapping two calls in a large program's `main` wrote 63 parts.)
     std::vector<LabFn> named(input->functions, input->functions + input->count);
@@ -2918,7 +3020,7 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
     std::atomic<size_t> next{0};
     auto run = [&] {
         for (size_t at; (at = next++) < count;)
-            write_part(*input, parts, order[at], paths[order[at]], cache, runtime, &larger,
+            write_part(*input, before.get(), parts, order[at], paths[order[at]], cache, runtime, &larger,
                        release && release->others ? &seen : nullptr, release && release->others ? &data : nullptr, results[order[at]], mode);
     };
     std::vector<llvm::thread> workers;
@@ -2955,10 +3057,10 @@ static int emit_parts(const LabModule *input, const char *const *paths, size_t c
 // How release parts are written. Kept objects are found by a hash of the lab
 // IR and everything else a part is made from (hash_release), before any LLVM
 // IR is built; LAB_LLVM_KEY=bitcode keys them on the module's bitcode instead.
-// The lab's settings that change where code goes, in each kept object's key.
+// The lab's settings that change code, or where it goes, in each kept object's key.
 static std::string layout_tag() {
     std::string out = "|salt=" + std::to_string(salt());
-    for (const char *name : {"LAB_LLVM_LAYOUT", "LAB_LLVM_FNALIGN", "LAB_LLVM_LOOPALIGN", "LAB_LLVM_PAD", "LAB_LLVM_ARGS", "LAB_LLVM_TAKEN", "LAB_LLVM_LEAD", "LAB_LLVM_SPREAD", "LAB_LLVM_HEAVY"})
+    for (const char *name : {"LAB_LLVM_RELEASE_PIPELINE", "LAB_LLVM_CODEGEN", "LAB_LLVM_LAYOUT", "LAB_LLVM_FNALIGN", "LAB_LLVM_LOOPALIGN", "LAB_LLVM_PAD", "LAB_LLVM_ARGS", "LAB_LLVM_TAKEN", "LAB_LLVM_LEAD", "LAB_LLVM_SPREAD", "LAB_LLVM_HEAVY"})
         if (const char *text = std::getenv(name))
             out += std::string("|") + name + "=" + text;
     return out;
@@ -2966,6 +3068,9 @@ static std::string layout_tag() {
 
 static Mode release_mode() {
     Mode mode;
+    mode.pipeline = release_passes();
+    mode.level = CodeGenOptLevel(int(setting("LAB_LLVM_CODEGEN", int(mode.level))));
+    mode.copies = import_limit() >= 0;
     const char *key = std::getenv("LAB_LLVM_KEY");
     mode.ir_key = !key || std::string(key) != "bitcode";
     if (mode.ir_key) {

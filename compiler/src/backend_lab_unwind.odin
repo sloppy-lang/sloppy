@@ -25,7 +25,8 @@ lab_quiet_by_name :: proc(name: string) -> bool {
 }
 
 // The C that can't set `sl_unwinding`, whatever it's given, with what's called most first. A test holds each to the C. A panic in one ends the
-// process, as running out of memory does. `lab_release` isn't here, as what goes with the last of something can be a package's own.
+// process, as running out of memory does. `lab_release` can't either, but isn't here, as no helper that calls it says `no_unwind`. The optimizer finds
+// out by itself which of those can't unwind.
 LAB_C_NO_UNWIND := [?]string {
 	"lab_retain", "sl_alloc", "sl_cycle_root", "sl_string_eq", "sl_list_grow", "sl_buf_alloc", "sl_alloc_more", "abort", "sl_retain_slow",
 	"sl_b_init", "sl_b_adopt", "sl_b_string", "sl_b_int", "sl_b_bool", "sl_b_char", "sl_b_uint", "sl_b_f32", "sl_b_float", "sl_b_finish",

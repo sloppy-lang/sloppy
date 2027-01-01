@@ -172,6 +172,11 @@ typedef struct {
     const char *runtime;
     const char *const *others;
     size_t other_count;
+    // Whether our own optimizer has gone over the module (compiler/opt). After it any function can have operations on numbers narrower than a word, and
+    // `narrow` names those that the compiler made for them, which a writer does well to inline first. In another module it's for the writer to see.
+    int optimized;
+    const char *const *narrow;
+    size_t narrow_count;
 } LabRelease;
 int lab_emit_release_parts_with(const LabModule *module, const char *const *paths, size_t count,
     const char *cache, const LabRelease *release, char *error, size_t capacity);

@@ -2,7 +2,7 @@
 package sloppy
 
 // Holds `C_THAT_WAITS` in waits.odin to the C, by which functions there can come to the runtime's `cancel_due`, and `LAB_C_NO_UNWIND` in
-// backend_lab_unwind.odin, by which can come to `sl_unwinding`.
+// backend_lab_unwind.odin, by which can come to `sl_unwinding`. And what the optimizer takes the C to do, in opt/effects.odin.
 
 import "core:fmt"
 import "core:os"
@@ -11,10 +11,13 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 
+import "../opt"
+
 // What C mentions, by function and macro. A mention is taken for a call, so what's found may be more than what waits, and isn't less.
 @(private = "file")
 C_Mentions :: struct {
 	of:      map[string]map[string]bool, // `file:name` for what's `static` or a macro
+	text:    map[string]string, // of the same, without what's between words
 	own:     map[string]bool,
 	home:    map[string]string,
 	headers: map[string]string, // the header that has a `static` of this name
@@ -69,6 +72,10 @@ note_mentions :: proc(m: ^C_Mentions, file, name, text: string, static: bool) {
 	if key not_in m.of do m.of[key] = make(map[string]bool)
 	into := &m.of[key]
 	for word in c_words(text) do into[word] = true
+	close, _ := strings.remove_all(text, " ")
+	close, _ = strings.remove_all(close, "\t")
+	close, _ = strings.remove_all(close, "\n")
+	m.text[key] = strings.concatenate({m.text[key], close})
 	// A call through a field, as `io->read(...)`, can be of anything. A `drop` and a `trace` are the runtime's own, for when a value goes, and those of
 	// what a hash is made with are OpenSSL's.
 	if strings.contains(file, "/sl_crypto") do return
@@ -155,6 +162,7 @@ read_the_c :: proc(t: ^testing.T) -> (m: C_Mentions) {
 	for dir in ([]string{"lib", "runtime"}) {
 		for ext in ([]string{"c", "h"}) {
 			files, _ := filepath.glob(fmt.tprintf("%s/*.%s", dir, ext))
+			slice.sort(files)
 			for file in files {
 				// Whole libraries of others', which know nothing of the runtime.
 				if strings.contains(file, "clay") || strings.contains(file, "nanosvg") do continue
@@ -203,21 +211,24 @@ what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
 	return what_comes_to(m, &queue, {"sl_chan_try_send"})
 }
 
-// No C that a call has no guard after can come to `sl_unwinding`, to a function the C keeps, or to letting go of what could have a package's `drop`.
-@(test)
-c_with_no_guard_cannot_unwind :: proc(t: ^testing.T) {
-	m := read_the_c(t)
-	// A string and a decimal's digits hold nothing, so what lets go of one lets go of nothing else.
-	for name in ([]string{"sl_b_adopt", "runtime/sl_decimal.h:sl_dec_release_wide"}) {
-		testing.expectf(t, name in m.of, "`%s` wasn't found in the C", name)
-		delete_key(&m.of[name], "sl_release")
-	}
+// The C that can come to `sl_unwinding`, to a function the C keeps, or to a `drop` that isn't run by `sl_free`, and what each comes to it by. And the C that
+// ends the process.
+@(private = "file")
+what_unwinds :: proc(t: ^testing.T, m: ^C_Mentions) -> (come: map[string]string, ends: []string) {
+	// What it runs can be a package's own, and can't start unwinding all the same, as `what_keeps_a_drop_quiet` sees to that.
+	testing.expect(t, "a call of a drop" in m.of["sl_free"], "`sl_free` wasn't found to run a `drop`")
+	delete_key(&m.of["sl_free"], "a call of a drop")
 	testing.expect(t, "sl_panic_soft_hook" in m.kept && "sl_weak_freed" in m.kept, "the functions the runtime keeps weren't found")
-	delete_key(&m.of["sl_weak_new"], "sl_weak_freed") // which it only sets
+	// The first `Weak` puts one function there, and nothing else puts another.
+	for node, text in m.text do if strings.contains(text, "&sl_weak_freed") || strings.contains(text, "sl_weak_freed=") {
+		testing.expectf(t, node == "sl_weak_new" && strings.contains(text, "(&sl_weak_freed,sl_weak_forget,"), "`%s` puts something else in `sl_weak_freed`", node)
+	}
+	delete_key(&m.kept, "sl_weak_freed")
+	delete_key(&m.of["sl_weak_new"], "sl_weak_freed")
+	note_mentions(m, "runtime/sloppy.c", "sl_weak_freed", "sl_weak_forget", false)
 	queue := make([dynamic]string)
-	append(&queue, "sl_unwinding", "a call of a drop", "a call through a field", "sl_stdin_read_hook", c_node(&m, "", "SL_CLOSURE_RUN"))
+	append(&queue, "sl_unwinding", "a call of a drop", "a call through a field", "sl_stdin_read_hook", c_node(m, "", "SL_CLOSURE_RUN"))
 	for name in m.kept do append(&queue, name)
-	// These end the process.
 	past := make([dynamic]string)
 	header, err := os.read_entire_file("runtime/sloppy.h", context.allocator)
 	testing.expect(t, err == nil)
@@ -225,16 +236,117 @@ c_with_no_guard_cannot_unwind :: proc(t: ^testing.T) {
 		if strings.has_prefix(line, "_Noreturn ") do append(&past, strings.clone(c_words(line)[2]))
 	}
 	testing.expect(t, slice.contains(past[:], "sl_panic"), "sloppy.h has no `sl_panic`")
-	come := what_comes_to(&m, &queue, past[:])
-	testing.expect(t, "sl_panic_soft" in come && "sl_release_slow" in come && "sl_json_key" in come, "the C that can set `sl_unwinding` wasn't found")
-	for name in LAB_C_NO_UNWIND {
-		node := c_node(&m, "", name)
-		if node not_in m.of do testing.expectf(t, !strings.has_prefix(name, "sl_"), "`%s` wasn't found in the C", name)
-		if node not_in come do continue
-		way := strings.builder_make()
-		for at := node; at != ""; at = come[at] do fmt.sbprintf(&way, " > %s", at)
-		testing.expectf(t, false, "`%s` is in LAB_C_NO_UNWIND and can start a panic:%s", name, strings.to_string(way))
+	come = what_comes_to(m, &queue, past[:])
+	testing.expect(t, "sl_panic_soft" in come && "sl_yield" in come && "sl_json_key" in come, "the C that can set `sl_unwinding` wasn't found")
+	return come, past[:]
+}
+
+// The C that sees to it that a `drop` which `sl_free` runs leaves `sl_unwinding` as it was: all that changes that, and all that says or asks whether one is
+// running. A `drop` that changed it by itself would be among them.
+@(private = "file")
+what_keeps_a_drop_quiet :: proc(m: ^C_Mentions) -> []string {
+	found := make([dynamic]string)
+	for node, words in m.of {
+		quiet := "sl_draining" not_in words
+		parts := strings.split(m.text[node], "sl_unwinding")
+		for i in 1 ..< len(parts) {
+			set := strings.has_prefix(parts[i], "=") && !strings.has_prefix(parts[i], "==")
+			lent := strings.has_suffix(parts[i - 1], "&") && !strings.has_suffix(parts[i - 1], "&&")
+			if set || lent do quiet = false
+		}
+		if !quiet do append(&found, node)
 	}
+	slice.sort(found[:])
+	return found[:]
+}
+
+// That a function which `list` says can't start a panic is in the C and can't.
+@(private = "file")
+expect_quiet :: proc(t: ^testing.T, m: ^C_Mentions, come: map[string]string, name, list: string) {
+	node := c_node(m, "", name)
+	if node not_in m.of do testing.expectf(t, !strings.has_prefix(name, "sl_"), "`%s`, in %s, wasn't found in the C", name, list)
+	if node not_in come do return
+	way := strings.builder_make()
+	for at := node; at != ""; at = come[at] do fmt.sbprintf(&way, " > %s", at)
+	testing.expectf(t, false, "%s says that `%s` can't start a panic, and it can:%s", list, name, strings.to_string(way))
+}
+
+@(test)
+c_with_no_guard_cannot_unwind :: proc(t: ^testing.T) {
+	m := read_the_c(t)
+	come, _ := what_unwinds(t, &m)
+	for name in LAB_C_NO_UNWIND do expect_quiet(t, &m, come, name, "LAB_C_NO_UNWIND")
+}
+
+// What opt/effects.odin says the C does. That a function can't unwind is seen here. The rest somebody has read, and beside it is a number made of what
+// they read: the function, and all it comes to. When that has changed, somebody has to read it again and see that what's said of it there still holds.
+// `lab_release` can come to any package's `drop`, so its number is made of what keeps one from unwinding.
+@(test)
+the_optimizer_knows_the_c :: proc(t: ^testing.T) {
+	m := read_the_c(t)
+	come, ends := what_unwinds(t, &m)
+	// The hook is there in a program that has tasks.
+	delete_key(&m.kept, "sl_panic_soft_hook")
+	m.of["sl_panic_soft_hook"] = make(map[string]bool)
+	(&m.of["sl_panic_soft_hook"])["sl_panic_soft"] = true
+	// The compiler makes these two, for an object with no flags. The C that they call is there by name, in quotes.
+	made, made_err := os.read_entire_file("src/backend_lab_ir_resolve.odin", context.allocator)
+	testing.expect(t, made_err == nil)
+	from := strings.index(string(made), "\n\tfor name in ([]string{\"retain\", \"release\"}) {")
+	last := strings.index(string(made), "\nlab_ir_count_inline ::")
+	testing.expect(t, from >= 0 && last > from, "what makes `lab_retain` and `lab_release` wasn't found in the compiler")
+	both, _ := strings.replace_all(string(made)[from:][:last - from + strings.index(string(made)[last:], "\n}\n")], "\"", " ")
+	for name in ([]string{"lab_retain", "lab_release"}) do note_mentions(&m, "", name, c_words_only(both), false)
+	testing.expect(t, "sl_free" in m.of["lab_release"], "`lab_release` wasn't found to call `sl_free`")
+	delete_key(&m.of["lab_retain"], "sl_free")
+	(&m.of["lab_retain"])["sl_retain_slow"] = true
+	(&m.of["lab_release"])["sl_release_slow"] = true
+
+	list :: "opt/effects.odin"
+	quiet := make([dynamic]string) // what it says can't unwind
+	append(&quiet, ..opt.QUIET_FUNCTIONS)
+	for known in opt.KNOWN_FUNCTIONS {
+		if .Unwinds not_in known.effects do append(&quiet, known.name)
+		node := c_node(&m, "", known.name)
+		if node not_in m.of do continue
+		// What else `lab_release` comes to can be anything.
+		reaches := known.name == "lab_release" ? slice.concatenate([][]string{{node}, what_keeps_a_drop_quiet(&m)}) : what_it_comes_to(&m, node, ends)
+		number := text_number(&m, reaches)
+		testing.expectf(t, known.read == number, "the C that `%s` comes to isn't what it was when somebody read it for %s. See that what's said of it there " +
+			"still holds, in these: %v. Then put 0x%08x there", known.name, list, reaches, number)
+	}
+	for name in quiet do expect_quiet(t, &m, come, name, list)
+	for name in LAB_C_NO_UNWIND do testing.expectf(t, slice.contains(quiet[:], name) || name == "fmod", "%s doesn't say that `%s` can't unwind", list, name)
+	// The optimizer leaves out what comes after a call of one of these.
+	never := slice.concatenate([][]string{ends, {"abort", "exit"}})
+	for name in never do testing.expectf(t, slice.contains(opt.NEVER_BACK, name), "%s doesn't say that `%s` never comes back", list, name)
+	for name in opt.NEVER_BACK do testing.expectf(t, slice.contains(never, name), "%s says that `%s` never comes back, and neither sloppy.h nor C does", list, name)
+}
+
+// All that a function of the C can come to, itself too, in order. What ends the process isn't gone into.
+@(private = "file")
+what_it_comes_to :: proc(m: ^C_Mentions, node: string, ends: []string) -> []string {
+	found := make([dynamic]string)
+	append(&found, node)
+	for i := 0; i < len(found); i += 1 {
+		key := found[i]
+		file := key in m.own ? key[:strings.index_byte(key, ':')] : m.home[key]
+		for word in m.of[key] {
+			to := c_node(m, file, word)
+			if to in m.of && !slice.contains(found[:], to) && !slice.contains(ends, to) do append(&found, to)
+		}
+	}
+	slice.sort(found[:])
+	return found[:]
+}
+
+@(private = "file")
+text_number :: proc(m: ^C_Mentions, nodes: []string) -> u32 {
+	n: u32 = 2166136261
+	for node in nodes {
+		for part in ([]string{node, m.text[node]}) do for c in transmute([]u8)part do n = (n ~ u32(c)) * 16777619
+	}
+	return n
 }
 
 // Each C function of a package that can come to `cancel_due`, by any way at all, is on the list, so what calls it while held is said to be unknown, and

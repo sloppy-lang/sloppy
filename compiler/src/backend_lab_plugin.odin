@@ -105,11 +105,22 @@ Lab_Emit_Job :: struct {
 	literals: []cstring,
 	direct: ^map[string]Lab_Direct,
 	emit: Lab_Emit,
-	object: cstring,
+	object: string,
 	arena: Bump,
 	worker: ^thread.Thread,
-	failed: bool,
-	message: [1024]u8,
+	problem: string,
+}
+
+// Has a writer write a module as one object, once our optimizer has gone over it where the lab asks for that.
+@(private = "file")
+lab_emit_one :: proc(emit: Lab_Emit, module: ^Lab_ABI_Module, object: string, release := false, threads := 1) -> (problem: string) {
+	optimized: Lab_Optimized
+	defer lab_optimize_end(&optimized)
+	written := module^
+	if why := lab_optimize(&optimized, lab_optimize_asked(), &written, threads); why != "" do return why
+	message: [1024]u8
+	if emit(&written, strings.clone_to_cstring(object), raw_data(message[:]), len(message) - 1) != 0 do return strings.clone(string(cstring(raw_data(message[:]))))
+	return ""
 }
 
 // Each part becomes an object of its own, so a thread can go on from packing
@@ -122,7 +133,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 		context.temp_allocator = context.allocator
 		lab_pack_range(job.src, job.dst, job.literals, true, job.direct)
 		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), job.dst, nil}
-		job.failed = job.emit(&view, job.object, raw_data(job.message[:]), len(job.message) - 1) != 0
+		job.problem = lab_emit_one(job.emit, &view, job.object)
 	}
 	functions := make([]Lab_ABI_Fn, len(m.functions))
 	literals := make([]cstring, len(m.data))
@@ -130,7 +141,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 	jobs := make([]Lab_Emit_Job, len(cuts)+1)
 	for &job, i in jobs {
 		job.src, job.dst, job.literals, job.direct = lab_part(m.functions, cuts, i), lab_part(functions, cuts, i), literals, m.direct
-		job.emit, job.object = emit, strings.clone_to_cstring(objects[i])
+		job.emit, job.object = emit, objects[i]
 		if i > 0 do job.worker = start_thread(&job, run)
 	}
 	run(&jobs[0])
@@ -138,7 +149,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 		thread.join(job.worker)
 		thread.destroy(job.worker)
 	}
-	for &job in jobs do if job.failed do return string(cstring(raw_data(job.message[:])))
+	for job in jobs do if job.problem != "" do return job.problem
 	return ""
 }
 
@@ -213,10 +224,7 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 		} else {
 			view := lab_pack(module, w.consume_code, ..cuts)
 			packed = time.tick_now()
-			message: [1024]u8
-			if emit(&view, strings.clone_to_cstring(objects[0]), raw_data(message[:]), len(message) - 1) != 0 {
-				return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
-			}
+			if why := lab_emit_one(emit, &view, objects[0], w.release, os.get_processor_core_count()); why != "" do return fmt.aprintf("%s failed: %s", plugin, why)
 		}
 		done := time.tick_now()
 		if w.show_time {
@@ -263,10 +271,7 @@ lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, relea
 		emit := lab_writer_entry(handle, release)
 		if emit == nil do return strings.clone(string(posix.dlerror()))
 		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), packed, nil}
-		message: [1024]u8
-		if emit(&view, strings.clone_to_cstring(object), raw_data(message[:]), len(message) - 1) != 0 {
-			return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
-		}
+		if why := lab_emit_one(emit, &view, object, release); why != "" do return fmt.aprintf("%s failed: %s", plugin, why)
 	}
 	return ""
 }
@@ -282,11 +287,14 @@ LAB_DEBUG_PARTS :: 48
 
 Lab_Emit_Parts :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, count: uintptr, cache: cstring, error: [^]u8, capacity: uintptr) -> i32
 
-// What else goes in the link, for a writer with lab_emit_release_parts_with: see lab.h.
+// What else goes in the link, for a writer with lab_emit_release_parts_with, and what our own optimizer did: see lab.h.
 Lab_ABI_Release :: struct {
 	runtime: cstring,
 	others: [^]cstring,
 	other_count: uintptr,
+	optimized: b32,
+	narrow: [^]cstring,
+	narrow_count: uintptr,
 }
 Lab_Emit_Parts_With :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, count: uintptr, cache: cstring, release: ^Lab_ABI_Release, error: [^]u8, capacity: uintptr) -> i32
 
@@ -356,26 +364,34 @@ lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plug
 		copy(all[len(view.functions):], made)
 		view.functions = all
 		packed := time.tick_now()
+		// What else goes in the link is only told to a writer that can use it, and then the optimizer goes by it too.
+		optimized: Lab_Optimized
+		defer lab_optimize_end(&optimized)
+		written := view
+		if why := lab_optimize(&optimized, lab_optimize_asked(), &written, min(os.get_processor_core_count(), len(objects)), emit_with != nil ? others : nil, runtime != ""); why != "" do return why
+		rewritten := time.tick_now()
 		paths := make([]cstring, len(objects))
 		for path, i in objects do paths[i] = strings.clone_to_cstring(path)
 		message: [1024]u8
 		kept: cstring = cache == "" ? nil : strings.clone_to_cstring(cache)
 		failed: i32
 		if emit_with != nil {
-			release := Lab_ABI_Release{runtime = runtime == "" ? nil : strings.clone_to_cstring(runtime), other_count = uintptr(len(others))}
+			release := Lab_ABI_Release{runtime = runtime == "" ? nil : strings.clone_to_cstring(runtime), other_count = uintptr(len(others)),
+			                           optimized = b32(optimized.any), narrow = raw_data(optimized.narrow), narrow_count = uintptr(len(optimized.narrow))}
 			named := make([]cstring, len(others))
 			for path, i in others do named[i] = strings.clone_to_cstring(path)
 			release.others = raw_data(named)
-			failed = emit_with(&view, raw_data(paths), uintptr(len(paths)), kept, &release, raw_data(message[:]), len(message) - 1)
+			failed = emit_with(&written, raw_data(paths), uintptr(len(paths)), kept, &release, raw_data(message[:]), len(message) - 1)
 		} else {
-			failed = emit(&view, raw_data(paths), uintptr(len(paths)), kept, raw_data(message[:]), len(message) - 1)
+			failed = emit(&written, raw_data(paths), uintptr(len(paths)), kept, raw_data(message[:]), len(message) - 1)
 		}
 		if failed != 0 {
 			return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
 		}
 		if show_time {
+			if optimized.any do fmt.eprintfln("backend lab: optimize_ns=%d", i64(time.tick_diff(packed, rewritten)))
 			fmt.eprintfln("backend lab: %s parts=%d functions=%d verify_pack_ns=%d emit_ns=%d", entry == "lab_emit_release_parts" ? "release" : "debug", len(objects), len(all),
-				i64(time.tick_diff(start, packed)), i64(time.tick_diff(packed, time.tick_now())))
+				i64(time.tick_diff(start, packed)), i64(time.tick_diff(rewritten, time.tick_now())))
 		}
 		return ""
 	} else {

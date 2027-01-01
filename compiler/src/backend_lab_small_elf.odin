@@ -49,6 +49,7 @@ lab_elf_external :: proc(symbols: ^[dynamic]Lab_ELF_Symbol, names: ^[dynamic]u8,
 }
 
 // The program's constant data: its literals, the units of its heap unions, and the table of what `share` walks.
+// The optimizer looks up here what a literal's text is, so `literal_at` in opt/linked.odin has to know how one is laid out.
 lab_adapter_object :: proc(literals: []Lab_Data, units: []Lab_Unit, shares: []Lab_Share_Row) -> []u8 {
 	RODATA :: 1
 	DATA :: 2
