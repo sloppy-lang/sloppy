@@ -122,6 +122,11 @@ else
     echo "SKIPPED a cancel while an s.parallel waits for its turn: no taskset to keep it to one CPU"
 fi
 
+# Other cores are only started in a program's first moments, so it's started many times.
+build/sloppy build -o "$work/starting" tests/parallel/starting.slop || exit 1
+for _ in $(seq 1 30); do timeout -k 2 10 "$work/starting"; done >"$work/out" 2>"$work/err"
+is "work on other cores can start more there while those are still being started" "30 24" "$(sort "$work/out" | uniq -c | xargs)"
+
 build/sloppy build -o "$work/quota" tests/parallel/cores.slop || exit 1
 check "limit: more than the items is fine" env "$work/quota"
 

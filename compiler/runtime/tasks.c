@@ -3602,14 +3602,16 @@ static void start_given(Message *given) {
     }
 }
 
-/* Under the pool's lock. A new thread only if everything there is has something to do, and there's a CPU for it. */
+/* Under the pool's lock. A new thread only if everything there is has something to do, and there's a CPU for it. One that's still starting isn't given anything:
+ * `workers_ensure` lets go of the lock while it waits for that, so another thread can find it here before it has a scheduler. */
 static Worker *least_busy(int cpus) {
     int best = -1;
     for (int i = 0; i < worker_count; i++) {
+        if (!workers[i].sched) continue;
         if (best < 0 || atomic_load_explicit(&workers[i].load, memory_order_relaxed) < atomic_load_explicit(&workers[best].load, memory_order_relaxed)) best = i;
     }
     if (best < 0 || (atomic_load_explicit(&workers[best].load, memory_order_relaxed) > 0 && worker_count < cpus)) {
-        workers_ensure(worker_count + 1);
+        workers_ensure(worker_count < cpus ? worker_count + 1 : worker_count);
         best = worker_count - 1;
     }
     return &workers[best];

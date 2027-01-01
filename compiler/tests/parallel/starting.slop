@@ -1,0 +1,19 @@
+// Work on other cores that starts more of it, while the workers it goes to are still being started. That's only so in a program's first moments, so test.sh runs
+// this many times.
+import std/tasks { Atom }
+
+fn main() {
+  let done = Atom.new(0)
+  scope s {
+    for _ in 0..6 {
+      s.parallel(() => {
+        scope inner {
+          for _ in 0..4 {
+            inner.parallel(() => done.update(n => n + 1))
+          }
+        }
+      })
+    }
+  }
+  print("${done.get()}")
+}
