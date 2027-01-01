@@ -99,6 +99,21 @@ lab_ir_c_said :: proc(c_type: Lab_IR_C_Type) -> string {
 	return tprintf("`%s`, which is `%s`", spelled, canon)
 }
 
+// A function's type, from its row of facts.txt, as C writes it: `int64_t (const char *, int)`. Where that says nothing of how it differs from another's, as a typedef
+// of theirs does, it's said by what each type is.
+lab_ir_function_said :: proc(row, other: []string) -> string {
+	part :: proc(row: []string, canonical: bool) -> string {
+		types := make([dynamic]string, context.temp_allocator)
+		for t in row[4:] {
+			spelled, _, canon := strings.partition(t, "|")
+			append(&types, canonical ? canon : spelled)
+		}
+		if row[3] == "variadic" do append(&types, "...")
+		return tprintf("%s (%s)", types[0], len(types) == 1 ? "void" : strings.join(types[1:], ", ", context.temp_allocator))
+	}
+	return part(row, part(row, false) == part(other, false))
+}
+
 // The type a declaration would write for one of C's, or nothing where it has no plain one: `culong` for an `unsigned long`, `csize` for a
 // `size_t`, `int` for an `int64_t`, `f32` for a `float`. A header's own name for a whole number, as `time_t`, has none: the block names it
 // (lab_ir_typedef_named), as what it is differs from machine to machine.

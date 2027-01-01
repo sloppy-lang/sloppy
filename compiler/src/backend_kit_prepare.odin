@@ -1304,7 +1304,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		seen[name] = row
 		append(&facts, row)
 	}
-	// The file must honour the header: what it says of a function it defines is compared, as clang held its definition to that.
+	// What the file says of a function it defines, where no header here says the same. The build holds it to the package's headers: see lab_ir_hold_definitions.
 	source_flags := make([dynamic]string)
 	append(&source_flags, ..with_includes[:])
 	stu, stu_ok := kit_translation_unit(k, source_flags[:], compiled, fmt.tprintf("%s/defs.d", work))
@@ -1312,19 +1312,21 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	only_source := make(map[string]bool)
 	only_source[source_real] = true
 	stypedefs, sfound := kit_functions_in(stu, only_source)
+	definitions := make([dynamic]string)
+	defined_at := make(map[string]int)
 	for f in sfound {
 		row, ok := kit_describe(k, f, stypedefs, package_real)
 		name := kit_str(f.node, "name")
-		declared, known := seen[name]
-		// One with no prototype, as `int f();`, doesn't say what it takes.
-		if !known || !ok || declared[2] != "extern" || name not_in defined || declared[len(declared) - 1] == "?" || row[len(row) - 1] == "?" do continue
-		want := make([dynamic]string)
-		got := make([dynamic]string)
-		for t in declared[4:] do append(&want, t[strings.last_index_byte(t, '|') + 1:])
-		for t in row[4:] do append(&got, t[strings.last_index_byte(t, '|') + 1:])
-		if !slice.equal(want[:], got[:]) {
-			return fmt.tprintf("%s: `%s` is defined as %v but %s declares %v", row[1], name, row[4:], declared[1], declared[4:])
+		if !ok || name not_in defined || row[len(row) - 1] == "?" do continue
+		if declared, known := seen[name]; known && lab_ir_same_function(declared, row) do continue
+		line := strings.concatenate({"defines\t", strings.join(row, "\t")})
+		// One that's declared before it's defined is found twice.
+		if at, again := defined_at[name]; again {
+			definitions[at] = line
+			continue
 		}
+		defined_at[name] = len(definitions)
+		append(&definitions, line)
 	}
 	unit_macros, unit_ok := kit_macros(k, with_includes[:], unit)
 	if !unit_ok do return fail(k)
@@ -1383,6 +1385,7 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 	lines := make([dynamic]string)
 	append(&lines, LAB_IR_FACTS_FORMAT)
 	for row in facts do append(&lines, strings.concatenate({"fn\t", strings.join(row, "\t")}))
+	append(&lines, ..definitions[:])
 	// A constant's row and entry, unless a function of the headers has its name.
 	for row, i in const_rows do if row[0] not_in seen {
 		append(&lines, strings.concatenate({"fn\t", strings.join(row, "\t")}))
@@ -1708,6 +1711,14 @@ kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header, package_dir: stri
 	}
 	if !kit_publish(k, out, fmt.tprintf("%s/%s", prepared_dir, key)) do return fail(k)
 	return ""
+}
+
+// Whether a file that a package links was compiled with a header included, which is said by where a function is in that: `both.h:3`.
+kit_included :: proc(p: ^Lab_IR_Prepared, at: string) -> bool {
+	file, _, _ := strings.partition(at, ":")
+	whole := kit_realpath(strings.has_prefix(file, "/") ? file : fmt.tprintf("%s/%s", p.package_dir, file))
+	text, err := os.read_entire_file(fmt.tprintf("%s/manifest.txt", p.dir), context.temp_allocator)
+	return err == nil && strings.contains(string(text), fmt.tprintf("\ndep\t%s\t", whole))
 }
 
 // The headers a preparation was made with, from its manifest, so another program's build that links the same C adds its own to them rather than

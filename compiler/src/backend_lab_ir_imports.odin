@@ -249,7 +249,7 @@ LAB_IR_PREPARED_FLAGS :: []string{"-std=gnu11", "-O2", "-fwrapv", "-fstack-prote
 LAB_IR_PREPARED_FORMAT :: "sloppy-prepared 6" // 2: absent beside the file that includes it; 3: constant and macro entries without `link`'s defines (62caa3b);
 // 4: the members of a struct or union with no name, and a function whose type can't be read, as one with no prototype; 5: objects and no archive;
 // 6: without the flags, which its directory is named for
-LAB_IR_FACTS_FORMAT :: "sloppy-facts 3" // 2: with `enum` rows; 3: without the objects' symbols, which have a file of their own
+LAB_IR_FACTS_FORMAT :: "sloppy-facts 4" // 2: with `enum` rows; 3: without the objects' symbols, which have a file of their own; 4: with `defines` rows
 LAB_IR_OBJECTS_FORMAT :: "sloppy-objects 1"
 // What a file's compiled to: itself, what reads its headers' constants and what calls their `static` functions.
 LAB_IR_FILE_OBJECT :: "object.o"
@@ -294,6 +294,7 @@ Lab_IR_Prepared :: struct {
 	manifest: string, // the SHA-256 of its manifest.txt, which is this preparation
 	headers: []string,
 	functions: map[string]string, // each function the headers declare, as its row of facts.txt: see lab_ir_fact
+	defined: [dynamic]string, // and each the file defines that they don't declare as it does: see lab_ir_hold_definitions
 	macros, exports: map[string]bool,
 	typedefs: map[string]string, // each typedef the headers see, resolved, and each enum as `enum X`, as the integer it is
 	structs: map[string]^Lab_IR_Struct, // each struct they define, by what it canonically is
@@ -616,6 +617,7 @@ lab_ir_read_facts :: proc(p: ^Lab_IR_Prepared, facts_text: string) -> string {
 			copy(more, s.fields)
 			more[len(s.fields)] = {name = strings.clone(fields[2]), kind = strings.clone(fields[3]), offset = offset, type = lab_ir_c_type(fields[5]), bound = strings.clone(fields[6])}
 			s.fields = more
+		case fields[0] == "defines" && len(fields) >= 6: append(&p.defined, row)
 		case fields[0] == "entry" && len(fields) == 3: p.entries[strings.clone(fields[1])] = strings.clone(fields[2])
 		case fields[0] == "typedef" && len(fields) == 3: p.typedefs[strings.clone(fields[1])] = strings.clone(fields[2])
 		case fields[0] == "enum" && len(fields) == 5:
@@ -665,6 +667,39 @@ lab_ir_fact :: proc(p: ^Lab_IR_Prepared, name: string) -> (fact: Lab_IR_Fact, fo
 	}
 	fact.params = params[:]
 	return fact, true
+}
+
+// Whether a function is defined as a header declares it, where both say what it takes: two rows of facts.txt, compared as C does, by what each type is without
+// its own qualifiers.
+lab_ir_same_function :: proc(declared, defined: []string) -> bool {
+	same :: proc(a, b: string) -> bool {
+		return lab_ir_unqualified(a[strings.last_index_byte(a, '|') + 1:]) == lab_ir_unqualified(b[strings.last_index_byte(b, '|') + 1:])
+	}
+	if declared[2] != "extern" || declared[len(declared) - 1] == "?" || defined[len(defined) - 1] == "?" do return true
+	if declared[3] != defined[3] || len(declared) != len(defined) do return false
+	for t, i in declared[4:] do if !same(t, defined[4 + i]) do return false
+	return true
+}
+
+// A type without its own `const`, `volatile` and `restrict`: `int` for `const int`, and `const char *` for `const char * restrict`, as what's behind a pointer isn't
+// its own. They say what a function does with its copy of what it's given, and nothing to who calls it.
+lab_ir_unqualified :: proc(canon: string) -> string {
+	qualifies :: proc(word: string) -> bool {return word == "const" || word == "volatile" || word == "restrict"}
+	words := strings.fields(canon, context.temp_allocator)
+	// A pointer's follow its `*`, which is in parentheses for one to a function or an array: `int ( * const ) ( int )`.
+	star := -1
+	for word, i in words {
+		if word[0] == '*' do star = i
+		else if star >= 0 && word != "(" && !qualifies(word) do break
+	}
+	out := make([dynamic]string, context.temp_allocator)
+	own := true
+	for word, i in words {
+		own &&= i <= star || qualifies(word) || star < 0
+		if i > star && own && qualifies(word) do continue
+		append(&out, word)
+	}
+	return strings.join(out[:], " ", context.temp_allocator)
 }
 
 // What the headers say is an enum is that integer, wherever it's said.
@@ -1619,10 +1654,10 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		}
 	}
 	linked := len(ready)
-	// The package's C files are linked together, so a function one header declares can be any of theirs, as two files that share a header.
-	if linked - first > 1 {
-		for i in first ..< linked do for j in first ..< linked do if i != j do for name in ready[j].exports do ready[i].exports[name] = true
-	}
+	// The package's C files are linked together, so a function that a header declares can be any of theirs, as two files that share a header, or a file that
+	// doesn't include it.
+	theirs := make(map[string]bool, context.temp_allocator)
+	for p in ready[first:linked] do for name in p.exports do theirs[name] = true
 	// A header no link covers may have been prepared on its own, for the
 	// `static` functions and structs it has. Only if it was: otherwise it's
 	// what it was before, a header a prebuilt archive goes with.
@@ -1687,6 +1722,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		p.read = facts
 		append(ready, p)
 	}
+	if len(ready) - first > 1 do for &p in ready[first:] do for name in theirs do p.exports[name] = true
 	covered = make(map[string]int, context.temp_allocator)
 	for h, i in ast.includes {
 		for j in first ..< len(ready) {
@@ -1694,7 +1730,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		}
 	}
 	// What the program gets wrong is said of every declaration before the build stops, as the checker says it: see lab_ir_mistake.
-	said := false
+	said := lab_ir_hold_definitions(pkg, ready[first:])
 	// Each C struct the package declares, used or not, field by field against what the header lays out.
 	for d in ast.types {
 		if d.c_struct == nil do continue
@@ -1853,6 +1889,29 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		ready[j].read.c_numbers[strings.clone(d.c_number)] = strings.clone(canon)
 	}
 	return covered, said ? LAB_IR_REPORTED : ""
+}
+
+// Holds each function that a package's C files define to what its headers say of it, which is how it's called. The C compiler does so for a file that includes the
+// header. Returns whether it said that one differs.
+@(private = "file")
+lab_ir_hold_definitions :: proc(pkg: ^Package, ready: []Lab_IR_Prepared) -> (said: bool) {
+	for &p, i in ready do for row in p.defined {
+		defined := strings.split(row, "\t", context.temp_allocator)
+		for &h, j in ready {
+			// A system header says what a library has, and the package's C can take its place.
+			if h.system || defined[0] not_in h.functions do continue
+			declared := strings.split(h.functions[defined[0]], "\t", context.temp_allocator)
+			if lab_ir_same_function(declared, defined) do continue
+			// Where the file includes the header, the C compiler has compared them, with whatever macros the file has for it.
+			if i != j && kit_included(&p, declared[1]) do continue
+			header, _, _ := strings.partition(declared[1], ":")
+			lab_ir_mistake(pkg, p.link.pos, p.link.end, tprintf("%s defines `%s` as `%s`, and %s declares it as `%s`", defined[1], defined[0], lab_ir_function_said(defined, declared), declared[1], lab_ir_function_said(declared, defined)),
+			               tprintf("Make them the same. The program calls it with the types in %s.", header))
+			said = true
+			break
+		}
+	}
+	return
 }
 
 // What the program declares of C and links: the symbol each declaration calls, each package's prepared C with what its headers say, and what's built

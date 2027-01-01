@@ -652,12 +652,12 @@ a_header_that_defines_is_explained_in_a_strict_build :: proc(t: ^testing.T) {
 a_linked_definition_is_held_to_the_header :: proc(t: ^testing.T) {
 	when ODIN_OS != .Linux do return
 	dir := "build/held_to_header"
-	differs :: "but lib.h:2 declares"
+	declared :: "and lib.h:2 declares it as `int64_t (int64_t)`"
 	for one in ([][3]string {
 		{"#include <stdint.h>\nint64_t lib_twice(int64_t n) { return 2 * n; }\n", "42\n", ""},
-		{"#include <stdint.h>\nint64_t lib_twice(int n) { return 2 * n; }\n", "impl.c:2: `lib_twice` is defined as", differs},
-		{"#include <stdint.h>\nint32_t lib_twice(int64_t n) { return 2 * (int32_t)n; }\n", "impl.c:2: `lib_twice` is defined as", differs},
-		{"static int real(int n) { return 2 * n; }\nint lib_twice(int n);\nint lib_twice(int n) { return real(n); }\n", "impl.c:2: `lib_twice` is defined as", differs},
+		{"#include <stdint.h>\nint64_t lib_twice(int n) { return 2 * n; }\n", "main.slop:1:6: error: impl.c:2 defines `lib_twice` as `int64_t (int)`, ", declared},
+		{"#include <stdint.h>\nint32_t lib_twice(int64_t n) { return 2 * (int32_t)n; }\n", "main.slop:1:6: error: impl.c:2 defines `lib_twice` as `int32_t (int64_t)`, ", declared},
+		{"static int real(int n) { return 2 * n; }\nint lib_twice(int n);\nint lib_twice(int n) { return real(n); }\n", "main.slop:1:6: error: impl.c:3 defines `lib_twice` as `int (int)`, ", declared},
 		{"#include \"lib.h\"\nint64_t lib_twice(int n) { return 2 * n; }\n", "impl.c:2:9: error: conflicting types for 'lib_twice'", ""},
 	}) {
 		write_program(t, dir, {
@@ -667,6 +667,43 @@ a_linked_definition_is_held_to_the_header :: proc(t: ^testing.T) {
 		})
 		code, output := sloppy_in(dir, "run", "main.slop")
 		testing.expectf(t, (code == 0) == (one[1] == "42\n") && strings.contains(output, one[1]) && strings.contains(output, one[2]), "exit %d:\n%s\n%s", code, output, one[0])
+	}
+	_ = os.remove_all(dir)
+}
+
+// What a header declares can be in any of the files that its package links, whether or not one of them includes it.
+@(test)
+a_header_goes_with_all_of_its_packages_c :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux do return
+	dir := "build/header_of_all"
+	make :: "#include <stdlib.h>\nstruct Jar { int n; };\nstruct Jar *jar_new(int n) { struct Jar *j = malloc(sizeof *j); j->n = n; return j; }\nint jar_has(const struct Jar *j) { return j->n; }\n"
+	free :: "#include <stdio.h>\n#include <stdlib.h>\nstruct Jar;\nvoid jar_free(struct Jar *j) { puts(\"freed\"); free(j); }\n"
+	for one in ([][3]string {
+		// Neither names it.
+		{make, free, "7\nfreed\n"},
+		// Both have it by another header.
+		{"#include \"in.h\"\nJar *jar_new(int n) { Jar *j = malloc(sizeof *j); j->n = n; return j; }\nint jar_has(const Jar *j) { return j->n; }\n", "#include \"in.h\"\nvoid jar_free(Jar *j) { puts(\"freed\"); free(j); }\n", "7\nfreed\n"},
+		// One does, and the other doesn't.
+		{"#include \"jar.h\"\n" + make, free, "7\nfreed\n"},
+		// What a parameter says of itself is no part of the function's type. What it says of what it points to is.
+		{"#include <stdlib.h>\nstruct Jar { int n; };\nstruct Jar *jar_new(const int n) { struct Jar *j = malloc(sizeof *j); j->n = n; return j; }\nint jar_has(const struct Jar *restrict j) { return j->n; }\n",
+		 "#include <stdio.h>\n#include <stdlib.h>\nstruct Jar;\nvoid jar_free(struct Jar *const j) { puts(\"freed\"); free(j); }\n", "7\nfreed\n"},
+		{"#include <stdlib.h>\nstruct Jar { int n; };\nstruct Jar *jar_new(int n) { struct Jar *j = malloc(sizeof *j); j->n = n; return j; }\nint jar_has(struct Jar *j) { return j->n; }\n", free,
+		 "main.slop:1:6: error: make.c:4 defines `jar_has` as `int (struct Jar *)`, and jar.h:3 declares it as `int (const Jar *)`"},
+		// Something it declares isn't in either, or isn't what it says.
+		{make, "static void jar_free(void) {}\nvoid (*jar_used)(void) = jar_free;\n", "main.slop:5:28: error: `Jar` drops with `jar_free`, which jar.h:4 declares and nothing that's linked defines"},
+		{"#include \"jar.h\"\nstruct Jar { int n; };\nint jar_has(const Jar *j) { return j->n; }\n", free, "main.slop:6:6: error: `jar_new` is declared in jar.h:2, and nothing that's linked defines it"},
+		{make, "struct Jar;\nint jar_free(struct Jar *j) { return j != 0; }\n", "main.slop:2:6: error: free.c:2 defines `jar_free` as `int (struct Jar *)`, and jar.h:4 declares it as `void (Jar *)`"},
+	}) {
+		write_program(t, dir, {
+			{"main.slop", "link \"make.c\"\nlink \"free.c\"\n\nextern \"jar.h\" checked {\n  type Jar = \"Jar *\" drops jar_free\n  fn jar_new(n: cint): Jar\n  fn jar_has(jar: Jar): cint\n}\n\nfn main() { print(\"${jar_has(jar_new(7))}\") }\n"},
+			{"jar.h", "typedef struct Jar Jar;\nJar *jar_new(int n);\nint jar_has(const Jar *jar);\nvoid jar_free(Jar *jar);\n"},
+			{"in.h", "#include <stdio.h>\n#include <stdlib.h>\n#include \"jar.h\"\nstruct Jar { int n; };\n"},
+			{"make.c", one[0]},
+			{"free.c", one[1]},
+		})
+		code, output := sloppy_in(dir, "run", "main.slop")
+		testing.expectf(t, (code == 0) == (one[2] == "7\nfreed\n") && strings.contains(output, one[2]), "exit %d:\n%s\n%s\n%s", code, output, one[0], one[1])
 	}
 	_ = os.remove_all(dir)
 }
