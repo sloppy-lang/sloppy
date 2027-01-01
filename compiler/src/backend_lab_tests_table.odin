@@ -35,7 +35,7 @@ lab_ir_tests_main :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -
 	argc := lab_mem_op(&main.b, .Extend, .I64, 0, value = 1, width = 4)
 	status := lab_con_words(&main, "sl_test_main", {argc, 1, start_static(&main, "sl_test_program")}, .I64)
 	append(entries, lab_entry_end(&main.b, status))
-	for entry in ([]struct {name: string, write: proc(main: ^Lab_Con, p: ^Lab_IR_Program)}{{TESTS_BEGIN, lab_ir_main_start}, {TESTS_END, lab_ir_main_finish}}) {
+	for entry in ([]struct {name: string, write: proc(main: ^Lab_Con, p: ^Lab_IR_Program)}{{TESTS_BEGIN, lab_ir_main_start}, {TESTS_END, lab_ir_release_globals}}) {
 		made := Lab_Con{b = lab_entry_begin(entry.name, 0, .Void), into = -1}
 		made.g = p.gen
 		made.fn.c_form = true

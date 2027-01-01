@@ -1887,7 +1887,8 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 			header := d.c_sig != nil && d.c_sig.is_const && d.c_header == "" ? d.c_sig.header : d.c_header
 			if d.is_extern && header not_in covered do return nil, nil, nil, lab_ir_import_error(pkg, d.pos, d.name, why)
 		}
-		args, why_none := lab_ir_prebuilt(pkg, dir)
+		// What's built already of std's is in the kit's runtime.
+		args, why_none := lab_ir_prebuilt(pkg, dir == STD_DIR ? runtime : dir)
 		if why_none != "" do return nil, nil, nil, why_none
 		if len(args) > 0 do append(&built, Lab_IR_Prebuilt{pkg, args})
 		for h in pkg.ast.includes do if h not_in covered do return nil, nil, nil, lab_ir_empty_extern(pkg, h)
@@ -2010,8 +2011,11 @@ lab_ir_prebuilt :: proc(pkg: ^Package, dir: string) -> (args: []Lab_IR_Arg, why:
 		if len(l.defines) != 0 do return nil, lab_ir_import_error(pkg, l.pos, l.path, "link a C file with defines, or a prebuilt object, archive or library without them")
 		switch {
 		case strings.has_suffix(l.path, ".o") || strings.has_suffix(l.path, ".a"):
+			if lab_ir_is_std(pkg) && (lab_ll_sigs != nil || kit_makes_std) do continue // nothing's linked, for a page or as a kit's made
 			whole, _ := filepath.clean(aprintf("%s/%s", dir, l.path), context.allocator)
-			if !path_exists(whole) || path_is_dir(whole) do return nil, lab_ir_wrong(pkg, l.pos, l.path, "there's no such file to link")
+			if !path_exists(whole) || path_is_dir(whole) {
+				return nil, lab_ir_is_std(pkg) ? lab_ir_say_lacking(pkg, l.path) : lab_ir_wrong(pkg, l.pos, l.path, "there's no such file to link")
+			}
 			if strings.has_suffix(l.path, ".a") && !lab_ir_import_archive(whole) do return nil, lab_ir_import_error(pkg, l.pos, l.path, "isn't an archive (`!<arch>`), such as a linker script, and linking one isn't supported yet")
 			add(&out, whole, l.path)
 		case strings.has_prefix(l.path, "pkg:"):

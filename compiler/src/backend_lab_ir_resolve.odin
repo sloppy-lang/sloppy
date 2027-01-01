@@ -81,7 +81,6 @@ lab_ir_main :: proc(p: ^Lab_IR_Program, bodies: map[string]^Lab_Function, entrie
 	lab_ir_release_globals(&main, p)
 	panicked := lab_mem_const(&main.b, 0)
 	if p.gen.tasks do panicked = lab_mem_op(&main.b, .And, .I64, lab_con_words(&main, "sl_tasks_finish", {}, .I64), lab_mem_const(&main.b, 0xff))
-	lab_ir_library_ends(&main, p)
 	status := lab_con_words(&main, "sl_out_end", {panicked}, .I64)
 	append(entries, lab_entry_end(&main.b, status))
 	return true
@@ -133,17 +132,6 @@ lab_ir_release_globals :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
 		addr := start_static(main, p.gen.lets[binding])
 		lab_con_words(main, "lab_release", {lab_mem_op(&main.b, .Read, .I64, addr, width = 8)})
 	}
-}
-
-// What the program's libraries do last.
-lab_ir_library_ends :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
-	if "pgparse" in p.bundles do lab_con_words(main, "sl_pgparse_finish", {})
-}
-
-// What a test program does after its last test: the `let`s released, then what the libraries do last.
-lab_ir_main_finish :: proc(main: ^Lab_Con, p: ^Lab_IR_Program) {
-	lab_ir_release_globals(main, p)
-	lab_ir_library_ends(main, p)
 }
 
 lab_ir_global_ref :: proc(t: ^Type) -> bool {

@@ -182,30 +182,31 @@ lab_target_lacks :: proc(name: string) -> string {
 	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it: a build for another target links only what its kit holds", name, lab_target.triple)
 }
 
-// That a C file of std's isn't in the kit, which was made where it couldn't be compiled (Lab_IR_Lacks), and what to do. A kit can have it for another target all the
-// same: a release's is made with the OpenSSL of Ubuntu 22.04, which has no Argon2id, and a newer one for its static programs (kit/libs.sh).
-kit_lacks :: proc(p: ^Lab_IR_Prepared) -> (not_there, help: string) {
+// That a C file of std's isn't in the kit, which was made where it couldn't be compiled (Lab_IR_Lacks), or an archive, and what to do. A kit can have it for another
+// target all the same: a release's is made with the OpenSSL of Ubuntu 22.04, which has no Argon2id, and a newer one for its static programs (kit/libs.sh).
+kit_lacks :: proc(file: string) -> (not_there, help: string) {
 	if lab_target.triple != "" {
 		not_there = fmt.tprintf("isn't in the kit for %s", lab_target.triple)
 		if cross_target == "" do return not_there, kit_target_why()
 		return not_there, fmt.tprintf("Prepare a kit that has it, with `KIT_LIBS=1 compiler/kit/build.sh --target %s`. A build for another target links only what its kit holds.", lab_target.triple)
 	}
 	not_there = "isn't in this compiler's kit"
-	for t in KIT_TARGETS do if t.arch == LAB_HOST_ARCH && kit_target_has(t.triple, p.source) {
+	for t in KIT_TARGETS do if t.arch == LAB_HOST_ARCH && kit_target_has(t.triple, file) {
 		return not_there, fmt.tprintf("Build it with `--target %s`, whose part of the kit has it.", t.triple)
 	}
 	return not_there, "Install what it takes, then build the compiler and its kit here with install.sh."
 }
 
-// Whether what the kit has for a target was made from that file of std's.
+// Whether the kit has that for a target: an archive, or what was made from a C file of std's.
 @(private = "file")
-kit_target_has :: proc(triple, source: string) -> bool {
+kit_target_has :: proc(triple, file: string) -> bool {
 	dir := kit_target_dir(kit_dir, triple)
 	if dir == "" do return false
+	if !lab_ir_compiled(file) do return path_exists(fmt.tprintf("%s/runtime/%s", dir, file))
 	prepared, _ := os.read_all_directory_by_path(fmt.tprintf("%s/runtime/%s", dir, LAB_IR_STD), context.temp_allocator)
 	for each in prepared {
 		manifest, err := os.read_entire_file(fmt.tprintf("%s/manifest.txt", each.fullpath), context.temp_allocator)
-		if err == nil && strings.contains(string(manifest), fmt.tprintf("\nsource\t%s\t", source)) do return !strings.contains(string(manifest), "\nlacks\t")
+		if err == nil && strings.contains(string(manifest), fmt.tprintf("\nsource\t%s\t", file)) do return !strings.contains(string(manifest), "\nlacks\t")
 	}
 	return false
 }

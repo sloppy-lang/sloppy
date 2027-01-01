@@ -99,7 +99,7 @@ for triple in "$@"; do
   mkdir "$deps/odin"
   # Source locations are only file names, and `-s` leaves out debugging information, so nothing says where this machine keeps its checkout.
   odin build src -build-mode:obj "-target:${odin_os}_$odin_arch" -o:speed -source-code-locations:filename "-out:$deps/odin/sloppy.o" \
-    ${commit:+"-define:SLOPPY_COMMIT=$commit"} "-define:SLOPPY_PG_QUERY_A=$deps/libpg_query.a"
+    ${commit:+"-define:SLOPPY_COMMIT=$commit"}
   $ZIG cc -target "$triple" -s -o "$deps/sloppy" "$deps"/odin/*.o "$deps/libsqlite3.a" "$deps/libpg_query.a" "${libs[@]}"
 
   # The same machine can still lack the libc it was linked for, so one that doesn't start isn't an error.
@@ -118,9 +118,9 @@ for triple in "$@"; do
     done
   fi
   if [ -n "$kit" ]; then
-    # The compiler checks the kit's libpg_query against the one it holds.
-    cmp -s "$kit/runtime/libpg_query_runtime.a" "$deps/libpg_query.a" ||
-      { echo "release.sh: KIT's libpg_query isn't $deps/libpg_query.a, which this compiler holds: build the kit with KIT_PG_QUERY naming that" >&2; exit 1; }
+    # A program that imports `pgparse` has the parser that this compiler checks queries with.
+    cmp -s "$kit/runtime/libpg_query.a" "$deps/libpg_query.a" ||
+      { echo "release.sh: KIT's libpg_query isn't $deps/libpg_query.a, which this compiler has: build the kit with KIT_PG_QUERY naming that" >&2; exit 1; }
     rm -rf "$deps/kit"
     cp -R "$kit" "$deps/kit"
     carried+=(kit)
@@ -129,7 +129,7 @@ for triple in "$@"; do
       # Without the sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them.
       # With the same architecture's musl and glibc and their static libraries, for a static program and a desktop app built with nothing else.
       kit_zig=${KIT_ZIG:-$($ZIG env | sed -n 's/^ *\.zig_exe = "\(.*\)",$/\1/p')}
-      # With the libpg_query this compiler holds, which it checks the kit's against, and std's C as this compiler prepares it.
+      # With the libpg_query this compiler has, and std's C as this compiler prepares it.
       KIT_OUT=$deps/kit KIT_LIBS=1 KIT_GOOEY=1 KIT_ZIG=$kit_zig KIT_PG_QUERY=$deps/libpg_query.a SLOPPY=$deps/sloppy \
         kit/build.sh --no-sanitizers --target "$arch-linux-musl" --target "$arch-linux-gnu"
       carried+=(kit)

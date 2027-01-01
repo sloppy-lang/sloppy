@@ -109,7 +109,7 @@ if [ "${1:-}" = amalgamation ]; then
   exit 0
 fi
 
-# Both for a compiler that runs somewhere else. libpg_query has no debugging information here, since this one archive is also what that compiler carries
+# Both for a compiler that runs somewhere else. libpg_query has no debugging information here, since this one archive is also what that compiler's kit has
 # for a program that imports `pgparse`.
 if [ "${1:-}" = cross ]; then
   triple=${2:?"sql/deps.sh cross TRIPLE, as zig names one: aarch64-macos.11.0"}
@@ -145,7 +145,7 @@ if [ ! -f lib/libsqlite3.a ] || [ "$(cat lib/.sqlite-tag 2>/dev/null)" != "$SQLI
   echo "built SQLite $SQLITE"
 fi
 
-# What a program that imports `pgparse` links, which the compiler carries: the same, without its debugging information.
+# What a program that imports `pgparse` links, which the kit has: the same, without its debugging information.
 runtime_copy() {
   if [ ! -f lib/libpg_query_runtime.a ] || [ lib/libpg_query.a -nt lib/libpg_query_runtime.a ]; then
     "${STRIP:-strip}" -S -o lib/libpg_query_runtime.a lib/libpg_query.a

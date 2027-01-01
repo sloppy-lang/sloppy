@@ -91,14 +91,7 @@ LIBRARIES := []Library {
 		postgres_c = #load("../lib/sl_dynamicsql_postgres.c", string),
 		on_tasks = true,
 	},
-	{
-		name = "pgparse",
-		slop = #load("../lib/pgparse.slop", string),
-		c_name = "sl_pgparse",
-		c = #load("../lib/sl_pgparse.c", string),
-		h = #load("../lib/sl_pgparse.h", string),
-		lends_strings = true,
-	},
+	{name = "pgparse", slop = #load("../lib/pgparse.slop", string)},
 	{name = "resilience", slop = #load("../lib/resilience.slop", string), with = {{"log", #load("../lib/resilience_log.slop", string)}, {"otel", #load("../lib/resilience_otel.slop", string)}}},
 	{name = "cache", slop = #load("../lib/cache.slop", string), with = {{"otel", #load("../lib/cache_otel.slop", string)}}},
 	{name = "httpstatus", slop = #load("../lib/httpstatus.slop", string), shown_as = "http"},
@@ -282,8 +275,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/sl_dynamicsql.h", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql_sqlite.c", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql_postgres.c", "fnv64a"),
-	#load_hash("../lib/sl_pgparse.c", "fnv64a"),
-	#load_hash("../lib/sl_pgparse.h", "fnv64a"),
 	#load_hash("../lib/clay.h", "fnv64a"),
 	#load_hash("../lib/nanosvg.h", "fnv64a"),
 	#load_hash("../lib/nanosvgrast.h", "fnv64a"),
@@ -339,10 +330,6 @@ write_pieces :: proc(path: string, pieces: []string) -> os.Error {
 	if closed := os.close(file); err == nil do err = closed
 	return err
 }
-
-// libpg_query, as `sql/deps.sh` built it for the compiler, without debugging information. It's named by its contents, since the cache's own name doesn't
-// take in something this size. A compiler built for another machine holds that machine's, which `release.sh` names.
-PG_QUERY_A :: #load(#config(SLOPPY_PG_QUERY_A, "../sql/lib/libpg_query_runtime.a"), string)
 
 // `sloppy build --static`, which also needs what each library needs.
 static_link: bool

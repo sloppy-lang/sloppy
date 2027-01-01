@@ -693,9 +693,8 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "pgparse", "gooey":
-		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
-		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
+	case "gooey":
+		return f.pkg.lib != nil && f.pkg.lib == find_library("gooey") && (f.decl.c_sig.header == "math.h" || f.decl.c_sig.header == "gooey.h")
 	}
 	return false
 }
@@ -780,7 +779,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	signature := aprintf("%s(%s)", ret, len(args) == 0 ? "void" : strings.join(args, ", "))
 	if known, exists := signatures[symbol]; exists && known != signature do return false
 	signatures[symbol] = signature
-	if key == "pgparse" do signatures["sl_pgparse_finish"] = "void(void)"
 	g.ir_only.bundles[key] = signatures
 	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core"
 	return true

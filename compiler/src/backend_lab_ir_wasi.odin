@@ -40,7 +40,7 @@ kit_prepared_root :: proc() -> string {return ""}
 kit_carried_clang :: proc() -> string {return ""}
 kit_target_packages :: proc(names: []string) -> (flags: []string, held: bool) {return nil, false}
 kit_target_why :: proc() -> string {return ""}
-kit_lacks :: proc(p: ^Lab_IR_Prepared) -> (not_there, help: string) {return "", ""}
+kit_lacks :: proc(file: string) -> (not_there, help: string) {return "", ""}
 kit_lacks_gooey :: proc() -> string {return ""}
 
 lab_kit_file_digest :: proc(kit: ^Lab_Kit, path: string) -> (digest: string, ok: bool) {return "", false}

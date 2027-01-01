@@ -54,8 +54,7 @@ HOST_STAMP = f"linux-{'arm64' if ARCH == 'aarch64' else 'amd64'}{'-musl' if host
 KIT_LLD = None
 # With --lld or --portable, the link recipe is for other machines too: with --portable, they have a linker of their own.
 PORTABLE = False
-# With --pg-query, the libpg_query a program that imports `pgparse` links: the one the compiler holds, which a compiler built for another
-# machine (release.sh) has built for that machine, and a kit checks against.
+# With --pg-query, the libpg_query that std/pgparse links: the one in the compiler, which release.sh builds for the machine its compiler is for.
 PG_QUERY = None
 
 # With --target, what the runtime is prepared for: one of TARGETS, with `flags`, what clang compiles for it with, and `libc`, the C library's
@@ -78,10 +77,9 @@ TARGETS = {
 }
 
 
-# What --target-libs has in DIR/lib. libpq.a leaves its own parts, and OpenSSL, to who links it: KIT_PQ_NEEDS in the compiler.
-TARGET_LIBS = ("libssl.a", "libcrypto.a", "libsqlite3.a", "libpq.a", "libpgcommon_shlib.a", "libpgport_shlib.a")
-# And what `pgparse` links, which the kit has under the name this machine's is known by.
-TARGET_PG_QUERY = "libpg_query.a"
+# What --target-libs has in DIR/lib. libpq.a leaves its own parts, and OpenSSL, to who links it: KIT_PQ_NEEDS in the compiler. And libpg_query, which
+# lib/pgparse.slop links by this name.
+TARGET_LIBS = ("libssl.a", "libcrypto.a", "libsqlite3.a", "libpq.a", "libpgcommon_shlib.a", "libpgport_shlib.a", "libpg_query.a")
 # What --gooey-libs has in DIR/lib for std/gooey, in the order a program links them. libwayland-client.so has only the names of what's in the
 # desktop's, which a program loads as it starts, while SDL, in the program, loads the rest of what it finds there.
 GOOEY_LIBS = ("libSDL3_ttf.a", "libSDL3.a", "libfreetype.a", "libharfbuzz.a", "libpng16.a", "libz.a", "libwayland-client.so")
@@ -133,7 +131,7 @@ def target_setup(triple, zig, out, libs=None):
                         licenses / "musl.txt")
     if libs:
         # Static libraries built for the target, OpenSSL's, SQLite's and libpq's, which what needs them is compiled against and a program links.
-        missing = [name for name in (*TARGET_LIBS, TARGET_PG_QUERY) if not (libs / "lib" / name).is_file()]
+        missing = [name for name in TARGET_LIBS if not (libs / "lib" / name).is_file()]
         if missing:
             raise SystemExit(f"{libs}/lib has no {', '.join(missing)}")
         found["libs"] = libs
@@ -556,11 +554,6 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
         prepared.append("dynamicsql-postgres.id")
         inputs.extend(hashlib.sha256(path.read_bytes()).hexdigest() for path in
                       (lib / "dynamicsql_sqlite.slop", lib / "sl_dynamicsql_sqlite.c", sources / "sloppy_sqlite.h"))
-    if name == "pgparse":
-        archive = work / "libpg_query_runtime.a"
-        shutil.copyfile(TARGET["libs"] / "lib" / TARGET_PG_QUERY if TARGET else PG_QUERY or compiler / "sql" / "lib" / archive.name, archive)
-        inputs.append(hashlib.sha256(archive.read_bytes()).hexdigest())
-        prepared.append(archive.name)
     (work / f"{name}.id").write_text(":".join([*digests, *inputs]))
     extra = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"] if name in on_tasks else []
     options = [*flags, *extra, "-I", sources]
@@ -629,11 +622,9 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
         if TARGET["gooey"] if TARGET else gooey_available():
             prepared.extend(prepare_gooey(compiler, work, clang, flags, digests))
         on_tasks = {"dynamicsql"}
-        for name in ("pgparse", "dynamicsql"):
+        for name in ("dynamicsql",):
             if TARGET:
-                # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
-                if name == "pgparse" and lacks_libs():
-                    continue
+                # What compiles for the target with nothing but its C library.
                 had = len(prepared)
                 try:
                     prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared)
@@ -674,6 +665,9 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             for archive in TARGET_LIBS if TARGET["libs"] else ():
                 shutil.copyfile(TARGET["libs"] / "lib" / archive, work / archive)
                 prepared.append(archive)
+        else:
+            shutil.copyfile(PG_QUERY or compiler / "sql" / "lib" / "libpg_query_runtime.a", work / "libpg_query.a")
+            prepared.append("libpg_query.a")
         if sanitize:
             prepared.extend(["sanitizer-runtime.txt", *(work / "sanitizer-runtime.txt").read_text().split()])
         # Every file of the runtime, the stamps and header facts too, so the manifest's digest is the whole runtime's: a build that keeps
@@ -708,7 +702,7 @@ if __name__ == "__main__":
     parser.add_argument("--zig", type=Path, help="with --target, the zig whose C library and headers the target's kit is made with")
     parser.add_argument("--target-libs", type=Path, help="with --target, static libraries built for it, in DIR/lib, with DIR/include")
     parser.add_argument("--gooey-libs", type=Path, help="with a glibc --target, SDL and what it needs as static libraries, in DIR/lib, with DIR/include and DIR/wayland")
-    parser.add_argument("--pg-query", type=Path, help="the libpg_query the compiler holds, when not sql/lib/libpg_query_runtime.a")
+    parser.add_argument("--pg-query", type=Path, help="the libpg_query in the compiler, when not sql/lib/libpg_query_runtime.a")
     args = parser.parse_args()
     KIT_LLD = args.lld and args.lld.resolve()
     PORTABLE = args.portable or bool(KIT_LLD)

@@ -489,7 +489,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		// What's checked next doesn't read the module or the entries, so it's
 		// done on threads of its own while both are written. Its mistakes
 		// still come first, in the order they did on one thread.
-		checks := Lab_IR_Checks{p = &p, runtime = runtime, kit = kit, own = linked.objects, sqlite_driver = sqlite_driver,
+		checks := Lab_IR_Checks{p = &p, runtime = runtime, kit = kit, own = linked, sqlite_driver = sqlite_driver,
 		                        release = release, evaluator = len(roots) > 0}
 		lab_ir_checks_start(&checks)
 		entries_err := lab_emit_memory(entries[:], plugin, objects[1], release)
@@ -511,7 +511,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if parts {
 		if why := lab_ir_data_objects(&p, dir, &objects); why != "" do return why
 		lab_stage("data")
-		if why := lab_ir_runtime_objects(&p, runtime, kit, linked.objects, sqlite_driver, release, len(roots) > 0, &objects); why != "" do return why
+		if why := lab_ir_runtime_objects(&p, runtime, kit, linked, sqlite_driver, release, len(roots) > 0, &objects); why != "" do return why
 		lab_stage("hash")
 	}
 	// What the program links that's built already: objects and archives by path, libraries by name. Where to look for the libraries goes
@@ -617,13 +617,13 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 // Whether the prepared runtime has what this program's bundles need, as it was prepared from this compiler's sources.
 @(private = "file")
 lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) -> string {
-	runtime, artifacts := kit.runtime, kit.manifest
+	runtime := kit.runtime
 	if len(p.bundles) != 0 {
 		for key, signatures in p.bundles {
 			abi := key
 			if key == "gooey" && !path_exists(aprintf("%s/gooey.abi", runtime)) do return aprintf("%s%s", LAB_IR_WRONG, kit_lacks_gooey())
 			// A target's kit leaves out what needs one of this machine's libraries.
-			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(strings.has_prefix(key, "sqlite") ? "A program with an SQLite database" : strings.has_prefix(key, "pg") && key != "pgparse" ? "A program with a PostgreSQL database" : aprintf("`import std/%s`", key)))
+			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(strings.has_prefix(key, "sqlite") ? "A program with an SQLite database" : strings.has_prefix(key, "pg") ? "A program with a PostgreSQL database" : aprintf("`import std/%s`", key)))
 			if key == "sqlite" {
 				stamp := key
 				notify := c.libraries_imported["notify"]
@@ -660,25 +660,13 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				pg := key == "dynamicsql" && lab_ir_dynamic_engine() == "postgres"
 				if pg do stamp = "dynamicsql-postgres"
 				name := aprintf("%s.id", stamp)
-				found, known := lab_kit_stamp(kit, name)
-				if key == "pgparse" && known {
-					// The parser's archive is embedded in the compiler, and its digest is the last part of a stamp found right. A target's is
-					// its own, which the kit was given.
-					digest := found[strings.last_index_byte(found, ':') + 1:]
-					if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a" + KIT_AGAIN
-				}
-				if !known {
+				if found, known := lab_kit_stamp(kit, name); !known {
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
 					if key == "gooey" do wanted = aprintf("%s:%s", wanted, lab_gooey_sources_digest())
 					if key == "dynamicsql" {
 						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
 						                 sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)(pg ? RUNTIME_PG_H : RUNTIME_SQLITE_H)))
-					}
-					if key == "pgparse" {
-						digest := lab_target.triple != "" ? artifacts["libpg_query_runtime.a"] : sha256_hex(transmute([]u8)PG_QUERY_A)
-						if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a" + KIT_AGAIN
-						wanted = aprintf("%s:%s", wanted, digest)
 					}
 					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
 				}
@@ -708,7 +696,7 @@ Lab_IR_Checks :: struct {
 	p: ^Lab_IR_Program,
 	runtime: string,
 	kit: ^Lab_Kit,
-	own: []string, // the objects of the program's own C
+	own: Lab_IR_Linked, // the program's own C, and what its packages link that's built already
 	sqlite_driver: string,
 	release, evaluator: bool,
 	stamps, linked: string, // what each found wrong
@@ -798,9 +786,10 @@ lab_ir_debug_script :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]
 	return ""
 }
 
-// The prepared runtime's objects and libraries this program links, each checked against the manifest, then the objects of its own C.
+// The prepared runtime's objects and libraries this program links, then the objects of its own C. What's the kit's is checked against its manifest, as an archive is
+// that a package of std's links.
 @(private = "file")
-lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, own: []string, sqlite_driver: string,
+lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, own: Lab_IR_Linked, sqlite_driver: string,
                                release, evaluator: bool, objects: ^[dynamic]string) -> string {
 	artifacts := kit.manifest
 	first_runtime := len(objects^)
@@ -819,19 +808,18 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	for lib in LIBRARIES {
 		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.o", runtime, lib.name))
 	}
-	if "pgparse" in p.bundles do append(objects, aprintf("%s/libpg_query_runtime.a", runtime))
 	if "gooey" in p.bundles {
 		libs, why := lab_ir_gooey_libs(runtime, artifacts)
 		if why != "" do return why
 		append(objects, ..libs)
 	}
 	if p.gen.tasks do append(objects, "-lpthread")
-	for path in objects^[first_runtime:] {
-		if strings.has_prefix(path, "-") do continue
+	for paths in ([][]string{objects[first_runtime:], own.prebuilt}) do for path in paths {
+		if !strings.has_prefix(path, runtime) || !strings.has_prefix(path[len(runtime):], "/") do continue
 		name := path[len(runtime)+1:]
 		if digest, ok := lab_kit_file_digest(kit, path); !ok || digest != artifacts[name] do return aprintf("missing or stale %s" + KIT_AGAIN, name)
 	}
-	append(objects, ..own)
+	append(objects, ..own.objects)
 	return ""
 }
 

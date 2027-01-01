@@ -16,8 +16,8 @@
 #                                   library, headers, startup files and builtins, which it copies in: a build never starts zig. Once per
 #                                   target, and kept up to date as the rest is each time it's given
 #   KIT_OUT=DIR kit/build.sh        into DIR instead
-#   KIT_PG_QUERY=FILE kit/build.sh  with FILE as the libpg_query a program that imports `pgparse` links, which must be the one the compiler
-#                                   holds: release.sh names the one it builds the compiler for another machine with
+#   KIT_PG_QUERY=FILE kit/build.sh  with FILE as the libpg_query a program that imports `pgparse` links: release.sh names the one it builds
+#                                   the compiler for another machine with
 #   KIT_LLVM=DIR kit/build.sh       a kit that can be carried to another Linux machine of this one's kind, as a release carries it: LLVM and lld from
 #                                   DIR, an LLVM 22 with its static libraries (LLVM's own releases for Linux have them), linked into
 #                                   llvm.so, and the kit's own ld.lld beside it, which the link recipe names with nothing else of this

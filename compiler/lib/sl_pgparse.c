@@ -171,6 +171,13 @@ static void walk_value(Walk *w) {
 
 static _Thread_local bool parsed;
 
+/* The parser keeps its memory for the next time, until the program ends. */
+static void finish(void) {
+    if (!parsed) return;
+    parsed = false;
+    pg_query_exit();
+}
+
 /* Parses the text as a C string. A NUL in it doesn't parse; the server would refuse it too. */
 static bool parse(const SlString *sql, PgQueryParseResult *result) {
     if (memchr(sql->bytes, 0, (size_t)sql->len)) return false;
@@ -179,7 +186,10 @@ static bool parse(const SlString *sql, PgQueryParseResult *result) {
     memcpy(text, sql->bytes, (size_t)sql->len);
     text[sql->len] = 0;
     *result = pg_query_parse(text);
-    parsed = true;
+    if (!parsed) {
+        parsed = true;
+        sl_at_end(finish);
+    }
     free(text);
     return true;
 }
@@ -242,8 +252,3 @@ SlString *sl_pgparse_tree(const SlString *sql) {
 
 SlString *sl_pgparse_error_message(void) { return sl_string_copy_valid(last_message, (int64_t)strlen(last_message)); } /* the buffer can cut a character in two */
 int64_t sl_pgparse_error_offset(void) { return last_offset; }
-
-/* The parser keeps its memory for the next time, until the program ends. */
-void sl_pgparse_finish(void) {
-    if (parsed) pg_query_exit();
-}

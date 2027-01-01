@@ -330,7 +330,7 @@ A verify holds the scheduler for as long as it takes, as `sha256` does. A bad si
 
 - **Lifetime:** `tests/run/dynamicsql_lifetime.slop` and `tests/sql/dynamic_lifetime.slop` go through each way a query and its connection can end, under ASan, with leaks counted.
 - **Linking:** a program that doesn't import it links nothing new. A program that does builds the shared part and its own engine's. Its tests against a real server are `tests/sql/dynamic.slop`, `dynamic_copy.slop` and `dynamic_lifetime.slop`.
-- **`import std/pgparse`:** a library of its own, so that only what imports it links libpg_query. `sql/deps.sh` keeps a copy without its debugging information, which the compiler carries. The test is `tests/run/pgparse.slop`.
+- **`import std/pgparse`:** a library of its own, so that only what imports it links libpg_query. `sql/deps.sh` keeps a copy without its debugging information, which a kit has as `libpg_query.a`. The test is `tests/run/pgparse.slop`.
 
 ## Measuring
 

@@ -93,9 +93,10 @@ what_a_kit_was_made_without_is_said :: proc(t: ^testing.T) {
 	write_program(t, dir, {
 		{"hashes.slop", "import std/crypto\n\nfn main() {\n  print(crypto.sha256(\"a\").toHex())\n}\n"},
 		{"passwords.slop", "import std/crypto\n\nfn main() {\n  print(crypto.hashPassword(\"a\"))\n}\n"},
+		{"parses.slop", "import std/pgparse\n\nfn main() {\n  print(debug(pgparse.parses(\"select 1\")))\n}\n"},
 	})
 	defer os.remove_all(dir)
-	kit := kit_without(t, dir, "older-openssl", {LAB_IR_STD})
+	kit := kit_without(t, dir, "older-openssl", {LAB_IR_STD, "libpg_query.a"})
 	for target in KIT_TARGETS do _ = os.remove(fmt.tprintf("%s/%s", kit, target.triple)) // each a link to the kit's here
 	std := fmt.tprintf("%s/runtime/%s", kit, LAB_IR_STD)
 	testing.expect(t, os.make_directory_all(std) == nil)
@@ -125,12 +126,31 @@ what_a_kit_was_made_without_is_said :: proc(t: ^testing.T) {
 	SAID :: "passwords.slop:1:8: error: what this program uses of `std/crypto` isn't in this compiler's kit: crypto.hashPassword and crypto.verifyPassword need OpenSSL 3.2 or newer"
 	code, output = run_with_kit(dir, kit, "build", "-o", "out", "passwords.slop")
 	testing.expectf(t, code != 0 && strings.contains(output, SAID) && strings.contains(output, "help: Install what it takes, then build the compiler and its kit here with install.sh."), "exit %d:\n%s", code, output)
+	// So is one that imports a package of std's whose archive isn't there.
+	PARSES :: "parses.slop:1:8: error: `std/pgparse` isn't in this compiler's kit: it takes `libpg_query.a`"
+	code, output = run_with_kit(dir, kit, "build", "-o", "out", "parses.slop")
+	testing.expectf(t, code != 0 && strings.contains(output, PARSES), "exit %d:\n%s", code, output)
 	// A release's kit can build it as a static program, with the OpenSSL it has for those.
+	HELD :: "help: Build it with `--target x86_64-linux-musl`, whose part of the kit has it."
 	target := fmt.tprintf("%s/x86_64-linux-musl/runtime", kit)
 	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s/1", target, LAB_IR_STD)) == nil && os.write_entire_file(fmt.tprintf("%s/runtime.id", target), "") == nil)
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s/1/manifest.txt", target, LAB_IR_STD), fmt.tprintf("%s\n%s0\n", LAB_IR_PREPARED_FORMAT, SOURCE)) == nil)
 	code, output = run_with_kit(dir, kit, "build", "-o", "out", "passwords.slop")
-	testing.expectf(t, code != 0 && strings.contains(output, SAID) && strings.contains(output, "help: Build it with `--target x86_64-linux-musl`, whose part of the kit has it."), "exit %d:\n%s", code, output)
+	testing.expectf(t, code != 0 && strings.contains(output, SAID) && strings.contains(output, HELD), "exit %d:\n%s", code, output)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/libpg_query.a", target), "!<arch>\n") == nil)
+	code, output = run_with_kit(dir, kit, "build", "-o", "out", "parses.slop")
+	testing.expectf(t, code != 0 && strings.contains(output, PARSES) && strings.contains(output, HELD), "exit %d:\n%s", code, output)
+
+	// With the archive it's built, and one that isn't as the kit's manifest has it is refused, as the runtime is.
+	archive, _ := os.read_entire_file("build/kit/runtime/libpg_query.a", context.allocator)
+	at := fmt.tprintf("%s/runtime/libpg_query.a", kit)
+	testing.expect(t, len(archive) > 0 && os.write_entire_file(at, archive) == nil)
+	code, output = run_with_kit(dir, kit, "run", "parses.slop")
+	testing.expectf(t, code == 0 && output == "true\n", "exit %d:\n%s", code, output)
+	archive[len(archive) / 2] ~= 1
+	testing.expect(t, os.write_entire_file(at, archive) == nil)
+	code, output = run_with_kit(dir, kit, "build", "-o", "out", "parses.slop")
+	testing.expectf(t, code != 0 && strings.contains(output, "missing or stale libpg_query.a"), "exit %d:\n%s", code, output)
 }
 
 // A build takes what the kit has of std's C only if it was made from this compiler's, and says to build the kit again. A check, which can do without what the

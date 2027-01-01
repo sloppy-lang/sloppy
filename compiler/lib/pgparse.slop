@@ -5,6 +5,9 @@
 //
 //   if pgparse.isReadOnlySelect(text) { ... }
 
+link "sl_pgparse.c"
+link "libpg_query.a"
+
 extern "sl_pgparse.h" checked {
   fn sl_pgparse_parses(sql: string): bool
   fn sl_pgparse_is_read_only_select(sql: string): bool
