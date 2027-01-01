@@ -3,7 +3,7 @@
 #
 #   native.so   the native writer, for debug builds, on x86-64: on ARM64 those are LLVM's too, unoptimized
 #   llvm.so     the LLVM writer, for `--release`, `--backend llvm`, `-g` and the sanitizers
-#   runtime/    the runtime and the libraries' C, built for this machine, with their stamps and a manifest (prepare.py), and again
+#   runtime/    the runtime and the database drivers, built for this machine, with their stamps and a manifest (prepare.py), and again
 #               with the simulation in runtime/sim, for a test program with a `sim test`
 #   */std/      in each of those, the C that std's packages link, which the compiler prepares as a build prepares a program's
 #               (src/backend_kit_std.odin)
@@ -94,6 +94,15 @@ mkdir -p "$out"
 # What a part was built from: its inputs' contents and the tools' versions. Equal to what's recorded, and the part is kept.
 digest() { (for f in "$@"; do printf '%s\n' "$f"; done | sort | xargs -d '\n' sha256sum; printf '%s\n' "${extra[@]}") | sha256sum | cut -d' ' -f1; }
 fresh() { [ -e "$out/$1" ] && [ -e "$out/$1.inputs" ] && [ "$(cat "$out/$1.inputs")" = "$2" ]; }
+# The versions of this machine's libraries, as pkg-config has them.
+versions() { { pkg-config --modversion "$@" 2>&1 || true; } | tr '\n' ' '; }
+# What std's C in DIR's runtimes is compiled against, besides its own files and the runtime's headers, which the compiler compares. Where that's another than it was, all
+# of it is prepared again.
+std_against() { # DIR WHAT
+	[ "$(cat "$1/std.inputs" 2>/dev/null)" != "$2" ] || return 0
+	find "$1/runtime" -maxdepth 2 -type d -name std -exec rm -rf {} +
+	echo "$2" >"$1/std.inputs"
+}
 # A runtime made again in DIR/runtime.new takes the old one's place, with what the compiler prepared of std's C for it, which it goes over below.
 replace_runtime() { # DIR
 	local std
@@ -228,14 +237,13 @@ if [ -n "${with_clang:-}" ]; then
 		"$out/clang/bin/clang" -x c -fsyntax-only - || fail "the kit's clang lacks headers of its own, as above"
 fi
 
-# The runtime: everything prepare.py reads, which is the runtime's and the libraries' sources, the preludes it stamps and libpg_query.
+# The runtime: everything prepare.py reads, which is the runtime's sources, the database drivers' with the preludes and libraries it stamps, and libpg_query.
 pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
-mapfile -t inputs < <(find runtime rt lib kit/prepare -type f ! -name '*_test.odin'; ls src/prelude*.slop kit/prepare.py "$pg_query")
+mapfile -t inputs < <(find runtime rt kit/prepare -type f ! -name '*_test.odin'; ls lib/*dynamicsql* lib/notify*.slop src/prelude*.slop kit/prepare.py "$pg_query")
 odin=$(odin version) || fail "preparing the runtime needs odin"
 extra=("$(clang --version | head -1)" "$odin" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
-	${portable:+portable}
-	"$({ pkg-config --modversion libpq openssl sqlite3 sdl3 sdl3-ttf wayland-client 2>&1 || true; } | tr '\n' ' ')")
+	${portable:+portable} "$(versions libpq sqlite3)")
 runtime=$(digest "${inputs[@]}")
 if fresh runtime "$runtime"; then
 	say "runtime is up to date"
@@ -247,6 +255,7 @@ else
 	replace_runtime "$out"
 	echo "$runtime" >"$out/runtime.inputs"
 fi
+std_against "$out" "$(versions openssl sdl3 sdl3-ttf wayland-client)"
 
 # Each target's runtime, from the same sources, with the zig its C library comes from.
 for target in "${targets[@]}"; do
@@ -267,18 +276,28 @@ for target in "${targets[@]}"; do
 	digested=$(digest "${inputs[@]}")
 	if fresh "$target/runtime" "$digested"; then
 		say "$target's runtime is up to date"
-		continue
+	else
+		say "preparing the runtime for $target"
+		rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
+		python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
+			${target_gooey:+--gooey-libs "$target_gooey"}
+		replace_runtime "$out/$target"
+		echo "$digested" >"$out/$target/runtime.inputs"
 	fi
-	say "preparing the runtime for $target"
-	rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
-	python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" --llvm "$out/llvm.so" ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
-		${target_gooey:+--gooey-libs "$target_gooey"}
-	replace_runtime "$out/$target"
-	echo "$digested" >"$out/$target/runtime.inputs"
+	std_against "$out/$target" "zig=$zig_version${target_libs:+ libs=$(cat "$target_libs/.tag")}${target_gooey:+ gooey=$(cat "$target_gooey/.tag")}"
 done
 
 say "preparing std's C"
 "$sloppy" __kit "$out" "$compiler" || fail "std's C wasn't prepared, as above"
+# A kit that's carried to other machines has all of it, and so has a target that was given its libraries. Otherwise only who builds a program with TLS there would hear of
+# it. What one can be made without is Argon2id's, which takes OpenSSL 3.2, and Gooey's, which a static program can't have.
+all_of_std() { # DIR
+	local lacks
+	lacks=$(awk -F'\t' '$1 == "source" { source = $2 } $1 == "lacks" && source !~ /\/(sl_crypto_argon2|gooey)\.c$/ { print source }' "$1"/runtime/std/*/manifest.txt | tr '\n' ' ')
+	[ -z "$lacks" ] || fail "$1 was made without some of std's C, as above: $lacks"
+}
+[ -z "$kit_llvm$portable" ] || all_of_std "$out"
+[ -z "${KIT_LIBS:-}" ] || for target in "${targets[@]}"; do all_of_std "$out/$target"; done
 
 # The glibc this was built with, which the writers and what the runtime was compiled against need at least: a compiler on a machine with an
 # older one says so (src/backend_kit_choose.odin), rather than the loader's or the linker's words. Build a kit to carry on the oldest to support.

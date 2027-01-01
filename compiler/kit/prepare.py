@@ -2,21 +2,21 @@
 
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
-kit/build.sh runs it, once for each change to the runtime or the libraries' C. kit/prepare makes the runtime's objects out of its Odin, and this
-compiles the rest with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
+kit/build.sh runs it, once for each change to the runtime or the database drivers. kit/prepare makes the runtime's objects out of its Odin, and this
+compiles the drivers with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
 compiled from, the header facts of what each exports, the link command, and a manifest with every file's SHA-256. With --llvm, the
 release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
 machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
 The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM);
 and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
-A program's own C (`link "x.c"`) isn't prepared here: the compiler prepares it on the first build that links it.
+No other C is prepared here. The compiler prepares a program's own (`link "x.c"`) on the first build that links it, and the libraries' by the same
+code for a kit (src/backend_kit_std.odin).
 
 With --target TRIPLE and --zig ZIG, the runtime for another target, one of TARGETS, into OUT (kit/build.sh --target puts it in
 build/kit/TRIPLE/runtime): compiled with this machine's clang for that target against the C library's headers that zig carries, which are
 copied beside OUT, in OUT/../include, for a package's own C, and linked against the C library, its startup files and compiler builtins that
 zig builds for it, which are copied into OUT. zig runs here and nowhere else: a build for the target starts neither zig nor clang, but to
-prepare a package's own C. Only what compiles with nothing but the C library is there: a library that needs one of this machine's (OpenSSL,
-SQLite, libpq, SDL) isn't, and a program that imports it isn't built for the target.
+prepare a package's own C. The database drivers are there only with --target-libs, which has SQLite and libpq built for the target.
 No sanitizer or simulation is prepared for a target.
 """
 import argparse
@@ -457,38 +457,26 @@ def make_runtime(compiler, out, clang, llvm, ways):
     subprocess.run([program, compiler / "rt", out, triple, "--clang", clang, *(["--writer", llvm] if llvm else []), *ways], check=True)
 
 
-def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared):
-    """One of the libraries' C, its stamp and header facts, added to `prepared`."""
-    stem = f"sl_{name}"
-    source, header = lib / f"{stem}.c", lib / f"{stem}.h"
-    inputs = [hashlib.sha256(path.read_bytes()).hexdigest()
-              for path in (lib / f"{name}.slop", source, header)]
-    if name == "dynamicsql":
-        # The PostgreSQL part has the same shared inputs and its own stamp.
-        (work / "dynamicsql-postgres.id").write_text(":".join([*digests, *inputs, *(
-            hashlib.sha256(path.read_bytes()).hexdigest() for path in
-            (lib / "dynamicsql_postgres.slop", lib / "sl_dynamicsql_postgres.c", sources / "sloppy_pg.h"))]))
-        prepared.append("dynamicsql-postgres.id")
-        inputs.extend(hashlib.sha256(path.read_bytes()).hexdigest() for path in
-                      (lib / "dynamicsql_sqlite.slop", lib / "sl_dynamicsql_sqlite.c", sources / "sloppy_sqlite.h"))
-    (work / f"{name}.id").write_text(":".join([*digests, *inputs]))
-    extra = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"] if name in on_tasks else []
-    options = [*flags, *extra, "-I", sources]
-    prefixes = (f"sl_{name}_",)
-    subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
-    exported = functions(work / f"{name}.o")
-    if name == "dynamicsql":
-        # The connection driver and the engine-independent batch
-        # accessors share a header but are separate translation units.
-        for engine, pkg in (("sqlite", []), ("postgres", ["libpq"])):
-            obj = f"dynamicsql-{engine}.o"
-            cflags = subprocess.check_output(["pkg-config", "--cflags", *pkg], text=True).split() if pkg and not TARGET else []
-            subprocess.run([clang, *options, *cflags, "-c", lib / f"sl_dynamicsql_{engine}.c", "-o", obj], cwd=work, check=True)
-            exported |= functions(work / obj)
-            prepared.append(obj)
-        prefixes = ("sl_dyn_",)
-    (work / f"{name}.abi").write_text("".join(header_abi(clang, options, header, p, exported) for p in prefixes))
-    prepared.extend((f"{name}.o", f"{name}.abi", f"{name}.id"))
+def prepare_dynamicsql(compiler, work, clang, flags, headers_id):
+    """What std/dynamicsql needs of each database driver, in C: its objects, stamps and header facts, by name."""
+    lib, sources = compiler / "lib", compiler / "runtime"
+    def digests(*paths):
+        return [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+    options = [*flags, "-DSLOPPY_USES_TASKS", "-fstack-clash-protection", "-I", sources]
+    outputs, exported = [], set()
+    # What's the same for both, and each one's own.
+    for obj, source, packages in (("dynamicsql.o", "sl_dynamicsql.c", []), ("dynamicsql-sqlite.o", "sl_dynamicsql_sqlite.c", []),
+                                  ("dynamicsql-postgres.o", "sl_dynamicsql_postgres.c", ["libpq"])):
+        cflags = subprocess.check_output(["pkg-config", "--cflags", *packages], text=True).split() if packages and not TARGET else []
+        subprocess.run([clang, *options, *cflags, "-c", lib / source, "-o", obj], cwd=work, check=True)
+        exported |= functions(work / obj)
+        outputs.append(obj)
+    (work / "dynamicsql.abi").write_text(header_abi(clang, options, lib / "sl_dynamicsql.h", "sl_dyn_", exported))
+    shared = [*headers_id, *digests(lib / "dynamicsql.slop", lib / "sl_dynamicsql.c", lib / "sl_dynamicsql.h")]
+    for stamp, engine, header in (("dynamicsql.id", "sqlite", "sloppy_sqlite.h"), ("dynamicsql-postgres.id", "postgres", "sloppy_pg.h")):
+        (work / stamp).write_text(":".join([*shared, *digests(lib / f"dynamicsql_{engine}.slop", lib / f"sl_dynamicsql_{engine}.c", sources / header)]))
+        outputs.append(stamp)
+    return [*outputs, "dynamicsql.abi"]
 
 
 def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
@@ -523,21 +511,9 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             flags.append("-DSL_SIM")
         if TARGET:
             flags += TARGET["flags"]
-        lib = compiler / "lib"
         # SQLite and PostgreSQL are this machine's libraries, which a target's kit has only where it was given some.
-        prepared = ["prelude.abi", *([] if lacks_libs() else prepare_sqlite(compiler, work, clang, flags, digests))]
-        on_tasks = {"dynamicsql"}
-        for name in ("dynamicsql",):
-            if TARGET:
-                # What compiles for the target with nothing but its C library.
-                had = len(prepared)
-                try:
-                    prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared)
-                except subprocess.CalledProcessError:
-                    print(f"kit: {name} doesn't compile for {TARGET['triple']} with only its C library, so its kit leaves it out", flush=True)
-                    del prepared[had:]
-                continue
-            prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared)
+        drivers = () if lacks_libs() else (prepare_sqlite, prepare_dynamicsql)
+        prepared = ["prelude.abi", *(name for driver in drivers for name in driver(compiler, work, clang, flags, digests))]
         # The runtime itself, whole in one object: a program's link leaves out what it doesn't use.
         plain, release = runtime_ways(variant)
         runtime = made()
