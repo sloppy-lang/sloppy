@@ -368,7 +368,8 @@ done
 # import a library that does, or for `uses sql`, have a database. A file that matches no line:
 # - in the directory of a step's script runs that step, and for an example the compiler's tests, which format and check some, and the
 #   steps that use it, for one others import as desktop is;
-# - in compiler/lib runs the compiler's tests, site lists and the steps that use the library src/libraries.odin loads it for;
+# - in compiler/lib runs the compiler's tests, site lists and the steps that use the library it's part of, as src/libraries.odin loads it or
+#   the library links it;
 # - anywhere else runs everything.
 # tests/changed checks that every step can be chosen, and that a script reaching into another step's directory has a line here.
 CHANGED=(
@@ -387,7 +388,6 @@ CHANGED=(
 	"compiler/opt/* = optimizer, optimizer lab, lab runner, writers, compiler"
 	"compiler/tests/opt/* = optimizer"
 	"compiler/lib/fetch* = compiler, site lists, fetch, h2, gRPC, uses fetch"
-	"compiler/lib/h2.* compiler/lib/hpack.* compiler/lib/ktls.h compiler/lib/tls_client.h compiler/lib/websocket.h = compiler, uses http, uses fetch, uses net"
 	"compiler/lib/clay* compiler/lib/nanosvg* compiler/lib/*.ttf compiler/lib/*OFL.txt compiler/lib/wlr-layer-shell* = compiler, uses gooey"
 	"compiler/lib/protobuf/* = compiler, uses proto, uses grpc"
 	"compiler/lib/brotli/* = compiler, uses brotli"
@@ -441,11 +441,22 @@ imports_in() { # how: `anywhere` or `lines`, then paths from the repo's root
 		(cd .. && grep -rhoE '(^|[^A-Za-z0-9_])import (std/)?[a-z][a-z0-9_/]*|Db\.(connect|open)\(|Pool\.new\(' "$@" 2>/dev/null)
 	fi | sed -E '/import std\/sql$/d; s|.*import (std/)?||; s|/$||; s/^(Db|Pool)\..*/sql/; s|^([^/]+)/.+$|&\n\1|' | sort -u | tr '\n' ' '
 }
-# Which library each of compiler/lib's files is part of, by what LIBRARIES in src/libraries.odin loads: `file library` a line, then `with`
-# for a file that's only there in a program that imports another library too, as cache_otel.slop is for otel. It's part of both, and what
-# it imports isn't what the first library imports.
+# Which library each of compiler/lib's files is part of, by what LIBRARIES in src/libraries.odin loads, and by what that links and its C
+# includes: `file library` a line, then `with` for a file that's only there in a program that imports another library too, as cache_otel.slop
+# is for otel. It's part of both, and what it imports isn't what the first library imports.
 library_files() {
-	awk '/^LIBRARIES :=/ { on = 1 } on && /^}/ { exit } on {
+	awk 'function named(file, lib, pattern,   path, line, more, name) { # prints a file, and the C and headers it names
+		path = "lib/" file
+		if ((file, lib) in seen || (more = (getline line < path)) < 0) return
+		seen[file, lib] = 1
+		if (file !~ /\.slop$/) print file, lib
+		for (; more > 0; more = (getline line < path)) if (line ~ pattern) {
+			split(line, name, "\"")
+			named(name[2], lib, "^ *# *include \"")
+		}
+		close(path)
+	}
+	/^LIBRARIES :=/ { on = 1 } on && /^}/ { exit } on {
 		if (match($0, /name = "[a-z0-9_\/]+"/)) lib = substr($0, RSTART + 8, RLENGTH - 9)
 		line = $0
 		while (match(line, /\{"[a-z0-9_\/]+", #load\("\.\.\/lib\/[^"]+"/)) {
@@ -454,12 +465,14 @@ library_files() {
 			print file, lib, "with"
 			print file, parts[2], "with"
 			with[file] = 1
+			named(file, lib, "^(link|extern) \"")
 			line = substr(line, RSTART + RLENGTH)
 		}
 		line = $0
 		while (match(line, /#load\("\.\.\/lib\/[^"]+"/)) {
 			file = substr(line, RSTART + 14, RLENGTH - 15)
 			if (!(file in with)) print file, lib
+			if (!(file in with) && file ~ /\.slop$/) named(file, lib, "^(link|extern) \"")
 			line = substr(line, RSTART + RLENGTH)
 		}
 	}' src/libraries.odin

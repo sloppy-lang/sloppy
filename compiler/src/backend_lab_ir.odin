@@ -451,7 +451,11 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if release && parts && !sanitized && !ir_only_symbols && !lab_line_tables && !lab_testing && os.get_env("SLOPPY_LAB_SAME", context.temp_allocator) != "0" do lab_ir_same(&p, &entries)
 	lab_stage("resolve", aprintf("%d helpers, %d off the main thread, %d of those again", p.helpers[0], p.helpers[1], p.helpers[2]))
 	linked: Lab_IR_Linked
-	if len(prepared) > 0 || len(prebuilt) > 0 do linked = lab_ir_linked(lab_ir_called(&p, entries[:]), prepared, prebuilt, lab_ir_library_dirs(prebuilt, lines, runtime), aprintf("%s/runtime.o", runtime))
+	if len(prepared) > 0 || len(prebuilt) > 0 {
+		called := lab_ir_called(&p, entries[:])
+		linked = lab_ir_linked(called, prepared, prebuilt, lab_ir_library_dirs(prebuilt, lines, runtime), aprintf("%s/runtime.o", runtime))
+		p.gen.listens = "sl_http_listen" in called
+	}
 	lab_stage("linked C", aprintf("%d of the objects", len(linked.objects)))
 	if linked.unmet.from != nil do return lab_ir_say_unmet(linked.unmet)
 	if linked.waits != "" && !p.gen.tasks && len(roots) == 0 do return aprintf("unsupported: `%s` includes tasks.h, in a program without tasks", linked.waits)
@@ -622,9 +626,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if kept != "" do lab_ir_copy(output, kept)
 	}
 	lab_stage("link")
-	// The watcher hands listening sockets to programs that reached HTTP,
-	// even though no C walk ran to record their library dependencies.
-	for key in p.bundles do p.gen.libraries_reached[key] = true
 	return ""
 }
 
@@ -684,18 +685,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				if !known {
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
-					if key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)SHA1_H))
-					if key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)WEBSOCKET_H))
-					if key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)DIAL_H))
-					if key == "http" || key == "fetch" {
-						endpoint := key == "http" ? HTTP_H2_LIB.c : FETCH_H2_C
-						for part in ([]string{H2_C, H2_H, HPACK_C, HPACK_H, endpoint}) do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)part))
-					}
-					if key == "http" || key == "fetch" {
-						tls := key == "http" ? TLS_LIB.c : FETCH_TLS_LIB.c
-						header := key == "http" ? KTLS_H : TLS_CLIENT_H
-						wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)tls), sha256_hex(transmute([]u8)header))
-					}
 					if key == "zstd" do wanted = aprintf("%s:%s", wanted, zstd_sources_digest())
 					if key == "brotli" do wanted = aprintf("%s:%s", wanted, brotli_sources_digest())
 					if key == "gooey" do wanted = aprintf("%s:%s", wanted, lab_gooey_sources_digest())
@@ -721,7 +710,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 				prototypes[line[:at]] = line[at+1:]
 			}
 			for name, sig in signatures {
-				if lab_target.triple != "" && name not_in prototypes && strings.contains(name, "_tls_") do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
 				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", abi, name, sig, prototypes[name])
 			}
 		}
@@ -863,25 +851,6 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 		if why != "" do return why
 		append(objects, ..libs)
 	}
-	// TLS clients in fetch negotiate HTTP/2 even without an explicit
-	// plain HTTP/2 request. Both endpoints share the frame codecs.
-	server := p.bundles["http"]
-	server_tls := TLS_ENTRY in server || "sl_http_tls_error" in server
-	client_tls := FETCH_TLS_ENTRY in p.bundles["fetch"]
-	server_h2 := false
-	for symbol in server {
-		if strings.has_prefix(symbol, "sl_http_h2_") && symbol != "sl_http_h2_offer" do server_h2 = true
-	}
-	client_h2 := client_tls || FETCH_H2_ENTRY in p.bundles["fetch"]
-	if server_h2 do append(objects, aprintf("%s/http_h2.o", runtime))
-	if client_h2 do append(objects, aprintf("%s/fetch_h2.o", runtime))
-	if server_h2 || client_h2 do append(objects, aprintf("%s/h2.o", runtime), aprintf("%s/hpack.o", runtime))
-	if server_tls do append(objects, aprintf("%s/http_tls.o", runtime))
-	if client_tls do append(objects, aprintf("%s/fetch_tls.o", runtime))
-	tls := server_tls || client_tls
-	// A target's kit has no OpenSSL, which is this machine's.
-	if lab_target.triple != "" && tls && "libssl.a" not_in artifacts do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks("TLS, with OpenSSL,"))
-	if tls do append(objects, "-lssl", "-lcrypto")
 	if p.gen.tasks do append(objects, "-lpthread")
 	for path in objects^[first_runtime:] {
 		if strings.has_prefix(path, "-") do continue

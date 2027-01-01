@@ -707,25 +707,10 @@ def make_runtime(compiler, out, clang, llvm, ways):
 
 def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_tasks, name, prepared):
     """One of the libraries' C, its stamp and header facts, added to `prepared`."""
-    stem = name if name in ("http", "fetch") else f"sl_{name}"
+    stem = f"sl_{name}"
     source, header = lib / f"{stem}.c", lib / f"{stem}.h"
     inputs = [hashlib.sha256(path.read_bytes()).hexdigest()
               for path in (lib / f"{name}.slop", source, header)]
-    if name in ("http", "fetch"):
-        inputs.append(hashlib.sha256((lib / "sl_sha1.h").read_bytes()).hexdigest())
-    if name in ("http", "fetch"):
-        inputs.append(hashlib.sha256((lib / "websocket.h").read_bytes()).hexdigest())
-    if name == "fetch":
-        inputs.append(hashlib.sha256((lib / "sl_dial.h").read_bytes()).hexdigest())
-    extras = []
-    if name in ("http", "fetch"):
-        extras.append(f"{stem}_h2")
-        inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
-                      for path in ("h2.c", "h2.h", "hpack.c", "hpack.h", f"{stem}_h2.c"))
-    if name in ("http", "fetch"):
-        extras.append(f"{stem}_tls")
-        inputs.extend(hashlib.sha256((lib / path).read_bytes()).hexdigest()
-                      for path in (f"{stem}_tls.c", "ktls.h" if name == "http" else "tls_client.h"))
     if name == "dynamicsql":
         # The PostgreSQL part has the same shared inputs and its own stamp.
         (work / "dynamicsql-postgres.id").write_text(":".join([*digests, *inputs, *(
@@ -742,24 +727,9 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
     (work / f"{name}.id").write_text(":".join([*digests, *inputs]))
     extra = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"] if name in on_tasks else []
     options = [*flags, *extra, "-I", sources]
-    if name == "http":
-        options.extend(("-DSLOPPY_HTTP_PREBUILT", "-include", "stdio.h", "-include", "string.h"))
     prefixes = (f"sl_{name}_",)
-    if name == "http":
-        prefixes += ("sl_ws_",)
     subprocess.run([clang, *options, "-c", source, "-o", f"{name}.o"], cwd=work, check=True)
     exported = functions(work / f"{name}.o")
-    for unit in extras:
-        obj = f"{unit}.o"
-        # OpenSSL is this machine's, and a target's kit has none of what needs it, which is TLS, and which a program that doesn't reach it
-        # doesn't link (lab_ir_bundle_objects).
-        if lacks_libs() and unit.endswith("_tls"):
-            continue
-        # Only http.c provides the out-of-line header helpers.
-        subprocess.run([clang, *flags, *extra, "-I", sources, "-c", lib / f"{unit}.c", "-o", obj],
-                       cwd=work, check=True)
-        prepared.append(obj)
-        exported |= functions(work / obj)
     if name == "dynamicsql":
         # The connection driver and the engine-independent batch
         # accessors share a header but are separate translation units.
@@ -822,13 +792,8 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
         prepared.extend(prepare_codecs(compiler, work, clang, flags, digests))
         if TARGET["gooey"] if TARGET else gooey_available():
             prepared.extend(prepare_gooey(compiler, work, clang, flags, digests))
-        # HTTP/2's frame and header codecs are shared by both endpoints.
-        for unit in ("h2", "hpack"):
-            obj = f"{unit}.o"
-            subprocess.run([clang, *flags, "-c", lib / f"{unit}.c", "-o", obj], cwd=work, check=True)
-            prepared.append(obj)
-        on_tasks = {"http", "fetch", "dynamicsql"}
-        for name in ("http", "fetch", "pgparse", "dynamicsql"):
+        on_tasks = {"dynamicsql"}
+        for name in ("pgparse", "dynamicsql"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
                 if name == "pgparse" and lacks_libs():

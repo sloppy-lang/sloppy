@@ -32,8 +32,7 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
 	append(&written, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, TASKS_H)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
-	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
-	append(&written, WEBSOCKET_H, SHA1_H, DIAL_H, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)
+	append(&written, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)
 	for font in GOOEY_FONTS do append(&written, font[1])
 	append(&written, ZSTD_ENC_LIB.c, SQLITE_DECIMAL_C)
 	for files in ([][][2]string{ZSTD_HEADERS, ZSTD_DECODER_C, ZSTD_ENCODER_C}) do for file in files do append(&written, file[1])
@@ -78,6 +77,7 @@ features_asked_unguarded :: proc(c: string, allocator := context.allocator) -> [
 the_runtime_and_libraries_ask_a_feature_in_an_if_of_its_own :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	written := written_to_the_cache()
+	each_std_file(&written, proc(written: ^[dynamic]string, path, text: string) {append(written, text)})
 	for text in written {
 		for line in features_asked_unguarded(text) do testing.expectf(t, false, "a feature asked where it may not be defined, which an older gcc can't read: %s", line)
 	}

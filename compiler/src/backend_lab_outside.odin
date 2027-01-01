@@ -1609,8 +1609,6 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 
 	name := site.name
 	switch {
-	case f.library == "fetch" && name == "sl_fetch_ws_text": name = "sl_fetch_ws_message" // its header says so with a macro
-	case f.library == "http" && name == "sl_ws_text": name = "sl_ws_message"
 	case f.library == "prelude" && name == "sl_string_quoted": name = "sl_out_quoted" // it's `static inline` in the runtime's
 	}
 	frees := f.decl.c_sig != nil && f.decl.c_sig.frees_fn != nil ? freeing(g, f.decl.c_sig.frees_fn) : thunk != "" ? "free" : "" // of a string

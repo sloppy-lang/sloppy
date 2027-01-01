@@ -241,9 +241,7 @@ note_project_inputs :: proc(dirs: []string) {
 
 // Tells the watcher the build worked, the binary it made, and whether it's a server. Only a server hears from the watcher.
 tell_watcher_built :: proc(binary: string) {
-	// One that calls into `http`'s C, and not one that only imports it.
-	serves := program_reaches_library(find_library("http"))
-	write_all(fmt.tprintf("binary\t%s\n%s", binary, serves ? "server\n" : ""))
+	write_all(fmt.tprintf("binary\t%s\n%s", binary, g.listens ? "server\n" : ""))
 }
 
 // The watcher's side.

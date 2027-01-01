@@ -126,6 +126,8 @@ import std/program
 import std/io { stderr }
 import std/shape as shapes
 
+link "http_errors.c"
+
 // `http`'s C, which says an error with its name in front unless what `debug` wrote of it starts with it: see `whatFailed`.
 extern "http.h" checked {
   fn sl_http_named(name: string, text: string): string

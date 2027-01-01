@@ -2933,6 +2933,8 @@ SlString *sl_ws_message(int64_t sock) {
     return ws_take_message(&((HttpConn *)(intptr_t)sock)->ws->reader);
 }
 
+SlString *sl_ws_text(int64_t sock) { return sl_ws_message(sock); }
+
 int64_t sl_ws_peer_code(int64_t sock) { return ((HttpConn *)(intptr_t)sock)->ws->peer_code; }
 
 SlString *sl_ws_peer_reason(int64_t sock) {
@@ -3941,6 +3943,27 @@ void sl_http_mp_free(HttpMultipart *m) {
     sl_release(m->dir);
     free(m->delim);
     free(m);
+}
+
+/* Two routes on a pattern can have the same method, which is named once. */
+SlString *sl_http_allowing(SlString *allowed, SlString *method) {
+    for (const char *at = allowed->bytes, *end = at + allowed->len; at < end;) {
+        const char *comma = memchr(at, ',', (size_t)(end - at));
+        const char *stop = comma ? comma : end;
+        if (stop - at == method->len && memcmp(at, method->bytes, (size_t)method->len) == 0) {
+            sl_retain(allowed);
+            return allowed;
+        }
+        at = stop + 2;
+    }
+    const size_t had = allowed->len > 0 ? (size_t)allowed->len + 2 : 0, len = had + (size_t)method->len;
+    char *joined = sl_buf_alloc(len + 1);
+    if (!joined) __builtin_abort();
+    memcpy(joined, allowed->bytes, (size_t)allowed->len);
+    memcpy(joined + allowed->len, ", ", had - (size_t)allowed->len);
+    memcpy(joined + had, method->bytes, (size_t)method->len);
+    joined[len] = 0;
+    return sl_string_take(joined, (int64_t)len);
 }
 
 /* A route's pattern and a path are compared along their length, and a `:name` segment matches any one non-empty segment.

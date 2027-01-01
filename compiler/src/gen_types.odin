@@ -164,7 +164,7 @@ Gen :: struct {
 	lab_cover_keys: map[string]string, // and which instance has each name, so two with the same are told apart
 	lab_cover_lambdas: map[string]int, // how many lambdas each of those has had lowered
 	asked_in_a_build: bool, // this is the program a build asks rules of, which `$askedInABuild` says
-	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
+	listens: bool, // it calls what listens in lib/http.c, which asks the watcher for its sockets
 	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
 	shown_declared:  bool, // what `$shownDepth` uses when there are no tasks
 	absent_declared: bool, // the tree's `Null` that stands for a field that wasn't there

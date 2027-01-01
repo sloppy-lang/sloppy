@@ -118,20 +118,12 @@ LIBRARIES := []Library {
 	{
 		name = "http",
 		slop = #load("../lib/http.slop", string),
-		c_name = "http",
-		c = #load("../lib/http.c", string),
-		h = #load("../lib/http.h", string),
 		with = {{"html", #load("../lib/http_html.slop", string)}, {"resilience", #load("../lib/http_resilience.slop", string)}, {"otel", #load("../lib/http_otel.slop", string)}, {"csv", #load("../lib/http_csv.slop", string)}, {"log", #load("../lib/http_log.slop", string)}, {"xml", #load("../lib/http_xml.slop", string)}, {"zstd", #load("../lib/http_zstd.slop", string)}, {"grpc", #load("../lib/http_grpc.slop", string)}},
-		on_tasks = true,
 	},
 	{
 		name = "fetch",
 		slop = #load("../lib/fetch.slop", string),
-		c_name = "fetch",
-		c = #load("../lib/fetch.c", string),
-		h = #load("../lib/fetch.h", string),
 		with = {{"otel", #load("../lib/fetch_otel.slop", string)}, {"zstd", #load("../lib/fetch_zstd.slop", string)}, {"brotli", #load("../lib/fetch_brotli.slop", string)}},
-		on_tasks = true,
 	},
 	{name = "process", slop = #load("../lib/process.slop", string)},
 	{name = "regex", slop = #load("../lib/regex.slop", string)},
@@ -182,8 +174,7 @@ LIBRARIES := []Library {
 	{name = "semver", slop = #load("../lib/semver.slop", string)},
 	{name = "gherkin", slop = #load("../lib/gherkin.slop", string)},
 	{name = "proto", slop = #load("../lib/proto.slop", string) + PROTO_BUNDLED},
-	// Its one `extern` is `http.h`'s `sl_http_named`, which takes and gives the runtime's strings, as `http`'s own do.
-	{name = "grpc", slop = #load("../lib/grpc.slop", string), lends_strings = true},
+	{name = "grpc", slop = #load("../lib/grpc.slop", string)},
 	{name = "decimal", slop = #load("../lib/decimal.slop", string)},
 	{name = "format", slop = #load("../lib/format.slop", string)},
 	{name = "shape", slop = #load("../lib/shape.slop", string)},
@@ -198,35 +189,6 @@ LIBRARIES := []Library {
 // SQLite's decimal extension, built and linked only for a program whose SQLite schema has a decimal column. See `sl_sqlite_open`.
 SQLITE_DECIMAL_C :: #load("../runtime/sl_sqlite_decimal.c", string)
 
-// The part of `import std/http` that needs OpenSSL. It's built and linked only if a program reaches `http.tlsFiles`, so one that doesn't needs no OpenSSL at all.
-TLS_LIB := Library {
-	name = "http",
-	c_name = "http_tls",
-	c = #load("../lib/http_tls.c", string),
-	on_tasks = true,
-}
-TLS_ENTRY :: "sl_http_tls_load"
-
-// The same for `import std/fetch`, reached by `fetch.systemCerts` and `fetch.caFile`, since a URL's scheme is only known once a program runs.
-FETCH_TLS_LIB := Library {
-	name = "fetch",
-	c_name = "fetch_tls",
-	c = #load("../lib/fetch_tls.c", string),
-	on_tasks = true,
-}
-FETCH_TLS_ENTRY :: "sl_fetch_tls_config"
-
-// What a TLS client does with OpenSSL, for `fetch` and `net`. Each builds its own copy of it, so neither links the other.
-TLS_CLIENT_H :: #load("../lib/tls_client.h", string)
-
-// The kernel encrypting what a TLS server sends, which the server's BIO answers OpenSSL about.
-KTLS_H :: #load("../lib/ktls.h", string)
-
-// HTTP/2 for `import std/fetch`, built and linked with TLS, or without it for a program that reaches `sl_fetch_h2_plain`, which only `fetch.http2()` leads to. So a plain
-// client has none of it. `h2` and `hpack` know nothing of `fetch`, so the server uses them too.
-FETCH_H2_C :: #load("../lib/fetch_h2.c", string)
-FETCH_H2_ENTRY :: "sl_fetch_h2_plain"
-
 // Google's well-known types, from protobuf v29.3's src/google/protobuf with lib/protobuf/LICENSE, as raw strings after `import std/proto`'s own code, which reads
 // them as the files an `import` names.
 PROTO_BUNDLED ::
@@ -237,19 +199,6 @@ PROTO_BUNDLED ::
 	"\nlet STRUCT_PROTO = ```\n" + #load("../lib/protobuf/google/protobuf/struct.proto", string) + "```\n" +
 	"\nlet TIMESTAMP_PROTO = ```\n" + #load("../lib/protobuf/google/protobuf/timestamp.proto", string) + "```\n" +
 	"\nlet WRAPPERS_PROTO = ```\n" + #load("../lib/protobuf/google/protobuf/wrappers.proto", string) + "```\n"
-H2_C :: #load("../lib/h2.c", string)
-H2_H :: #load("../lib/h2.h", string)
-HPACK_C :: #load("../lib/hpack.c", string)
-HPACK_H :: #load("../lib/hpack.h", string)
-
-// HTTP/2 for `import std/http`'s server, built and linked only if a program reaches `sl_http_h2_start`, which only `.http2()` leads to. So a server that doesn't ask
-// for it has none of it, and needs nothing of `h2` and `hpack` either.
-HTTP_H2_LIB := Library {
-	name = "http",
-	c_name = "http_h2",
-	c = #load("../lib/http_h2.c", string),
-	on_tasks = true,
-}
 
 CLAY_H := #load("../lib/clay.h", string)
 // nanosvg, from memononen/nanosvg 239e102, for Gooey's SVG images, with its changes for Gooey marked `changed for Gooey`. Its licence is lib/nanosvg-LICENSE.txt.
@@ -349,28 +298,11 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/sl_dynamicsql_postgres.c", "fnv64a"),
 	#load_hash("../lib/sl_pgparse.c", "fnv64a"),
 	#load_hash("../lib/sl_pgparse.h", "fnv64a"),
-	#load_hash("../lib/http.c", "fnv64a"),
-	#load_hash("../lib/http.h", "fnv64a"),
-	#load_hash("../lib/fetch.c", "fnv64a"),
-	#load_hash("../lib/fetch.h", "fnv64a"),
 	#load_hash("../lib/sl_zstd.c", "fnv64a"),
 	#load_hash("../lib/sl_zstd.h", "fnv64a"),
 	#load_hash("../lib/sl_zstd_enc.c", "fnv64a"),
 	#load_hash("../lib/sl_brotli.c", "fnv64a"),
 	#load_hash("../lib/sl_brotli.h", "fnv64a"),
-	#load_hash("../lib/http_tls.c", "fnv64a"),
-	#load_hash("../lib/fetch_tls.c", "fnv64a"),
-	#load_hash("../lib/tls_client.h", "fnv64a"),
-	#load_hash("../lib/ktls.h", "fnv64a"),
-	#load_hash("../lib/fetch_h2.c", "fnv64a"),
-	#load_hash("../lib/http_h2.c", "fnv64a"),
-	#load_hash("../lib/h2.c", "fnv64a"),
-	#load_hash("../lib/h2.h", "fnv64a"),
-	#load_hash("../lib/hpack.c", "fnv64a"),
-	#load_hash("../lib/hpack.h", "fnv64a"),
-	#load_hash("../lib/websocket.h", "fnv64a"),
-	#load_hash("../lib/sl_dial.h", "fnv64a"),
-	#load_hash("../lib/sl_sha1.h", "fnv64a"),
 	#load_hash("../lib/clay.h", "fnv64a"),
 	#load_hash("../lib/nanosvg.h", "fnv64a"),
 	#load_hash("../lib/nanosvgrast.h", "fnv64a"),
@@ -428,15 +360,6 @@ write_pieces :: proc(path: string, pieces: []string) -> os.Error {
 	if closed := os.close(file); err == nil do err = closed
 	return err
 }
-
-// The WebSocket code `http` and `fetch` share. Each includes it as a header, so both ends run the same code.
-WEBSOCKET_H :: #load("../lib/websocket.h", string)
-
-// Looking up a name and connecting to it, which `fetch` and `net` both do. Each includes it as a header, so neither links the other.
-DIAL_H :: #load("../lib/sl_dial.h", string)
-
-// SHA-1, which the WebSocket handshake and `crypto` both need. Each includes it as a header, so neither links the other.
-SHA1_H :: #load("../lib/sl_sha1.h", string)
 
 // libpg_query, as `sql/deps.sh` built it for the compiler, without debugging information. It's named by its contents, since the cache's own name doesn't
 // take in something this size. A compiler built for another machine holds that machine's, which `release.sh` names.

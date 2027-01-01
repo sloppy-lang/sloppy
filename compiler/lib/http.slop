@@ -38,6 +38,17 @@ import std/program
 import std/io { stderr }
 import std/shape { nameOf, nameOfValue }
 
+link "http.c"
+link "http_errors.c"
+// Only in a server that calls `http2`.
+link "http_h2.c"
+link "h2.c"
+link "hpack.c"
+// Only in a server that calls `tlsFiles`.
+link "http_tls.c"
+link "ssl"
+link "crypto"
+
 extern "http.h" checked {
   type HttpConn drops sl_http_close
   fn sl_http_listen(host: string, port: int, workers: int): int
@@ -665,7 +676,6 @@ fn App.accept(self, server: Server) {
 fn serveConnection(app: App, id: int, fd: int) {
   let limits = app.limits
   let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.toMillis(rounding: .Ceil), limits.idleTimeout.toMillis(rounding: .Ceil)) else { return }
-  defer sl_http_close(conn)
   while true {
     let next = sl_http_next(conn, app.large.value)
     if next == 0 { return }
@@ -825,6 +835,7 @@ fn serveConnectionH2(h2: Http2, id: int, fd: int) {
   let app = h2.app
   let limits = app.limits
   let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.toMillis(rounding: .Ceil), limits.idleTimeout.toMillis(rounding: .Ceil)) else { return }
+  // `serveStreams` needs the connection open, and doesn't use `conn`.
   defer sl_http_close(conn)
   sl_http_h2_allow(conn)
   while true {

@@ -25,6 +25,16 @@ import std/url as urls
 import std/tasks { Atom, Cancel, catchPanic }
 import std/uuid { Uuid }
 
+link "fetch.c"
+// Only in a program that calls `systemCerts`, `caFile` or `http2`.
+link "fetch_h2.c"
+link "h2.c"
+link "hpack.c"
+// Only in one that calls `systemCerts` or `caFile`.
+link "fetch_tls.c"
+link "ssl"
+link "crypto"
+
 extern "fetch.h" checked {
   type FetchCall drops sl_fetch_free
   fn sl_fetch_new(method: string, url: string): FetchCall
@@ -1288,7 +1298,6 @@ pub fn Client.webSocket<In: Marshal = string, Out: Marshal = string, R>(self, ur
   let target = if url.startsWith("ws://") { "http://${url.slice(5)}" } else if url.startsWith("wss://") { "https://${url.slice(6)}" } else { "" }
   if target.isEmpty() { return Err(BadRequest { why: "a WebSocket's URL starts with `ws://` or `wss://`" }) }
   let call = sl_fetch_new("GET", target)
-  defer sl_fetch_free(call)
   for (name, value) in headers { addHeader(call, name, value, ifAbsent: false) }
   for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }
   let tls = if let trust = self.tls { trust.config() } else { 0 }

@@ -2725,6 +2725,8 @@ SlString *sl_fetch_ws_message(int64_t sock) {
     return ws_take_message(&((FetchSocket *)(intptr_t)sock)->reader);
 }
 
+SlString *sl_fetch_ws_text(int64_t sock) { return sl_fetch_ws_message(sock); }
+
 int64_t sl_fetch_ws_peer_code(int64_t sock) { return ((FetchSocket *)(intptr_t)sock)->peer_code; }
 
 SlString *sl_fetch_ws_peer_reason(int64_t sock) {

@@ -17,7 +17,6 @@ lab_extern_own :: proc(f: ^Fn_Info) -> bool {
 
 lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	if f.library != "" && lab_extern_own(f) do return true
-	if f.library == "http" || f.library == "fetch" do return true
 	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
@@ -76,7 +75,7 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	// Only what a test holds: a program that shows windows has none.
 	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
 	switch lib {
-	case "fetch", "http", "brotli", "zstd":
+	case "brotli", "zstd":
 		return true
 	}
 	return false

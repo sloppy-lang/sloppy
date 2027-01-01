@@ -141,7 +141,7 @@ bool sl_ws_send(int64_t sock, int64_t opcode, SlString *payload); /* false once 
 void sl_ws_close(int64_t sock, int64_t code, SlString *reason);
 int64_t sl_ws_read(int64_t sock); /* 1 for text, 2 for binary, or 0 once it's over */
 SlString *sl_ws_message(int64_t sock);
-#define sl_ws_text sl_ws_message /* a text message, which the reader has checked is UTF-8, so it's a `string` where the other is `Bytes` */
+SlString *sl_ws_text(int64_t sock); /* the same for a text message, which the reader has checked is UTF-8, so it's a `string` where the other is `Bytes` */
 int64_t sl_ws_peer_code(int64_t sock);
 SlString *sl_ws_peer_reason(int64_t sock);
 void sl_ws_end(int64_t sock);
@@ -224,73 +224,10 @@ void sl_http_h2_watch(int64_t stream, int64_t gone); /* the request's `gone`, a 
 void sl_http_h2_respond(int64_t stream, int64_t status, SlString *headers, SlString *body, SlString *file);
 void sl_http_h2_trail(int64_t stream, SlString *lines); /* `sl_http_stream_trail` over HTTP/2, apart so only a program that reaches it has it */
 
-/* A prebuilt driver supplies these too, since its callers don't include this header. */
-#ifdef SLOPPY_HTTP_PREBUILT
-#define SL_HTTP_LOCAL
-#define SL_HTTP_INLINE
-#else
-#define SL_HTTP_LOCAL static __attribute__((noinline, unused))
-#define SL_HTTP_INLINE static inline
-#endif
-
 /* `http`'s line on standard error for a handler's error that isn't an `HttpError`, with what `whatFailed` says of it. */
-SL_HTTP_LOCAL void sl_http_failed(SlString *what) {
-    static const char said[] = "a request failed, and it got a 500 because this isn't an `HttpError`: ";
-    flockfile(stderr);
-    fwrite(said, 1, sizeof said - 1, stderr);
-    fwrite(what->bytes, 1, (size_t)what->len, stderr);
-    fputc('\n', stderr);
-    funlockfile(stderr);
-}
-
-/* What standard error gets of an error, from its type's or variant's name as `shape.nameOf` and `nameOfValue` write it, as `xml.Position` or
- * `Odd.Up`, and what `debug` wrote of it: the name, then the text after the name it starts with as `debug` writes one, unqualified and without
- * type arguments, followed by ` {`, `(` or nothing, as `xml.Position { line: 3 }`, and otherwise `name: text`, as for a type with a `toString`
- * of its own. So an error is said the same whether it's held as an interface or not. `http` and `grpc`'s `whatFailed` call it, once in a
- * program however many types of error it logs, and only a program that logs one has it. */
-SL_HTTP_LOCAL SlString *sl_http_named(SlString *name, SlString *text) {
-    const char *end = memchr(name->bytes, '<', (size_t)name->len), *bare;
-    if (!end) end = name->bytes + name->len;
-    for (bare = end; bare > name->bytes && bare[-1] != '.';) bare--;
-    const size_t n = (size_t)(end - bare), had = (size_t)name->len;
-    const int starts = (size_t)text->len >= n && memcmp(text->bytes, bare, n) == 0 && ((size_t)text->len == n || text->bytes[n] == ' ' || text->bytes[n] == '(');
-    if (starts && n == had) {
-        sl_retain(text);
-        return text;
-    }
-    const size_t skip = starts ? n : 0, gap = starts ? 0 : 2, len = had + gap + (size_t)text->len - skip;
-    char *joined = sl_buf_alloc(len + 1);
-    if (!joined) __builtin_abort();
-    memcpy(joined, name->bytes, had);
-    memcpy(joined + had, ": ", gap);
-    memcpy(joined + had + gap, text->bytes + skip, (size_t)text->len - skip);
-    joined[len] = 0;
-    return sl_string_take(joined, (int64_t)len);
-}
-
-/* A 405's `Allow` so far, as `GET, POST`, with `method` after it unless it's there already, as two routes on a pattern can have the same method. Here rather than in
- * http.c, so it's built with the program, which every server is: the libraries' C keeps an unwind table for each function, even in a stripped build. */
-SL_HTTP_INLINE SlString *sl_http_allowing(SlString *allowed, SlString *method) {
-    for (const char *at = allowed->bytes, *end = at + allowed->len; at < end;) {
-        const char *comma = memchr(at, ',', (size_t)(end - at));
-        const char *stop = comma ? comma : end;
-        if (stop - at == method->len && memcmp(at, method->bytes, (size_t)method->len) == 0) {
-            sl_retain(allowed);
-            return allowed;
-        }
-        at = stop + 2;
-    }
-    const size_t had = allowed->len > 0 ? (size_t)allowed->len + 2 : 0, len = had + (size_t)method->len;
-    char *joined = sl_buf_alloc(len + 1);
-    if (!joined) __builtin_abort();
-    memcpy(joined, allowed->bytes, (size_t)allowed->len);
-    memcpy(joined + allowed->len, ", ", had - (size_t)allowed->len);
-    memcpy(joined + had, method->bytes, (size_t)method->len);
-    joined[len] = 0;
-    return sl_string_take(joined, (int64_t)len);
-}
-#undef SL_HTTP_LOCAL
-#undef SL_HTTP_INLINE
+void sl_http_failed(SlString *what);
+SlString *sl_http_named(SlString *name, SlString *text); /* an error's name, and what `debug` wrote of it, as standard error gets them */
+SlString *sl_http_allowing(SlString *allowed, SlString *method); /* a 405's `Allow` so far, as `GET, POST`, with `method` after it unless it's there */
 
 #ifdef SLOPPY_HTTP_INTERNAL
 /* What http.c and http_h2.c share, which generated code never sees. */

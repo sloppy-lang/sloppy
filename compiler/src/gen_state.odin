@@ -100,10 +100,3 @@ lines_in_libraries: bool
 // What's been found to be marked, which `$marked` says. The walk adds to it as it goes, and lowering after each pass: see `walk_concrete` and
 // `lab_ir_program`.
 marks_known: map[string]bool
-
-// Whether the program has a library's C: only if something it reaches calls it. So importing a library for a type or a function that's all Sloppy
-// costs a program nothing it's built from or linked with.
-program_reaches_library :: proc(lib: ^Library) -> bool {
-	if lib.on_tasks && !g.tasks do return false
-	return lib.c_name == "" || g.libraries_reached[lib.name]
-}

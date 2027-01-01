@@ -691,17 +691,6 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
 		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
-	case "grpc":
-		return f.pkg.lib != nil && f.pkg.lib == find_library("grpc") && f.decl.c_sig.header == "http.h" && f.name == "sl_http_named"
-	case "http":
-		// As fetch's: a hook such as std/otel's replaces one, and the replaced extern keeps its symbol under `$previousN_...`.
-		return f.pkg.lib != nil && f.pkg.lib == find_library("http") && f.decl.c_sig.header == "http.h" &&
-		       (strings.has_prefix(c_fn_name(f), "sl_http_") || strings.has_prefix(c_fn_name(f), "sl_ws_"))
-	case "fetch":
-		// `import std/otel` replaces the calls that send, and the replaced extern
-		// keeps its symbol under the name `$previousN_...`.
-		return f.pkg.lib != nil && f.pkg.lib == find_library("fetch") && f.decl.c_sig.header == "fetch.h" &&
-		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
 	case "pgparse", "zstd", "brotli", "gooey":
@@ -714,7 +703,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	if !lab_ir_bundled(f) do return false
 	abi :: proc(t: ^Type, f: ^Fn_Info, result: bool) -> string {
-		lib := f.library == "grpc" ? "http" : f.library
+		lib := f.library
 		t := prune(t)
 		if t == t_void && result do return "void"
 		if t == t_int do return "int64_t"
@@ -769,21 +758,15 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		if lab_extern_handle(t) && t.info.drops.library == lib && lab_ir_bundled(t.info.drops) {
 			switch lib {
 			case "dynamicsql": return "DynamicHandle *"
-			case "fetch": if t.info.drops.name == "sl_fetch_free" do return "FetchCall *"
 			case "zstd":
 				if t.info.drops.name == "sl_zstd_enc_stream_free" do return "SlZstdStream *"
 				if t.info.drops.name == "sl_unzstd_free" do return "SlUnzstd *"
 			case "brotli":
 				if t.info.drops.name == "sl_unbrotli_free" do return "SlUnbrotli *"
-			case "http":
-				switch t.info.drops.name {
-				case "sl_http_close": return "HttpConn *"
-				case "sl_http_mp_free": return "HttpMultipart *"
-				}
 			case "prelude": return "SlFsJob *"
 			}
 		}
-		if t == t_string || lab_bytes(t) do return result || lib == "http" || lib == "fetch" || lib == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") ? "SlString *" : "const SlString *"
+		if t == t_string || lab_bytes(t) do return result || lib == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") ? "SlString *" : "const SlString *"
 		return ""
 	}
 	ret := abi(f.ret, f, true)
@@ -794,19 +777,17 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		if args[i] == "" do return false
 	}
 	key := is_sql_pkg(f.pkg) || f.library == "notify" ? lab_ir_sql_driver() : f.library
-	if key == "grpc" do key = "http"
 	// Gooey's own `extern "math.h"` block is the system libm in the link recipe.
 	if key == "gooey" && f.decl.c_sig.header == "math.h" do key = "math"
 	signatures := g.ir_only.bundles[key]
-	symbol := key == "http" && f.name == "sl_ws_text" ? "sl_ws_message" : c_fn_name(f)
+	symbol := c_fn_name(f)
 	if key == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
-	if key == "fetch" && f.name == "sl_fetch_ws_text" do symbol = "sl_fetch_ws_message"
 	signature := aprintf("%s(%s)", ret, len(args) == 0 ? "void" : strings.join(args, ", "))
 	if known, exists := signatures[symbol]; exists && known != signature do return false
 	signatures[symbol] = signature
 	if key == "pgparse" do signatures["sl_pgparse_finish"] = "void(void)"
 	g.ir_only.bundles[key] = signatures
-	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core" || key == "http"
+	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core"
 	return true
 }
 
