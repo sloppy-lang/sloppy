@@ -827,9 +827,8 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             obj = f"{unit}.o"
             subprocess.run([clang, *flags, "-c", lib / f"{unit}.c", "-o", obj], cwd=work, check=True)
             prepared.append(obj)
-        on_tasks = {"http", "fetch", "net", "dynamicsql", "dbus"}
-        for name in ("http", "fetch",
-                     "net", "pgparse", "dynamicsql", "dbus"):
+        on_tasks = {"http", "fetch", "net", "dynamicsql"}
+        for name in ("http", "fetch", "net", "pgparse", "dynamicsql"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
                 if name == "pgparse" and lacks_libs():

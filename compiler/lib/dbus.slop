@@ -30,6 +30,8 @@ import std/format { FieldPath }
 import std/env
 import std/fs
 
+link "sl_dbus.c"
+
 extern "sl_dbus.h" checked {
   fn sl_dbus_open(path: string, abstract: bool): int
   fn sl_dbus_retain(wire: int)
