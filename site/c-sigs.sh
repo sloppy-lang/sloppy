@@ -26,7 +26,7 @@ headers="assert.h ctype.h errno.h fenv.h inttypes.h locale.h math.h stdio.h stdl
 mkdir -p "$work/target/runtime"
 printf '%s\n' --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -D_GNU_SOURCE >"$work/target/runtime/cflags.txt"
 "$(dirname "$clang")/llvm-nm" --defined-only --extern-only --format=just-symbols --quiet "$("$clang" --target=wasm32-wasip1 -print-file-name=libc.a)" |
-  grep -v ':$' | grep . | LC_ALL=C sort -u >"$work/target/runtime/libc.functions"
+  grep -v ':$' | grep . | LC_ALL=C sort -u >"$work/target/runtime/libc.names"
 # Where a header is, as a place in the facts says it, is from the sysroot's or clang's include directory, and not this machine's.
 sysroot=$(cd "$(dirname "$clang")/../share/wasi-sysroot/include/wasm32-wasip1" && pwd -P)
 resources=$(cd "$("$clang" -print-resource-dir)/include" && pwd -P)

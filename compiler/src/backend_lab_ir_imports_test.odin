@@ -2,6 +2,7 @@
 package sloppy
 
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:testing"
 
@@ -30,11 +31,11 @@ fn main() {}
 	file := load_file(dir + "/main.slop")
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-	names, archives, _, err := lab_ir_imports()
+	names, built, _, err := lab_ir_imports()
 	testing.expectf(t, err == "" && len(names) == 3, "%s", err)
 	for d in c.user_ast.fns do if d.is_extern do testing.expect(t, names[d] == d.name)
 	root, _ := absolute_path(dir)
-	testing.expect(t, len(archives) == 2 && archives[0] == tprintf("%s/one.a", root) && archives[1] == tprintf("%s/two.a", root))
+	testing.expect(t, len(built) == 1 && built[0].pkg == c.root && slice.equal(built[0].args, []Lab_IR_Arg{{text = tprintf("%s/one.a", root), link = "one.a"}, {text = tprintf("%s/two.a", root), link = "two.a"}}))
 	for header in ([]string{
 		"int64_t native_bump(int64_t x);", good + "#define native_bump(x) (x)\n",
 		include + "static inline int64_t native_bump(int64_t x) { return x; }",
@@ -128,9 +129,9 @@ lab_ir_imports_take_dependency_links :: proc(t: ^testing.T) {
 	_, _, _, why := lab_ir_imports()
 	testing.expectf(t, strings.contains(why, "lib.slop:1:") && strings.contains(why, "no such file"), "%s", why)
 	testing.expect(t, os.write_entire_file(dir + "/helper/lib.a", "!<arch>\n") == nil)
-	_, archives, _, err := lab_ir_imports()
+	_, built, _, err := lab_ir_imports()
 	root, _ := absolute_path(dir)
-	testing.expectf(t, err == "" && len(archives) >= 2 && archives[0] == tprintf("%s/helper/lib.a", root) && archives[1] == "-lz", "%s %v", err, archives)
+	testing.expectf(t, err == "" && len(built) == 1 && built[0].pkg != c.root && slice.equal(built[0].args, []Lab_IR_Arg{{text = tprintf("%s/helper/lib.a", root), link = "lib.a"}, {text = "-lz", link = "z"}}), "%s %v", err, built)
 }
 
 @(test)

@@ -65,7 +65,7 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	case t.kind == .Named && (t.info == bytes_info || t.info == error_info):
 	case lab_mut_bytes(t), lab_weak(t), lab_string_wrapper(t):
 		ct.heap, ct.rc = true, true
-	case (lab_extern_handle(t) || lab_json_in(t) || lab_json_out(t) || lab_db_handle(t)) && (lab_ir_bundle_signature(g, t.info.drops) || lab_ir_own_import(g, t.info.drops)):
+	case (lab_extern_handle(t) || lab_json_in(t) || lab_json_out(t) || lab_db_handle(t)) && (lab_ir_bundle_signature(g, t.info.drops) || lab_ir_own_import(g, t.info.drops) && lab_ir_import_symbol(g, t.info.drops) != ""):
 		ct.heap, ct.rc, ct.name = true, true, "SlHandle *"
 		ct.drop_fn = aprintf("lab_drop_%s", ct.lab_id)
 	case t.kind == .Set, t.kind == .Named && (t.info == option_info || t.info == result_info):

@@ -208,8 +208,8 @@ def target_recipe():
 
 
 def target_libc(work):
-    """The target's C library files, copied in, with what a program finds by -lNAME, and libc.functions: every function they define, which
-    a system header's prepared facts say a program can call."""
+    """The target's C library files, copied in, with what a program finds by -lNAME, and libc.names: every name they define, which preparing
+    a package's C goes by (src/backend_kit_prepare.odin), for what a system header's functions are and for what a link has without the package's own libraries."""
     names = []
     for name, path in TARGET["libc"].items():
         if name == "crt1.o" or name.endswith(".a") or ".so" in name:
@@ -229,13 +229,13 @@ def target_libc(work):
         if name.endswith(".a") and name not in ("libm.a", "libpthread.a", "libdl.a", "librt.a") or ".so." in name:
             text = subprocess.check_output(["nm", "-D" if ".so" in name else "-g", "--defined-only", "-P", work / name], text=True,
                                            stderr=subprocess.DEVNULL)
-            # A glibc stub's names have their version after an `@`, as c_libraries in the compiler drops it.
-            defined |= {w[0].split("@")[0] for w in map(str.split, text.splitlines()) if len(w) > 1 and w[1] in ("T", "W", "i")}
-    (work / "libc.functions").write_text("".join(f"{name}\n" for name in sorted(defined)))
+            # A glibc stub's names have their version after an `@`.
+            defined |= {w[0].split("@")[0] for w in map(str.split, text.splitlines()) if len(w) > 1}
+    (work / "libc.names").write_text("".join(f"{name}\n" for name in sorted(defined)))
     # What a package's own C is prepared with for the target, with @INCLUDE@ for the kit's headers, wherever it is (lab_ir_target_flags).
     include = str(TARGET["include_dir"])
     (work / "cflags.txt").write_text("".join(flag.replace(include, "@INCLUDE@") + "\n" for flag in TARGET["flags"]))
-    return [*names, "libc.functions", "cflags.txt"]
+    return [*names, "libc.names", "cflags.txt"]
 
 
 # What a portable recipe names by where it is on the machine that links (src/backend_kit_link.odin): the C library's startup files, and GCC's.

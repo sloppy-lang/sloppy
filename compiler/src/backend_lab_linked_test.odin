@@ -30,7 +30,7 @@ the_optimizer_reads_the_programs_constants :: proc(t: ^testing.T) {
 		// A member of an archive may never be linked, so what's in it is no help. What it refers to has to be there all the same.
 		member := lab_data_object({{name = "in_archive", bytes = make([]u8, 8), refs = slice.to_dynamic([]Lab_Datum_Ref{{0, "called_by_archive", 0}}), fixed = true}})
 		testing.expect(t, os.write_entire_file(dir + "/beside.o", beside) == nil && os.write_entire_file(dir + "/constants.o", constants) == nil &&
-			os.write_entire_file(dir + "/some.a", kit_archive({{name = "some.o", bytes = member, symbols = {"in_archive"}}, {name = "odd.o", bytes = lab_data_object({{name = "other", bytes = {1}}})}})) == nil)
+			os.write_entire_file(dir + "/some.a", archive_of({member, lab_data_object({{name = "other", bytes = {1}}})})) == nil)
 		linked, problem := opt.read_linked({dir + "/beside.o", dir + "/constants.o", dir + "/some.a"}, 2)
 		if !testing.expect_value(t, problem, nil) do return
 		defer opt.linked_clear(linked)
@@ -60,4 +60,16 @@ the_optimizer_reads_the_programs_constants :: proc(t: ^testing.T) {
 	testing.expect(t, os.write_entire_file(dir + "/text.o", "INPUT(-lc)") == nil)
 	_, problem = opt.read_linked({dir + "/text.o"}, 1)
 	testing.expect_value(t, problem, dir + "/text.o: it isn't an object or an archive")
+}
+
+// An archive of these, without the index a linker looks for a name in.
+archive_of :: proc(members: [][]u8) -> []u8 {
+	out := strings.builder_make()
+	strings.write_string(&out, "!<arch>\n")
+	for bytes, i in members {
+		sbprintf(&out, "%-16s%-12d%-6d%-6d%-8s%-10d`\n", tprintf("%d.o/", i), 0, 0, 0, "644", len(bytes))
+		strings.write_bytes(&out, bytes)
+		if len(bytes) % 2 == 1 do strings.write_byte(&out, '\n')
+	}
+	return out.buf[:]
 }

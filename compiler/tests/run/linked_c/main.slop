@@ -1,0 +1,17 @@
+// Nothing calls into three of these files, and they're in the program all the same: one runs something before `main`, one has the function that
+// another only has a default for, and one has an entry in a list that the linker puts together.
+link "calls.c"
+link "starts.c"
+link "hook.c"
+link "listed.c"
+
+extern "calls.h" checked {
+  fn calls_hook(n: int): int
+  fn calls_listed(): string
+}
+
+fn main() {
+  // expect: starts.c ran first
+  print("${calls_hook(20)}") // expect: 42
+  print(calls_listed()) // expect: from calls.c and listed.c
+}

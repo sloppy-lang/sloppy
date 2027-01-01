@@ -54,7 +54,7 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, header, whole, dir, r
 }
 
 // A C macro is called through an entry compiled for the program, which the page would have to compile.
-kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, names: ^map[^Fn_Decl]string) -> (made: Lab_IR_Prepared, why: string) {
+kit_macro_entries :: proc(macros: []Lab_IR_Macro, prepared: []Lab_IR_Prepared, names: ^map[^Fn_Decl]string) -> (made: []Lab_IR_Prepared, why: string) {
 	return made, tprintf("unsupported in emit-ll: `%s` is a C macro, which takes an entry compiled for the program", macros[0].decl.name)
 }
 

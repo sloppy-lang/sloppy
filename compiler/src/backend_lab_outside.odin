@@ -268,6 +268,8 @@ Lab_IR_Facts :: struct {
 	variadic:  map[^Fn_Decl]int, // a function that takes `...`, and how many parameters the header names before it
 	macros:    [dynamic]Lab_IR_Macro, // each function-like macro the program declares, in order, called through an entry: see kit_macro_entries
 	by_address: map[^Fn_Decl]bool, // one whose entry takes the address of each struct C takes by value, and of room for one C gives back
+	on_tasks:  map[string]bool, // each name that brings C that includes `tasks.h` into a program that calls it
+	tasks:     bool, // such C is in the program whatever it calls
 }
 
 // A declaration of a C macro that takes arguments, and the preparation of the headers that define it.
@@ -590,6 +592,21 @@ slot_back :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, x: Extern_Param, room: int)
 freeing :: proc(g: ^Gen, f: ^Fn_Info) -> string {
 	if symbol := g.ir_only.imports[f.decl]; symbol != "" do return symbol
 	return c_fn_name(f)
+}
+
+// The name a call of the program's own C is made by. C that includes `tasks.h` can wait as the runtime's own functions do, which only a program with
+// tasks can, so one that reaches any has them.
+lab_ir_import_symbol :: proc(g: ^Gen, f: ^Fn_Info) -> string {
+	waits :: proc(g: ^Gen, f: ^Fn_Info) -> string {
+		symbol := f != nil ? g.ir_only.imports[f.decl] : ""
+		if symbol != "" && g.ir_only.facts != nil && symbol in g.ir_only.facts.on_tasks do g.needs_tasks = true
+		return symbol
+	}
+	if sig := f.decl.c_sig; sig != nil {
+		_ = waits(g, sig.frees_fn)
+		for x in sig.params do _ = waits(g, x.frees_fn)
+	}
+	return waits(g, f)
 }
 
 // The string C left in a slot, copied, as `string?`: None where it left NULL. What C made for the caller goes back once it's copied.

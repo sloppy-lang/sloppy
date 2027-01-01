@@ -86,7 +86,7 @@ C calls it `Tally *`. Where it has another name, as a `typedef void *tjhandle` h
 
 ## A header declares
 
-An `extern` header should only declare: functions, types, constants and `static inline` helpers. A function or a variable defined in it is defined again in each linked C file that includes it, and the link fails with a duplicate symbol. The compiler then says which header defines it, above the linker's own lines.
+An `extern` header should only declare: functions, types, constants and `static inline` helpers. A function or a variable defined in it is defined again in each linked C file that includes it, which is an error.
 
 A C function that Sloppy calls can't have just any name:
 
@@ -135,6 +135,18 @@ tiny 1.2: 299566379
 ```
 
 Keep a library you copy in by hand in a directory of its own, as `third_party/` is here. Not in `vendor/`, which is where `sloppy install` puts dependencies from git repositories, each file checked against a hash it recorded.
+
+## What a program links
+
+A linked C file is only in a program that calls something in it. Calls from the program's other C count too. So a package can keep what needs a large library in a file of its own. If only `sign.c` calls OpenSSL, a program that never calls `sign.c` is built without the file and without OpenSSL, and runs where OpenSSL isn't installed.
+
+Some C is in every program that links it, whether or not anything calls it:
+
+- a file with a constructor or a destructor, or with data in a section it names
+- a file that defines a function which C's own library or a linked one has, such as `malloc`
+- a library that none of the package's C and declarations use, such as an allocator
+
+Two linked files can't define the same name, even in a program that calls neither.
 
 ## Closing what C returns
 
@@ -187,7 +199,7 @@ int64_t decode(const uint8_t *data, int64_t length) {
 
 It's true once the task that made the call is cancelled, by a `Cancel`, a scope that ends, a panic in a task beside it, or `withTimeout`, whether that was before the call or while it runs. When C has been told true and returns, the task stops right there, and what C returned is released. What it returns then is up to it: anything will do, `NULL` or an empty `SlBytes` too, even where the declaration doesn't say it can be empty. A call that never asks is left alone, and the task stops at its next wait as before.
 
-A call made where its task is, as one is when nothing else on the thread is waiting, is told what was so when it started. It's false outside a `blocking` call, on a thread the runtime didn't start, in a program without tasks, inside a `defer`, and inside an `Atom`'s `update`, where the task can't stop. It reads no clock and takes no lock, so a loop can ask every time round. What answers it is only built into a program whose C asks: an `extern` header or what it includes, a linked file or what it reads, or a library's C. The name in a comment or a string doesn't count. A program that never asks pays nothing for it. A library linked as it was built, a `.a` or one pkg-config names, isn't read, so if it asks, declare `bool sl_cancelled(void);` in the header its `extern` block names. A cancel from a task on another core waits for a call made where its task is to come back, as it always has.
+A call made where its task is, as one is when nothing else on the thread is waiting, is told what was so when it started. It's false outside a `blocking` call, on a thread the runtime didn't start, in a program without tasks, inside a `defer`, and inside an `Atom`'s `update`, where the task can't stop. It reads no clock and takes no lock, so a loop can ask every time round. A cancel from a task on another core waits for a call made where its task is to come back, as it always has.
 
 C that reads stdin itself, a byte at a time as a terminal's keys come, does it with `sl_stdin_byte(wait_ns)` from `sloppy.h`, which shares what's read with `stdin.readLine`. It gives the byte, -1 at the end, or -2 if `wait_ns` ran out first, and a negative `wait_ns` waits for good. Calling `stdin.readFromC()`, from `import std/io`, before it makes that wait park only the task that's waiting, in a program with tasks, as `readLine` does. Otherwise it holds up the thread. `term.readKey` does just that, and a program that never calls it pays nothing for it.
 

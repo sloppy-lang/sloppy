@@ -13,7 +13,9 @@ import "core:strings"
 // calls of the header, and a linked C file that includes it defines again.
 explain_strict_link :: proc(said: string) -> string {
 	out := strings.builder_make(context.temp_allocator)
-	if defined := duplicate_symbols(said); len(defined) > 0 do defined_in_extern_header(&out, defined)
+	found := headers_that_define(duplicate_symbols(said))
+	for h in found do fmt.sbprintf(&out, "sloppy: %s:%d: %s\n", path_at(h.pkg.file, h.at.offset), h.at.line, h.message)
+	if len(found) > 0 do fmt.sbprintf(&out, "  %s\n", HEADER_DEFINES_HELP)
 	return strings.to_string(out)
 }
 
@@ -44,15 +46,24 @@ is_c_identifier_byte :: proc(b: u8) -> bool {
 	return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'
 }
 
-// Symbols the linker found more than once that an `extern` header, or a header it includes, defines. The build compiles an `extern` header for what
+// A header that defines something a linked file defines too.
+Header_Defines :: struct {
+	pkg:     ^Package,
+	at:      Pos, // in the `extern` block that names it
+	message: string,
+}
+
+HEADER_DEFINES_HELP :: "Each C file that includes it defines it again. A header should only declare. Define it in a `.c` file that `link` names. A library in one header is linked with its define, as `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`."
+
+// Which `extern` header, or header it includes, defines these, which a program has more than once. The build compiles an `extern` header for what
 // it calls of it, so a definition there is made once, and once more in a linked file that includes it. Only what one of those headers can be seen to
 // define is said: the headers are read as they're included, in order, with `#ifdef` and the like followed. So a symbol two linked files both define,
 // which a header only defines when they ask, gets nothing.
-@(private = "file")
-defined_in_extern_header :: proc(out: ^strings.Builder, names: []string) {
+headers_that_define :: proc(names: []string) -> []Header_Defines {
+	all := make([dynamic]Header_Defines, context.temp_allocator)
+	if len(names) == 0 do return nil
 	root := root_package_dir()
 	pre := C_Preprocessed{defined = make(map[string]bool, context.temp_allocator), seen = make(map[string]int, context.temp_allocator)}
-	said_once := false
 	told := make(map[string]bool, context.temp_allocator)
 	packages := make([dynamic]^Package, context.temp_allocator)
 	append(&packages, c.root)
@@ -68,24 +79,29 @@ defined_in_extern_header :: proc(out: ^strings.Builder, names: []string) {
 			if err != nil do continue
 			clear(&pre.files)
 			c_preprocess(&pre, whole, string(text))
-			// What each file defines, said once for the file, with the first few names.
+			at := Pos{0, 1, 1}
+			#reverse for d in ast.types do if d.c_header == header do at = d.pos
+			#reverse for d in ast.fns do if d.is_extern && d.c_header == header do at = d.pos
+			// What each file defines, said once for the file.
 			for file in pre.files {
 				found := make([dynamic]string, context.temp_allocator)
 				for name in names do if !(name in told) && c_defines(strings.to_string(file.active), name) do append(&found, name)
 				if len(found) == 0 do continue
 				for name in found do told[name] = true
-				said_once = true
-				listed := strings.builder_make(context.temp_allocator)
-				for name, i in found[:min(len(found), 3)] do fmt.sbprintf(&listed, "%s`%s`", i == 0 ? "" : i == len(found) - 1 ? " and " : ", ", name)
-				if len(found) > 3 do fmt.sbprintf(&listed, " and %d more", len(found) - 3)
 				shown := file.path == whole ? header : fmt.tprintf("%s, which %s includes", shown_path(file.path), header)
-				fmt.sbprintf(out, "sloppy: %s%s %s defined in %s, and `extern \"%s\"` compiles that beside the C that's linked.\n", extern_block_at(pkg, header), strings.to_string(listed), len(found) == 1 ? "is" : "are", shown, header)
+				append(&all, Header_Defines{pkg, at, fmt.aprintf("%s %s defined in %s, and `extern \"%s\"` compiles that beside the C that's linked.", names_listed(found[:]), len(found) == 1 ? "is" : "are", shown, header)})
 			}
 		}
 	}
-	if said_once {
-		strings.write_string(out, "  Each C file that includes it defines it again. A header should only declare. Define it in a `.c` file that `link` names. A library in one header is linked with its define, as `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`.\n")
-	}
+	return all[:]
+}
+
+// The first few names, as a message has them: `a`, `b` and `c`.
+names_listed :: proc(names: []string) -> string {
+	out := strings.builder_make(context.temp_allocator)
+	for name, i in names[:min(len(names), 3)] do fmt.sbprintf(&out, "%s`%s`", i == 0 ? "" : i == len(names) - 1 ? " and " : ", ", name)
+	if len(names) > 3 do fmt.sbprintf(&out, " and %d more", len(names) - 3)
+	return strings.to_string(out)
 }
 
 // C's text as the C compiler would see it, near enough to tell what it defines: the lines `#if`, `#ifdef`, `#ifndef`, `#elif` and `#else` leave in,
@@ -214,15 +230,6 @@ c_condition_value :: proc(pre: ^C_Preprocessed, text: string) -> (value, known: 
 		if name != "" && after == "" do return name in pre.defined, true
 	}
 	return false, false
-}
-
-// Where a package's `extern` block for this header is: its first function's line, as a block has no position of its own.
-@(private = "file")
-extern_block_at :: proc(pkg: ^Package, header: string) -> string {
-	if pkg.ast == nil do return ""
-	ast := pkg == c.root ? c.user_ast : pkg.ast
-	for d in ast.fns do if d.is_extern && d.c_header == header do return fmt.tprintf("%s:%d: ", path_at(pkg.file, d.pos.offset), d.pos.line)
-	return ""
 }
 
 // Whether C's text defines `name`, as far as a look at it can tell: a function's name with its parameters and then a body, or a variable's with

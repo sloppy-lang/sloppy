@@ -10,7 +10,7 @@ import "core:sys/posix"
 // `compiler/kit/build.sh --target TRIPLE` with a zig that's there (kit/prepare.py). It has
 //
 //   runtime/    the runtime and the libraries' C compiled for the target, as runtime/ is for this machine, with the target's C library, its
-//               startup files and compiler builtins, the link recipe that names them, and libc.functions, what the C library defines
+//               startup files and compiler builtins, the link recipe that names them, and libc.names, what the C library defines
 //   include/    the C library's headers for the target, which a package's own C is prepared with
 //
 // The writers are the kit's own, for every target: LLVM writes any of them, and the native writer x86-64 only, so a debug build for AArch64

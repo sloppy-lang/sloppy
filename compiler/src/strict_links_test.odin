@@ -611,8 +611,8 @@ a_cleaned_kit_record_is_checked_again :: proc(t: ^testing.T) {
 }
 
 // A header that defines something, which an `extern` block names, is compiled beside what a program links, so a linked file that includes it too
-// defines it again. The link fails, and the compiler says why first, for what the header can be seen to define, with the linker's lines after.
-// Alone it's defined once, and works. Something two linked files define, which a header only declares, gets nothing more.
+// defines it again. That's an error, as what two linked files both define is, and each is said for what it is before anything's linked. Alone, such a
+// header works, as it's defined once.
 @(test)
 a_header_that_defines_is_explained_in_a_strict_build :: proc(t: ^testing.T) {
 	dir := "build/header_defines_strict"
@@ -630,9 +630,8 @@ a_header_that_defines_is_explained_in_a_strict_build :: proc(t: ^testing.T) {
 
 		write_program(t, dir, {{"main.slop", strings.concatenate({"link \"impl.c\"\nextern \"api.h\" {\n", body})}, {"api.h", impl}, {"lib.h", lib}, {"impl.c", impl}})
 		code, output = build(dir, mode)
-		explained := strings.index(output, "sloppy: main.slop:3: `lib_twice` and `lib_error_bad` are defined in lib.h, which api.h includes, and `extern \"api.h\"` compiles that beside the C that's linked.\n")
-		linker := strings.index(output, " failed:\n")
-		testing.expectf(t, code == 1 && explained >= 0 && linker > explained && slice.contains(duplicate_symbols(output), "lib_twice"), "%s, and a linked file that defines the same: the compiler's words, then the linker's. exit %d:\n%s", mode, code, output)
+		explained := strings.has_prefix(output, "main.slop:3:6: error: `lib_error_bad` and `lib_twice` are defined in lib.h, which api.h includes, and `extern \"api.h\"` compiles that beside the C that's linked.\n")
+		testing.expectf(t, code == 1 && explained && len(duplicate_symbols(output)) == 0, "%s, and a linked file that defines the same: exit %d:\n%s", mode, code, output)
 		testing.expectf(t, strings.count(output, "A header should only declare. Define it in a `.c` file that `link` names.") == 1, "%s: what to do, once:\n%s", mode, output)
 
 		right := strings.concatenate({"link \"impl.c\"\nextern \"lib.h\" {\n", body})
@@ -642,9 +641,57 @@ a_header_that_defines_is_explained_in_a_strict_build :: proc(t: ^testing.T) {
 
 		write_program(t, dir, {{"main.slop", strings.concatenate({"link \"again.c\"\n", right})}, {"lib.h", lib}, {"impl.c", impl}, {"again.c", impl}})
 		code, output = build(dir, mode)
-		testing.expectf(t, code == 1 && slice.contains(duplicate_symbols(output), "lib_twice") && !strings.contains(output, "defined in lib.h"), "%s, two linked files: exit %d:\n%s", mode, code, output)
+		explained = strings.has_prefix(output, "main.slop:2:6: error: `impl.c` and `again.c` both define `lib_error_bad` and `lib_twice`\n")
+		testing.expectf(t, code == 1 && explained && !strings.contains(output, "defined in lib.h"), "%s, two linked files: exit %d:\n%s", mode, code, output)
 	}
 	_ = os.remove_all(dir)
+}
+
+// A package can keep what needs a library in a file of its own. A program that calls nothing there is built and runs where the library isn't to be found,
+// and one that does needs it for both. Such a program has the C that takes the place of a function in the library too, though nothing else names it.
+@(test)
+a_library_is_needed_only_for_the_c_that_calls_it :: proc(t: ^testing.T) {
+	when ODIN_OS != .Linux do return
+	env, cache := fresh_cache("optional_library")
+	dir := "build/optional_library"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"near.slop", "import shelf\n\nfn main() { print(\"${shelf.near(20)}\") }\n"},
+		{"far.slop", "import shelf\n\nfn main() { print(\"${shelf.far(20)}\") }\n"},
+		{"shelf/shelf.slop", "link \"near.c\"\nlink \"far.c\"\nlink \"times.c\"\nlink \"far\"\n\nextern \"shelf.h\" checked {\n  fn shelf_near(n: int): int\n  fn shelf_far(n: int): int\n}\n\npub fn near(n: int): int { return shelf_near(n) }\npub fn far(n: int): int { return shelf_far(n) }\n"},
+		{"shelf/shelf.h", "#include <stdint.h>\nint64_t shelf_near(int64_t n);\nint64_t shelf_far(int64_t n);\n"},
+		{"shelf/near.c", "#include \"shelf.h\"\nint64_t shelf_near(int64_t n) { return n + 1; }\n"},
+		{"shelf/far.c", "#include \"shelf.h\"\nint far_real(int n);\nint64_t shelf_far(int64_t n) { return far_real((int)n); }\n"},
+		{"shelf/times.c", "int far_times(void) { return 3; }\n"},
+		{"lib/far.c", "int far_times(void) { return 2; }\nint far_real(int n) { return far_times() * n; }\n"},
+	})
+	cwd, _ := os.get_working_directory(context.allocator)
+	program, lib := fmt.aprintf("%s/%s/out", cwd, dir), fmt.aprintf("%s/%s/lib", cwd, dir)
+	made := run_child({"clang", "-shared", "-fPIC", fmt.aprintf("%s/far.c", lib), "-o", fmt.aprintf("%s/libfar.so", lib)}, capture = true)
+	if !testing.expectf(t, made.code == 0, "clang: %s", string(made.stderr)) do return
+	there := overriding(env, {fmt.aprintf("LIBRARY_PATH=%s", lib)})
+	run :: proc(program: string, env: []string) -> string {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {program}, env = env})
+		return fmt.aprintf("%s%s(%d)", string(stdout), string(stderr), state.exit_code)
+	}
+	for mode in ([]string{"--debug", "--release", "--sanitize"}) {
+		build :: proc(dir, mode, program: string, env: []string) -> (int, string) {
+			if mode == "--debug" do return sloppy_in_env(dir, env, "build", "-o", "out", program)
+			return sloppy_in_env(dir, env, "build", mode, "-o", "out", program)
+		}
+		for with, i in ([][]string{env, there}) {
+			code, output := build(dir, mode, "near.slop", with)
+			said := code == 0 ? run(program, env) : ""
+			testing.expectf(t, said == "21\n(0)", "%s, without what calls the library, which is %s: exit %d:\n%s%s", mode, i == 0 ? "gone" : "there", code, output, said)
+		}
+		code, output := build(dir, mode, "far.slop", env)
+		testing.expectf(t, code == 1 && strings.contains(output, "-lfar"), "%s, with it, and no library: exit %d:\n%s", mode, code, output)
+		code, output = build(dir, mode, "far.slop", there)
+		said := code == 0 ? run(program, overriding(env, {fmt.aprintf("LD_LIBRARY_PATH=%s", lib)})) : ""
+		testing.expectf(t, said == "60\n(0)" && !strings.contains(run(program, env), "60"), "%s, with it: exit %d:\n%s%s", mode, code, output, said)
+	}
+	_ = os.remove_all(dir)
+	_ = os.remove_all(cache)
 }
 
 // The compiler's word on a mistake in linked C is only said where it's true: a function an `extern` block declares that a linked file calls without
@@ -662,7 +709,8 @@ what_is_said_of_linked_c_is_true :: proc(t: ^testing.T) {
 		{"a linked file without the header", "#include <stdint.h>\nint64_t helper(void);\n", "#include \"lib.h\"\nint64_t helper(void) { return 1; }\n",
 		 "#include <stdint.h>\nint64_t other(void) { return helper() + 1; }\n", "other.c:2:30: error: call to undeclared function 'helper'", true},
 		{"a static function and two linked ones", "#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void);\n",
-		 "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void) { return twice(1); }\n", "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 3; }\n", "", true},
+		 "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void) { return twice(1); }\n", "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 3; }\n",
+		 "main.slop:2:6: error: `other.c` and `lib.c` both define `twice`", true},
 		{"a header that defines", "#include <stdint.h>\nint64_t helper(void) { return 4; }\n", "#include \"lib.h\"\nint64_t used(void) { return helper(); }\n", "", "4\n", false},
 	}) {
 		write_program(t, dir, {{"main.slop", "link \"lib.c\"\nlink \"other.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n"},
@@ -674,9 +722,7 @@ what_is_said_of_linked_c_is_true :: proc(t: ^testing.T) {
 				testing.expectf(t, code == 0 && output == one.wants, "%s, %s: exit %d:\n%s", one.name, mode, code, output)
 				continue
 			}
-			// lld and GNU ld say it differently.
-			said := one.wants != "" ? strings.contains(output, one.wants) : slice.contains(duplicate_symbols(output), "twice")
-			testing.expectf(t, code == 1 && said && !strings.contains(output, "`extern` block") && !strings.contains(output, "defined in lib.h"), "%s, %s: exit %d:\n%s", one.name, mode, code, output)
+			testing.expectf(t, code == 1 && strings.contains(output, one.wants) && !strings.contains(output, "`extern` block") && !strings.contains(output, "defined in lib.h"), "%s, %s: exit %d:\n%s", one.name, mode, code, output)
 		}
 	}
 	_ = os.remove_all(dir)

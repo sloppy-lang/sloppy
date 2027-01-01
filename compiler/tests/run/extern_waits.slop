@@ -1,0 +1,11 @@
+// C that includes tasks.h can wait as the runtime's functions do, in a program with no tasks of its own. The call passes only whole numbers, which is
+// made with nothing between it and C.
+link "support/extern_waits.c"
+
+extern "support/extern_waits.h" checked {
+  fn waits_for(ms: int): int
+}
+
+fn main() {
+  print("${waits_for(5) >= 5}") // expect: true
+}

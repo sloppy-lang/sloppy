@@ -373,6 +373,7 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 	}
 	if !lab_testing && (main == nil || main.decl.body == nil || main.owner != nil || len(main.params) > 1) do return "expected a main function"
 	g = Gen{ir_only = program, tasks = tasks}
+	if len(roots) == 0 && program.facts != nil do g.needs_tasks = program.facts.tasks
 	gen_fn_start(file)
 	program.gen = &g
 	c.generating = true

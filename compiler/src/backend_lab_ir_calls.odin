@@ -877,14 +877,14 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 		case: return 0, false
 		}
 	} else {
-		symbol = l.gen.ir_only.imports[f.decl]
+		symbol = lab_ir_import_symbol(l.gen, f)
 		if symbol == "" || n != len(f.params) do return 0, false
 		// A handle, also inside an option, needs its layout and drop.
 		ret := prune(f.ret)
 		if ret != nil && ret.kind == .Named && ret.info == option_info && len(ret.args) == 1 do ret = prune(ret.args[0])
 		if lab_extern_handle(ret) && !lab_ir_require(l.gen, ret) do return 0, false
 		for p in f.params do if lab_extern_handle(p.type) && !lab_ir_require(l.gen, p.type) do return 0, false
-		// Only int64_t throughout can go straight to the archive. The shared
+		// A function with only int64_t throughout can be called as it is. The
 		// adapter range-checks cint arguments and sign-extends cint results,
 		// and hands a `blocking` one to the pool.
 		sig := f.decl.c_sig

@@ -70,6 +70,7 @@ build/sloppy check ../examples/window/window.slop
 | `src/c_errors.odin` | What the compiler says of clang's or a linker's error before their own lines |
 | `src/main.odin`, `program.odin` | The command line, and loading a program |
 | `src/backend_kit.odin`, `backend_kit_choose.odin`, `backend_kit_prepare.odin` | Finding the kit, `--backend`, and preparing a package's own C with clang |
+| `src/backend_lab_ir_linked.odin`, `backend_kit_objects.odin` | Which of the packages' C and libraries a program is linked with |
 | `src/backend_lab_*.odin` | Lowering a checked program to the compiler's own IR, and writing it with the kit's writers |
 | `kit/` | The writers, `native.cpp` and `llvm.cpp`, with the IR they read in `lab.h`, and what builds the kit: `build.sh`, `prepare/` for the runtime and `prepare.py` for the libraries' C |
 | `opt/` | Our own optimizer for that IR. It isn't finished, and no build uses it yet. `ir.odin` explains the form it works on, and `src/backend_lab_optimize.odin` how to turn it on |

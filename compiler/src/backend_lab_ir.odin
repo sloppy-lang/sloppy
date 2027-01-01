@@ -265,7 +265,7 @@ lab_ir_kept_link :: proc(command: []string, dir, output, linker: string, kit: ^L
 			if read_err != nil do return ""
 			digest = sha256_hex(data)
 		} else if strings.has_prefix(arg, "/") && (strings.has_suffix(arg, ".o") || strings.has_suffix(arg, ".a")) {
-			// A package's prepared archive, checked earlier in this build, or the system's startup files.
+			// An object made from a package's C, checked earlier in this build, one it links that's built already, or the system's startup files.
 			found, ok := lab_kit_file_digest(kit, arg)
 			if !ok do return ""
 			digest = found
@@ -366,7 +366,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	lines = found_lines
 	if len(lines) == 0 || !strings.has_prefix(lines[0], "/") ||
 	   !(strings.has_suffix(lines[0], "/ld.lld") || strings.has_suffix(lines[0], "/ld")) {return "expected an absolute linker in link.txt"}
-	imports, archives, prepared, err := lab_ir_imports(runtime, kit)
+	imports, prebuilt, prepared, err := lab_ir_imports(runtime, kit)
 	if err != "" do return strings.has_prefix(err, LAB_IR_WRONG) ? err : aprintf("unsupported: %s", err)
 	// A test program's results depend on all it links, which `--since` keeps its records by and a watcher watches.
 	if lab_testing {
@@ -449,6 +449,10 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	// A sanitizer's report, a frame and a debugger name the function there was. For the lab, SLOPPY_LAB_SAME=0 leaves them all.
 	if release && parts && !sanitized && !ir_only_symbols && !lab_line_tables && !lab_testing && os.get_env("SLOPPY_LAB_SAME", context.temp_allocator) != "0" do lab_ir_same(&p, &entries)
 	lab_stage("resolve", aprintf("%d helpers, %d off the main thread, %d of those again", p.helpers[0], p.helpers[1], p.helpers[2]))
+	linked: Lab_IR_Linked
+	if len(prepared) > 0 || len(prebuilt) > 0 do linked = lab_ir_linked(lab_ir_called(&p, entries[:]), prepared, prebuilt, lab_ir_library_dirs(prebuilt, lines, runtime), aprintf("%s/runtime.o", runtime))
+	lab_stage("linked C", aprintf("%d of the objects", len(linked.objects)))
+	if linked.waits != "" && !p.gen.tasks && len(roots) == 0 do return aprintf("unsupported: `%s` includes tasks.h, in a program without tasks", linked.waits)
 	if lab_testing {
 		covered := lab_cover_finish(&p, entries[:])
 		// The child `--since` starts for what each function is needs nothing written.
@@ -494,7 +498,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		// What's checked next doesn't read the module or the entries, so it's
 		// done on threads of its own while both are written. Its mistakes
 		// still come first, in the order they did on one thread.
-		checks := Lab_IR_Checks{p = &p, runtime = runtime, kit = kit, prepared = prepared, sqlite_driver = sqlite_driver,
+		checks := Lab_IR_Checks{p = &p, runtime = runtime, kit = kit, own = linked.objects, sqlite_driver = sqlite_driver,
 		                        release = release, evaluator = len(roots) > 0}
 		lab_ir_checks_start(&checks)
 		entries_err := lab_emit_memory(entries[:], plugin, objects[1], release)
@@ -516,7 +520,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if parts {
 		if why := lab_ir_data_objects(&p, dir, &objects); why != "" do return why
 		lab_stage("data")
-		if why := lab_ir_runtime_objects(&p, runtime, kit, prepared, sqlite_driver, release, len(roots) > 0, &objects); why != "" do return why
+		if why := lab_ir_runtime_objects(&p, runtime, kit, linked.objects, sqlite_driver, release, len(roots) > 0, &objects); why != "" do return why
 		lab_stage("hash")
 	}
 	// What the program links that's built already: objects and archives by path, libraries by name. Where to look for the libraries goes
@@ -524,15 +528,16 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	// `--as-needed` does.
 	searched := make([dynamic]string)
 	libraries := false
-	for arg in archives {
+	for arg in linked.prebuilt {
 		if strings.has_prefix(arg, "-L") do append(&searched, arg)
 		else if strings.has_prefix(arg, "-l") do libraries = true
 	}
+	if libraries do append(&searched, ..lab_ir_library_path())
 	// GNU ld looks through an archive once, for what's wanted by then, so two that each need the other fail whichever comes first. In a group it goes
 	// round them until nothing more is wanted. lld does anyway.
 	if release && libraries do append(&objects, "--as-needed")
 	first_library := len(objects)
-	for arg in archives do if !strings.has_prefix(arg, "-L") do append(&objects, arg)
+	for arg in linked.prebuilt do if !strings.has_prefix(arg, "-L") do append(&objects, arg)
 	if len(objects) - first_library > 1 {
 		inject_at(&objects, first_library, "--start-group")
 		append(&objects, "--end-group")
@@ -736,7 +741,7 @@ Lab_IR_Checks :: struct {
 	p: ^Lab_IR_Program,
 	runtime: string,
 	kit: ^Lab_Kit,
-	prepared: []Lab_IR_Prepared,
+	own: []string, // the objects of the program's own C
 	sqlite_driver: string,
 	release, evaluator: bool,
 	stamps, linked: string, // what each found wrong
@@ -755,7 +760,7 @@ lab_ir_checks_start :: proc(k: ^Lab_IR_Checks) {
 	k.workers[1] = start_thread(k, proc(k: ^Lab_IR_Checks) {
 		context.allocator = bump_allocator(&k.arenas[1])
 		context.temp_allocator = context.allocator
-		k.linked = lab_ir_runtime_objects(k.p, k.runtime, k.kit, k.prepared, k.sqlite_driver, k.release, k.evaluator, &k.objects)
+		k.linked = lab_ir_runtime_objects(k.p, k.runtime, k.kit, k.own, k.sqlite_driver, k.release, k.evaluator, &k.objects)
 	})
 }
 
@@ -826,9 +831,9 @@ lab_ir_debug_script :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]
 	return ""
 }
 
-// The prepared runtime's objects and libraries this program links, each checked against the manifest, then the program's own prepared C.
+// The prepared runtime's objects and libraries this program links, each checked against the manifest, then the objects of its own C.
 @(private = "file")
-lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, prepared: []Lab_IR_Prepared, sqlite_driver: string,
+lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, own: []string, sqlite_driver: string,
                                release, evaluator: bool, objects: ^[dynamic]string) -> string {
 	artifacts := kit.manifest
 	first_runtime := len(objects^)
@@ -899,8 +904,6 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 		name := path[len(runtime)+1:]
 		if digest, ok := lab_kit_file_digest(kit, path); !ok || digest != artifacts[name] do return aprintf("missing or stale %s; run prepare29.py", name)
 	}
-	own, why := lab_ir_prepared_archives(prepared, p.gen.tasks)
-	if why != "" do return aprintf("unsupported: %s", why)
 	append(objects, ..own)
 	return ""
 }
@@ -921,6 +924,26 @@ lab_ir_static_libraries :: proc(objects: ^[dynamic]string) {
 			else if arg == "-pthread" do append(objects, "-lpthread")
 		}
 	}
+}
+
+// Where LIBRARY_PATH says to look for a library, as clang's driver adds it, after the directories the libraries' own flags name.
+@(private = "file")
+lab_ir_library_path :: proc() -> []string {
+	out := make([dynamic]string)
+	for dir in strings.split(os.get_env("LIBRARY_PATH", context.temp_allocator), ":", context.temp_allocator) do if dir != "" do add_once(&out, aprintf("-L%s", dir))
+	return out[:]
+}
+
+// Every directory the linker looks for a library in, in order.
+@(private = "file")
+lab_ir_library_dirs :: proc(prebuilt: []Lab_IR_Prebuilt, lines: []string, runtime: string) -> []string {
+	flags := make([dynamic]string, context.temp_allocator)
+	for b in prebuilt do for arg in b.args do if !arg.flag do append(&flags, arg.text)
+	append(&flags, ..lab_ir_library_path())
+	for line in lines do if arg, ok := lab_link_argument(line, runtime); ok do append(&flags, arg)
+	dirs := make([dynamic]string)
+	for flag in flags do if strings.has_prefix(flag, "-L") do add_once(&dirs, flag[2:])
+	return dirs[:]
 }
 
 // Whether the libc.so.6 the link finds first on its -L paths has the version that packed relative relocations need.

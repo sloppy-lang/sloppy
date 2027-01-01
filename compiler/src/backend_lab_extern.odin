@@ -257,7 +257,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		} else if is_sql_pkg(f.pkg) do return 0, false
 		// A checked import reached by a path that lowers the call directly,
 		// such as `if let` on a nullable string, still uses its checked name.
-		if symbol := l.gen.ir_only.imports[f.decl]; symbol != "" {
+		if symbol := lab_ir_import_symbol(l.gen, f); symbol != "" {
 			name, reached = symbol, true
 			gf.fc.lab_extern_names[e] = symbol
 		}
