@@ -712,7 +712,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "process", "watch", "regex", "binary", "gzip", "archive", "net", "mail", "pgparse", "zstd", "brotli", "gooey", "system", "dbus":
+	case "process", "watch", "regex", "binary", "gzip", "archive", "net", "mail", "pgparse", "zstd", "brotli", "gooey", "dbus":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -846,11 +846,8 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	if lab_ir_bundled(f) do return lab_extern_call(l, e, res)
 	// The SQL prelude declares this runtime function alongside its pool
 	// helpers. It lives in the core runtime, not the SQLite bundle.
-	// So does std/system's, from sloppy.h.
-	system := f.library == "system" && f.pkg != nil && f.pkg.lib != nil && f.pkg.lib == find_library("system")
-	if f.pkg != nil && (f.pkg == c.sql_pkg || system) && f.name == "sl_cpus" {
-		if !f.decl.is_extern || f.decl.c_sig == nil || !f.decl.c_sig.checked ||
-		   f.decl.c_sig.header != (system ? "sloppy.h" : "sloppy_db.h") || n != 0 || len(f.params) != 0 || f.ret != t_int {
+	if f.pkg != nil && f.pkg == c.sql_pkg && f.name == "sl_cpus" {
+		if !f.decl.is_extern || f.decl.c_sig == nil || !f.decl.c_sig.checked || f.decl.c_sig.header != "sloppy_db.h" || n != 0 || len(f.params) != 0 || f.ret != t_int {
 			return 0, false
 		}
 		symbol = f.name

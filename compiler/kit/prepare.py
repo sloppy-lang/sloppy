@@ -848,7 +848,7 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             prepared.append(obj)
         on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql", "dbus"}
         for name in ("process", "watch", "crypto", "http", "fetch", "log",
-                     "net", "gzip", "binary", "archive", "regex", "mail", "pgparse", "dynamicsql", "system", "dbus"):
+                     "net", "gzip", "binary", "archive", "regex", "mail", "pgparse", "dynamicsql", "dbus"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.
                 if name == "pgparse" and lacks_libs():

@@ -4,6 +4,7 @@
 
 #include "sloppy.h"
 
+int64_t sl_system_cpus(void); /* as the runtime counts them for its own threads */
 int64_t sl_system_os(void); /* 0 for Linux, 1 for macOS, 2 for WASI */
 int64_t sl_system_arch(void); /* 0 for x86-64, 1 for arm64, 2 for 32-bit WebAssembly */
 SlString *sl_system_hostname(void);

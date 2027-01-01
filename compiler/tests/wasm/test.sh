@@ -43,7 +43,7 @@ for header in build/sqlite-amalgamation-*/sqlite3.h /usr/include/sqlite3.h; do
 done
 clang=$PWD/build/wasi-sdk/bin/clang
 if { ../site/runtime.sh "$clang" "$work" &&
-    ../site/c-sigs.sh "$clang" "$work/c-sigs.ll" "$work/runtime.ll" sl_binary sl_crypto sl_gzip sl_regex sl_system std/time; } >"$work/c-sigs.log" 2>&1; then
+    ../site/c-sigs.sh "$clang" "$work/c-sigs.ll" "$work/runtime.ll" sl_binary sl_crypto sl_gzip sl_regex std/system std/time; } >"$work/c-sigs.log" 2>&1; then
     pass "c-sigs.sh: what the runtime's functions take on wasm32"
 else
     fail "c-sigs.sh: $(tail -3 "$work/c-sigs.log")"

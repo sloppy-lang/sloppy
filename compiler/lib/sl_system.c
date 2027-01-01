@@ -8,6 +8,8 @@
 #include <pwd.h>
 #endif
 
+int64_t sl_system_cpus(void) { return sl_cpus(); }
+
 int64_t sl_system_os(void) {
 #if defined(__APPLE__)
     return 1;
