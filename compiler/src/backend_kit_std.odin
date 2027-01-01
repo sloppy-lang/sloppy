@@ -7,9 +7,9 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sys/posix"
 
-// What of a kit the compiler makes: the C that std's packages link, prepared as a build prepares a program's (backend_kit_prepare.odin). A build makes a
-// program's the first time it's linked. Std's is the same for everyone, and a machine without a C compiler has it too, so it comes with the kit, in `std/`
-// in each of its runtimes: this machine's, one for each sanitizer and for a `sim test`, and each target's.
+// What of a kit the compiler makes: the C that std's packages link and the headers they declare from, prepared as a build prepares a program's
+// (backend_kit_prepare.odin). A build makes a program's the first time it's linked. Std's is the same for everyone, and a machine without a C compiler has it
+// too, so it comes with the kit, in `std/` in each of its runtimes: this machine's, one for each sanitizer and for a `sim test`, and each target's.
 //
 // What's kept names std's files as the compiler has them, `<std>/sl_random.c` (std_files.odin), and no other file of this machine's, so a kit can be taken to
 // another. `std/id` says which of the compiler's files it was made from (lab_std_id), and a build holds that to its own.
@@ -178,16 +178,14 @@ kit_build_for :: proc(kit, at: string) {
 	if strings.has_prefix(variant, "tsan") do lab_sanitizer = "thread"
 }
 
-// The libraries that link C, by name.
+// The libraries that link C or declare it, by name.
 @(private = "file")
 kit_std_libraries :: proc() -> []string {
 	found := make([dynamic]string)
 	for lib in LIBRARIES {
 		source := Source_File{path = fmt.tprintf("<%s>", lib.name), text = all_with(lib, context.temp_allocator), internal = true}
-		for l in parse_file(&source).links do if lab_ir_compiled(l.path) {
-			append(&found, lib.name)
-			break
-		}
+		ast := parse_file(&source)
+		if (len(ast.links) > 0 || len(ast.includes) > 0) && lib.c_name == "" do append(&found, lib.name)
 	}
 	return found[:]
 }

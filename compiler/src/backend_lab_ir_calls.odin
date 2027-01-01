@@ -691,8 +691,6 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
 		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
 		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
-	case "math":
-		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
 	case "gooey":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("gooey") && (f.decl.c_sig.header == "math.h" || f.decl.c_sig.header == "gooey.h")
 	}
@@ -741,7 +739,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			}
 			return ""
 		}
-		if lib == "math" do return types_equal(t, t_float) ? "double" : ""
 		if lib == "dynamicsql" && !result {
 			if lab_db_handle(t) && t.info.pkg == c.sql_engines[lab_ir_dynamic_engine()] && t.info.name == "Db" do return "void *"
 			if t == t_string do return "SlString *"

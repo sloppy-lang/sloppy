@@ -33,7 +33,9 @@ a_kit_has_what_std_links_prepared_for_any_machine :: proc(t: ^testing.T) {
 	linked := make([dynamic]string)
 	for lib in LIBRARIES {
 		source := Source_File{path = fmt.tprintf("<%s>", lib.name), text = all_with(lib), internal = true}
-		for l in parse_file(&source).links do if lab_ir_compiled(l.path) do append(&linked, fmt.aprintf("%s/%s", STD_DIR, l.path))
+		ast := parse_file(&source)
+		for l in ast.links do if lab_ir_compiled(l.path) do append(&linked, fmt.aprintf("%s/%s", STD_DIR, l.path))
+		for header in ast.includes do if _, own := std_file(header); !own do append(&linked, fmt.aprintf("<%s>", header))
 	}
 	slice.sort(linked[:])
 	sources := slice.unique(linked[:])
@@ -47,13 +49,18 @@ a_kit_has_what_std_links_prepared_for_any_machine :: proc(t: ^testing.T) {
 		entries, _ := os.read_all_directory_by_path(std, context.allocator)
 		for entry in entries do if entry.type == .Directory {
 			lacks := false // what this machine can't compile, as Argon2id with an OpenSSL before 3.2
-			for name in ([]string{"manifest.txt", "objects.txt", "facts.txt"}) do if !lacks {
+			system := false
+			for name in ([]string{"manifest.txt", "objects.txt", "facts.txt"}) do if !lacks && !(system && name == "objects.txt") {
 				text, err := os.read_entire_file(fmt.tprintf("%s/%s", entry.fullpath, name), context.allocator)
 				testing.expectf(t, err == nil, "%s has no %s", entry.fullpath, name)
 				for line in strings.split_lines(string(text)) {
 					testing.expectf(t, !strings.contains(line, "\t/"), "%s in %s names a file of this machine's: %s", name, entry.fullpath, line)
 					fields := strings.split(line, "\t")
 					if name == "manifest.txt" && fields[0] == "source" do append(&prepared, fields[1])
+					if name == "manifest.txt" && fields[0] == "system" {
+						system = true
+						append(&prepared, fmt.aprintf("<%s>", fields[1]))
+					}
 					lacks ||= fields[0] == "lacks"
 				}
 			}

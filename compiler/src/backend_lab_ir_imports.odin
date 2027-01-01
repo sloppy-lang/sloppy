@@ -315,12 +315,11 @@ lab_ir_is_std :: proc(pkg: ^Package) -> bool {
 	return pkg != c.root && is_compilers_own(pkg)
 }
 
-// Whether a package's C goes by its `link` lines and `extern` blocks alone. Every package's does, but for the prelude, what SQL's preludes bring, and a
-// library whose C is still in LIBRARIES.
+// Whether a package's C goes by its `link` lines and `extern` blocks alone. Every package's does, but for the prelude, what SQL's preludes bring, `notify`, whose
+// C is the database drivers', and a library whose C is still in LIBRARIES.
 lab_ir_links_its_c :: proc(pkg: ^Package) -> bool {
 	if !lab_ir_is_std(pkg) do return true
-	if pkg.ast != nil do for l in pkg.ast.links do if lab_ir_compiled(l.path) do return true
-	return false
+	return pkg.lib != nil && pkg.lib.c_name == "" && pkg.lib.name != "notify" && !is_sql_pkg(pkg)
 }
 
 // Whether what a `link` line names is C to compile, rather than what's built already or a library.

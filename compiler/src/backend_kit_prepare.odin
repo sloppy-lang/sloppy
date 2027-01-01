@@ -93,14 +93,13 @@ kit_changed_at :: proc(path: string) -> (at: posix.timespec, ok: bool) {
 	return stat.st_ctim, true
 }
 
-// Prepares a system header's facts.
-kit_prepare_system :: proc(prepared, header: string) -> string {
-	k, why := kit_prep_begin(prepared, "")
+// Prepares a system header's facts, for a package of std's with `package_dir` STD_DIR.
+kit_prepare_system :: proc(prepared, header: string, package_dir := "") -> string {
+	k, why := kit_prep_begin(prepared, package_dir)
 	if why != "" do return why
 	defer kit_prep_end(&k)
-	return kit_prep_system(&k, prepared, header)
+	return kit_prep_system(&k, prepared, header, package_dir)
 }
-
 
 @(private = "file")
 kit_prep_begin :: proc(prepared, package_dir: string, lacked := Lab_IR_Lacks{}) -> (k: Kit_Prep, why: string) {
@@ -1561,13 +1560,13 @@ kit_byte_at :: proc(at, column: string) -> u8 {
 }
 
 @(private = "file")
-kit_prep_system :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string {
+kit_prep_system :: proc(k: ^Kit_Prep, prepared_dir, header, package_dir: string) -> string {
 	arena: vmem.Arena
 	allocator := kit_with_arena(&arena)
 	defer vmem.arena_destroy(&arena)
 	context.allocator = allocator
 	context.temp_allocator = allocator
-	why := kit_prep_system_in(k, prepared_dir, header)
+	why := kit_prep_system_in(k, prepared_dir, header, package_dir)
 	if why == "" do return ""
 	return strings.clone(why, os.heap_allocator())
 }
@@ -1626,10 +1625,10 @@ kit_system_names :: proc(k: ^Kit_Prep) -> (libraries: [dynamic]string, names: ma
 }
 
 @(private = "file")
-kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string {
+kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header, package_dir: string) -> string {
 	fail :: proc(k: ^Kit_Prep) -> string {return k.problem != "" ? k.problem : "preparation failed"}
 	if strings.has_prefix(header, "/") || slice.contains(strings.split(header, "/"), "..") do return fmt.tprintf("%s: name a system header as an `#include <...>` would", header)
-	key := lab_ir_prepared_key(fmt.tprintf("<%s>", header), "", "", nil)
+	key := lab_ir_prepared_key(fmt.tprintf("<%s>", header), package_dir, "", nil)
 	work := k.work
 	unit := fmt.tprintf("%s/facts.c", work)
 	unit_text := fmt.tprintf("%s#include <%s>\n", KIT_PRELUDE, header)
@@ -1682,18 +1681,23 @@ kit_prep_system_in :: proc(k: ^Kit_Prep, prepared_dir, header: string) -> string
 	_, own := lab_ir_embedded_header(header)
 	for row in facts do if row[2] == "extern" && (own || row[0] in in_every_link) do append(&lines, fmt.tprintf("export\t%s", row[0]))
 	if k.problem != "" do return fail(k)
-	if !kit_write(k, fmt.tprintf("%s/facts.txt", work), lines[:]) do return fail(k)
-	manifest := make([dynamic]string)
-	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", lab_ir_prepared_target()), fmt.tprintf("system\t%s", header))
-	for d in deps do append(&manifest, fmt.tprintf("dep\t%s\t%s", d, kit_sha(d)))
-	for lib in libraries do append(&manifest, fmt.tprintf("library\t%s\t%s", lib, kit_sha(lib)))
 	dirs, dirs_ok := kit_search_dirs(k, flags)
 	if !dirs_ok do return fail(k)
-	beside := make([dynamic][2]string)
-	said, said_ok := kit_run(k, slice.concatenate([][]string{{k.clang}, flags, {"-E", "-H", "-fshow-skipped-includes", unit, "-o", "/dev/null"}}), want_stderr = true)
-	if !said_ok do return fail(k)
-	kit_includers(said, &beside)
-	for a in kit_absent(deps, dirs[:], beside[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
+	manifest := make([dynamic]string)
+	append(&manifest, LAB_IR_PREPARED_FORMAT, fmt.tprintf("target\t%s", lab_ir_prepared_target()), fmt.tprintf("system\t%s", header))
+	if package_dir == STD_DIR {
+		// Std's is for the machines a kit is taken to, as its C is, and each has this header and this library of its own.
+		for &line in lines do for dir in dirs do line, _ = strings.replace_all(line, fmt.tprintf("\t%s/", dir), "\t")
+	} else {
+		for d in deps do append(&manifest, fmt.tprintf("dep\t%s\t%s", d, kit_sha(d)))
+		for lib in libraries do append(&manifest, fmt.tprintf("library\t%s\t%s", lib, kit_sha(lib)))
+		beside := make([dynamic][2]string)
+		said, said_ok := kit_run(k, slice.concatenate([][]string{{k.clang}, flags, {"-E", "-H", "-fshow-skipped-includes", unit, "-o", "/dev/null"}}), want_stderr = true)
+		if !said_ok do return fail(k)
+		kit_includers(said, &beside)
+		for a in kit_absent(deps, dirs[:], beside[:]) do append(&manifest, fmt.tprintf("absent\t%s", a))
+	}
+	if !kit_write(k, fmt.tprintf("%s/facts.txt", work), lines[:]) do return fail(k)
 	append(&manifest, fmt.tprintf("facts\tfacts.txt\t%s", kit_sha(fmt.tprintf("%s/facts.txt", work))))
 	if !kit_write(k, fmt.tprintf("%s/manifest.txt", work), manifest[:]) do return fail(k)
 	out := fmt.tprintf("%s/out", work)
@@ -1774,7 +1778,7 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, ro
 	defer let_go(held)
 	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, system, kit)
 	if why == "" && p.lacks == {} do return
-	problem := system ? kit_prepare_system(prepared, l.path) : kit_prepare_source(prepared, whole, {whole}, dir, root, nil, cflags)
+	problem := system ? kit_prepare_system(prepared, l.path, lab_ir_is_std(pkg) ? STD_DIR : "") : kit_prepare_source(prepared, whole, {whole}, dir, root, nil, cflags)
 	if problem != "" do return p, lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s", problem))
 	p, why = lab_ir_prepared(runtime, pkg, l, dir, root, system, kit)
 	if why != "" do why = lab_ir_import_error(pkg, l.pos, l.path, tprintf("can't prepare it: %s. Build it again", why))
