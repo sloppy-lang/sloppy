@@ -27,7 +27,7 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	// These libraries lend runtime strings and counted buffers, or use
 	// checked handles. Keep
 	// blocking calls on the ordinary task path.
-	if f.library == "time" || f.library == "crypto" || f.library == "net" || f.library == "archive" ||
+	if f.library == "crypto" || f.library == "net" || f.library == "archive" ||
 	   f.library == "brotli" || f.library == "gzip" || f.library == "zstd" || f.library == "watch" {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}

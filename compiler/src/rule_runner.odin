@@ -220,6 +220,10 @@ rules_answered_by_kit :: proc(file: ^Source_File, roots: []Rule_Root, requests: 
 	staged := lab_stage_on
 	defer lab_stage_on = staged
 	lab_stage_on = false
+	// It's for this machine, so its C is what the kit prepares, and not the page's.
+	sigs, beside, dir := lab_ll_sigs, kit_beside, kit_dir
+	defer lab_ll_sigs, kit_beside, kit_dir = sigs, beside, dir
+	lab_ll_sigs, kit_beside, kit_dir = nil, true, filepath.dir(runtime_dir)
 	if problem := lab_ir_build(file, runtime_dir, plugin, binary, false, false, roots); problem != "" do return nil, false
 	return answer_rules_binary(file.path, binary, requests)
 }

@@ -261,8 +261,9 @@ LAB_IR_STD_ID :: "id"
 // Set in `sloppy __kit`, which prepares them: see backend_kit_std.odin. Any other run takes what's there.
 kit_makes_std: bool
 
-// What a package's own C is prepared for: this machine, or the target's triple.
+// What a package's own C is prepared for: this machine, the target's triple, or the page.
 lab_ir_prepared_target :: proc() -> string {
+	if lab_ll_sigs != nil do return LAB_LL_TRIPLE
 	if lab_target.triple != "" do return lab_target.triple
 	if lab_host_musl() do return LAB_HOST_ARCH == .AArch64 ? "aarch64-linux-musl" : "x86_64-linux-musl"
 	return LAB_HOST_ARCH == .AArch64 ? "aarch64-linux-gnu" : "x86_64-linux-gnu"
@@ -450,15 +451,23 @@ LAB_IR_NOT_PREPARED :: "not prepared"
 
 // Load and validate a prepared link, or say what's wrong with it: that it's
 // missing, that a file it was made from changed, or that it was made in another way.
+// For a page, std's is in the table that `emit-ll` reads: see lab_ll_prepared_dir.
 lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, system := false, kit: ^Lab_Kit = nil) -> (p: Lab_IR_Prepared, wrong: string) {
 	std := lab_ir_is_std(pkg)
 	// A system header's facts are the sysroot's, the same for every package.
 	source := system ? tprintf("<%s>", l.path) : lab_ir_source(dir, l.path)
 	cflags := system ? nil : lab_ir_package_cflags(pkg)
 	key := system ? lab_ir_prepared_key(source, std ? STD_DIR : "", "", nil) : lab_ir_prepared_key(source, dir, root, l.defines, cflags)
-	p.dir = aprintf("%s/%s", lab_ir_prepared_root(runtime, std), key)
-	text, read_err := os.read_entire_file(aprintf("%s/manifest.txt", p.dir), context.temp_allocator)
-	if read_err != nil do return p, LAB_IR_NOT_PREPARED
+	page := lab_ll_sigs != nil
+	p.dir = page ? lab_ll_prepared_dir(source) : aprintf("%s/%s", lab_ir_prepared_root(runtime, std), key)
+	said :: proc(page: bool, dir, name: string) -> (text: string, there: bool) {
+		path := tprintf("%s/%s", dir, name)
+		if page do return lab_ll_sigs.prepared[path]
+		bytes, err := os.read_entire_file(path, context.temp_allocator)
+		return string(bytes), err == nil
+	}
+	text, there := said(page, p.dir, "manifest.txt")
+	if !there do return p, LAB_IR_NOT_PREPARED
 	// Whether a file it was made from is as it was. The kit's stamp says so of all of std's at once: see lab_std_id.
 	stamped := std && !kit_makes_std
 	same :: proc(stamped: bool, kit: ^Lab_Kit, path, digest: string) -> bool {
@@ -466,8 +475,8 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 		now, ok := lab_kit_file_digest(kit, path)
 		return ok && now == digest
 	}
-	p.manifest = strings.clone(sha256_hex(text))
-	lines := strings.split_lines(strings.trim_right(string(text), "\n"), context.temp_allocator)
+	p.manifest = strings.clone(sha256_hex(transmute([]u8)text))
+	lines := strings.split_lines(strings.trim_right(text, "\n"), context.temp_allocator)
 	if len(lines) == 0 || lines[0] != LAB_IR_PREPARED_FORMAT do return p, "prepared by another version"
 	headers_seen := make([dynamic]string)
 	defines := make([dynamic]string, context.temp_allocator)
@@ -502,8 +511,9 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 				p.runtime = true
 				p.tasks ||= fields[1] == "tasks.h"
 			case "object":
-				if digest, ok := lab_kit_file_digest(kit, tprintf("%s/%s", p.dir, fields[1])); !ok || digest != fields[2] {
-					return p, "what was compiled from it is missing or was changed after preparation"
+				if !page { // which only has it where it links
+					digest, ok := lab_kit_file_digest(kit, tprintf("%s/%s", p.dir, fields[1]))
+					if !ok || digest != fields[2] do return p, "what was compiled from it is missing or was changed after preparation"
 				}
 				append(&objects, fields[1])
 			case "objects":
@@ -527,20 +537,20 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	for d, i in defines do if d != l.defines[i] do return p, "prepared with other defines"
 	if len(objects) == 0 != system || (objects_digest == "") != system || facts_digest == "" do return p, "incomplete preparation"
 	if !system {
-		text, objects_err := os.read_entire_file(aprintf("%s/objects.txt", p.dir), context.temp_allocator)
-		if objects_err != nil || sha256_hex(text) != objects_digest do return p, "what its objects define is missing or was changed after preparation"
+		text, there := said(page, p.dir, "objects.txt")
+		if !there || sha256_hex(transmute([]u8)text) != objects_digest do return p, "what its objects define is missing or was changed after preparation"
 		read: bool
-		p.objects, read = lab_ir_read_objects(p.dir, string(text))
+		p.objects, read = lab_ir_read_objects(p.dir, text)
 		read &&= len(p.objects) == len(objects)
 		for name, i in objects do read = read && p.objects[i].name == name
 		if !read do return p, "what its objects define can't be read"
 	}
-	facts_text, facts_err := os.read_entire_file(aprintf("%s/facts.txt", p.dir), context.temp_allocator)
-	if facts_err != nil || sha256_hex(facts_text) != facts_digest do return p, "its header facts are missing or were changed after preparation"
+	facts_text, facts_there := said(page, p.dir, "facts.txt")
+	if !facts_there || sha256_hex(transmute([]u8)facts_text) != facts_digest do return p, "its header facts are missing or were changed after preparation"
 	p.source, p.headers, p.pkg, p.link = system ? l.path : source, headers_seen[:], pkg, l
 	if system do p.system = true
 	else do p.package_dir, p.root, p.defines = strings.clone(dir), strings.clone(root), slice.clone(l.defines)
-	if why := lab_ir_read_facts(&p, string(facts_text)); why != "" do return p, why
+	if why := lab_ir_read_facts(&p, facts_text); why != "" do return p, why
 	for o in p.objects do for names in ([2][]string{o.defines, o.weak}) do for name in names do p.exports[name] = true
 	return p, ""
 }
@@ -785,8 +795,9 @@ lab_ir_agrees :: proc(t: ^Type, c_type: string, fact: Lab_IR_C_Type, checked, re
 		if !checked && strings.has_suffix(fact.canon, "*") do return "", ""
 		return "", tprintf("is %s; a string is lent or copied as const char *", shown)
 	case .Int:
+		// A `long long` is passed as a `long` is, and it's what an `int64_t` is for WebAssembly.
 		n, known := lab_ir_c_int(fact.canon)
-		if known && n.wide == 8 && n.signed && (fact.canon == "long" || !checked) do return "", ""
+		if known && n.wide == 8 && n.signed do return "", ""
 		// An unchecked block converts as C would. The callee reads only the
 		// low 32 bits of an int, which is C's conversion; an unsigned 64-bit
 		// result keeps its bits.
@@ -1537,7 +1548,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
                                 ready: ^[dynamic]Lab_IR_Prepared, facts: ^Lab_IR_Facts, kit: ^Lab_Kit = nil) -> (covered: map[string]int, err: string) {
 	ast := pkg.ast
 	std := lab_ir_is_std(pkg)
-	if std && lab_ll_sigs != nil do return lab_ll_std_named(pkg, names), ""
+	if std && lab_ll_sigs != nil && !lab_ll_has_prepared(pkg) do return lab_ll_std_named(pkg, names), ""
 	prepares := std ? kit_makes_std : kit_beside
 	// The headers this package declares from, for the preparation command.
 	declared := make([dynamic]string, context.temp_allocator)
@@ -1549,8 +1560,8 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 	for l in ast.links {
 		if lab_ir_compiled(l.path) {
 			if !std && lab_ir_linked_elsewhere(pkg, l, dir, declared[:]) do continue
-			// `emit-ll` has no C compiler to prepare it with, and nothing was prepared for the page but system headers.
-			if lab_ll_sigs != nil {
+			// `emit-ll` has no C compiler to prepare it with, and only std's was prepared for the page.
+			if !std && lab_ll_sigs != nil {
 				report(pkg.file, l.pos, l.pos.offset + len(l.path) + 2, tprintf("the program's own C, `%s`, %s: there's no C compiler for it there", l.path, LAB_LL_NOT_HERE))
 				return nil, LAB_IR_REPORTED
 			}

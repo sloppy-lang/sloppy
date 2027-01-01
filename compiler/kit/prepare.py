@@ -750,7 +750,7 @@ def prepare_library(compiler, work, clang, flags, digests, sources, lib, on_task
     options = [*flags, *extra, "-I", sources]
     if name == "http":
         options.extend(("-DSLOPPY_HTTP_PREBUILT", "-include", "stdio.h", "-include", "string.h"))
-    prefixes = ("sl_time_", "sl_tz_") if name == "time" else (f"sl_{name}_",)
+    prefixes = (f"sl_{name}_",)
     if name == "http":
         prefixes += ("sl_ws_",)
     if name == "gzip":
@@ -847,7 +847,7 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             subprocess.run([clang, *flags, "-c", lib / f"{unit}.c", "-o", obj], cwd=work, check=True)
             prepared.append(obj)
         on_tasks = {"process", "watch", "http", "fetch", "net", "gzip", "dynamicsql", "dbus"}
-        for name in ("process", "watch", "time", "crypto", "http", "fetch", "log",
+        for name in ("process", "watch", "crypto", "http", "fetch", "log",
                      "net", "gzip", "binary", "archive", "regex", "mail", "pgparse", "dynamicsql", "system", "dbus"):
             if TARGET:
                 # What compiles for the target with nothing but its C library, and libpg_query only where it was given one.

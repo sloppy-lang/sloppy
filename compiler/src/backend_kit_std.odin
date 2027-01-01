@@ -92,24 +92,35 @@ run_kit_library :: proc(args: []string) -> int {
 	if len(args) != 3 do return 2
 	kit, at, library := args[0], args[1], find_library(args[2])
 	kit_beside, kit_dir = true, kit
-	kit_makes_std = true
 	kit_build_for(kit, at)
 	// What's in the library only beside another is there too, as what a client of `http` has for `grpc`.
+	imports := make([dynamic]string)
+	append(&imports, library.name)
+	for with in library.with do append(&imports, with.library)
+	prepared, ok := kit_prepare_std(fmt.aprintf("%s/%s", kit, at), imports[:])
+	if !ok do return 1
+	for p in prepared do fmt.println(filepath.base(p.dir))
+	return 0
+}
+
+// Prepares what these libraries and those they import link, for a runtime, in a directory where kit_write_std put std's files. Says what's wrong where it
+// can't.
+kit_prepare_std :: proc(runtime: string, libraries: []string) -> (prepared: []Lab_IR_Prepared, ok: bool) {
+	kit_makes_std = true
 	text := strings.builder_make()
-	fmt.sbprintfln(&text, "import %s%s", STD, library.name)
-	for with in library.with do fmt.sbprintfln(&text, "import %s%s", STD, with.library)
+	for library in libraries do fmt.sbprintfln(&text, "import %s%s", STD, library)
 	file := new(Source_File)
 	file.path, file.text = "std.slop", strings.to_string(text)
 	check_program(file)
-	if kit_said_errors(file) do return 1
-	_, _, prepared, why := lab_ir_imports(fmt.aprintf("%s/%s", kit, at))
-	if kit_said_errors(file) do return 1
+	if kit_said_errors(file) do return nil, false
+	why: string
+	_, _, prepared, why = lab_ir_imports(runtime)
+	if kit_said_errors(file) do return nil, false
 	if why != "" {
 		fmt.eprintln(strings.trim_prefix(why, LAB_IR_WRONG))
-		return 1
+		return nil, false
 	}
-	for p in prepared do fmt.println(filepath.base(p.dir))
-	return 0
+	return prepared, true
 }
 
 @(private = "file")
@@ -192,7 +203,6 @@ kit_std_changed :: proc(compiler_dir: string) -> string {
 }
 
 // A directory of this run's own, by its real path.
-@(private = "file")
 kit_temporary_dir :: proc() -> (dir: string, ok: bool) {
 	base := os.get_env("TMPDIR", context.temp_allocator)
 	if base == "" do base = "/tmp"
@@ -202,7 +212,6 @@ kit_temporary_dir :: proc() -> (dir: string, ok: bool) {
 }
 
 // Std's files, in `work` by the paths they have in a preparation.
-@(private = "file")
 kit_write_std :: proc(work: string) -> bool {
 	To :: struct {
 		dir:    string,

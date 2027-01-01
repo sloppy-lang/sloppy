@@ -666,8 +666,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return false
 	}
 	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
-	if f.decl.is_blocking && f.library != "crypto" && f.library != "archive" &&
-	   !(f.library == "time" && f.name == "sl_tz_load" || f.library == "log" && f.name == "sl_log_wait") {return false}
+	if f.decl.is_blocking && f.library != "crypto" && f.library != "archive" && !(f.library == "log" && f.name == "sl_log_wait") do return false
 	if is_sql_pkg(f.pkg) {
 		// The shared driver's dispatch is for the engines it was built
 		// with. Never give a PostgreSQL connection to a SQLite-only copy.
@@ -713,7 +712,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "pgparse", "zstd", "brotli", "gooey", "system", "dbus":
+	case "process", "watch", "regex", "binary", "gzip", "archive", "net", "mail", "pgparse", "zstd", "brotli", "gooey", "system", "dbus":
 		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
@@ -750,7 +749,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			}
 			return ""
 		}
-		if lib == "time" do return t == t_string ? "const char *" : ""
 		if lib == "gooey" {
 			// Gooey takes and gives C strings, which the adapter copies,
 			// and its own opaque handles, which only its functions drop.

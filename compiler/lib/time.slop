@@ -6,6 +6,8 @@ import std/collections { MutSet }
 import std/shape { nameOf, TextFormat }
 import std/test { Choices }
 
+link "sl_time.c"
+
 extern "sl_time.h" checked {
   fn sl_time_now_nanos(): int
   fn sl_time_steady_nanos(): int

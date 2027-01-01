@@ -23,23 +23,36 @@ Lab_LL_C_Sigs :: struct {
 	// What each system header the page has prepared declares and lays out, its facts.txt as a build's preparation writes it, from the
 	// table's `;facts\tHEADER\tLINE` lines: what a program's own `extern "stdlib.h"` is checked against (lab_ll_system_prepared).
 	headers: map[string]string,
+	// What's been prepared of std's C for the page, each of its text files by where it was: see lab_ll_prepared_dir.
+	prepared: map[string]string,
 }
+
+// What a page's program is built for.
+LAB_LL_TRIPLE :: "wasm32-wasip1"
 
 lab_ll_c_sigs :: proc(text: string) -> (out: Lab_LL_C_Sigs) {
 	types := make(map[string]string, context.temp_allocator)
-	facts: map[string]^strings.Builder
-	facts.allocator = context.temp_allocator
+	headers, prepared: map[string]^strings.Builder
+	headers.allocator, prepared.allocator = context.temp_allocator, context.temp_allocator
+	// `;facts\tHEADER\tLINE` of a system header's, and `;std/sl_time.c/facts.txt\tLINE` of what's prepared.
+	add :: proc(texts: ^map[string]^strings.Builder, line: string) {
+		name, _, rest := strings.partition(line, "\t")
+		b := texts[name]
+		if b == nil {
+			b = new(strings.Builder, context.temp_allocator)
+			strings.builder_init(b, context.temp_allocator)
+			texts[name] = b
+		}
+		strings.write_string(b, rest)
+		strings.write_byte(b, '\n')
+	}
 	for line in strings.split_lines(text) {
-		if strings.has_prefix(line, ";facts\t") {
-			header, _, rest := strings.partition(line[len(";facts\t"):], "\t")
-			b := facts[header]
-			if b == nil {
-				b = new(strings.Builder, context.temp_allocator)
-				strings.builder_init(b, context.temp_allocator)
-				facts[header] = b
-			}
-			strings.write_string(b, rest)
-			strings.write_byte(b, '\n')
+		switch {
+		case strings.has_prefix(line, ";facts\t"):
+			add(&headers, line[len(";facts\t"):])
+			continue
+		case strings.has_prefix(line, ";" + LAB_LL_STD):
+			add(&prepared, line[1:])
 			continue
 		}
 		at := strings.index(line, " = type ")
@@ -53,7 +66,8 @@ lab_ll_c_sigs :: proc(text: string) -> (out: Lab_LL_C_Sigs) {
 			}
 		}
 	}
-	for header, b in facts do out.headers[strings.clone(header)] = strings.clone(strings.to_string(b^))
+	for header, b in headers do out.headers[strings.clone(header)] = strings.clone(strings.to_string(b^))
+	for path, b in prepared do out.prepared[strings.clone(path)] = strings.clone(strings.to_string(b^))
 	structs := make(map[string]^Lab_LL_C_Struct, context.temp_allocator)
 	for line in strings.split_lines(text) {
 		rest: string
@@ -237,7 +251,10 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	imports, archives, prepared, import_err := lab_ir_imports()
 	if import_err != "" do return "", strings.has_prefix(import_err, LAB_IR_WRONG) ? import_err : aprintf("unsupported: %s", import_err)
 	if len(archives) > 0 do return unsupported("a prebuilt library, `%s`, %s", archives[0], LAB_LL_NOT_HERE)
-	for one in prepared do if !one.system do return unsupported("the program's own C, `%s`, %s", one.source, LAB_LL_NOT_HERE)
+	for &one in prepared {
+		if one.package_dir == STD_DIR do lab_ll_prepared_sigs(&one, sigs)
+		else if !one.system do return unsupported("the program's own C, `%s`, %s", one.source, LAB_LL_NOT_HERE)
+	}
 	facts := len(prepared) > 0 ? prepared[0].read : nil
 	p: Lab_IR_Program
 	// As a build asks (lab_ir_build): what's left of the rules and the `inline for`s before it starts, and again each time making the
@@ -272,8 +289,12 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	p.module.data = p.gen.lab_data[:]
 	if why := lab_verify(p.module); why != "" do return unsupported("%s", why)
 	if why := lab_verify_literals(p.module.data, 0); why != "" do return unsupported("%s", why)
-	// What it links besides the runtime, which the page finds by these names: see site/src/build.ts.
+	// What it links besides the runtime, which the page finds by these names: see site/src/build.ts. Std's C is chosen as in any build.
 	links := make([dynamic]string)
+	choice := lab_ir_choice(prepared)
+	for name in lab_ir_called(&p, entries[:]) do choice.names[name] = true
+	lab_ir_choose_named(&choice)
+	for o in choice.objects do if o.in_program do append(&links, strings.trim_suffix(o.path, ".o"))
 	for key in p.bundles {
 		if key == "math" || key == "prelude" do continue
 		// SQLite's driver, as site/objects.sh builds it for wasm32 (with the scheduler or without, with `notify`'s hub or without, and with
@@ -359,8 +380,57 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	return strings.to_string(out), ""
 }
 
-// What a package of std's declares of C, by C's own names for it, and which headers that is. The page's objects are made by name (site/objects.sh), with no
-// preparation to say more, and what it hasn't got is said once something reaches it.
+// Where a page has what was prepared of a C file of std's, in its table and beside its other objects: `std/sl_time.c` for `<std>/sl_time.c`.
+lab_ll_prepared_dir :: proc(source: string) -> string {
+	return strings.concatenate({LAB_LL_STD, strings.trim_prefix(source, STD_DIR + "/")})
+}
+
+LAB_LL_STD :: "std/"
+
+// Whether the page has the C that a package of std's links.
+lab_ll_has_prepared :: proc(pkg: ^Package) -> bool {
+	for l in pkg.ast.links do if lab_ir_compiled(l.path) && tprintf("%s/manifest.txt", lab_ll_prepared_dir(l.path)) not_in lab_ll_sigs.prepared do return false
+	return true
+}
+
+// Adds what the functions of a prepared C file take and give on wasm32, which its headers say.
+lab_ll_prepared_sigs :: proc(p: ^Lab_IR_Prepared, sigs: ^Lab_LL_C_Sigs) {
+	for name, fact in p.facts {
+		if fact.variadic || !fact.prototype do continue
+		symbol := p.entries[name] or_else name
+		sig := Lab_LL_C_Sig{result = lab_ll_c_type(fact.result.canon), params = make([]string, len(fact.params)), structs = make([]^Lab_LL_C_Struct, len(fact.params))}
+		known := sig.result != ""
+		for param, i in fact.params {
+			sig.params[i] = lab_ll_c_type(param.canon)
+			known &&= sig.params[i] != ""
+		}
+		if known do sigs.sigs[symbol] = sig
+		else do sigs.refused[symbol] = "takes or gives a struct"
+	}
+}
+
+// What a C type is in clang's IR for wasm32, or nothing for one that isn't a word, as a struct is.
+@(private = "file")
+lab_ll_c_type :: proc(canon: string) -> string {
+	canon := lab_ir_unrestricted(strings.trim_space(canon))
+	switch canon {
+	case "void", "float", "double": return canon
+	case "bool", "_Bool": return "i1 zeroext"
+	case "long", "unsigned long", "size_t", "ssize_t", "ptrdiff_t": return "i32" // an address's size, 4 bytes here
+	}
+	if strings.has_suffix(canon, "*") || strings.contains(canon, "(*") do return "ptr"
+	number, known := lab_ir_c_int(canon)
+	if !known do return ""
+	switch number.wide {
+	case 1: return number.signed ? "i8 signext" : "i8 zeroext"
+	case 2: return number.signed ? "i16 signext" : "i16 zeroext"
+	case 4: return "i32"
+	}
+	return "i64"
+}
+
+// What a package of std's declares of C, by C's own names for it, and which headers that is, for one whose C the page hasn't got, or has made by name
+// (site/objects.sh). What it hasn't got is said once something reaches it.
 lab_ll_std_named :: proc(pkg: ^Package, names: ^map[^Fn_Decl]string) -> (covered: map[string]int) {
 	covered = make(map[string]int, context.temp_allocator)
 	for h in pkg.ast.includes do covered[h] = 0

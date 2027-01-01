@@ -15,8 +15,10 @@ sqlite=$3
 mkdir -p "$out"
 
 # The libraries with C that builds for WASI. The others need sockets, signals, processes or a library that isn't here, and a program
-# that imports one is told its header isn't found.
-libraries="sl_binary sl_crypto sl_gzip sl_regex sl_system sl_time"
+# that imports one is told that it isn't available. One whose package links its C is named as a program imports it, and c-sigs.sh has the compiler prepare
+# that, into OUT/std. The rest are compiled here, by the C file's name.
+libraries="sl_binary sl_crypto sl_gzip sl_regex sl_system"
+packages="std/time"
 on_tasks="sl_gzip"
 cp "$compiler"/runtime/{sloppy.h,tasks.h,sloppy_sqlite.h,sloppy_db.h} "$out/"
 for library in $libraries; do cp "$compiler/lib/$library.h" "$out/"; done
@@ -54,5 +56,5 @@ for library in $libraries; do
   case " $on_tasks " in *" $library "*) flags=("${tasks[@]}") ;; esac
   "${cc[@]}" "${flags[@]}" -c "$compiler/lib/$library.c" -o "$out/$library.o"
 done
-./c-sigs.sh "$sdk/bin/clang" "$out/c-sigs.ll" "$out/runtime.ll" $libraries
+./c-sigs.sh "$sdk/bin/clang" "$out/c-sigs.ll" "$out/runtime.ll" $libraries $packages
 rm "$out/runtime.ll"

@@ -123,9 +123,6 @@ LIBRARIES := []Library {
 		// A zone's key, which only a program with a `Db` can have in a column.
 		beside_postgres = sql.TIME_ZONES_SLOP,
 		beside_sqlite = sql.TIME_ZONES_SLOP,
-		c_name = "sl_time",
-		c = #load("../lib/sl_time.c", string),
-		h = #load("../lib/sl_time.h", string),
 	},
 	{
 		name = "log",
@@ -455,8 +452,6 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/sl_dynamicsql_postgres.c", "fnv64a"),
 	#load_hash("../lib/sl_pgparse.c", "fnv64a"),
 	#load_hash("../lib/sl_pgparse.h", "fnv64a"),
-	#load_hash("../lib/sl_time.c", "fnv64a"),
-	#load_hash("../lib/sl_time.h", "fnv64a"),
 	#load_hash("../lib/sl_log.c", "fnv64a"),
 	#load_hash("../lib/sl_log.h", "fnv64a"),
 	#load_hash("../lib/http.c", "fnv64a"),

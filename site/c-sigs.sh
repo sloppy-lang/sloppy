@@ -9,6 +9,9 @@
 # system header for this machine (`extern "stdlib.h" { ... }` in a program), prepared for wasm32 by the native compiler (SLOPPY, or
 # compiler/build/sloppy) with CLANG, so that `emit-ll` checks a program's own `extern`s against them and lowers their calls, as no C compiler is
 # there to read the header. The functions they declare that wasi-libc defines are declared above with the rest.
+#
+# A LIBRARY is a C file of compiler/lib by its name, as `sl_gzip`, or a package that links its own, as `std/time`. The native compiler prepares a package's
+# like a system header's facts. What it says of them is in OUT too, as `;std/sl_time.c/facts.txt\tLINE`, and the objects are beside OUT, in std/sl_time.c.
 set -euo pipefail
 cd "$(dirname "$0")"
 compiler=$PWD/../compiler
@@ -17,6 +20,10 @@ clang=$1
 out=$2
 runtime=$3
 shift 3
+libraries=() packages=()
+for library in "$@"; do
+  case $library in std/*) packages+=("$library") ;; *) libraries+=("$library") ;; esac
+done
 work=$(mktemp -d "${TMPDIR:-/tmp}/c-sigs.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 # A program in the page can declare from these. Any other system header, emit-ll says the page hasn't prepared.
@@ -31,12 +38,13 @@ printf '%s\n' --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -D_GNU_SOURCE >"$wo
 sysroot=$(cd "$(dirname "$clang")/../share/wasi-sysroot/include/wasm32-wasip1" && pwd -P)
 resources=$(cd "$("$clang" -print-resource-dir)/include" && pwd -P)
 # shellcheck disable=SC2086
-SLOPPY_CC=$clang TMPDIR=$work "$sloppy" __page-facts "$work/target" $headers |
+SLOPPY_CC=$clang TMPDIR=$work "$sloppy" __page-facts "$work/target" $headers "${packages[@]}" |
   sed -E "s#\t${sysroot}/#\t#g; s#\t${resources}/#\tclang/#g" >"$work/facts"
+[ ! -d "$work/target/std" ] || cp -r "$work/target/std" "$(dirname "$out")/"
 {
   for header in $headers; do echo "#include <$header>"; done
   echo "void *sl_c_sigs_headers[] = {"
-  awk -F'\t' '$3 == "export" { print "  " $4 "," }' "$work/facts" | LC_ALL=C sort -u
+  awk -F'\t' '$1 == ";facts" && $3 == "export" { print "  " $4 "," }' "$work/facts" | LC_ALL=C sort -u
   echo "};"
 } >"$work/headers.c"
 cc=("$clang" --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj -std=gnu11 -w -g0 -O0 -D_GNU_SOURCE -fwrapv
@@ -65,7 +73,7 @@ void *sl_c_sigs_structs[] = {${structs// /, }};" >"$work/structs.c"
     "${cc[@]}" "-I$(dirname "$out")" -DSL_SQLITE_DECIMAL -fstack-clash-protection -DSLOPPY_USES_TASKS -DSL_CLOSURE_WORDS -DSLOPPY_USES_NOTIFY -o - "$work/sqlite.c"
   fi
   # As objects.sh compiles them: a library that runs tasks of its own, with the scheduler's flag.
-  for library in "$@"; do
+  for library in "${libraries[@]}"; do
     flags=()
     [ "$library" = sl_gzip ] && flags=(-DSLOPPY_USES_TASKS)
     "${cc[@]}" "${flags[@]}" -o - "$compiler/lib/$library.c"

@@ -3,49 +3,61 @@ package sloppy
 
 import "../opt"
 import "core:fmt"
+import "core:os"
 import "core:slice"
 import "core:strings"
 
 // What the objects made from a package's C say of themselves, and what the libraries that it links say: see backend_lab_ir_linked.odin.
 
+// What's read from an object, on the way to its rows.
+Kit_Object_Names :: struct {
+	system:                       map[string]bool,
+	defines, weak, needs, common: [dynamic]string,
+	stays:                        string,
+}
+
 // An object's symbols and what it does by itself, as objects.txt has them. `system` is what every link has: see `kit_system_names`.
 kit_object_facts :: proc(path: string, system: map[string]bool) -> (rows: []string, problem: string) {
-	Reading :: struct {
-		system:                       map[string]bool,
-		defines, weak, needs, common: [dynamic]string,
-		stays:                        string,
-	}
-	reading := Reading{system = system}
-	mapped: opt.Mapped
-	defer opt.unmap(&mapped)
-	failed := opt.each_object(&mapped, path, &reading, proc(r: ^Reading, elf: ^opt.Elf, _: bool) -> opt.Problem {
-		r.stays = kept_by_itself(elf)
-		for s in elf.symbols {
-			bind := opt.elf_bind(s)
-			if bind == .Local || s.name == 0 do continue
-			name := strings.clone_from_cstring(opt.elf_name(elf.names, s.name))
-			known := name in r.system
-			tools := has_any_prefix(name, TOOLS_NAMES)
-			switch {
-			case s.section == 0: append(known || tools ? &r.common : &r.needs, name)
-			// Every sanitized object has these, and none is another's to call.
-			case tools: continue
-			// Two of these are no error, as two with no value aren't where the C compiler's told to allow them.
-			case bind != .Global || s.section == opt.ELF_COMMON: append(&r.weak, name)
-			case: append(&r.defines, name)
+	found := Kit_Object_Names{system = system}
+	if strings.has_prefix(lab_target.triple, "wasm32") {
+		object, err := os.read_entire_file(path, context.allocator)
+		if err != nil || !kit_wasm_names(object, &found) do return nil, fmt.aprintf("can't read %s as a WebAssembly object", path)
+	} else {
+		mapped: opt.Mapped
+		defer opt.unmap(&mapped)
+		failed := opt.each_object(&mapped, path, &found, proc(found: ^Kit_Object_Names, elf: ^opt.Elf, _: bool) -> opt.Problem {
+			found.stays = kept_by_itself(elf)
+			for s in elf.symbols {
+				bind := opt.elf_bind(s)
+				if bind == .Local || s.name == 0 do continue
+				// Two with no value are no error either, where the C compiler's told to allow them.
+				kit_note_symbol(found, strings.clone_from_cstring(opt.elf_name(elf.names, s.name)), s.section != 0, bind != .Global || s.section == opt.ELF_COMMON)
 			}
-			if s.section != 0 && known && r.stays == "" do r.stays = fmt.aprintf("it defines `%s`, which the C library has", name)
-		}
-		return nil
-	})
-	if why, is := failed.?; is do return nil, strings.clone(why)
+			return nil
+		})
+		if why, is := failed.?; is do return nil, strings.clone(why)
+	}
 	out := make([dynamic]string)
-	if reading.stays != "" do append(&out, fmt.aprintf("stays\t%s", reading.stays))
-	for kind in ([]struct {name: string, names: []string}{{"defines", reading.defines[:]}, {"weak", reading.weak[:]}, {"needs", reading.needs[:]}, {"system", reading.common[:]}}) {
+	if found.stays != "" do append(&out, fmt.aprintf("stays\t%s", found.stays))
+	for kind in ([]struct {name: string, names: []string}{{"defines", found.defines[:]}, {"weak", found.weak[:]}, {"needs", found.needs[:]}, {"system", found.common[:]}}) {
 		slice.sort(kind.names)
 		for name in kind.names do append(&out, fmt.aprintf("%s\t%s", kind.name, name))
 	}
 	return out[:], ""
+}
+
+// A symbol that other objects can find, or that this one leaves to them. Two weak ones are no error.
+kit_note_symbol :: proc(found: ^Kit_Object_Names, name: string, defined, weak: bool) {
+	known := name in found.system
+	tools := has_any_prefix(name, TOOLS_NAMES)
+	switch {
+	case !defined: append(known || tools ? &found.common : &found.needs, name)
+	// Every sanitized object has these, and none is another's to call.
+	case tools: return
+	case weak: append(&found.weak, name)
+	case: append(&found.defines, name)
+	}
+	if defined && known && found.stays == "" do found.stays = fmt.aprintf("it defines `%s`, which the C library has", name)
 }
 
 // What the C compiler leaves to the linker and to a sanitizer, or makes for one, which is none of the program's and in no library that's linked by name.

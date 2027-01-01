@@ -7,7 +7,6 @@
 #include <unistd.h>
 
 #include "sl_time.h"
-#include "sloppy.h"
 
 #ifdef __wasi__
 #define tzset() ((void)0) /* WASI has no time zones of its own: the system's is UTC */
@@ -94,12 +93,12 @@ static const char *system_now(void) {
     return from_link;
 }
 
-const char *sl_tz_system_id(void) {
-    static _Thread_local char id[256];
+SlString *sl_tz_system_id(void) {
+    char id[256];
     sl_zone_lock();
     snprintf(id, sizeof id, "%s", system_now());
     sl_zone_unlock();
-    return id;
+    return sl_string_copy_valid(id, (int64_t)strlen(id));
 }
 
 /* A name that could be a file in the database. right/ counts leap seconds, which nothing here does. */
@@ -291,16 +290,18 @@ static bool is_system(const char *id) {
 
 /* Whether an offset in this zone needs nothing read. Otherwise `sl_tz_load` reads it, on the blocking pool in a program with tasks. A zone that's been read
  * is ready, as the system's zone is too once it's been loaded. */
-bool sl_tz_ready(const char *id) {
+bool sl_tz_ready(const SlString *zone) {
+    const char *id = zone->bytes;
     if (strcmp(id, "UTC") == 0 || zone_found(id)) return true;
     return is_system(id) && atomic_load(&system_read);
 }
 
 /* Whether the database has this zone, from what's been read. */
-bool sl_tz_in_database(const char *id) { return strcmp(id, "UTC") == 0 || zone_found(id) != NULL; }
+bool sl_tz_in_database(const SlString *zone) { return strcmp(zone->bytes, "UTC") == 0 || zone_found(zone->bytes) != NULL; }
 
 /* Whether the database has this zone, reading its file if not yet read, and having libc read the system's zone if it's that one. */
-bool sl_tz_load(const char *id) {
+bool sl_tz_load(const SlString *zone) {
+    const char *id = zone->bytes;
     if (strcmp(id, "UTC") == 0) return true; /* even without a zone database, as in a small container */
     if (is_system(id) && !atomic_load(&system_read)) {
         sl_zone_lock();
@@ -370,7 +371,8 @@ static int64_t zone_offset(const Zone *z, int64_t when) {
 }
 
 /* Seconds east of UTC, in that zone at that moment. */
-int64_t sl_tz_offset_seconds(const char *id, int64_t epoch_seconds) {
+int64_t sl_tz_offset_seconds(const SlString *zone, int64_t epoch_seconds) {
+    const char *id = zone->bytes;
     if (strcmp(id, "UTC") == 0) return 0;
     sl_zone_lock();
     const char *current = system_now();
