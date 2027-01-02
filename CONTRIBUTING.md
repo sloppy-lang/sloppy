@@ -114,7 +114,7 @@ build/sloppy check ../examples/window/window.slop
 
 `./test.sh` runs everything but the apps' own tests. It goes on past a failure and lists every failure at the end. Each step's output goes to `build/steps/NAME.log`.
 
-- `./test.sh --quick` leaves out the sweeps through broken code, the servers, the apps and the programs that wait on purpose. Use it while changing something.
+- `./test.sh --quick` leaves out the sweeps through broken code, the servers, the apps and the programs that wait on purpose. Use it while changing something. It also checks that the compiler still compiles for WebAssembly.
 - `./test.sh --only a,b` runs only those compiler tests.
 - `./test.sh --lanes a,b` runs only those lanes of `LANES` in `test.sh`, or `sweeps`. The Nightly runs a few lanes on each runner.
 - `./test.sh --changed` runs the steps that your changes touch since this branch left master, or since `--changed BASE`. It prints which steps it chose and why. The map from paths to steps is `CHANGED` in `test.sh`. `./test.sh --which PATH...` shows what it would choose.

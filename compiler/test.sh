@@ -4,7 +4,8 @@
 #   ./test.sh               everything but the apps (APPS below), and it goes on past a failure to report them all
 #   ./test.sh --all         everything, the apps too
 #   ./test.sh --changed [BASE]   the steps what changed since BASE touches, committed or not, the apps among them: see CHANGED below. BASE is where this branch left master unless given
-#   ./test.sh --quick       about a minute, for while changing something: no broken-code sweeps, servers or apps, and no timed programs
+#   ./test.sh --quick       about a minute, for while changing something: no broken-code sweeps, servers or apps, and no timed programs. It does say whether the
+#                           compiler still compiles for WebAssembly
 #   ./test.sh --only a,b    just those compiler tests, by name
 #   ./test.sh --lanes a,b   just those lanes, of those in LANES below without `_lane`, and `sweeps`: the Nightly runs a few on each of its machines
 #   ./test.sh --which PATH...    nothing run: each path and a step it would run, a line each, or `all`; with no paths, each step and its directory
@@ -246,6 +247,7 @@ compiler_lane() {
 	step "x86-64" optimizer_tests kit/x86_64 x86-64
 	step "compiler" compiler_tests
 	step "site lists" ../site/tests/lists.sh
+	step "wasm check" odin check src -target:wasi_wasm32
 	$quick && return
 	step "LSP" tests/lsp/test.sh
 	step "debug" tests/debug/test.sh
@@ -594,6 +596,11 @@ choose() {
 			esac
 		done < <(sed 's/, /\n/g' <<<"$targets")
 	done
+	# What the compiler's tests are for can also stop it compiling for WebAssembly, which takes no time to ask.
+	if [ -n "${seen[compiler]:-}" ]; then
+		chosen+="wasm check|"
+		why+=("$(printf '  %-16s %s' "wasm check" "the compiler's tests run")")
+	fi
 	echo "$(( ${#why[@]} )) of ${#steps[@]} steps:"
 	[ "${#why[@]}" -gt 0 ] && printf '%s\n' "${why[@]}"
 }
