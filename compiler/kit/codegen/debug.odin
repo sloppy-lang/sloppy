@@ -12,7 +12,11 @@ import "../elf"
 // A place is a register or a word of the stack, by number: the BANK general
 // registers, as many vector registers, and the words that hold what this
 // function passes in memory, what it's passed there, and its own values.
-// The general register 0 takes what each instruction gives.
+// The general register 0 takes what each instruction gives. A constant can
+// have a place without a word of the stack, for a writer that makes each
+// where it's used: CONSTANT plus the number of its instruction.
+CONSTANT :: u32(1)<<31
+
 Frame :: struct {
 	last, ends: [dynamic]int,
 	target: [dynamic]bool,
@@ -41,7 +45,9 @@ forward :: #force_inline proc(f: ^opt.Lab_Fn, frame: ^Frame, i: int, $takes: pro
 	return takes(&f.code[i+1], i)
 }
 
-debug_frame :: proc(frame: ^Frame, f: ^opt.Lab_Fn, params: ^Places, $BANK: u32, $places: proc(sig: ^opt.Lab_Sig, entry: bool) -> Places,
+BRANCHES :: bit_set[opt.Lab_Opcode]{.Jump, .When, .Unless, .Guard, .Byte_At, .Add, .Sub, .Mul}
+
+debug_frame :: proc(frame: ^Frame, f: ^opt.Lab_Fn, params: ^Places, $BANK: u32, $CONSTANTS: bool, $places: proc(sig: ^opt.Lab_Sig, entry: bool) -> Places,
                     $takes: proc(next: ^opt.Lab_Inst, i: int) -> bool) -> (size: u32, problem: opt.Problem) {
 	LOCAL :: 2*BANK + 2*opt.LAB_MAX_PARAMS
 	code := f.code
@@ -56,7 +62,8 @@ debug_frame :: proc(frame: ^Frame, f: ^opt.Lab_Fn, params: ^Places, $BANK: u32, 
 	outgoing, rooms := 0, false
 	last := frame.last[:]
 	for &inst, i in code {
-		if int(inst.target) < len(code) do frame.target[inst.target] = true
+		// What doesn't branch has 0 there, and a loop can start at 0.
+		if (inst.target != 0 || inst.op in BRANCHES) && int(inst.target) < len(code) do frame.target[inst.target] = true
 		last[i] = i
 		#partial switch inst.op {
 		case .Room: rooms = true
@@ -118,6 +125,10 @@ debug_frame :: proc(frame: ^Frame, f: ^opt.Lab_Fn, params: ^Places, $BANK: u32, 
 			}
 		}
 		if inst.kind == .Void do continue
+		when CONSTANTS do if inst.op == .Const {
+			frame.home[i] = CONSTANT+u32(i)
+			continue
+		}
 		if forward(f, frame, i, takes) {
 			frame.home[i] = 0
 			continue

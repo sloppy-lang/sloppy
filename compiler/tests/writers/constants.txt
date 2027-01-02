@@ -1,0 +1,117 @@
+// Numbers that an instruction has room for, and the next ones. ARM64 has 12 bits for what's added or compared, and as many again with a bit that shifts them.
+
+lab_fn_0_i_i(i64) i64
+   0 arg 0: i64
+   1 const 8191: i64
+   2 const 0: i64
+   3 const 1: i64
+   4 const 4095: i64
+   5 const 4096: i64
+   6 const 4097: i64
+   7 const -1: i64
+   8 const -4095: i64
+   9 const 1048576: i64
+  10 and %0, %1: i64
+  11 add %10, %4 -> 29: i64
+  12 wmul %11, %1: i64
+  13 add %12, %5 -> 29: i64
+  14 wmul %13, %1: i64
+  15 add %14, %6 -> 29: i64
+  16 wmul %15, %1: i64
+  17 sub %16, %4 -> 29: i64
+  18 wmul %17, %6: i64
+  19 sub %18, %5 -> 29: i64
+  20 add %19, %7 -> 29: i64
+  21 wmul %20, %6: i64
+  22 sub %21, %8 -> 29: i64
+  23 add %22, %9 -> 29: i64
+  24 sub %2, %23 -> 29: i64
+  25 add %2, %24 -> 29: i64
+  26 add %25, %2 -> 29: i64
+  27 add %26, %3 -> 29: i64
+  28 return %27
+  29: const 77: i64
+  30 return %29
+
+// Against numbers that are as likely less as not.
+
+lab_fn_1_i_b(i64) bool
+   0 arg 0: i64
+   1 const 8191: i64
+   2 and %0, %1: i64
+   3 const 4095: i64
+   4 lt %2, %3: bool
+   5 return %4
+
+lab_fn_2_i_b(i64) bool
+   0 arg 0: i64
+   1 const 8191: i64
+   2 and %0, %1: i64
+   3 const 4096: i64
+   4 ult %2, %3: bool
+   5 return %4
+
+lab_fn_3_i_i(i64) i64
+   0 arg 0: i64
+   1 const 8191: i64
+   2 and %0, %1: i64
+   3 const 4097: i64
+   4 ge %2, %3: bool
+   5 when %4 -> 7
+   6 return %3
+   7: const -4096: i64
+   8 at %2 - 8192: i64
+   9 le %8, %7: bool
+  10 unless %9 -> 12
+  11 return %7
+  12: return %8
+
+lab_fn_4_i_b(i64) bool
+   0 arg 0: i64
+   1 const 0: i64
+   2 gt %1, %0: bool
+   3 return %2
+
+// In 32 bits, with the sum or the difference too large about half of the time.
+
+lab_fn_5_i_i(i64) i64
+   0 arg 0: i64
+   1 const 4095: i64
+   2 const 2048: i64
+   3 and %0, %1: i64
+   4 const 4294963200: i64
+   5 or %3, %4: i64
+   6 add.4 %5, %2 -> 8: i64
+   7 return %6
+   8: sub.4 %3, %2 -> 10: i64
+   9 return %8
+  10: return %2
+
+lab_fn_6_i_i(i64) i64
+   0 arg 0: i64
+   1 const 4095: i64
+   2 const 2048: i64
+   3 and %0, %1: i64
+   4 at %3 + 2147479552: i64
+   5 add.4s %4, %2 -> 7: i64
+   6 return %5
+   7: at %3 - 2147483648: i64
+   8 sub.4s %7, %2 -> 10: i64
+   9 return %8
+  10: return %2
+
+// A loop that starts with the function. The argument is first read in it, and comes in the register that everything goes through.
+
+lab_fn_7_w_i(obj) i64
+   0: loop
+   1 arg 0: obj
+   2 read.8 %1: i64
+   3 const 15: i64
+   4 and %2, %3: i64
+   5 const 0: i64
+   6 eq %4, %5: bool
+   7 when %6 -> 11
+   8 at %2 - 1: i64
+   9 write.8 %1, %8
+  10 jump -> 0
+  11: return %2

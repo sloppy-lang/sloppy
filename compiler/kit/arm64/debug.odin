@@ -4,12 +4,14 @@ import "../../opt"
 import "../codegen"
 
 // A function of a debug build. x0 takes what an instruction gives, and x1 a
-// second operand. Nothing else is kept in a register from one to the next.
+// second operand. All values wait in the frame, but for constants, which are
+// made where they're used, and what goes straight to the next instruction.
 Debug :: struct {
 	using run: ^codegen.Debug_Run,
 	frame: ^codegen.Frame,
 	f: ^opt.Lab_Fn,
 	size: i64, // of the frame, without the saved x29 and x30
+	held: u32, // the place that x0 still has a copy of, or X0 for none
 	far: bool, // whether a conditional branch needs a plain one to get there
 }
 
@@ -37,37 +39,73 @@ stack_word :: proc(d: ^Debug, place: u32) -> (base: u32, offset: i64) {
 	return SP, d.size - 8*i64(place-LOCAL+1)
 }
 
-load :: proc(d: ^Debug, reg, from: u32, width: u8 = 8, signed := false) {
-	if from >= OUTGOING {
-		base, offset := stack_word(d, from)
-		memory(&d.o, signed ? .Load_Signed : .Load, reg, base, offset, width)
-	} else if width == 8 || reg >= V0 {
-		move(&d.o, from, reg)
-	} else {
-		extend(&d.o, reg, from, width, signed)
-	}
+in_x0 :: #force_inline proc(d: ^Debug, place: u32) -> bool {
+	return place == X0 || place == d.held
 }
 
+load :: proc(d: ^Debug, reg, from: u32, width: u8 = 8, signed := false) {
+	o := &d.o
+	if from >= codegen.CONSTANT {
+		rest := 64 - 8*uint(width)
+		value := d.f.code[from-codegen.CONSTANT].value << rest
+		value = signed ? value>>rest : i64(u64(value)>>rest)
+		general := reg < V0 ? reg : value == 0 ? ZR : X16
+		if general != ZR do constant(o, general, value)
+		move(o, general, reg)
+	} else if !in_x0(d, from) {
+		base, offset := stack_word(d, from)
+		memory(o, signed ? .Load_Signed : .Load, reg, base, offset, width)
+	} else if width == 8 || reg >= V0 {
+		move(o, X0, reg)
+		return
+	} else {
+		extend(o, reg, X0, width, signed)
+	}
+	if reg == X0 do d.held = width == 8 ? from : X0
+}
+
+// Of what an instruction gave in x0, or another register's word. A value
+// that only the next instruction reads stays in x0 alone.
 save :: proc(d: ^Debug, reg, to: u32) {
 	if to >= OUTGOING {
 		base, offset := stack_word(d, to)
 		memory(&d.o, .Store, reg, base, offset, 8)
-	} else {
-		move(&d.o, reg, to)
 	}
+	if reg == X0 do d.held = to
+	else if to == d.held do d.held = X0
 }
 
-// Two operands. The instruction before can have left either in x0.
+// A register that has the value: x0 if it's there, or else this one. A
+// constant of 0 has a register of its own, but not where that's the stack
+// pointer, as in an address.
+operand :: proc(d: ^Debug, reg, from: u32, zero := true) -> u32 {
+	if zero && from >= codegen.CONSTANT && d.f.code[from-codegen.CONSTANT].value == 0 do return ZR
+	if in_x0(d, from) do return X0
+	load(d, reg, from)
+	return reg
+}
+
+// Two operands, in x0 and x1 if neither is anywhere yet.
 debug_pair :: proc(d: ^Debug, n: ^opt.Lab_Inst) -> (a, b: u32) {
 	home := d.frame.home[:]
-	if home[n.b] == X0 && n.a != n.b {
-		load(d, X1, home[n.a])
-		return X1, X0
+	first := in_x0(d, home[n.b]) ? X1 : X0
+	a = operand(d, first, home[n.a], n.op != .Write)
+	b = operand(d, X1-first, home[n.b])
+	return
+}
+
+// to = a + b or a - b, with the flags. A small constant has room in it.
+debug_add :: proc(d: ^Debug, n: ^opt.Lab_Inst, add: bool, size, to: u32) {
+	if from := d.frame.home[n.b]; from >= codegen.CONSTANT {
+		value := d.f.code[from-codegen.CONSTANT].value
+		if value >= 0 && value < 4096 {
+			a := operand(d, X0, d.frame.home[n.a], false)
+			two(&d.o, (add ? ADDS_IMMEDIATE : SUBS_IMMEDIATE) &~ WIDE | size | u32(value)<<10, to, a)
+			return
+		}
 	}
-	load(d, X0, home[n.a])
-	if n.a == n.b do return X0, X0
-	load(d, X1, home[n.b])
-	return X0, X1
+	a, b := debug_pair(d, n)
+	three(&d.o, (add ? ADDS : SUBS) &~ WIDE | size, to, a, b)
 }
 
 // Whether an instruction can take the value of i from x0.
@@ -152,6 +190,7 @@ debug_call :: proc(d: ^Debug, call: ^opt.Lab_Inst) -> opt.Problem {
 	p := places(sig)
 	// What's still in x0 first, as the others can go there.
 	if call.op == .Call_Ptr do load(d, X9, home[call.a])
+	held := d.held
 	for first in ([2]bool{true, false}) {
 		for kind, j in sig.params[:sig.count] {
 			to := p.at[j]
@@ -162,15 +201,16 @@ debug_call :: proc(d: ^Debug, call: ^opt.Lab_Inst) -> opt.Problem {
 				continue
 			}
 			from := home[call.args[j]]
-			if first != (from == X0) do continue
+			if first != (from == X0 || from == held) do continue
 			if to < OUTGOING {
 				load(d, to, from)
 			} else {
-				if from != X0 do load(d, X10, from)
-				save(d, from != X0 ? X10 : X0, to)
+				base, offset := stack_word(d, to)
+				memory(o, .Store, operand(d, X10, from), base, offset, 8)
 			}
 		}
 	}
+	d.held = X0
 	// Linux has C pass what's in a variadic function's `...` like the rest.
 	if call.value != 0 && (call.op == .Call || call.op == .Call_Ptr) && (call.value < 1 || call.value > 1+i64(sig.count)) do return "invalid variadic call"
 	if call.op == .Call_Ptr {
@@ -240,16 +280,16 @@ debug_floats :: proc(d: ^Debug, n: ^opt.Lab_Inst) -> opt.Problem {
 
 debug_function :: proc(run: ^codegen.Debug_Run, frame: ^codegen.Frame, f: ^opt.Lab_Fn, index: int) -> opt.Problem {
 	text, rets, refs, rows := len(run.o.text), len(run.o.rets), len(run.refs), len(run.rows)
-	d := Debug{run = run, frame = frame, f = f}
-	if reached := debug_body(&d, index) or_return; reached do return nil
-	// Only an enormous function gets here.
-	resize(&run.o.text, text)
-	resize(&run.o.rets, rets)
-	resize(&run.refs, refs)
-	resize(&run.rows, rows)
-	d.far = true
-	if reached := debug_body(&d, index) or_return; !reached do return "branch out of range"
-	return nil
+	for far in ([2]bool{false, true}) {
+		d := Debug{run = run, frame = frame, f = f, far = far}
+		if reached := debug_body(&d, index) or_return; reached do return nil
+		// Only an enormous function gets here.
+		resize(&run.o.text, text)
+		resize(&run.o.rets, rets)
+		resize(&run.refs, refs)
+		resize(&run.rows, rows)
+	}
+	return "branch out of range"
 }
 
 debug_body :: proc(d: ^Debug, index: int) -> (reached: bool, problem: opt.Problem) {
@@ -262,7 +302,7 @@ debug_body :: proc(d: ^Debug, index: int) -> (reached: bool, problem: opt.Proble
 	}
 	d.written[index].framed = true
 	p := places(&f.sig, true)
-	size := codegen.debug_frame(frame, f, &p, V0, places, debug_takes) or_return
+	size := codegen.debug_frame(frame, f, &p, V0, true, places, debug_takes) or_return
 	d.size = i64(size)
 	home := frame.home[:]
 	enter(o, size)
@@ -272,23 +312,24 @@ debug_body :: proc(d: ^Debug, index: int) -> (reached: bool, problem: opt.Proble
 	if d.lines != nil do append(&d.rows, codegen.Row{u32(len(o.text)-start), d.line})
 	for i := 0; i < len(code); i += 1 {
 		frame.positions[i] = len(o.text)
+		if frame.target[i] do d.held = X0
 		codegen.next_row(d.run, f, start, i)
 		n := &code[i]
 		op := n.op
 		width := n.few[0]
 		switch op {
-		case .Loop, .Defer_Push: continue
+		case .Loop, .Defer_Push, .Const: continue
 		case .Arg:
 			if f.sig.params[n.a] != .Bool do continue
 			load(d, X0, frame.param[n.a], 1) // only the low byte is defined
-		case .Const: constant(o, X0, n.value)
 		case .Literal:
 			debug_symbol(d, X0, n.text[0])
 			memory(o, .Load, X0, X0, 0, 8)
-		case .Slot, .Load: load(d, X0, home[n.a])
-		case .Store:
-			load(d, X0, home[n.b])
-			save(d, X0, home[n.a])
+		case .Load: load(d, X0, home[n.a])
+		case .Slot:
+			save(d, operand(d, X0, home[n.a]), home[i])
+			continue
+		case .Store: save(d, operand(d, X0, home[n.b]), home[n.a])
 		case .Read, .Write:
 			if !fits32(n.value) do return false, "offset too large"
 			if width != 1 && width != 2 && width != 4 && width != 8 do return false, "invalid memory width"
@@ -357,8 +398,7 @@ debug_body :: proc(d: ^Debug, index: int) -> (reached: bool, problem: opt.Proble
 			conditions := #partial [opt.Lab_Opcode]u32{
 				.Lt = LESS, .Le = LESS_EQUAL, .Gt = GREATER, .Ge = GREATER_EQUAL, .Eq = EQUAL, .Ne = UNEQUAL, .Ult = NO_CARRY, .Ule = LESS_EQUAL_UNSIGNED,
 			}
-			a, b := debug_pair(d, n)
-			three(o, SUBS, ZR, a, b)
+			debug_add(d, n, false, WIDE, ZR)
 			// A following branch can read the flags directly.
 			if frame.last[i] == i+1 && !frame.target[i+1] {
 				next := &code[i+1]
@@ -369,12 +409,9 @@ debug_body :: proc(d: ^Debug, index: int) -> (reached: bool, problem: opt.Proble
 				}
 			}
 			set_if(o, X0, conditions[op])
-		case .Add, .Sub, .Mul:
-			a, b := debug_pair(d, n)
-			debug_checked(d, n, a, b)
+		case .Add, .Sub, .Mul: debug_checked(d, n)
 		case .When, .Unless:
-			load(d, X0, home[n.a])
-			debug_branch(d, op == .When ? CBNZ : CBZ, n.target)
+			debug_branch(d, (op == .When ? CBNZ : CBZ) | operand(d, X0, home[n.a]), n.target)
 		case .Guard:
 			debug_thread(d, X9, "sl_unwinding")
 			debug_ref(d, "sl_unwinding", TLSLE_LDST8_TPREL_LO12_NC)
@@ -443,16 +480,15 @@ debug_exchange :: proc(o: ^Object, width: u16, cas, add: bool) {
 }
 
 // x0 = a op b, or a branch to the target where that doesn't fit.
-debug_checked :: proc(d: ^Debug, n: ^opt.Lab_Inst, a, b: u32) {
+debug_checked :: proc(d: ^Debug, n: ^opt.Lab_Inst) {
 	o := &d.o
 	wide := n.few[0] != 4
 	signed := wide || n.few[1] != 0
-	size := wide ? WIDE : 0
 	condition := UNEQUAL
 	if n.op != .Mul {
-		three(o, (n.op == .Add ? ADDS : SUBS) &~ WIDE | size, X0, a, b)
+		debug_add(d, n, n.op == .Add, wide ? WIDE : 0, X0)
 		condition = signed ? OVERFLOW : n.op == .Add ? CARRY : NO_CARRY
-	} else if wide {
+	} else if a, b := debug_pair(d, n); wide {
 		// The high half has to be all copies of the low one's sign.
 		three(o, SMULH, X9, a, b)
 		three(o, MUL, X0, a, b)

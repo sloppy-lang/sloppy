@@ -181,7 +181,7 @@ debug_function :: proc(run: ^Debug_Run, frame: ^Frame, f: ^opt.Lab_Fn, index: in
 	}
 	run.written[index].framed = true
 	p := places(&f.sig, true)
-	size := codegen.debug_frame(frame, f, &p, XMM0, places, debug_takes) or_return
+	size := codegen.debug_frame(frame, f, &p, XMM0, false, places, debug_takes) or_return
 	home := frame.home[:]
 	enter(o, size, 0)
 	for at, i in p.at[:f.sig.count] {

@@ -238,25 +238,44 @@ constants :: proc(t: ^testing.T) {
 	}
 }
 
+written :: proc(t: ^testing.T, sig: opt.Lab_Sig, code: []opt.Lab_Inst, frame: ^codegen.Frame) -> []u32 {
+	f := opt.Lab_Fn{sig = sig, code = code}
+	run: codegen.Debug_Run
+	run.written = make([]codegen.Written, 1)
+	testing.expect_value(t, debug_function(&run, frame, &f, 0), nil)
+	return slice.reinterpret([]u32, run.o.text[:])
+}
+
 // Nothing that runs on its own can tell it from a plain one.
 @(test)
 atomic_read :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	for atomic in u16(0) ..= 1 {
-		code := []opt.Lab_Inst{
+		frame: codegen.Frame
+		words := written(t, {count = 1, params = {0 = .Obj}, result = .I64}, {
 			{op = .Arg, kind = .Obj},
 			{op = .Read, kind = .I64, few = {0 = 4, 2 = atomic}},
 			{op = .Return, a = 1},
-		}
-		f := opt.Lab_Fn{sig = {count = 1, params = {0 = .Obj}, result = .I64}, code = code}
-		run: codegen.Debug_Run
-		run.written = make([]codegen.Written, 1)
-		frame: codegen.Frame
-		testing.expect_value(t, debug_function(&run, &frame, &f, 0), nil)
-		words := slice.reinterpret([]u32, run.o.text[:])
+		}, &frame)
 		testing.expect_value(t, slice.contains(words, 0x88dffc00), atomic == 1) // ldar w0, [x0]
 		testing.expect_value(t, slice.contains(words, 0xb9400000), atomic == 0) // ldr w0, [x0]
 	}
+}
+
+// The register that's zero is the stack pointer in an address, and a program
+// has to stop where it stores to 0.
+@(test)
+store_to_zero :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	frame: codegen.Frame
+	words := written(t, {count = 1, params = {0 = .I64}}, {
+		{op = .Arg, kind = .I64},
+		{op = .Const, kind = .Obj},
+		{op = .Write, a = 1, few = {0 = 8}},
+		{op = .Return},
+	}, &frame)
+	testing.expect(t, slice.contains(words, 0xd2800001)) // mov x1, #0
+	testing.expect(t, slice.contains(words, 0xf9000020)) // str x0, [x1]
 }
 
 // A conditional branch only reaches 1 MiB, and a plain one 128.
@@ -276,12 +295,8 @@ far_branches :: proc(t: ^testing.T) {
 		code[count-3] = {op = .Unless, a = 3, target = 1}
 		code[count-2] = {op = .Mul, kind = .I64, target = 5} // and another back
 		code[count-1] = {op = .Return, a = u16(count-2)}
-		f := opt.Lab_Fn{sig = {count = 1, result = .I64}, code = code}
-		run: codegen.Debug_Run
-		run.written = make([]codegen.Written, 1)
 		frame: codegen.Frame
-		testing.expect_value(t, debug_function(&run, &frame, &f, 0), nil)
-		words := slice.reinterpret([]u32, run.o.text[:])
+		words := written(t, {count = 1, result = .I64}, code, &frame)
 		testing.expect_value(t, len(words) > 1<<18, count == 60000)
 		testing.expect_value(t, len(frame.jumps), 3)
 		for jump in frame.jumps {

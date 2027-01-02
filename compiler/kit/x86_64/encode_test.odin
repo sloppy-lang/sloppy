@@ -99,11 +99,11 @@ the_whole_frame_must_fit :: proc(t: ^testing.T) {
 	f.code[2047].value -= 24
 	frame: Frame
 	p: codegen.Places
-	size, problem := codegen.debug_frame(&frame, &f, &p, XMM0, places, debug_takes)
+	size, problem := codegen.debug_frame(&frame, &f, &p, XMM0, false, places, debug_takes)
 	testing.expect_value(t, problem, nil)
 	testing.expect_value(t, size, 0x7ffffff0)
 	f.code[2047].value += 8
-	_, problem = codegen.debug_frame(&frame, &f, &p, XMM0, places, debug_takes)
+	_, problem = codegen.debug_frame(&frame, &f, &p, XMM0, false, places, debug_takes)
 	testing.expect_value(t, problem, "native frame too large")
 }
 
