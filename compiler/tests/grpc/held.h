@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/prctl.h>
 
 #if defined(__has_feature)
 #if __has_feature(address_sanitizer)
@@ -27,8 +28,10 @@ static inline int64_t held_now(void) {
 static inline int64_t held_now(void) { return -1; }
 #endif
 
-/* Starts the peak again from what's resident now, as writing 5 to clear_refs does. */
+/* Starts the peak again from what's resident now, as writing 5 to clear_refs does. From here on the process gets no transparent huge pages: with
+ * them, the first byte written to 2 MB can make all of it resident, so a peak could be that much more than what was allocated. */
 static inline void held_peak_reset(void) {
+    prctl(PR_SET_THP_DISABLE, 1, 0, 0, 0);
     FILE *f = fopen("/proc/self/clear_refs", "w");
     if (!f) return;
     fputs("5", f);
