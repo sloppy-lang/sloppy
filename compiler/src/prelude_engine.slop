@@ -1,7 +1,5 @@
 // What a program gets for each database engine it uses, on top of prelude_sql.slop: its `Db`, and what the generated query functions
 // call. The compiler names the C functions after the engine, as `sl_pg_run` and `sl_sqlite_run`, so a program can use both.
-link "ENGINE_LINK"
-
 extern "ENGINE_HEADER" checked {
   pub type Db = "ENGINE_DB *" drops sl_db_close // an open database connection, closed once nothing holds it, or earlier by `close`
   type DbRows = "ENGINE_ROWS *"

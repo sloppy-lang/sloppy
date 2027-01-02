@@ -5,7 +5,7 @@
    has moved on gives a clear error rather than a confusing one later.
 
    Why it's all in a header: the kit compiles it once for each set of `#define`s a program can ask for
-   (`prepare_sqlite` in kit/prepare.py). `SLOPPY_USES_TASKS`, for a program with tasks, decides
+   (`prepare_postgres` in kit/prepare.py). `SLOPPY_USES_TASKS`, for a program with tasks, decides
    how a call waits, and `SLOPPY_USES_NOTIFY`, in a program that imports `notify`, is the only one with what a listening connection needs. Every function
    is `static`, so what a program never reaches drops out of it. `import std/dynamicsql` includes it a second time,
    in `lib/sl_dynamicsql_postgres.c`, which is always compiled with `-DSLOPPY_USES_TASKS`, since the library is `on_tasks` in `libraries.odin`. That's
@@ -13,6 +13,7 @@
    the globals below are `weak`: the two copies share one of each, and the code that asks why a connect failed may be in the other C file. */
 #ifndef SLOPPY_PG_H
 #define SLOPPY_PG_H
+#include "sl_sql.h"
 #include <libpq-fe.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -41,22 +42,13 @@
 
 struct SlPgList;
 
-#ifndef SL_DB_READER
-#define SL_DB_READER
-/* What a typed stream's `DbStream` holds, which is dropped with it: the connection until the stream ends or the connection closes, which forget it, and which
-   stream it reads. A drop can't wait, so it only tells a connection that still has the stream, which ends it without waiting or before its next statement. */
-typedef struct SlDbReader {
-    void *db;
-    int64_t stream;
-} SlDbReader;
 static void sl_db_reader_forget(SlDbReader **reader) {
     if (*reader) (*reader)->db = NULL;
     *reader = NULL;
 }
-#endif
 
 typedef struct SlPgDb {
-    int engine; /* 'p', first, so sloppy_db.h can tell */
+    int engine; /* 'p', first, so sl_sql.c can tell */
     PGconn *conn;
     uint8_t *prepared;
     int64_t prepared_size;
@@ -96,7 +88,7 @@ typedef struct SlPgRows {
     PGresult *result;
 } SlPgRows;
 
-/* One per program, like sloppy_db.h's: the code asking why a connection failed may be in another C file than the code that connected. */
+/* One per program: the code asking why a connection failed may be in another C file than the code that connected. */
 __attribute__((weak)) _Thread_local char *sl_pg_connect_failure;
 __attribute__((weak)) _Thread_local bool sl_pg_connect_refused; // the last connect's failure was what it was given, before anything was sent
 

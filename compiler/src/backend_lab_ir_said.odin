@@ -28,13 +28,20 @@ lab_ir_lacks_said :: proc(p: ^Lab_IR_Prepared) -> string {
 	return tprintf("`%s` needs `<%s>`, which isn't there%s", file, p.lacks.header, path == p.source ? "" : tprintf(" (`%s` includes it)", shown_path(p.lacks.at)))
 }
 
+// What a program with a database is called where its engine's library is missing.
+LAB_NEEDS_SQLITE :: "A program with an SQLite database"
+LAB_NEEDS_POSTGRES :: "A program with a PostgreSQL database"
+
 // Says that the program needs something from such a file, where the package links it. Std's C was compiled for the kit, or for a page, and not here, so that's said
 // where the program imports the library.
 lab_ir_say_unmet :: proc(u: Lab_IR_Unmet) -> string {
 	p := u.from
 	if p.package_dir == STD_DIR {
-		return lab_ir_say_not_in_kit(p.pkg.lib.name, tprintf("what this program uses of `std/%s`", p.pkg.lib.name), p.source,
-		                             p.lacks.header != "" ? tprintf("it takes `<%s>`", p.lacks.header) : p.lacks.says)
+		why := p.lacks.header != "" ? tprintf("it takes `<%s>`", p.lacks.header) : p.lacks.says
+		if !is_sql_pkg(p.pkg) do return lab_ir_say_not_in_kit(p.pkg.lib.name, tprintf("what this program uses of `std/%s`", p.pkg.lib.name), p.source, why)
+		// What a `schema` brings, which no line of the program imports.
+		if lab_ll_sigs == nil && lab_target.triple != "" do return strings.concatenate({LAB_IR_WRONG, lab_target_lacks(LAB_NEEDS_SQLITE)})
+		return lab_ir_say_not_in_kit("sql", "what a program with an SQLite database needs", p.source, why)
 	}
 	help := tprintf("The program needs `%s` from `%s`.", u.name, filepath.base(p.source))
 	if p.lacks.header != "" do help = strings.concatenate({INSTALL_HEADER, " ", help})

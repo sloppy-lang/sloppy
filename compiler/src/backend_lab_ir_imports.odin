@@ -316,11 +316,12 @@ lab_ir_is_std :: proc(pkg: ^Package) -> bool {
 	return pkg != c.root && is_compilers_own(pkg)
 }
 
-// Whether a package's C goes by its `link` lines and `extern` blocks alone. Every package's does, but for the prelude, what SQL's preludes bring, `notify`, whose
-// C is the database drivers', and a library whose C is still in LIBRARIES.
+// Whether a package's C goes by its `link` lines and `extern` blocks alone. Every package's does, but for the prelude, PostgreSQL's driver, which `notify` has a
+// part of, and a library whose C is still in LIBRARIES.
 lab_ir_links_its_c :: proc(pkg: ^Package) -> bool {
 	if !lab_ir_is_std(pkg) do return true
-	return pkg.lib != nil && pkg.lib.c_name == "" && pkg.lib.name != "notify" && !is_sql_pkg(pkg)
+	if is_sql_pkg(pkg) do return pkg.engine != "postgres"
+	return pkg.lib != nil && pkg.lib.c_name == "" && !(pkg.lib.name == "notify" && c.sql_engine == "postgres")
 }
 
 // Whether what a `link` line names is C to compile, rather than what's built already or a library.
@@ -440,7 +441,6 @@ lab_ir_cc_flags :: proc(std := false) -> []string {
 lab_ir_embedded_header :: proc(name: string) -> (string, bool) {
 	switch name {
 	case "sloppy.h": return RUNTIME_H, true
-	case "sloppy_db.h": return RUNTIME_DB_H, true
 	case "tasks.h": return TASKS_H, true
 	case "clay.h", "nanosvg.h", "nanosvgrast.h": return "", false // others', which a package can have a copy of its own of
 	}
@@ -745,7 +745,7 @@ lab_ir_opaque_spelling :: proc(info: ^Named_Info) -> string {
 // C knows what's at, owned through its `drops` function if it has one.
 lab_ir_opaque :: proc(t: ^Type) -> ^Named_Info {
 	t := prune(t)
-	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil || t.info.pkg.lib != nil && !lab_ir_links_its_c(t.info.pkg) || is_sql_pkg(t.info.pkg) do return nil
+	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil || (t.info.pkg.lib != nil || is_sql_pkg(t.info.pkg)) && !lab_ir_links_its_c(t.info.pkg) do return nil
 	d := t.info.type_decl
 	if d == nil || d.c_struct != nil || d.c_number != "" do return nil
 	return t.info

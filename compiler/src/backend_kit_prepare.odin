@@ -140,7 +140,7 @@ kit_prep_end :: proc(k: ^Kit_Prep) {
 @(private = "file")
 kit_runtime_headers :: proc(k: ^Kit_Prep, prepared: string) -> (string, string) {
 	names := make([dynamic]string, context.temp_allocator)
-	append(&names, "sloppy.h", "sloppy_db.h", "tasks.h")
+	append(&names, "sloppy.h", "tasks.h")
 	each_std_file(&names, proc(names: ^[dynamic]string, path, _: string) {
 		if _, ok := lab_ir_embedded_header(path); ok do append(names, strings.clone(path, context.temp_allocator))
 	})

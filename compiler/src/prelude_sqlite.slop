@@ -1,5 +1,9 @@
-// What a program using SQLite gets on top of prelude_sql.slop.
-extern "sloppy_sqlite.h" checked {
+// What a program using SQLite gets on top of prelude_sql.slop. Its C is in sl_sqlite.c, and a program whose schema has a decimal column links
+// sl_sqlite_decimal.c besides: see `scan_for_sql` and `lower_sql` in sql_lower.odin.
+link "sl_sqlite.c"
+link "sqlite3"
+
+extern "sl_sqlite.h" checked {
   fn sl_db_open(path: string, statementMs: int, lockMs: int, wal: bool): Db?
   fn sl_db_open_error(): string
   fn sl_db_user_version(db: Db): int

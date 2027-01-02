@@ -68,7 +68,7 @@ check "with one, they do" sh -c "grep -q '^fn .*writtenOut$' '$work/settings.car
 # SQLite's decimal extension is linked into a program whose schema has a decimal column, and into no other SQLite program.
 build/sloppy build -o "$work/sqlite_plain" tests/run/sqlite_where.slop >"$work/err" 2>&1
 build/sloppy build -o "$work/sqlite_decimal" tests/run/sqlite_decimal.slop >>"$work/err" 2>&1
-check "a SQLite program with no decimal column links none of the extension" sh -c "[ -s '$work/sqlite_plain' ] && ! nm '$work/sqlite_plain' | grep -q 'sl_sqlite_decimal_open\|decimalCollFunc'"
+check "a SQLite program with no decimal column links none of the extension" sh -c "[ -s '$work/sqlite_plain' ] && ! nm '$work/sqlite_plain' | grep -q ' [Tt] sl_sqlite_decimal_open\|decimalCollFunc'"
 check "one with a decimal column links it" sh -c "nm '$work/sqlite_decimal' | grep -q ' T sl_sqlite_decimal_open'"
 
 rm -rf "$work"

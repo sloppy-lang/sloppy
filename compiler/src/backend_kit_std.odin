@@ -15,7 +15,7 @@ import "core:sys/posix"
 // another. `std/id` says which of the compiler's files it was made from (lab_std_id), and a build holds that to its own.
 
 KIT_COMMAND :: "__kit"
-KIT_LIBRARY_COMMAND :: "__kit-library"
+KIT_C_COMMAND :: "__kit-c"
 
 // Which clang made what's in `std/`, beside it.
 @(private = "file")
@@ -58,12 +58,12 @@ run_kit :: proc(args: []string) -> int {
 	// Those who prepare it find it here, as the directory they name it by.
 	if posix.chdir(strings.clone_to_cstring(work)) != .OK do return kit_failed("can't work in %s", work)
 
-	// A library for a runtime at a time, each by this compiler started again, as what it's built for is set once for a run.
-	libraries := kit_std_libraries()
+	// A program for a runtime at a time, each by this compiler started again, as what it's built for is set once for a run.
+	programs := kit_std_programs()
 	commands := make([dynamic][]string)
-	for at in runtimes do for library in libraries {
+	for at in runtimes do for program in programs {
 		command := make([]string, 5)
-		command[0], command[1], command[2], command[3], command[4] = string(self_binary()), KIT_LIBRARY_COMMAND, kit, at, library
+		command[0], command[1], command[2], command[3], command[4] = string(self_binary()), KIT_C_COMMAND, kit, at, program.text
 		append(&commands, command)
 	}
 	runs := run_children(commands[:], capture = true, at_most = os.get_processor_core_count())
@@ -71,11 +71,11 @@ run_kit :: proc(args: []string) -> int {
 	used := make(map[string]bool)
 	left_out := make([dynamic]string)
 	for run, i in runs {
-		at, library := commands[i][3], commands[i][4]
+		at, name := commands[i][3], programs[i % len(programs)].name
 		if run.cant_start != "" || run.code != 0 {
 			wrong = true
 			why := run.cant_start != "" ? run.cant_start : strings.trim_space(string(run.stderr))
-			fmt.eprintfln("sloppy: %s%s for %s: %s", STD, library, at, why != "" ? why : fmt.tprintf("ended with %d", run.code))
+			fmt.eprintfln("sloppy: %s for %s: %s", name, at, why != "" ? why : fmt.tprintf("ended with %d", run.code))
 			continue
 		}
 		for line in strings.split_lines(strings.trim_space(string(run.stdout))) {
@@ -93,32 +93,25 @@ run_kit :: proc(args: []string) -> int {
 	return 0
 }
 
-// `sloppy __kit-library KIT RUNTIME LIBRARY`: prepares what LIBRARY and those it imports link, for the runtime at RUNTIME in KIT, holds what they declare to
-// the headers, as a build does, and prints the name of each preparation, with why after a tab where a file can't be compiled. run_kit starts it, where std's files
-// are written out.
-run_kit_library :: proc(args: []string) -> int {
+// `sloppy __kit-c KIT RUNTIME PROGRAM`: prepares what the packages of PROGRAM, which is its text, link of std's C, for the runtime at RUNTIME in KIT, holds what
+// they declare to the headers, as a build does, and prints the name of each preparation, with why after a tab where a file can't be compiled. run_kit starts it,
+// where std's files are written out.
+run_kit_c :: proc(args: []string) -> int {
 	if len(args) != 3 do return 2
-	kit, at, library := args[0], args[1], find_library(args[2])
+	kit, at := args[0], args[1]
 	kit_beside, kit_dir = true, kit
 	kit_build_for(kit, at)
-	// What's in the library only beside another is there too, as what a client of `http` has for `grpc`.
-	imports := make([dynamic]string)
-	append(&imports, library.name)
-	for with in library.with do append(&imports, with.library)
-	prepared, ok := kit_prepare_std(fmt.aprintf("%s/%s", kit, at), imports[:])
+	prepared, ok := kit_prepare_std(fmt.aprintf("%s/%s", kit, at), args[2])
 	if !ok do return 1
 	for &p in prepared do fmt.printfln("%s\t%s", filepath.base(p.dir), p.lacks == {} ? "" : lab_ir_lacks_said(&p))
 	return 0
 }
 
-// Prepares what these libraries and those they import link, for a runtime, in a directory where kit_write_std put std's files. Says what's wrong where it
-// can't.
-kit_prepare_std :: proc(runtime: string, libraries: []string) -> (prepared: []Lab_IR_Prepared, ok: bool) {
+// Prepares what the packages of a program link of std's C, for a runtime, in a directory where kit_write_std put std's files. Says what's wrong where it can't.
+kit_prepare_std :: proc(runtime, program: string) -> (prepared: []Lab_IR_Prepared, ok: bool) {
 	kit_makes_std = true
-	text := strings.builder_make()
-	for library in libraries do fmt.sbprintfln(&text, "import %s%s", STD, library)
 	file := new(Source_File)
-	file.path, file.text = "std.slop", strings.to_string(text)
+	file.path, file.text = "std.slop", program
 	check_program(file)
 	if kit_said_errors(file) do return nil, false
 	why: string
@@ -178,16 +171,44 @@ kit_build_for :: proc(kit, at: string) {
 	if strings.has_prefix(variant, "tsan") do lab_sanitizer = "thread"
 }
 
-// The libraries that link C or declare it, by name.
+// A program that links some of std's C, and what it's called where something's wrong with it.
 @(private = "file")
-kit_std_libraries :: proc() -> []string {
-	found := make([dynamic]string)
-	for lib in LIBRARIES {
-		source := Source_File{path = fmt.tprintf("<%s>", lib.name), text = all_with(lib, context.temp_allocator), internal = true}
+Kit_Program :: struct {
+	name, text: string,
+}
+
+// Programs that have all of it between them: one for each database engine, and for each library that links C or declares it, with what's in it only beside another
+// library, as what a client of `http` has for `grpc`. What a library has for an engine, as `notify` does, takes one with a database on that.
+@(private = "file")
+kit_std_programs :: proc() -> []Kit_Program {
+	has_c :: proc(text: string) -> bool {
+		source := Source_File{path = "<std>", text = text, internal = true}
 		ast := parse_file(&source)
-		if (len(ast.links) > 0 || len(ast.includes) > 0) && lib.c_name == "" do append(&found, lib.name)
+		return len(ast.links) > 0 || len(ast.includes) > 0
+	}
+	found := make([dynamic]Kit_Program)
+	for engine in KIT_ENGINES do append(&found, Kit_Program{engine, kit_schema(engine)})
+	for lib in LIBRARIES do if lib.c_name == "" {
+		name := fmt.aprintf("%s%s", STD, lib.name)
+		if has_c(all_with(lib, context.temp_allocator)) {
+			imports := strings.builder_make()
+			fmt.sbprintfln(&imports, "import %s", name)
+			for with in lib.with do fmt.sbprintfln(&imports, "import %s%s", STD, with.library)
+			append(&found, Kit_Program{name, strings.to_string(imports)})
+		}
+		for engine in KIT_ENGINES do if has_c(engine == "sqlite" ? lib.sqlite : lib.postgres) {
+			append(&found, Kit_Program{fmt.aprintf("%s with %s", name, engine), fmt.aprintf("import %s\n%s", name, kit_schema(engine))})
+		}
 	}
 	return found[:]
+}
+
+@(private = "file", rodata)
+KIT_ENGINES := []string{"sqlite"}
+
+// What gives a program an engine's driver, with decimals on SQLite, which have C of their own.
+kit_schema :: proc(engine: string) -> string {
+	return engine == "sqlite" ? "schema sqlite { create table amounts (amount text collate decimal); }\n" : "schema {}\n"
 }
 
 // A file that C in std is made of and isn't on disk in the compiler's directory as this compiler has it, by its path there, or "" if each is.

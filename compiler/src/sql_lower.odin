@@ -230,8 +230,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 	for engine in ([]string{"postgres", "sqlite"}) {
 		if !scan.engines[engine] do continue
 		sqlite := engine == "sqlite"
-		text, _ := strings.replace_all(PRELUDE_ENGINE, "ENGINE_LINK", sqlite ? "pkg:sqlite3" : "pkg:libpq", context.temp_allocator)
-		text, _ = strings.replace_all(text, "ENGINE_HEADER", sqlite ? "sloppy_sqlite.h" : "sloppy_pg.h", context.temp_allocator)
+		text, _ := strings.replace_all(PRELUDE_ENGINE, "ENGINE_HEADER", sqlite ? "sl_sqlite.h" : "sloppy_pg.h", context.temp_allocator)
 		text, _ = strings.replace_all(text, "ENGINE_DB", sqlite ? "SlSqliteDb" : "SlPgDb", context.temp_allocator)
 		text, _ = strings.replace_all(text, "ENGINE_ROWS", sqlite ? "SlSqliteRows" : "SlPgRows", context.temp_allocator)
 		// Each engine's C has its own names, so a program can have both.
@@ -426,7 +425,10 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 				report_in_schema(&l, schema, sql.Error{at, fmt.aprintf("SQLite runs the view `%s` as written, which gets a `Decimal` wrong: it adds floats, and orders and compares text a character at a time", view), "In the view, write `decimal_sum(x)` for `sum(x)`, `collate decimal` after what's ordered or grouped by, numbers as text such as `'12.50'`, and `decimal_add`, `decimal_sub`, `decimal_mul` or `decimal_cmp` for arithmetic and comparisons."})
 			}
 		}
-		if engine == .SQLite && sql.has_decimal_column(db.from != nil ? db.from.sql_catalogs[db.name] : l.cat) do c.sqlite_decimal = true
+		if engine == .SQLite && !c.sqlite_decimal && sql.has_decimal_column(db.from != nil ? db.from.sql_catalogs[db.name] : l.cat) {
+			c.sqlite_decimal = true
+			append(&c.sql_engines["sqlite"].ast.links, Link_Decl{path = "sl_sqlite_decimal.c"})
+		}
 		// `Db.sql { unique users (email) }`, against the schema as it is after every migration.
 		if db.from == nil && len(ast.sql.names) > 0 && len(db.schemas) > 0 {
 			if schemas_ok do l.name_checks = resolve_names(file, ast, databases[:], db, engine, l.cat, l.sqlite, l.name_scripts[:])

@@ -27,7 +27,7 @@ c_field_names_read_back :: proc(t: ^testing.T) {
 @(test)
 runtime_c_names_are_what_the_headers_declare :: proc(t: ^testing.T) {
 	names := runtime_c_names()
-	for name in ([]string{"sl_buf_free", "SlString", "SlObj", "SL_ADD", "SL_IMMORTAL", "SL_UNWIND_PANIC", "sl_fd_io_hook", "sl_test_reads", "SlStdinRead", "SlTask", "sl_chan_send", "SlPgDb", "SlSqliteDb"}) {
+	for name in ([]string{"sl_buf_free", "SlString", "SlObj", "SL_ADD", "SL_IMMORTAL", "SL_UNWIND_PANIC", "sl_fd_io_hook", "sl_test_reads", "SlStdinRead", "SlTask", "sl_chan_send", "SlPgDb"}) {
 		testing.expectf(t, name in names, "the runtime declares `%s`", name)
 	}
 	for name in ([]string{"int64_t", "msghdr", "sockaddr", "o", "fn", "arg", "block", "int", "__attribute__", "sl_mine", "malloc", "printf"}) {

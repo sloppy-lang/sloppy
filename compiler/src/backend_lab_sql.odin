@@ -67,7 +67,7 @@ lab_sql_driver :: proc(l: ^Lab_Lowering, e: ^Expr, pkg: ^Package, op: string, ar
 	name := tprintf("%s%s", engine_c_prefix(pkg.engine), op)
 	if f.pkg != pkg || f.name != name || !f.decl.is_extern || f.decl.is_blocking ||
 	   f.decl.c_sig == nil || !f.decl.c_sig.checked || len(res.slots) != arity || res.receiver != nil {return res, false}
-	return res, lab_ir_bundle_signature(l.gen, f)
+	return res, lab_ir_own_import(l.gen, f) || lab_ir_bundle_signature(l.gen, f)
 }
 
 // SQLite's batched insert uses the driver's row-list entry point.

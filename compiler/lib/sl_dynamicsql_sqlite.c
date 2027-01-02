@@ -1,17 +1,14 @@
 /*
  * What `import std/dynamicsql` keeps in C on SQLite: the statements in a text, prepared one at a time and stepped a batch at a time.
  *
- * They run as sloppy_sqlite.h runs a program's own. A statement runs on its task and gives way every millisecond from the progress handler, a lock that's
- * taken is a sleep on the task, and a cancelled task interrupts it. What ends in an fsync goes to the blocking pool: a COMMIT, and the commit of a statement
- * that writes outside a transaction. Such a statement is run to its end in a transaction of its own, on its task, and has its rows handed out from what it
- * gathered, so it can still be stopped. One a transaction can't hold, such as VACUUM, runs to its end on the pool. While a query is open it holds the
- * connection as a stream does, so nothing else runs on it, and a transaction that ends takes it back.
+ * They run as sl_sqlite.c runs a program's own. A statement runs on its task and gives way every millisecond from the progress handler, a lock that's
+ * taken is a sleep on the task, and a cancelled task interrupts it. What ends in an fsync is a call that lets the other tasks run: a COMMIT, and the commit of a
+ * statement that writes outside a transaction. Such a statement is run to its end in a transaction of its own, on its task, and has its rows handed out from
+ * what it gathered, so it can still be stopped. One a transaction can't hold, such as VACUUM, runs to its end in such a call. While a query is open it holds
+ * the connection as a stream does, so nothing else runs on it, and a transaction that ends takes it back.
  */
 #include <math.h>
-#include <stdio.h>
-#include "sloppy.h"
-#include "tasks.h"
-#include "sloppy_sqlite.h"
+#include "sl_sqlite_own.h"
 #include "sl_dynamicsql.h"
 
 /* How big a batch may grow, and how long gathering its rows may hold everything else up, as on PostgreSQL. */
@@ -289,7 +286,6 @@ DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params) {
     db->stream = q->stream = ++db->streams;
     db->holder = q;
     db->end_holder = end_held;
-    sl_sqlite_here(db);
     /* Its timeout is for all of it, until it's read to the end or closed. */
     sl_sqlite_arm(db);
     if (!prepare_next(q)) stop(q);
@@ -341,61 +337,38 @@ static void gather(DynamicHandle *q, SlDynRows *b) {
     b->rows++;
 }
 
-typedef struct DynJob {
-    DynamicHandle *q;
-    int result;
-} DynJob;
-
-static void run_to_end(void *arg) {
-    DynJob *job = arg;
+/* Steps the statement to its end and gathers its rows, from the start each time, as when it's tried again after a lock was taken. */
+static int run_to_end(void *arg) {
+    DynamicHandle *q = arg;
+    sqlite3_reset(q->stmt);
+    q->held.rows = q->held.cells = q->held.used = 0;
+    q->classed = false;
     int step;
-    while ((step = sqlite3_step(job->q->stmt)) == SQLITE_ROW) gather(job->q, &job->q->held);
-    job->result = step;
+    while ((step = sqlite3_step(q->stmt)) == SQLITE_ROW) gather(q, &q->held);
+    return step;
 }
 
-/* What waits for the disk, on the blocking pool with the task parked, as `sl_sqlite_away` runs a program's own. A lock it finds taken is waited for here, between
-   tries. Once it's there, only its timeout stops it. */
+/* What waits for the disk. Once it's there, only its timeout stops it. */
 static int run_away(DynamicHandle *q) {
     SlSqliteDb *db = q->db;
-    DynJob job = {q, 0};
-    if (db->where != SL_SQLITE_HERE || !db->on_disk || !sqlite3_threadsafe()) {
-        run_to_end(&job);
-        return job.result;
-    }
-    const uint64_t began = sl_sqlite_now_ns();
-    db->parked = true;
-    for (int tries = 0;; tries++) {
-        db->where = SL_SQLITE_AWAY;
-        sl_blocking_fs(run_to_end, &job);
-        db->where = SL_SQLITE_HERE;
-        if (job.result != SQLITE_BUSY || sl_unwinding || (int64_t)((sl_sqlite_now_ns() - began) / 1000000) >= db->lock_ms) break;
-        sqlite3_reset(q->stmt);
-        q->held.rows = q->held.cells = q->held.used = 0;
-        q->classed = false;
-        sl_sleep_ms(tries < 12 ? tries + 1 : 12);
-        if (sl_unwinding) break;
-    }
-    db->parked = false;
+    const int result = sl_sqlite_away(db, run_to_end, q);
     if (db->came_back) db->came_back(db);
-    return job.result;
+    return result;
 }
 
 /* A write to a file outside a transaction, which would be its own commit. It runs in a transaction of its own here, on its task, so it gives way, and a
-   cancelled task or a timeout stops it with nothing kept, and only the commit waits for the disk, on the pool. `begin immediate` waits for another
-   connection's lock as a statement on the task does. What fails is kept before the rollback, which would change what SQLite says. */
+   cancelled task or a timeout stops it with nothing kept, and only the commit waits for the disk. `begin immediate` waits for another connection's lock as a
+   statement on the task does. What fails is kept before the rollback, which would change what SQLite says. */
 static int run_then_commit(DynamicHandle *q) {
     SlSqliteDb *db = q->db;
     int result = sqlite3_exec(db->conn, "begin immediate", NULL, NULL, NULL);
     if (result != SQLITE_OK) return result;
-    DynJob job = {q, 0};
-    run_to_end(&job);
-    if (job.result == SQLITE_DONE) {
-        result = sl_sqlite_away(db, NULL, NULL, "commit");
+    result = run_to_end(q);
+    if (result == SQLITE_DONE) {
+        result = sl_sqlite_commit_now(db);
         if (result == SQLITE_OK) return SQLITE_DONE;
-    } else {
-        result = job.result;
     }
-    if (!sl_unwinding) {
+    if (!db->stopped) {
         fail_from_sqlite(q);
         q->noted = true;
     }
@@ -407,12 +380,12 @@ static int run_then_commit(DynamicHandle *q) {
 /* Whether a write outside a transaction can run as `run_then_commit` does: one that goes to the disk, and is a statement a transaction can hold. */
 static bool runs_then_commits(DynamicHandle *q) {
     const SlSqliteDb *db = q->db;
-    if (db->where != SL_SQLITE_HERE || !db->on_disk || !sqlite3_threadsafe() || !sqlite3_get_autocommit(db->conn) || sqlite3_stmt_readonly(q->stmt)) return false;
+    if (!db->on_disk || !sqlite3_threadsafe() || !sqlite3_get_autocommit(db->conn) || sqlite3_stmt_readonly(q->stmt)) return false;
     const char *w = q->word;
     return is(w, "INSERT") || is(w, "REPLACE") || is(w, "UPDATE") || is(w, "DELETE") || is(w, "CREATE") || is(w, "DROP") || is(w, "ALTER");
 }
 
-/* The next row into the batch, from SQLite or from what the pool gathered. */
+/* The next row into the batch, from SQLite or from what was gathered. */
 static int next_row(DynamicHandle *q) {
     if (q->away) {
         SlDynRows *h = &q->held;
@@ -466,7 +439,7 @@ static int64_t rows_or(DynamicHandle *q, int64_t step) { return q->batch.rows > 
 
 /* A step that wasn't a row or the end: the task being cancelled, which ends it quietly, or a failure, said after the rows that came first. */
 static int64_t failed(DynamicHandle *q) {
-    if (sl_unwinding) {
+    if (q->db->stopped) {
         stop(q);
         q->batch.rows = q->batch.cells = q->batch.used = 0;
         return STEP_END;
@@ -495,10 +468,10 @@ int64_t sl_dyn_next(DynamicHandle *q, int64_t max_rows) {
     }
     if (q->ended) return rows_or(q, STEP_END);
     /* Whether or not there's more already, everything else gets a turn between batches. */
-    sl_yield();
+    const bool goes_on = sl_wait_turn();
     SlSqliteDb *db = q->db;
     if (!db) return sl_dyn_next(q, max_rows);
-    if (sl_unwinding) {
+    if (!goes_on) {
         stop(q);
         q->batch.rows = q->batch.cells = q->batch.used = 0;
         return STEP_END;
@@ -508,7 +481,6 @@ int64_t sl_dyn_next(DynamicHandle *q, int64_t max_rows) {
         stop(q);
         return rows_or(q, STEP_END);
     }
-    sl_sqlite_here(db);
     db->slice_ns = 0;
     const uint64_t began = sl_now_ns();
     for (;;) {
@@ -538,9 +510,8 @@ int64_t sl_dyn_next(DynamicHandle *q, int64_t max_rows) {
             if (goes_away(q)) {
                 q->away = true;
                 q->held_next = 0;
-                q->held.rows = q->held.cells = q->held.used = 0;
                 q->away_result = runs_then_commits(q) ? run_then_commit(q) : run_away(q);
-                if (sl_unwinding) return failed(q);
+                if (db->stopped) return failed(q);
             }
             if (sqlite3_column_count(q->stmt) == 0) continue;
             /* A statement's first row is said after its columns, and comes along with the next, as on PostgreSQL. */

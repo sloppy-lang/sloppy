@@ -450,11 +450,10 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if since_identities_out != "" do since_write_found(file, since_identities_out)
 		lab_ir_test_table(&p, covered)
 	}
-	sqlite_driver := aprintf("sqlite%s%s", p.gen.tasks ? "-tasks" : "", c.libraries_imported["notify"] ? "-notify" : "")
 	// Entry construction can discover additional imports such as drops.
 	// Validate the complete set before either object reaches the writer.
 	if parts {
-		if why := lab_ir_stamps(&p, kit, sqlite_driver); why != "" do return why
+		if why := lab_ir_stamps(&p, kit); why != "" do return why
 	}
 	// The entry for main may have interned error type and variant names.
 	p.module.data = p.gen.lab_data[:]
@@ -467,7 +466,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 
 	if !made_dir {
 		if !parts {
-			if why := lab_ir_stamps(&p, kit, sqlite_driver); why != "" do return why
+			if why := lab_ir_stamps(&p, kit); why != "" do return why
 		}
 		return "can't create a directory for IR objects"
 	}
@@ -489,7 +488,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		// What's checked next doesn't read the module or the entries, so it's
 		// done on threads of its own while both are written. Its mistakes
 		// still come first, in the order they did on one thread.
-		checks := Lab_IR_Checks{p = &p, runtime = runtime, kit = kit, own = linked, sqlite_driver = sqlite_driver,
+		checks := Lab_IR_Checks{p = &p, runtime = runtime, kit = kit, own = linked,
 		                        release = release, evaluator = len(roots) > 0}
 		lab_ir_checks_start(&checks)
 		entries_err := lab_emit_memory(entries[:], plugin, objects[1], release)
@@ -511,7 +510,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if parts {
 		if why := lab_ir_data_objects(&p, dir, &objects); why != "" do return why
 		lab_stage("data")
-		if why := lab_ir_runtime_objects(&p, runtime, kit, linked, sqlite_driver, release, len(roots) > 0, &objects); why != "" do return why
+		if why := lab_ir_runtime_objects(&p, runtime, kit, linked, release, len(roots) > 0, &objects); why != "" do return why
 		lab_stage("hash")
 	}
 	// What the program links that's built already: objects and archives by path, libraries by name. Where to look for the libraries goes
@@ -617,38 +616,22 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 
 // Whether the prepared runtime has what this program's bundles need, as it was prepared from this compiler's sources.
 @(private = "file")
-lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) -> string {
+lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit) -> string {
 	runtime := kit.runtime
 	if len(p.bundles) != 0 {
 		for key, signatures in p.bundles {
 			abi := key
 			// A target's kit leaves out what needs one of this machine's libraries.
-			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(strings.has_prefix(key, "sqlite") ? "A program with an SQLite database" : strings.has_prefix(key, "pg") ? "A program with a PostgreSQL database" : aprintf("`import std/%s`", key)))
-			if key == "sqlite" {
+			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(key == "pg" ? LAB_NEEDS_POSTGRES : aprintf("`import std/%s`", key)))
+			if key == "pg" {
 				stamp := key
 				notify := c.libraries_imported["notify"]
-				if notify do stamp, abi = "sqlite-notify", sqlite_driver
-				name := aprintf("%s.id", stamp)
-				if found, known := lab_kit_stamp(kit, name); !known {
-					wanted := aprintf("%s:%s:%s:%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)RUNTIME_SQLITE_H),
-					                  sha256_hex(transmute([]u8)RUNTIME_DB_H), sha256_hex(transmute([]u8)PRELUDE_SQL),
-					                  sha256_hex(transmute([]u8)PRELUDE_ENGINE), sha256_hex(transmute([]u8)PRELUDE_SQLITE),
-					                  sha256_hex(transmute([]u8)SQLITE_DECIMAL_C))
-					if notify {
-						lib := find_library("notify")
-						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)PRELUDE_SQLITE_NOTIFY),
-						                 sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.sqlite))
-					}
-					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
-				}
-			} else if key == "pg" || key == "pg-sqlite" {
-				stamp := key
-				notify := key == "pg" && c.libraries_imported["notify"]
 				// Its listening connection is only in the driver built with tasks and notify.
 				if notify do stamp, abi = "pg-notify", "pg-tasks-notify"
 				name := aprintf("%s.id", stamp)
 				if found, known := lab_kit_stamp(kit, name); !known {
-					wanted := lab_ir_sql_stamp(key, lab_headers_id())
+					wanted := aprintf("%s:%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)RUNTIME_PG_H), sha256_hex(transmute([]u8)PRELUDE_ENGINE),
+					                  sha256_hex(transmute([]u8)PRELUDE_PG), sha256_hex(transmute([]u8)PRELUDE_PG_CONSTRAINTS))
 					if notify {
 						lib := find_library("notify")
 						wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.postgres))
@@ -664,8 +647,10 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
 					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
 					if key == "dynamicsql" {
+						driver := RUNTIME_PG_H
+						if !pg do driver, _ = std_file("sl_sqlite_own.h")
 						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
-						                 sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)(pg ? RUNTIME_PG_H : RUNTIME_SQLITE_H)))
+						                 sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)driver))
 					}
 					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
 				}
@@ -687,19 +672,6 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit, sqlite_driver: string) 
 	return ""
 }
 
-// The stamp kit/prepare.py writes for a PostgreSQL or mixed driver: the
-// shared runtime, then each engine's header and Sloppy prelude.
-@(private = "file")
-lab_ir_sql_stamp :: proc(key, expected: string) -> string {
-	pg := aprintf("%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_PG_H), sha256_hex(transmute([]u8)PRELUDE_PG),
-	              sha256_hex(transmute([]u8)PRELUDE_PG_CONSTRAINTS))
-	shared := aprintf("%s:%s", sha256_hex(transmute([]u8)PRELUDE_SQL), sha256_hex(transmute([]u8)PRELUDE_ENGINE))
-	if key == "pg" do return aprintf("%s:%s:%s:%s", expected, sha256_hex(transmute([]u8)RUNTIME_DB_H), shared, pg)
-	sqlite := aprintf("%s:%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_SQLITE_H), sha256_hex(transmute([]u8)RUNTIME_DB_H), shared,
-	                  sha256_hex(transmute([]u8)PRELUDE_SQLITE), sha256_hex(transmute([]u8)SQLITE_DECIMAL_C))
-	return aprintf("%s:%s:%s", expected, sqlite, pg)
-}
-
 // Whether the prepared runtime has what the program needs, and which of its
 // objects it links, each checked on a thread of its own: both hash what they
 // read, which for a program with Gooey or pgparse is megabytes.
@@ -709,7 +681,6 @@ Lab_IR_Checks :: struct {
 	runtime: string,
 	kit: ^Lab_Kit,
 	own: Lab_IR_Linked, // the program's own C, and what its packages link that's built already
-	sqlite_driver: string,
 	release, evaluator: bool,
 	stamps, linked: string, // what each found wrong
 	objects: [dynamic]string,
@@ -722,12 +693,12 @@ lab_ir_checks_start :: proc(k: ^Lab_IR_Checks) {
 	k.workers[0] = start_thread(k, proc(k: ^Lab_IR_Checks) {
 		context.allocator = bump_allocator(&k.arenas[0])
 		context.temp_allocator = context.allocator
-		k.stamps = lab_ir_stamps(k.p, k.kit, k.sqlite_driver)
+		k.stamps = lab_ir_stamps(k.p, k.kit)
 	})
 	k.workers[1] = start_thread(k, proc(k: ^Lab_IR_Checks) {
 		context.allocator = bump_allocator(&k.arenas[1])
 		context.temp_allocator = context.allocator
-		k.linked = lab_ir_runtime_objects(k.p, k.runtime, k.kit, k.own, k.sqlite_driver, k.release, k.evaluator, &k.objects)
+		k.linked = lab_ir_runtime_objects(k.p, k.runtime, k.kit, k.own, k.release, k.evaluator, &k.objects)
 	})
 }
 
@@ -801,21 +772,13 @@ lab_ir_debug_script :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]
 // The prepared runtime's objects and libraries this program links, then the objects of its own C. What's the kit's is checked against its manifest, as an archive is
 // that a package of std's links.
 @(private = "file")
-lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, own: Lab_IR_Linked, sqlite_driver: string,
-                               release, evaluator: bool, objects: ^[dynamic]string) -> string {
+lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, own: Lab_IR_Linked, release, evaluator: bool, objects: ^[dynamic]string) -> string {
 	artifacts := kit.manifest
 	first_runtime := len(objects^)
 	// The whole runtime is one object, of which the linker leaves out what the program doesn't use. A sanitized one is the same for `--release`.
 	append(objects, aprintf("%s/%s", runtime, release && lab_sanitizer == "" ? "runtime-release.o" : "runtime.o"))
-	if "sqlite" in p.bundles {
-		append(objects, aprintf("%s/%s%s.o", runtime, sqlite_driver, c.sqlite_decimal ? "-decimal" : ""))
-		if c.sqlite_decimal do append(objects, aprintf("%s/sqlite-extension.o", runtime))
-	}
-	for key in ([]string{"pg", "pg-sqlite"}) do if key in p.bundles do append(objects, ..lab_ir_sql_objects(key, runtime, p.gen.tasks))
-	dyn_engine := lab_ir_dynamic_engine()
-	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql-%s.o", runtime, dyn_engine), dyn_engine == "postgres" ? "-lpq" : "-lsqlite3")
-	if "sqlite" in p.bundles do append(objects, "-lsqlite3")
-	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql.o", runtime))
+	if "pg" in p.bundles do append(objects, aprintf("%s/pg%s%s.o", runtime, p.gen.tasks ? "-tasks" : "", c.libraries_imported["notify"] ? "-notify" : ""), "-lpq")
+	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql-%s.o", runtime, lab_ir_dynamic_engine()), aprintf("%s/dynamicsql.o", runtime))
 	if p.gen.tasks do append(objects, "-lpthread")
 	for paths in ([][]string{objects[first_runtime:], own.prebuilt}) do for path in paths {
 		if !strings.has_prefix(path, runtime) || !strings.has_prefix(path[len(runtime):], "/") do continue
@@ -824,19 +787,6 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	}
 	append(objects, ..own.objects)
 	return ""
-}
-
-// The driver object and system libraries for PostgreSQL alone or both engines.
-@(private = "file")
-lab_ir_sql_objects :: proc(key, runtime: string, tasks: bool) -> []string {
-	out: [dynamic]string
-	decimal := key == "pg-sqlite" && c.sqlite_decimal
-	notify := key == "pg" && c.libraries_imported["notify"]
-	append(&out, aprintf("%s/%s%s%s%s.o", runtime, key, tasks ? "-tasks" : "", notify ? "-notify" : "", decimal ? "-decimal" : ""))
-	if decimal do append(&out, aprintf("%s/sqlite-extension.o", runtime))
-	append(&out, "-lpq")
-	if key == "pg-sqlite" do append(&out, "-lsqlite3")
-	return out[:]
 }
 
 // What the system's libraries among `objects` take besides when they're archives, for `--static`, as pkg-config says it:

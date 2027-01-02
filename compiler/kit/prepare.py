@@ -2,8 +2,8 @@
 
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
-kit/build.sh runs it, once for each change to the runtime or the database drivers. kit/prepare makes the runtime's objects out of its Odin, and this
-compiles the drivers with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
+kit/build.sh runs it, once for each change to the runtime or PostgreSQL's driver. kit/prepare makes the runtime's objects out of its Odin, and this
+compiles PostgreSQL's driver, and `std/dynamicsql`'s C, with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
 compiled from, the header facts of what each exports, the link command, and a manifest with every file's SHA-256. With --llvm, the
 release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
 machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
@@ -16,7 +16,7 @@ With --target TRIPLE and --zig ZIG, the runtime for another target, one of TARGE
 build/kit/TRIPLE/runtime): compiled with this machine's clang for that target against the C library's headers that zig carries, which are
 copied beside OUT, in OUT/../include, for a package's own C, and linked against the C library, its startup files and compiler builtins that
 zig builds for it, which are copied into OUT. zig runs here and nowhere else: a build for the target starts neither zig nor clang, but to
-prepare a package's own C. The database drivers are there only with --target-libs, which has SQLite and libpq built for the target.
+prepare a package's own C. PostgreSQL's driver is there only with --target-libs, which has libpq built for the target.
 No sanitizer or simulation is prepared for a target.
 """
 import argparse
@@ -349,78 +349,30 @@ def header_abi(clang, flags, header, prefix, exported):
     return "".join(f"{name} {sig}\n" for name, sig in sorted(entries.items()))
 
 
-def prepare_sqlite(compiler, work, clang, flags, headers_id):
-    # The engine and its shared helpers are header-only. Give file-scope
-    # functions external linkage once. Keep
-    # local statics intact. No program, schema or query enters this unit.
+def prepare_postgres(compiler, work, clang, flags, headers_id):
+    """PostgreSQL's driver, which is header-only, with file-scope functions given external linkage. Static locals stay as they are."""
     runtime = compiler / "runtime"
-    headers = [runtime / name for name in ("sloppy_sqlite.h", "sloppy_db.h")]
-    unit = work / "sqlite.c"
-    unit.write_text('#include <math.h>\n#include "sloppy.h"\n' + "".join(
-        f'\n#line 1 "{path.name}"\n' + path.read_text().replace("\nstatic ", "\n").replace("\ninline ", "\n")
-        for path in headers))
-    extension = runtime / "sl_sqlite_decimal.c"
-    subprocess.run([clang, *flags, "-c", extension, "-o", "sqlite-extension.o"], cwd=work, check=True)
-    outputs = ["sqlite-extension.o", "sqlite.id", "sqlite-notify.id"]
-    variants = {}
-    for driver, extra in (("sqlite", []), ("sqlite-tasks", ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"])):
-        for suffix, defines in (("", []), ("-decimal", ["-DSL_SQLITE_DECIMAL"]),
-                                ("-notify", ["-DSLOPPY_USES_NOTIFY"]),
-                                ("-notify-decimal", ["-DSLOPPY_USES_NOTIFY", "-DSL_SQLITE_DECIMAL"])):
-            options = [*flags, "-I", runtime, *extra, *defines]
-            name = driver + suffix + ".o"
-            subprocess.run([clang, *options, "-c", unit, "-o", name], cwd=work, check=True)
-            outputs.append(name)
-            exported = functions(work / name)
-            # Only the task driver exports the hub API. Intersect the
-            # decimal variants within each compatible group.
-            abi = driver + "-notify.abi" if suffix.startswith("-notify") else "sqlite.abi"
-            variants.setdefault(abi, []).append({line for prefix in ("sl_sqlite_", "sl_db_")
-                                                 for line in header_abi(clang, options, unit, prefix, exported).splitlines()})
-    # PostgreSQL alone, and both engines in one program. With both, the
-    # shared header asks each connection which engine it is for.
+    unit = work / "pg.c"
+    unit.write_text('#include <math.h>\n#include "sloppy.h"\n#line 1 "sloppy_pg.h"\n'
+                    + (runtime / "sloppy_pg.h").read_text().replace("\nstatic ", "\n").replace("\ninline ", "\n"))
     pq = [] if TARGET else subprocess.check_output(["pkg-config", "--cflags", "libpq"], text=True).split()
-    for engines, names in (("pg", ("sloppy_pg.h", "sloppy_db.h")),
-                           ("pg-sqlite", ("sloppy_pg.h", "sloppy_sqlite.h", "sloppy_db.h"))):
-        unit = work / f"{engines}.c"
-        unit.write_text('#include <math.h>\n#include "sloppy.h"\n' + "".join(
-            f'\n#line 1 "{name}"\n' + (runtime / name).read_text().replace("\nstatic ", "\n").replace("\ninline ", "\n")
-            for name in names))
-        prefixes = ("sl_pg_", "sl_sqlite_", "sl_db_") if engines == "pg-sqlite" else ("sl_pg_", "sl_db_")
-        decimals = (("", []), ("-decimal", ["-DSL_SQLITE_DECIMAL"])) if engines == "pg-sqlite" else (("", []),)
-        drivers = [(engines, []), (engines + "-tasks", ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"])]
-        if engines == "pg":
-            # `import std/notify` on PostgreSQL alone: a listening connection needs tasks.
-            drivers.append(("pg-tasks-notify", ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection", "-DSLOPPY_USES_NOTIFY"]))
-        for driver, extra in drivers:
-            for suffix, defines in decimals:
-                options = [*flags, *pq, "-I", runtime, *extra, *defines]
-                name = driver + suffix + ".o"
-                subprocess.run([clang, *options, "-c", unit, "-o", name], cwd=work, check=True)
-                outputs.append(name)
-                exported = functions(work / name)
-                variants.setdefault(("pg-tasks-notify" if driver == "pg-tasks-notify" else engines) + ".abi", []).append(
-                    {line for prefix in prefixes for line in header_abi(clang, options, unit, prefix, exported).splitlines()})
+    outputs, variants = [], {}
+    tasks = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]
+    # `import std/notify`: a listening connection needs tasks.
+    for driver, abi, extra in (("pg", "pg.abi", []), ("pg-tasks", "pg.abi", tasks), ("pg-tasks-notify", "pg-tasks-notify.abi", [*tasks, "-DSLOPPY_USES_NOTIFY"])):
+        options = [*flags, *pq, "-I", runtime, "-I", compiler / "lib", *extra]
+        subprocess.run([clang, *options, "-c", unit, "-o", f"{driver}.o"], cwd=work, check=True)
+        outputs.append(f"{driver}.o")
+        variants.setdefault(abi, []).append(set(header_abi(clang, options, unit, "sl_pg_", functions(work / f"{driver}.o")).splitlines()))
     for abi, group in variants.items():
         (work / abi).write_text("".join(line + "\n" for line in sorted(set.intersection(*group))))
         outputs.append(abi)
-    def digests(paths):
-        return [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-    prelude = [compiler / "src" / f"prelude_{name}.slop" for name in ("sql", "engine")]
-    sqlite_parts = digests([*headers, *prelude, compiler / "src/prelude_sqlite.slop", extension])
-    pg_parts = digests([runtime / "sloppy_pg.h", compiler / "src/prelude_pg.slop", compiler / "src/prelude_pg_constraints.slop"])
-    (work / "pg.id").write_text(":".join([*headers_id, *digests([runtime / "sloppy_db.h", *prelude]), *pg_parts]))
-    (work / "pg-sqlite.id").write_text(":".join([*headers_id, *sqlite_parts, *pg_parts]))
-    (work / "pg-notify.id").write_text(":".join([(work / "pg.id").read_text(), *digests(
-        [compiler / "lib/notify.slop", compiler / "lib/notify_postgres.slop"])]))
-    outputs.extend(("pg.id", "pg-sqlite.id", "pg-notify.id"))
-    stamp = [*headers_id, *sqlite_parts]
-    (work / "sqlite.id").write_text(":".join(stamp))
-    stamp.extend(hashlib.sha256(path.read_bytes()).hexdigest() for path in
-                 (compiler / "src/prelude_sqlite_notify.slop", compiler / "lib/notify.slop",
-                  compiler / "lib/notify_sqlite.slop"))
-    (work / "sqlite-notify.id").write_text(":".join(stamp))
-    return outputs
+    def digests(*paths):
+        return [hashlib.sha256((compiler / path).read_bytes()).hexdigest() for path in paths]
+    stamp = [*headers_id, *digests("runtime/sloppy_pg.h", "src/prelude_engine.slop", "src/prelude_pg.slop", "src/prelude_pg_constraints.slop")]
+    (work / "pg.id").write_text(":".join(stamp))
+    (work / "pg-notify.id").write_text(":".join([*stamp, *digests("lib/notify.slop", "lib/notify_postgres.slop")]))
+    return [*outputs, "pg.id", "pg-notify.id"]
 
 
 def artifact_manifest(work, names):
@@ -462,7 +414,7 @@ def prepare_dynamicsql(compiler, work, clang, flags, headers_id):
     lib, sources = compiler / "lib", compiler / "runtime"
     def digests(*paths):
         return [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-    options = [*flags, "-DSLOPPY_USES_TASKS", "-fstack-clash-protection", "-I", sources]
+    options = [*flags, "-DSLOPPY_USES_TASKS", "-fstack-clash-protection", "-I", sources, "-I", lib]
     outputs, exported = [], set()
     # What's the same for both, and each one's own.
     for obj, source, packages in (("dynamicsql.o", "sl_dynamicsql.c", []), ("dynamicsql-sqlite.o", "sl_dynamicsql_sqlite.c", []),
@@ -473,8 +425,8 @@ def prepare_dynamicsql(compiler, work, clang, flags, headers_id):
         outputs.append(obj)
     (work / "dynamicsql.abi").write_text(header_abi(clang, options, lib / "sl_dynamicsql.h", "sl_dyn_", exported))
     shared = [*headers_id, *digests(lib / "dynamicsql.slop", lib / "sl_dynamicsql.c", lib / "sl_dynamicsql.h")]
-    for stamp, engine, header in (("dynamicsql.id", "sqlite", "sloppy_sqlite.h"), ("dynamicsql-postgres.id", "postgres", "sloppy_pg.h")):
-        (work / stamp).write_text(":".join([*shared, *digests(lib / f"dynamicsql_{engine}.slop", lib / f"sl_dynamicsql_{engine}.c", sources / header)]))
+    for stamp, engine, header in (("dynamicsql.id", "sqlite", lib / "sl_sqlite_own.h"), ("dynamicsql-postgres.id", "postgres", sources / "sloppy_pg.h")):
+        (work / stamp).write_text(":".join([*shared, *digests(lib / f"dynamicsql_{engine}.slop", lib / f"sl_dynamicsql_{engine}.c", header)]))
         outputs.append(stamp)
     return [*outputs, "dynamicsql.abi"]
 
@@ -511,8 +463,8 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             flags.append("-DSL_SIM")
         if TARGET:
             flags += TARGET["flags"]
-        # SQLite and PostgreSQL are this machine's libraries, which a target's kit has only where it was given some.
-        drivers = () if lacks_libs() else (prepare_sqlite, prepare_dynamicsql)
+        # libpq is this machine's, which a target's kit has only where it was given one.
+        drivers = () if lacks_libs() else (prepare_postgres, prepare_dynamicsql)
         prepared = ["prelude.abi", *(name for driver in drivers for name in driver(compiler, work, clang, flags, digests))]
         # The runtime itself, whole in one object: a program's link leaves out what it doesn't use.
         plain, release = runtime_ways(variant)

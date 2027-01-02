@@ -629,18 +629,9 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	}
 }
 
-// The prepared driver for the program's SQL engines: SQLite, PostgreSQL or
-// both, where the shared header asks each connection for its engine.
-lab_ir_sql_driver :: proc() -> string {
-	pg, sqlite := c.sql_engines["postgres"] != nil, c.sql_engines["sqlite"] != nil
-	if len(c.sql_engines) != (pg ? 1 : 0) + (sqlite ? 1 : 0) do return ""
-	return pg && sqlite ? "pg-sqlite" : pg ? "pg" : sqlite ? "sqlite" : ""
-}
-
 // The engine whose part of dynamicsql a build links, or "".
 lab_ir_dynamic_engine :: proc() -> string {
-	if lab_ir_sql_driver() == "" || c.sql_engines[c.sql_engine] == nil do return ""
-	return c.sql_engine
+	return c.sql_engines[c.sql_engine] == nil ? "" : c.sql_engine
 }
 
 // Only the bundled declarations can select a runtime ABI. Compare their
@@ -668,25 +659,14 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
 	if f.decl.is_blocking do return false
 	if is_sql_pkg(f.pkg) {
-		// The shared driver's dispatch is for the engines it was built
-		// with. Never give a PostgreSQL connection to a SQLite-only copy.
-		if lab_ir_sql_driver() == "" do return false
-		if f.pkg == c.sql_pkg do return f.decl.c_sig.header == "sloppy_db.h" && strings.has_prefix(f.name, "sl_db_")
 		// A library overlay can rename the original declaration to
 		// $previousN_... without changing the symbol it imports.
-		for engine, pkg in c.sql_engines {
-			if f.pkg != pkg do continue
-			header := engine == "sqlite" ? "sloppy_sqlite.h" : "sloppy_pg.h"
-			return f.decl.c_sig.header == header && strings.has_prefix(c_fn_name(f), engine_c_prefix(engine))
-		}
-		return false
+		return f.pkg.engine == "postgres" && f.decl.c_sig.header == "sloppy_pg.h" && strings.has_prefix(c_fn_name(f), "sl_pg_")
 	}
 	switch f.library {
 	case "notify":
-		if !c.libraries_imported["notify"] || len(c.sql_engines) != 1 || f.pkg.lib == nil || f.pkg.lib != find_library("notify") do return false
 		// PostgreSQL's part also reads a failed connection's state and gives one up after a fork.
-		if c.sql_engines["postgres"] != nil do return f.decl.c_sig.header == "sloppy_pg.h" && strings.has_prefix(f.name, "sl_pg_")
-		return c.sql_engines["sqlite"] != nil && f.decl.c_sig.header == "sloppy_sqlite.h" && strings.has_prefix(f.name, "sl_sqlite_notify_")
+		return f.pkg.lib != nil && f.pkg.lib == find_library("notify") && f.decl.c_sig.header == "sloppy_pg.h" && strings.has_prefix(f.name, "sl_pg_")
 	case "prelude":
 		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
 		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
@@ -704,11 +684,8 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		if t == t_int do return "int64_t"
 		if t == t_bool do return "bool"
 		if lib == "notify" {
-			if !result && lab_db_handle(t) && t.info.name == "Db" {
-				if t.info.pkg == c.sql_engines["sqlite"] do return "SlSqliteDb *"
-				if t.info.pkg == c.sql_engines["postgres"] do return "SlPgDb *"
-			}
-			if result && lab_float_type(t) && c.sql_engines["postgres"] != nil do return "double"
+			if !result && lab_db_handle(t) && t.info.name == "Db" && t.info.pkg == c.sql_engines["postgres"] do return "SlPgDb *"
+			if result && lab_float_type(t) do return "double"
 			return t == t_string ? "const char *" : ""
 		}
 		if is_sql_pkg(f.pkg) {
@@ -716,14 +693,7 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			if t.kind == .Named && t.info == option_info do t = prune(t.args[0])
 			if t == t_string do return "const char *"
 			if t.kind != .Named || t.info.pkg != f.pkg || t.info.kind != .Foreign do return ""
-			pg := f.pkg.engine == "postgres"
-			switch t.info.name {
-			case "Db": return pg ? "SlPgDb *" : "SlSqliteDb *"
-			case "DbRows": return pg ? "SlPgRows *" : "SlSqliteRows *"
-			case "$DbAny", "$PoolHeld": return "void *"
-			case "$DbStreamReader": return "SlDbReader *"
-			}
-			return ""
+			return t.info.name == "Db" ? "SlPgDb *" : t.info.name == "DbRows" ? "SlPgRows *" : ""
 		}
 		if lib == "dynamicsql" && !result {
 			if lab_db_handle(t) && t.info.pkg == c.sql_engines[lab_ir_dynamic_engine()] && t.info.name == "Db" do return "void *"
@@ -753,7 +723,7 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		args[i] = abi(p.type, f, false)
 		if args[i] == "" do return false
 	}
-	key := is_sql_pkg(f.pkg) || f.library == "notify" ? lab_ir_sql_driver() : f.library
+	key := is_sql_pkg(f.pkg) || f.library == "notify" ? "pg" : f.library
 	signatures := g.ir_only.bundles[key]
 	symbol := c_fn_name(f)
 	if key == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
@@ -772,17 +742,7 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	symbol := ""
 	kind, param := Lab_Kind.I64, Lab_Kind.I64
 	if lab_ir_bundled(f) do return lab_extern_call(l, e, res)
-	// The SQL prelude declares this runtime function alongside its pool
-	// helpers. It lives in the core runtime, not the SQLite bundle.
-	if f.pkg != nil && f.pkg == c.sql_pkg && f.name == "sl_cpus" {
-		if !f.decl.is_extern || f.decl.c_sig == nil || !f.decl.c_sig.checked || f.decl.c_sig.header != "sloppy_db.h" || n != 0 || len(f.params) != 0 || f.ret != t_int {
-			return 0, false
-		}
-		symbol = f.name
-		core := l.gen.ir_only.bundles["prelude"]
-		core[symbol] = "int64_t(void)"
-		l.gen.ir_only.bundles["prelude"] = core
-	} else if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil {
+	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil {
 		switch f.name {
 		case "sl_string_quoted":
 			if n != 1 || !f.decl.is_extern do return 0, false

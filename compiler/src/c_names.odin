@@ -28,7 +28,7 @@ GENERATED_NAMES :: []string{
 	"main", "out", "env", "self", "sl_where", "sl_freed", "sl_start_lets", "sl_gdb_script", "SL_LIBRARY_ENDS", "frames_for_core",
 	"frames_for_core_offered", "sl_absent", "sl_at", "sl_cycles_start", "sl_cycle_types", "sl_extern_returned", "sl_extern_said", "sl_locals",
 	"sl_main_named", "sl_new_block", "SLOPPY_USES_NOTIFY", "SLOPPY_USES_TASKS", "sl_root", "sl_shares_start", "sl_share_count", "sl_share_types",
-	"sl_shown", "sl_shown_depth", "SL_SQLITE_DECIMAL",
+	"sl_shown", "sl_shown_depth",
 }
 
 // And the families of names that the runtime has beside those its headers declare, for a test program mostly, and that a program is given: each a
@@ -283,7 +283,7 @@ C_KEYWORDS :: []string{
 
 // The headers of Sloppy's runtime, as a program's C includes them. An `extern` block that names one of these binds to what it declares, and
 // a `checked` one has what it says compared with it, which is how the prelude and a standard library reach the runtime, and how any package can.
-RUNTIME_HEADERS := [][2]string{{"sloppy.h", RUNTIME_H}, {"tasks.h", TASKS_H}, {"sloppy_db.h", RUNTIME_DB_H}, {"sloppy_pg.h", RUNTIME_PG_H}, {"sloppy_sqlite.h", RUNTIME_SQLITE_H}}
+RUNTIME_HEADERS := [][2]string{{"sloppy.h", RUNTIME_H}, {"tasks.h", TASKS_H}, {"sloppy_pg.h", RUNTIME_PG_H}}
 
 is_runtime_header :: proc(name: string) -> bool {
 	for header in RUNTIME_HEADERS do if header[0] == name do return true

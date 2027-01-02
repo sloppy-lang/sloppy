@@ -175,8 +175,7 @@ lab_writer_target :: proc(entry: rawptr) -> string {
 	return ""
 }
 
-// The libraries' kit stamp a target's kit leaves out, because they need one of this machine's libraries: what a build that
-// imports one says.
+// What's said where a target's kit leaves something out, because it needs one of this machine's libraries.
 lab_target_lacks :: proc(name: string) -> string {
 	if cross_target == "" do return fmt.tprintf("%s needs a library the kit for %s has none of. %s", name, lab_target.triple, kit_target_why())
 	return fmt.tprintf("%s needs a library of this machine's, and the kit for %s has none of it: a build for another target links only what its kit holds", name, lab_target.triple)

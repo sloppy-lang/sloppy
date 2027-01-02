@@ -181,7 +181,7 @@ instance_call :: proc(w: ^Instance_Walk, e: ^Expr, res: Res_Call) {
 		for problem in crossing_problems(e, to, f.name, w.inst.from, w.inst.to) do report_crossing_here(w, problem)
 	}
 	if f.owner == nil {
-		// What a pool holds is one engine's `Db` or the other's, as only those start with what `sloppy_db.h` asks of a connection.
+		// What a pool holds is one engine's `Db` or the other's, as only those start with what `sl_sql.c` asks of a connection.
 		if f.name == "$as" && f.decl.body == nil && len(to) == 2 do instance_pool_as(w, to)
 		return
 	}

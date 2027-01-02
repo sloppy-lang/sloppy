@@ -13,7 +13,8 @@ import "core:sys/posix"
 //
 // A NAME is a system header, as `math.h`, whose facts a program's own `extern "math.h"` is held to (lab_ll_system_prepared). Prints each line of them as
 // `;facts\tHEADER\tLINE`, in order. Or it's a library of std's that links C, as `std/time`, whose C is prepared with what the library declares of it
-// (lab_ll_prepared_dir). Prints each line of what's said of that as `;std/sl_time.c/facts.txt\tLINE`, and leaves the objects in DIR by the same path.
+// (lab_ll_prepared_dir), or `sqlite`, for that of a program with a database on SQLite. Prints each line of what's said of that as
+// `;std/sl_time.c/facts.txt\tLINE`, and leaves the objects in DIR by the same path.
 run_page_facts :: proc(args: []string) -> int {
 	if len(args) < 2 {
 		fmt.eprintln("usage: sloppy __page-facts DIR NAME...")
@@ -41,10 +42,10 @@ run_page_facts :: proc(args: []string) -> int {
 		for line in strings.split_lines(strings.trim_right(string(text), "\n")) do fmt.sbprintf(out, ";%s\t%s\n", as, line)
 		return true
 	}
-	libraries := make([dynamic]string)
+	program := strings.builder_make()
 	for name in args[1:] {
-		if strings.has_prefix(name, STD) {
-			append(&libraries, strings.trim_prefix(name, STD))
+		if name == "sqlite" || strings.has_prefix(name, STD) {
+			strings.write_string(&program, name == "sqlite" ? kit_schema(name) : fmt.tprintf("import %s\n", name))
 			continue
 		}
 		if why := kit_prepare_system(work, name); why != "" {
@@ -53,14 +54,16 @@ run_page_facts :: proc(args: []string) -> int {
 		}
 		if !print_file(&out, fmt.tprintf("%s/%s/facts.txt", work, lab_ir_prepared_key(fmt.tprintf("<%s>", name), "", "", nil)), fmt.tprintf("facts\t%s", name)) do return 1
 	}
-	if len(libraries) > 0 {
+	if strings.builder_len(program) > 0 {
 		if !kit_write_std(work) || posix.chdir(strings.clone_to_cstring(work)) != .OK {
 			fmt.eprintfln("sloppy: can't write std's files to %s", work)
 			return 1
 		}
-		prepared, ok := kit_prepare_std(fmt.tprintf("%s/runtime", dir), libraries[:])
+		prepared, ok := kit_prepare_std(fmt.tprintf("%s/runtime", dir), strings.to_string(program))
 		if !ok do return 1
-		for p in prepared do if !p.system {
+		done := make(map[string]bool) // a file that two packages link is in `prepared` for each
+		for p in prepared do if !p.system && !done[p.source] {
+			done[p.source] = true
 			at := lab_ll_prepared_dir(p.source)
 			for name in ([]string{"manifest.txt", "objects.txt", "facts.txt"}) {
 				if name != "manifest.txt" && p.lacks != {} do continue

@@ -297,16 +297,13 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 	lab_ir_choose_named(&choice)
 	if unmet := lab_ir_unmet(&choice, prepared); len(unmet) > 0 do return "", lab_ir_say_unmet(unmet[0])
 	for o in choice.objects do if o.in_program do append(&links, strings.trim_suffix(o.path, ".o"))
+	// The one library that a page has for std's C is SQLite, as an object.
+	if sqlite := c.sql_engines["sqlite"]; sqlite != nil do for o in choice.objects do if o.in_program && o.from.pkg == sqlite {
+		append(&links, "sqlite3")
+		break
+	}
 	for key in p.bundles {
 		if key == "prelude" do continue
-		// SQLite's driver, as site/objects.sh builds it for wasm32 (with the scheduler or without, with `notify`'s hub or without, and with
-		// SQLite's decimal extension or without), and SQLite itself.
-		if key == "sqlite" {
-			append(&links, aprintf("sqlite%s%s%s", p.gen.tasks || lab_testing ? "-tasks" : "", c.libraries_imported["notify"] ? "-notify" : "",
-			                       c.sqlite_decimal ? "-decimal" : ""), "sqlite3")
-			if c.sqlite_decimal do append(&links, "sqlite-extension")
-			continue
-		}
 		// A page has no other library's C, which is said where the program's text calls it.
 		known := false
 		for lib in LIBRARIES do known ||= lib.name == key

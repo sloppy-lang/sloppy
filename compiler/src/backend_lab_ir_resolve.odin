@@ -140,14 +140,12 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 	if !lab_ir_tables(p.gen, entries) do return "unsupported table layout"
 	// The query adapter stores a successful cursor in a SlHandle. Its last
 	// owner clears the rows with the checked driver call of its engine.
-	if driver := lab_ir_sql_driver(); driver != "" {
-		for prefix in ([]string{"sl_sqlite_", "sl_pg_"}) {
-			clear := aprintf("%sclear", prefix)
-			if clear not_in p.bundles[driver] do continue
-			drop := lab_con_close(p.gen, aprintf("sl_out_%sdrop_rows", prefix), clear)
-			if drop == nil do return "unsupported row cleanup"
-			append(entries, drop^)
-		}
+	held := make(map[string]bool, context.temp_allocator)
+	for _, site in p.gen.lab_externs do if site.sql == .Run do held[engine_c_prefix(site.f.pkg.engine)] = true
+	for prefix in ([]string{"sl_sqlite_", "sl_pg_"}) do if held[prefix] {
+		drop := lab_con_close(p.gen, aprintf("sl_out_%sdrop_rows", prefix), aprintf("%sclear", prefix))
+		if drop == nil do return "unsupported row cleanup"
+		append(entries, drop^)
 	}
 	for _, order in p.orders do append(entries, order^)
 	for _, converter in p.converters do append(entries, converter^)

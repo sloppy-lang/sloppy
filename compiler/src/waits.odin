@@ -372,7 +372,7 @@ C_THAT_WAITS := [?]string {
 c_that_waits :: proc(f: ^Fn_Info) -> bool {
 	if f.decl.is_blocking do return false
 	if is_sql_pkg(f.pkg) {
-		// What SQLite does for a task that's held, it does where it is: see `sl_sqlite_here`.
+		// Waiting for SQLite holds the thread where a task can't give way: see `sl_wait_ns` and `sl_wait_call` in sloppy.h.
 		switch f.name {
 		case "sl_sqlite_run", "sl_sqlite_clear", "sl_sqlite_rows", "sl_sqlite_value", "sl_sqlite_error_state", "sl_sqlite_error_message", "sl_db_is_int", "sl_db_to_int":
 			return false

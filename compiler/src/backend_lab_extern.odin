@@ -26,12 +26,6 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 		return true
 	}
 	if is_sql_pkg(f.pkg) {
-		if f.pkg.engine == "sqlite" && (f.decl.c_sig == nil || f.decl.c_sig.checked) {
-			// SQLite notify helpers keep their connection handling in the
-			// driver; their checked string copies match the ordinary adapter.
-			op := strings.trim_prefix(f.name, engine_c_prefix(f.pkg.engine))
-			if op == "notify_publish" || op == "notify_channel" || op == "notify_payload" do return true
-		}
 		// PostgreSQL's array text helpers keep no connection state; keep
 		// their checked string and NULL handling through the ordinary adapter.
 		if f.pkg.engine != "postgres" || f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
@@ -39,8 +33,7 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 		return op == "array_count" || op == "array_next" || op == "array_end" || op == "array_quote"
 	}
 	if f.library != "" do return false
-	// A user may redeclare a checked driver read. Its first argument
-	// still requires the driver's header, closed check and borrowed ABI.
+	// C of a program's own that takes a database connection isn't supported yet.
 	return len(f.params) == 0 || !lab_db_handle(f.params[0].type)
 }
 
@@ -220,7 +213,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	}
 	name, reached := gf.fc.lab_extern_names[e]
 	if !reached {
-		if lab_ir_bundle_signature(l.gen, f) {
+		own := is_sql_pkg(f.pkg) && lab_ir_own_import(l.gen, f)
+		if own || lab_ir_bundle_signature(l.gen, f) {
 			// Only the query's counted owner crosses IR, never a raw DbRows.
 			rows := (sql == .Count || sql == .Run) && lab_sql_rows_option(f.ret)
 			if !l.gen.tasks && l.gen.needs_tasks || !rows && !lab_ir_require(l.gen, f.ret) do return 0, false
@@ -228,7 +222,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 				if i == 0 && l.sql_rows.binding != nil && f.pkg == l.sql_rows.pkg && types_equal(p.type, l.sql_rows.binding.type) do continue
 				if !lab_ir_require(l.gen, p.type) do return 0, false
 			}
-			l.gen.ir_only.imports[d] = c_fn_name(f)
+			if !own do l.gen.ir_only.imports[d] = c_fn_name(f)
 		} else if is_sql_pkg(f.pkg) do return 0, false
 		// A checked import reached by a path that lowers the call directly,
 		// such as `if let` on a nullable string, still uses its checked name.
@@ -362,7 +356,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			// Only the SQL driver's own connection, never rows, a stream
 			// reader or an unrecognized close. The IR sees the counted wrapper.
 			if i != 0 || ret.kind == .Void && mode == .None || f.library != "" || t.info.type_decl == nil ||
-			   sig.header != t.info.type_decl.c_header || (t.info.name != "Db" && t.info.name != "$DbAny") ||
+			   !is_sql_pkg(f.pkg) || (t.info.name != "Db" && t.info.name != "$DbAny") ||
 			   (f == t.info.drops) != (mode == .Close) {
 				return 0, false
 			}

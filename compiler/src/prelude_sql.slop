@@ -25,7 +25,9 @@
 // error names the zone to write, as `(due_at at time zone 'Europe/Oslo')::date`. `sloppy lint` turns a business date in a `where` into a range from
 // `PlainDate.startOfDay(zone).instant`, which an index on the moment can find. A connection's session is in UTC unless `timeZone` names another zone,
 // or is `None`, which leaves it to the server.
-extern "sloppy_db.h" checked {
+link "sl_sql.c"
+
+extern "sl_sql.h" checked {
   type $DbAny = "void *" drops sl_db_close // a connection of either engine, for pools and streams; the same object as its `Db`
   fn sl_db_close(db: $DbAny)
   fn sl_db_error_state(db: $DbAny): string
@@ -54,7 +56,7 @@ extern "sloppy_db.h" checked {
   fn sl_db_pool_here(id: int): $PoolHeld?
   fn sl_db_pool_keep(id: int, state: $PoolHeld)
   fn sl_db_pool_forget(id: int)
-  fn sl_cpus(): int
+  fn sl_db_cpus(): int
 }
 
 // Any failure talking to the database, among them `SL006` for a named constraint it lacks, but a statement's own violations.
@@ -210,7 +212,7 @@ pub fn Pool.new(
     queue: Atom.new(List.empty()),
     tickets: Atom.new(0),
     // Room for every core at once, so asking never waits.
-    keepers: Channel.bounded(sl_cpus() + 1),
+    keepers: Channel.bounded(sl_db_cpus() + 1),
   }
   // Each keeper closes what its core has as it ends, this thread's included, so this only says to.
   s.onEnd(() => {

@@ -63,8 +63,11 @@ kit_has_what_std_links :: proc(t: ^testing.T, kit: string, env: []string, log: s
 
 	linked := make([dynamic]string)
 	headers := make(map[string][dynamic]string) // of a C file's library, by the C file
-	for lib in LIBRARIES {
-		source := Source_File{path = fmt.tprintf("<%s>", lib.name), text = all_with(lib), internal = true}
+	texts := make([dynamic]string)
+	for lib in LIBRARIES do append(&texts, all_with(lib), lib.sqlite)
+	append(&texts, PRELUDE_SQL, strings.concatenate({PRELUDE_SQLITE, PRELUDE_SQLITE_NOTIFY, "link \"sl_sqlite_decimal.c\"\n"}))
+	for text in texts {
+		source := Source_File{path = "<std>", text = text, internal = true}
 		ast := parse_file(&source)
 		for l in ast.links do if lab_ir_compiled(l.path) do append(&linked, fmt.aprintf("%s/%s", STD_DIR, l.path))
 		for header in ast.includes {
@@ -197,7 +200,7 @@ what_a_kit_was_made_without_is_said :: proc(t: ^testing.T) {
 	cwd, _ := os.get_working_directory(context.allocator)
 	environ, _ := os.environ(context.allocator)
 	prepared, stdout, stderr, _ := exec_through_signals(os.Process_Desc{
-		command = {fmt.tprintf("%s/build/sloppy", cwd), KIT_LIBRARY_COMMAND, kit, "runtime", "gooey"},
+		command = {fmt.tprintf("%s/build/sloppy", cwd), KIT_C_COMMAND, kit, "runtime", "import std/gooey\n"},
 		working_dir = dir,
 		env = overriding(environ, {fmt.tprintf("SLOPPY_KIT=%s", kit), fmt.tprintf("CPATH=%s/%s/old", cwd, dir)}),
 	})

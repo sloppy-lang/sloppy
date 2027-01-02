@@ -151,9 +151,6 @@ LIBRARIES := []Library {
 	{name = "oidc", slop = #load("../lib/oidc.slop", string), with = {{"session", #load("../lib/oidc_session.slop", string)}, {"log", #load("../lib/oidc_log.slop", string)}}},
 }
 
-// SQLite's decimal extension, built and linked only for a program whose SQLite schema has a decimal column. See `sl_sqlite_open`.
-SQLITE_DECIMAL_C :: #load("../runtime/sl_sqlite_decimal.c", string)
-
 // Google's well-known types, from protobuf v29.3's src/google/protobuf with lib/protobuf/LICENSE, as raw strings after `import std/proto`'s own code, which reads
 // them as the files an `import` names.
 PROTO_BUNDLED ::
@@ -239,9 +236,6 @@ all_with :: proc(lib: Library, allocator := context.allocator) -> string {
 BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../runtime/sloppy.h", "fnv64a"),
 	#load_hash("../runtime/sloppy_pg.h", "fnv64a"),
-	#load_hash("../runtime/sloppy_sqlite.h", "fnv64a"),
-	#load_hash("../runtime/sloppy_db.h", "fnv64a"),
-	#load_hash("../runtime/sl_sqlite_decimal.c", "fnv64a"),
 	#load_hash("../runtime/tasks.h", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.c", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.h", "fnv64a"),

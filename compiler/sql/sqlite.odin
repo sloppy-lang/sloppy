@@ -63,7 +63,7 @@ Sql_Function :: #type proc "c" (ctx: rawptr, count: c.int, args: [^]rawptr)
 @(private = "file")
 Sql_Final :: #type proc "c" (ctx: rawptr)
 
-// A program whose schema has a decimal column links SQLite's decimal extension (runtime/sl_sqlite_decimal.c), whose collation a table can name and whose
+// A program whose schema has a decimal column links SQLite's decimal extension (lib/sl_sqlite_decimal.c), whose collation a table can name and whose
 // functions a query can call. The compiler only prepares statements and runs migrations on an empty database, so it has the names with no work behind them:
 // the functions give NULL, and the collation compares as the extension does, by value, so a migration's own rows meet the same unique keys.
 @(private = "file")

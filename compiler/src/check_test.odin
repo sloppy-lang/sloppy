@@ -5565,8 +5565,8 @@ top_level_calls_cost_nothing_unless_reached :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
-// What `import std/notify` keeps in the engines' runtimes is behind `SLOPPY_USES_NOTIFY`, which only a program that imports it is built with. Its
-// globals are `weak`, which the linker keeps whether or not anything uses them, so without that every program with a database would carry them.
+// What `import std/notify` has in C is only in a program that imports it. For SQLite it's in a file of its own. PostgreSQL's driver has it behind
+// `SLOPPY_USES_NOTIFY`, which only such a program is built with.
 @(test)
 notify_costs_nothing_unless_imported :: proc(t: ^testing.T) {
 	dir := "build/notify_unless_imported"
@@ -5581,9 +5581,8 @@ notify_costs_nothing_unless_imported :: proc(t: ^testing.T) {
 	write_program(t, dir, {{"a.slop", strings.concatenate({"import std/notify\n", body, "type Posted: Marshal = { id: int }\nlet POSTED: notify.Topic<Posted> = notify.Topic { name: \"posted\" }\nfn post(db: Db): Result<void, DbError> { return notify.publish(db, POSTED, Posted { id: 1 }) }\n"})}})
 	with := built_program(t, dir)
 	testing.expectf(t, with.ok && "sl_sqlite_notify_flush" in with.symbols, "one that does has it: %v", notified(with))
-	// Everything of it in each header comes after the line that asks for the definition.
+	// Everything of it in the header comes after the line that asks for the definition.
 	for header in ([]struct { text, asks: string, own: []string }{
-		{RUNTIME_SQLITE_H, "#ifdef SLOPPY_USES_NOTIFY\n", {"sl_sqlite_notify_", "sl_sqlite_pending", "sl_sqlite_port", "sl_sqlite_heard", "SlSqlitePending", "SlSqlitePort"}},
 		{RUNTIME_PG_H, "#if defined(SLOPPY_USES_TASKS) && defined(SLOPPY_USES_NOTIFY)\n", {"sl_pg_notify_", "sl_pg_heard", "sl_pg_queue_used", "sl_pg_listen", "sl_pg_hear("}},
 	}) {
 		from := strings.index(header.text, header.asks)

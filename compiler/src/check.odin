@@ -224,7 +224,7 @@ Checker :: struct {
 	made_here:      bool, // checking an expression or a type read from text the compiler wrote, which is marked so: see `program_writes`
 	sql_engines:  map[string]^Package, // each engine's `Db`, by "postgres" or "sqlite"
 	sql_queries:  int, // how many have been numbered so far
-	sqlite_decimal: bool, // a SQLite schema has a decimal column, so the program links SQLite's decimal extension and puts it on each connection
+	sqlite_decimal: bool, // a SQLite schema has a decimal column, so the program links SQLite's decimal extension, which then is on each connection
 	prims:       map[string]^Type,
 	next_var:     int,
 	scope:        ^Scope,
@@ -10357,7 +10357,7 @@ check_channel_message :: proc(e: ^Expr) {
 		return
 	}
 	if res.f.owner.name == "Pool" {
-		// A pool lends only what `sloppy_db.h` can close and check. A `T` is left until it's known.
+		// A pool lends only what `sl_sql.c` can close and check. A `T` is left until it's known.
 		t := prune(res.to[0])
 		if t.kind == .Named && (t.info.name == "Db" && is_sql_pkg(t.info.pkg) || t.info.database != nil) || t.kind == .Param || t.kind == .Poison do return
 		error(at, end, fmt.tprintf("a `Pool` lends a database's connections, so its `open` has to make a `Db`, and this one makes `%s`", type_name(t)), "Give it what connects, as in `Pool.new(s, () => Db.connect(url))`, or `Db.open(path)` for SQLite.")
