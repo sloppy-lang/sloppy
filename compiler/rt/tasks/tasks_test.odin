@@ -772,6 +772,68 @@ c_waits_on_what_is_registered :: proc(t: ^testing.T) {
 	testing.expect_value(t, wait_fd(here, {.Read}, -1), abi.Fd_Wait.Ready) // still there
 }
 
+// The reactor is asked once a millisecond at most while another can run, and C that reads a long answer piece by piece doesn't wait as long for each. It
+// doesn't keep the others from their turn either, however much there is.
+@(test)
+c_goes_on_with_what_is_there :: proc(t: ^testing.T) {
+	begin(t)
+	ends := socket_pair(t) or_else {}
+	defer for end in ends do libc.close(end)
+	file := posix.open("/proc/self/exe" when ODIN_OS == .Linux else "/bin/sh", {}) // which the reactor doesn't take
+	defer posix.close(file)
+	turns, stop := 0, false
+	s := sl_scope_new()
+	spawn(s, {stop = &stop, data = &turns, does = proc "contextless" (w: ^Work) {
+		for !w.stop^ {
+			(^int)(w.data)^ += 1
+			sl_yield()
+		}
+	}})
+	sl_yield()
+	PIECES :: 100
+	fill(ends[1])
+	before := turns
+	for _ in 0 ..< PIECES {
+		byte: u8
+		testing.expect_value(t, wait_fd(i32(ends[0]), {.Read}, -1), abi.Fd_Wait.Ready)
+		testing.expect_value(t, libc.read(ends[0], &byte, 1), 1)
+	}
+	testing.expectf(t, turns - before < PIECES, "the other had %d turns while %d pieces were read", turns - before, PIECES)
+	for fd in ([?]i32{i32(ends[0]), i32(file)}) {
+		before = turns
+		for until := sl_deadline_ns(NEVER / 120); turns - before < 3 && sl_now_ns() < until; do wait_fd(fd, {.Read}, -1)
+		testing.expect_value(t, turns - before, 3)
+	}
+
+	// Stopped in the turn that it gave.
+	said: Said
+	stopped := sl_scope_new()
+	spawn(stopped, {said = &said, stop = &stop, fd = i32(file), does = proc "contextless" (w: ^Work) {
+		until := sl_deadline_ns(NEVER / 120)
+		for wait_fd(w.fd, {.Read}, -1) == .Ready && sl_now_ns() < until do if w.stop^ do say(w.said, '!')
+		say(w.said, 'c')
+	}})
+	sl_yield()
+	stop = true
+	sl_scope_cancel(stopped)
+	end(stopped)
+	testing.expect_value(t, text(&said), "c")
+	end(s)
+
+	// Nothing else can run, but a timer is due.
+	for fd in ([?]i32{i32(ends[0]), i32(file)}) {
+		stop = false
+		s = sl_scope_new()
+		spawn(s, {stop = &stop, does = proc "contextless" (w: ^Work) {
+			sl_sleep_ns(SOON / 20)
+			w.stop^ = true
+		}})
+		for until := sl_deadline_ns(NEVER / 120); !stop && sl_now_ns() < until; do wait_fd(fd, {.Read}, -1)
+		testing.expect(t, stop)
+		end(s)
+	}
+}
+
 // One reads while another writes more than there's room for. Then the one that reads gives up while the other waits, and is stopped while it does.
 @(test)
 two_tasks_wait_on_both_sides_for_c :: proc(t: ^testing.T) {

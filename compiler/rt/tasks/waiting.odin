@@ -3,6 +3,7 @@ package tasks
 import "../abi"
 import "../core"
 import "../libc"
+import "base:intrinsics"
 
 // What C calls to wait in a program with tasks, where only the task that called it waits. It's linked so that C's calls of `sl_wait_ns` and the others come
 // here: see rt/core/waiting.odin, which has what they do in a program without.
@@ -91,21 +92,24 @@ wait_fd :: proc "c" (fd: i32, what: abi.Fd_Fors, ns: i64) -> abi.Fd_Wait {
 wait_for_sides :: proc "contextless" (fd: i32, what: abi.Fd_Fors, ns: i64) -> abi.Fd_Wait {
 	if fd < 0 || ns == 0 do return hold_fd(fd, what, ns)
 	when core.SIM do if sim.on do sim_waits_on(fd)
-	reactor_init()
 	reading, writing := .Read in what, .Write in what
-	deadline := ns < 0 ? 0 : sl_deadline_ns(ns)
 	f := fd_known(fd)
-	if f != nil {
-		if reading && f.reader != nil || writing && f.writer != nil do return taken(fd, what, reading && f.reader != nil)
-		if f.registered && !f.once {
-			f.read_ready, f.write_ready, f.hung_up = false, false, false
-			if !reactor_again(fd, f.epoch) do sl_fd_forget(fd) // it was closed since, and this is another
-		}
+	if f != nil && (reading && f.reader != nil || writing && f.writer != nil) do return taken(fd, what, reading && f.reader != nil)
+	// While others can run, the reactor is asked once a millisecond at most, and C that reads a long answer piece by piece would wait as long for each.
+	if looks_first() && core.wait_fd_here(fd, what, 0) == .Ready do return go_on()
+	reactor_init()
+	deadline := ns < 0 ? 0 : sl_deadline_ns(ns)
+	if f != nil && f.registered && !f.once {
+		f.read_ready, f.write_ready, f.hung_up = false, false, false
+		if !reactor_again(fd, f.epoch) do sl_fd_forget(fd) // it was closed since, and this is another
 	}
 	// What the reactor won't take, as a file, is asked about as it would be without tasks.
 	if f == nil || !f.registered {
 		epoch := next_epoch()
-		if !reactor_once(fd, reading, writing, epoch) do return hold_fd(fd, what, ns)
+		if !reactor_once(fd, reading, writing, epoch) {
+			waited := hold_fd(fd, what, ns)
+			return waited == .Ready ? go_on() : waited
+		}
 		f = fd_state(fd)
 		f^ = {registered = true, once = true, epoch = epoch}
 	} else if f.once && !reactor_once(fd, reading || f.reader != nil, writing || f.writer != nil, f.epoch) {
@@ -121,6 +125,31 @@ wait_for_sides :: proc "contextless" (fd: i32, what: abi.Fd_Fors, ns: i64) -> ab
 	if f.reader == nil && f.writer == nil do f^ = {}
 	else if !reactor_once(fd, f.reader != nil, f.writer != nil, f.epoch) do fd_ready(f, readable = true, writable = true, gone = false)
 	return waited
+}
+
+// A simulated test asks the reactor each time, so there it's for the seed to say who goes on.
+@(private = "file")
+looks_first :: #force_inline proc "contextless" () -> bool {
+	when core.SIM do if sim.on do return false
+	return scheduler.run_head != nil
+}
+
+// What a task waits for is there already, so it goes on. Once it has for a millisecond, the others get a turn.
+@(private)
+go_on :: proc "contextless" () -> abi.Fd_Wait {
+	@(thread_local = "localexec")
+	last: struct { // the turn in which this was last called, and when it first was in that turn
+		turn:  u32,
+		since: u64,
+	}
+	now, turn := sl_now_ns(), intrinsics.atomic_load_explicit(&scheduler.turns, .Relaxed)
+	if last.turn != turn {
+		last = {turn, now}
+	} else if now - last.since >= MILLISECOND {
+		sl_yield()
+		if stopping() do return .Cancelled
+	}
+	return .Ready
 }
 
 // A second task waits for the same side, which would take the first's place. It's the program's or C's mistake, and a panic in the second. If C says that it

@@ -723,8 +723,11 @@ bool sl_wait_ns(int64_t ns); /* Waits for `ns` nanoseconds. Returns false if the
 typedef enum SlWaited { SL_READY, SL_TIMED_OUT, SL_CANCELLED } SlWaited;
 enum { SL_TO_READ = 1, SL_TO_WRITE = 2, SL_ANYWAY = 4 };
 /*
- * Waits until `fd` can be read or written, for at most `ns` nanoseconds. If `ns` is negative, there's no limit. `what` is SL_TO_READ or SL_TO_WRITE, or
- * `SL_TO_READ | SL_TO_WRITE` to wait for the first of the two. SL_READY doesn't say which one it was.
+ * Waits until `fd` can be read or written, for at most `ns` nanoseconds. If `ns` is negative, there's no limit. If it's 0, this only checks, and no other task
+ * runs. `what` is SL_TO_READ or SL_TO_WRITE, or `SL_TO_READ | SL_TO_WRITE` to wait for the first of the two. SL_READY doesn't say which one it was.
+ *
+ * If `fd` is ready already, this returns at once. The other tasks still get a turn about once a millisecond, so a loop that reads a lot doesn't have to call
+ * `sl_wait_turn` too.
  *
  * Make `fd` non-blocking, because SL_READY can come too soon. If `recv` still fails with EAGAIN then, wait again. SL_READY also comes when the other end hangs
  * up. It comes at once for a descriptor that can't be waited for, such as a file, a closed one or -1. Your next call on it says what's wrong, if anything is.
