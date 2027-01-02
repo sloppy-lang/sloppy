@@ -32,7 +32,7 @@ There are two ways to build it:
 - `-debug` is for changing the compiler, as it's built in a few seconds. It warns when the runtime, a library or the prelude on disk differs from what's built into it.
 - `-o:speed -use-separate-modules` is a faster compiler, for day-to-day use or for timing builds. `test.sh` builds both the compiler and its tests this way, with `-debug` for its warning, except for `--only`, which needs them once. Add `-define:SLOPPY_COMMIT=g$(git rev-parse --short HEAD)` to set what `sloppy version` says.
 
-**The kit** is what a program is built with, on Linux, with glibc or musl: `native.so` and `llvm.so`, the writers of machine code, and `runtime/`, which has the runtime and the libraries' C, compiled for this machine. `kit/prepare` compiles the first. The second is prepared by the compiler itself, by the code that prepares a program's own C (`src/backend_kit_std.odin`), so build the compiler first, and again after a change to a library's C. `kit/prepare.py` compiles PostgreSQL's driver, and `std/dynamicsql`'s C. A compiler in `build/` finds it in `build/kit`, and without one it checks programs and can't build them. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs Odin (`ODIN` says which), `python3`, clang, and `pkg-config` with the development files of SQLite, libpq and OpenSSL. `llvm.so` needs clang++ and `llvm-config` from the same LLVM version as clang.
+**The kit** is what a program is built with, on Linux, with glibc or musl: `native.so` and `llvm.so`, the writers of machine code, and `runtime/`, which has the runtime and the libraries' C, compiled for this machine. `kit/prepare` compiles the first. The second is prepared by the compiler itself, by the code that prepares a program's own C (`src/backend_kit_std.odin`), so build the compiler first, and again after a change to a library's C. `kit/prepare.py` compiles `std/dynamicsql`'s C. A compiler in `build/` finds it in `build/kit`, and without one it checks programs and can't build them. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs Odin (`ODIN` says which), `python3`, clang, and `pkg-config` with the development files of SQLite, libpq and OpenSSL. `llvm.so` needs clang++ and `llvm-config` from the same LLVM version as clang.
 
 On x86-64, `native.so` writes ordinary debug builds and `--backend native --release`. That works even without `llvm.so`. LLVM is the default for `--release`, writes full debug information and sanitized builds, and is the only writer on ARM64. The test suite needs both writers on x86-64.
 
@@ -77,7 +77,7 @@ build/sloppy check ../examples/window/window.slop
 | `src/backend_kit_prepare.odin`, `backend_kit_std.odin` | Preparing a package's C with clang, for a build, and the libraries' for a kit |
 | `src/backend_lab_ir_linked.odin`, `backend_kit_objects.odin` | Which of the packages' C and libraries a program is linked with |
 | `src/backend_lab_*.odin` | Lowering a checked program to the compiler's own IR, and writing it with the kit's writers |
-| `kit/` | The IR the writers read (`lab.h`), LLVM (`llvm.cpp`) and what builds the kit: `build.sh`, `prepare/` for the runtime and `prepare.py` for PostgreSQL's driver |
+| `kit/` | The IR the writers read (`lab.h`), LLVM (`llvm.cpp`) and what builds the kit: `build.sh`, `prepare/` for the runtime and `prepare.py` for `std/dynamicsql`'s C |
 | `opt/` | Our own optimizer for that IR, which native releases use. `ir.odin` explains the form it works on, and `src/backend_lab_optimize.odin` how to run it before another writer |
 | `opt/lab/` | Programs that test the optimizer and the kit's writers, mostly with random modules. The start of each one's `main.odin` says how to use it |
 | `kit/x86_64/`, `kit/codegen/`, `kit/elf/` | Native debug and release builds, register allocation, parallel moves and the ELF layouts shared with the compiler |
@@ -105,8 +105,7 @@ build/sloppy check ../examples/window/window.slop
 | `rt/decimal/`, `unicode/`, `cut/`, `rules/` | What only some programs use |
 | `rt/abi/`, `rt/libc/` | What the runtime shares with programs and with C, and what it uses of the C library |
 | `runtime/sloppy.h`, `tasks.h` | The runtime as a library's C sees it |
-| `runtime/sloppy_pg.h` | PostgreSQL's driver |
-| `lib/` | What `import std/NAME` brings in: `NAME.slop`, with its C beside it as `NAME.c` or `sl_NAME.c`. `sl_sqlite.c` is SQLite's driver, and `sl_sql.c` what the drivers share. A file such as `http_otel.slop` is what one library adds in a program that imports another |
+| `lib/` | What `import std/NAME` brings in: `NAME.slop`, with its C beside it as `NAME.c` or `sl_NAME.c`. `sl_sqlite.c` and `sl_pg.c` are the database drivers, and `sl_sql.c` what they share. A file such as `http_otel.slop` is what one library adds in a program that imports another |
 | `sql/` | The SQL analyzer, with its unit tests, `deps.sh`, and [`real_server`](compiler/sql/real_server/README.md), which checks it against real databases |
 | `tests/` | The tests: see below |
 

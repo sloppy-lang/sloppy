@@ -658,21 +658,9 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 	}
 	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
 	if f.decl.is_blocking do return false
-	if is_sql_pkg(f.pkg) {
-		// A library overlay can rename the original declaration to
-		// $previousN_... without changing the symbol it imports.
-		return f.pkg.engine == "postgres" && f.decl.c_sig.header == "sloppy_pg.h" && strings.has_prefix(c_fn_name(f), "sl_pg_")
-	}
-	switch f.library {
-	case "notify":
-		// PostgreSQL's part also reads a failed connection's state and gives one up after a fork.
-		return f.pkg.lib != nil && f.pkg.lib == find_library("notify") && f.decl.c_sig.header == "sloppy_pg.h" && strings.has_prefix(f.name, "sl_pg_")
-	case "prelude":
-		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
-		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
-		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
-	}
-	return false
+	return f.library == "prelude" && f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
+	       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
+	        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
 }
 
 lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
@@ -683,18 +671,6 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		if t == t_void && result do return "void"
 		if t == t_int do return "int64_t"
 		if t == t_bool do return "bool"
-		if lib == "notify" {
-			if !result && lab_db_handle(t) && t.info.name == "Db" && t.info.pkg == c.sql_engines["postgres"] do return "SlPgDb *"
-			if result && lab_float_type(t) do return "double"
-			return t == t_string ? "const char *" : ""
-		}
-		if is_sql_pkg(f.pkg) {
-			if lab_float_type(t) do return "double"
-			if t.kind == .Named && t.info == option_info do t = prune(t.args[0])
-			if t == t_string do return "const char *"
-			if t.kind != .Named || t.info.pkg != f.pkg || t.info.kind != .Foreign do return ""
-			return t.info.name == "Db" ? "SlPgDb *" : t.info.name == "DbRows" ? "SlPgRows *" : ""
-		}
 		if lib == "dynamicsql" && !result {
 			if lab_db_handle(t) && t.info.pkg == c.sql_engines[lab_ir_dynamic_engine()] && t.info.name == "Db" do return "void *"
 			if t == t_string do return "SlString *"
@@ -723,14 +699,13 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		args[i] = abi(p.type, f, false)
 		if args[i] == "" do return false
 	}
-	key := is_sql_pkg(f.pkg) || f.library == "notify" ? "pg" : f.library
-	signatures := g.ir_only.bundles[key]
+	signatures := g.ir_only.bundles[f.library]
 	symbol := c_fn_name(f)
-	if key == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
+	if f.library == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
 	signature := aprintf("%s(%s)", ret, len(args) == 0 ? "void" : strings.join(args, ", "))
 	if known, exists := signatures[symbol]; exists && known != signature do return false
 	signatures[symbol] = signature
-	g.ir_only.bundles[key] = signatures
+	g.ir_only.bundles[f.library] = signatures
 	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core"
 	return true
 }

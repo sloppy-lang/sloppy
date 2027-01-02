@@ -28,7 +28,7 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 
 // Every piece of C, and every file, that a build writes into the cache.
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
-	append(&written, RUNTIME_H, RUNTIME_PG_H, TASKS_H)
+	append(&written, RUNTIME_H, TASKS_H)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
 	return
 }

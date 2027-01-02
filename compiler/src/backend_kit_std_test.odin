@@ -64,8 +64,8 @@ kit_has_what_std_links :: proc(t: ^testing.T, kit: string, env: []string, log: s
 	linked := make([dynamic]string)
 	headers := make(map[string][dynamic]string) // of a C file's library, by the C file
 	texts := make([dynamic]string)
-	for lib in LIBRARIES do append(&texts, all_with(lib), lib.sqlite)
-	append(&texts, PRELUDE_SQL, strings.concatenate({PRELUDE_SQLITE, PRELUDE_SQLITE_NOTIFY, "link \"sl_sqlite_decimal.c\"\n"}))
+	for lib in LIBRARIES do append(&texts, all_with(lib), lib.sqlite, lib.postgres)
+	append(&texts, PRELUDE_SQL, PRELUDE_PG, strings.concatenate({PRELUDE_SQLITE, PRELUDE_SQLITE_NOTIFY, "link \"sl_sqlite_decimal.c\"\n"}))
 	for text in texts {
 		source := Source_File{path = "<std>", text = text, internal = true}
 		ast := parse_file(&source)

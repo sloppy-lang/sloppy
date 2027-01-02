@@ -25,9 +25,6 @@ PRELUDE_ENGINE_OTEL := #load("prelude_engine_otel.slop", string)
 PRELUDE_SQLITE_NOTIFY := #load("prelude_sqlite_notify.slop", string)
 // Added to PostgreSQL's, last, only in a program that names a constraint: what `db.verifyConstraints()` compares with the database.
 PRELUDE_PG_CONSTRAINTS := #load("prelude_pg_constraints.slop", string)
-// Added to PostgreSQL's after everything, so no line above it moves: those lines are in a program's panics, and a program's binary
-// stays as it was. The error's state, with 23001 as 23503, for telling a statement's violations apart: see `write_run`.
-PRELUDE_PG_VIOLATION :: "\nextern \"sloppy_pg.h\" checked {\n  fn sl_db_error_violation_state(db: Db): string\n}\n"
 
 // How many parameters a query can send, as a connection has room for that many: `SL_PG_MAX_PARAMS` and `SL_SQLITE_MAX_PARAMS` in the runtime.
 SQL_MAX_PARAMS :: 256
@@ -230,11 +227,11 @@ scan_for_sql :: proc(root: ^Source_File) {
 	for engine in ([]string{"postgres", "sqlite"}) {
 		if !scan.engines[engine] do continue
 		sqlite := engine == "sqlite"
-		text, _ := strings.replace_all(PRELUDE_ENGINE, "ENGINE_HEADER", sqlite ? "sl_sqlite.h" : "sloppy_pg.h", context.temp_allocator)
+		text, _ := strings.replace_all(PRELUDE_ENGINE, "ENGINE_HEADER", sqlite ? "sl_sqlite.h" : "sl_pg.h", context.temp_allocator)
 		text, _ = strings.replace_all(text, "ENGINE_DB", sqlite ? "SlSqliteDb" : "SlPgDb", context.temp_allocator)
 		text, _ = strings.replace_all(text, "ENGINE_ROWS", sqlite ? "SlSqliteRows" : "SlPgRows", context.temp_allocator)
 		// Each engine's C has its own names, so a program can have both.
-		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : "", sqlite && notified ? PRELUDE_SQLITE_NOTIFY : "", !sqlite && scan.named ? PRELUDE_PG_CONSTRAINTS : "", sqlite ? "" : PRELUDE_PG_VIOLATION}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
+		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : "", sqlite && notified ? PRELUDE_SQLITE_NOTIFY : "", !sqlite && scan.named ? PRELUDE_PG_CONSTRAINTS : ""}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
 		text, _ = strings.replace_all(text, "ENGINE_SYSTEM", sqlite ? "sqlite" : "postgresql")
 		text, _ = strings.replace_all(text, "$DBX_", engine_helper_prefix(engine))
 		engine_source := new(Source_File)

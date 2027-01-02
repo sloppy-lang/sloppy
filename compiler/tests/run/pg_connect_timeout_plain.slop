@@ -1,9 +1,9 @@
-// pg_connect_timeout.slop in a program without tasks, where it's libpq's blocking connect, which keeps to `connect_timeout` itself once it's told one:
-// 10 s when the URL doesn't say. With an OAuth token it's libpq's non-blocking connect, waited on here.
+// pg_connect_timeout.slop in a program without tasks, where the thread waits: for `connect_timeout`, or 10 s when the URL doesn't say, with an OAuth token too.
 import std/time { Now }
 import std/sql { Db }
 import std/format { Redacted }
 
+link "pkg:libpq"
 link "support/fake_pg.c"
 
 extern "support/fake_pg.h" {

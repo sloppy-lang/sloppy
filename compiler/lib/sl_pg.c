@@ -1,112 +1,43 @@
-/* PostgreSQL for generated code, on top of libpq. It's only included by programs that use SQL.
+/* PostgreSQL for generated code, on top of libpq.
 
-   Each query in a program has a number, and is prepared the first time a connection runs it. That's also when
-   the columns the compiler worked out from the schema are compared with what the server says, so a schema that
-   has moved on gives a clear error rather than a confusing one later.
+   Each query in a program has a number, and is prepared the first time a connection runs it. That's also when the columns the compiler worked out from the schema
+   are compared with what the server says, so a schema that has moved on gives a clear error rather than a confusing one later.
 
-   Why it's all in a header: the kit compiles it once for each set of `#define`s a program can ask for
-   (`prepare_postgres` in kit/prepare.py). `SLOPPY_USES_TASKS`, for a program with tasks, decides
-   how a call waits, and `SLOPPY_USES_NOTIFY`, in a program that imports `notify`, is the only one with what a listening connection needs. Every function
-   is `static`, so what a program never reaches drops out of it. `import std/dynamicsql` includes it a second time,
-   in `lib/sl_dynamicsql_postgres.c`, which is always compiled with `-DSLOPPY_USES_TASKS`, since the library is `on_tasks` in `libraries.odin`. That's
-   safe only because a build leaves an `on_tasks` library out of a program without tasks, so both copies always wait the same way. It's also why
-   the globals below are `weak`: the two copies share one of each, and the code that asks why a connect failed may be in the other C file. */
-#ifndef SLOPPY_PG_H
-#define SLOPPY_PG_H
-#include "sl_sql.h"
-#include <libpq-fe.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <poll.h>
+   A database call doesn't hold up the program's other tasks. libpq never waits here, so that its connection can be waited for with sloppy.h's functions for that,
+   which hold the thread in a program without tasks. So nothing here asks which kind of program it's in. */
+#include "sl_pg_own.h"
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/socket.h>
-#include <time.h>
-#include <unistd.h>
-
-/* A program with tasks doesn't hold the thread for a database call: what's below waits on the reactor, or the blocking pool for connecting. A program without them links none of that,
-   and gets libpq's plain calls. */
-#ifdef SLOPPY_USES_TASKS
-#include <stdatomic.h>
 #include <sys/stat.h>
-#include "tasks.h"
-#endif
 
-/* A statement's first use, and a transaction's `begin`, go in libpq's pipeline mode, with what comes after them in the same round trip. */
-#ifndef LIBPQ_HAS_PIPELINING
-#error "this libpq is older than PostgreSQL 14's, which is the first with the pipeline mode that SQL here needs"
-#endif
-
-#define SL_PG_MAX_PARAMS 256
-
-struct SlPgList;
+/* For size, as nearly all the time of a statement is the server's, and a program with a database has most of this. */
+#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
 
 static void sl_db_reader_forget(SlDbReader **reader) {
     if (*reader) (*reader)->db = NULL;
     *reader = NULL;
 }
 
-typedef struct SlPgDb {
-    int engine; /* 'p', first, so sl_sql.c can tell */
-    PGconn *conn;
-    uint8_t *prepared;
-    int64_t prepared_size;
-    char *params[SL_PG_MAX_PARAMS];
-    char state[6];
-    char *message;
-    char *constraint;
-    int64_t stream;   /* the number of the stream that has this connection, or 0 */
-    int64_t streams;  /* how many there have been, to number the next */
-    bool stream_in_transaction;
-    bool stream_orphaned; /* what has the connection was dropped before it ended, so the next thing to use it ends it first */
-    SlDbReader *reader;   /* the typed stream's, while it's going */
-    /* What holds the connection with a statement of its own, as `import std/dynamicsql`'s query does, and what ends it: when the connection is taken back, or
-       with `closing` when it's closed, and then the holder lets go of this pointer too. NULL for none, as with a typed stream. */
-    void *holder;
-    void (*end_holder)(void *holder, bool closing);
-    PGresult *batch;  /* the stream's rows being read */
-    uint64_t deadline_ns; /* when the next statement is cancelled, from `.timeout(...)`, or 0 */
-    bool timed_out;
-    bool checking; /* in `sl_pg_check`, whose statement isn't cancelled if it's late or stopped: the connection is given up on instead */
-    pid_t pid; /* the process that opened it, the only one that can end it */
-    char *notices; /* what the server said, each ended by a 0, for dynamicsql's `keepNotices`. Only a program that asks has these */
-    size_t notices_used, notices_read, notices_room;
-    struct SlPgList *list;         /* the list of rows being built, see sl_pg_rows_begin */
-    int lengths[SL_PG_MAX_PARAMS]; /* a binary parameter's length */
-    int formats[SL_PG_MAX_PARAMS]; /* 1 for a binary one, which only a list of rows sends, until its statement is over */
-    FILE *trace; /* where `SLOPPY_PG_TRACE` has libpq write what's said on the connection, or NULL */
-    /* What's sent ahead of the next statement, in the same round trip: a transaction's `begin` and `set local`s, and savepoints and their releases. Each ends with
-       a 0. See sl_pg_begin. */
-    char *pending;
-    size_t pending_used, pending_room;
-    bool begin_pending; /* the transaction's `begin` is in `pending`, so the server doesn't know of it yet */
-    bool pipelined;     /* the stream's statement went in pipeline mode, behind what was pending, which is left once it ends */
-} SlPgDb;
-
-typedef struct SlPgRows {
-    PGresult *result;
-} SlPgRows;
-
-/* One per program: the code asking why a connection failed may be in another C file than the code that connected. */
-__attribute__((weak)) _Thread_local char *sl_pg_connect_failure;
-__attribute__((weak)) _Thread_local bool sl_pg_connect_refused; // the last connect's failure was what it was given, before anything was sent
+/* Why this thread's last connect failed, and whether that was for what it was given, before anything was sent. */
+static _Thread_local char *sl_pg_connect_failure;
+static _Thread_local bool sl_pg_connect_refused;
 
 /* An OAuth bearer token given to `Db.connect`, for PostgreSQL 18's OAUTHBEARER. libpq asks for one through a process-wide hook, so each
    connection's token is kept by its PGconn until its handshake ends, and the hook hands libpq a copy, wiped when libpq lets it go. A
    connection given no token gets what libpq would have done anyway. The hook is installed the first time a token is given, so a program
    that never gives one runs libpq unchanged. An older libpq has no hook, and giving it a token fails the connect. */
 #ifdef LIBPQ_HAS_PROMPT_OAUTH_DEVICE
-#include <pthread.h>
 typedef struct SlPgToken {
     PGconn *conn;
     char *token;
     struct SlPgToken *next;
 } SlPgToken;
-__attribute__((weak)) pthread_mutex_t sl_pg_tokens_lock = PTHREAD_MUTEX_INITIALIZER;
-__attribute__((weak)) pthread_once_t sl_pg_hook_once = PTHREAD_ONCE_INIT;
-__attribute__((weak)) SlPgToken *sl_pg_tokens;
-__attribute__((weak)) PQauthDataHook_type sl_pg_next_hook;
+static pthread_mutex_t sl_pg_tokens_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t sl_pg_hook_once = PTHREAD_ONCE_INIT;
+static SlPgToken *sl_pg_tokens;
+static PQauthDataHook_type sl_pg_next_hook;
 
 static void sl_pg_wipe(char *text) {
     if (!text) return;
@@ -183,7 +114,7 @@ static bool sl_pg_token_for(PGconn *conn, const char *token) {
 static void sl_pg_token_done(PGconn *conn) { (void)conn; }
 #endif
 
-static void sl_pg_note(SlPgDb *db, const char *state, const char *message, const char *constraint) {
+void sl_pg_note(SlPgDb *db, const char *state, const char *message, const char *constraint) {
     snprintf(db->state, sizeof db->state, "%s", state ? state : "");
     free(db->message);
     free(db->constraint);
@@ -191,7 +122,7 @@ static void sl_pg_note(SlPgDb *db, const char *state, const char *message, const
     db->constraint = strdup(constraint ? constraint : "");
 }
 
-static void sl_pg_note_result(SlPgDb *db, PGresult *res) {
+void sl_pg_note_result(SlPgDb *db, PGresult *res) {
     const char *message = PQresultErrorField(res, PG_DIAG_MESSAGE_PRIMARY);
     /* As far as anyone needs to know, a cancel sent for a deadline is the server's statement timeout, and it's reported as the server would report one. */
     const char *state = PQresultErrorField(res, PG_DIAG_SQLSTATE);
@@ -257,7 +188,7 @@ static bool sl_pg_send_pending(SlPgDb *db) {
    answers, would otherwise hold whoever's connecting for minutes or for good. */
 #define SL_PG_CONNECT_TIMEOUT "10"
 
-/* The URL's `connect_timeout`, or the default, in ns. 0 is none, and less than 2 s is 2, as libpq has it. */
+/* The URL's `connect_timeout`, or the default, in ns. 0 is none, and less than 2 s is 2, as it is where libpq keeps to it. */
 static uint64_t sl_pg_connect_timeout_ns(PGconn *conn) {
     long seconds = 0;
     PQconninfoOption *info = PQconninfo(conn);
@@ -269,9 +200,9 @@ static uint64_t sl_pg_connect_timeout_ns(PGconn *conn) {
     return (uint64_t)(seconds < 2 ? 2 : seconds) * 1000000000ull;
 }
 
-/* A socket whose handshake has run past `connect_timeout`, which libpq only keeps to in its own blocking connect, where it's driven here. It's shut down, which
-   libpq takes as it takes a server that refused while connecting, and goes on to the URL's next address or host, if there is one, and otherwise as the server
-   having gone. False if this one has been shut down already and still isn't over a second later, to stop waiting on it. */
+/* A socket whose handshake has run past `connect_timeout`, which libpq only keeps to where it does the waiting itself. It's shut down, which libpq takes as it
+   takes a server that refused while connecting, and goes on to the URL's next address or host, if there is one, and otherwise as the server having gone. False if
+   this one has been shut down already and still isn't over a second later, to stop waiting on it. */
 static bool sl_pg_late(int fd, bool *shut, uint64_t *deadline, uint64_t now) {
     if (*shut) return false;
     shutdown(fd, SHUT_RDWR);
@@ -280,83 +211,83 @@ static bool sl_pg_late(int fd, bool *shut, uint64_t *deadline, uint64_t now) {
     return true;
 }
 
-static PGresult *sl_pg_gather(SlPgDb *db, int sent, int statements);
-
-#ifdef SLOPPY_USES_TASKS
-
 /* How long the server gets to answer a cancel before the connection is given up on, as one that's gone quiet can take for ever. */
 #define SL_PG_CANCEL_GRACE_NS 5000000000ull
-/* How long it waits on the socket before looking again. TLS can hold data already read, which the socket says nothing about. */
-#define SL_PG_LOOK_AGAIN_NS 100000000ull
-/* How long a result that's arriving without a pause is read before the other tasks get a turn. */
-#define SL_PG_SLICE_NS 1000000ull
-
-typedef struct SlPgCancel {
-    PGcancel *cancel;
-    _Atomic int state; /* 1 once it's been sent, and 2 once nobody's waiting to hear that, so whichever comes second frees this */
-} SlPgCancel;
-
 /* How long after a cancel the next is sent, if the statement hasn't answered, doubling each time up to 16 times this. The server only acts on a cancel while it's
    running a statement: one that comes while it's still reading the statement, as a large list of rows takes a while to read, is dropped. */
 #define SL_PG_CANCEL_AGAIN_NS 10000000ull
 
-typedef struct SlPgWait {
-    bool cancelling;
-    SlDefer held; /* what being cancelled goes back to, once the statement has been taken care of */
-    SlPgCancel *sending; /* the cancel last sent, which at most one is at a time */
-    uint64_t give_up;
-    uint64_t again; /* when another cancel is sent, if the statement still hasn't answered */
-    int sent;       /* how many have been */
-    int fd;
-} SlPgWait;
+/* A cancel on its way, which is its thread's alone. */
+typedef struct SlPgCancel {
+    PGcancel *cancel;
+    int arrived; /* the end of a pipe to write to, for who waits at the other */
+} SlPgCancel;
 
-/* PQcancel opens a connection of its own and waits for it, and it's safe on any thread. It returns once the server has closed that connection, which it does after
-   it has signalled the statement's process, so from then on the cancel can't land on a later statement. */
-static void sl_pg_send_cancel(void *arg) {
+/* PQcancel opens a connection of its own and waits for it, for minutes if the server's gone. It returns once the server has closed that connection, which it does
+   after it has signalled the statement's process, so from then on the cancel can't land on a later statement. */
+static void *sl_pg_send_cancel(void *arg) {
     SlPgCancel *sending = arg;
     char why[256];
     PQcancel(sending->cancel, why, sizeof why);
     PQfreeCancel(sending->cancel);
-    if (atomic_exchange(&sending->state, 1) == 2) free(sending);
+    (void)!write(sending->arrived, "", 1);
+    close(sending->arrived);
+    free(sending);
+    return NULL;
 }
 
-/* Whether the cancel last sent has got there, and lets go of it if it has. */
-static bool sl_pg_cancel_arrived(SlPgWait *wait) {
+/* Whether the cancel last sent has got there, waiting for at most `ns` to hear it. Only reading the pipe tells, as SL_READY can come too soon. */
+static bool sl_pg_cancel_arrived(SlPgWait *wait, int64_t ns) {
+    char said;
     if (!wait->sending) return true;
-    if (atomic_load(&wait->sending->state) == 0) return false;
-    if (atomic_exchange(&wait->sending->state, 2) == 1) free(wait->sending);
-    wait->sending = NULL;
+    if (sl_wait_fd(wait->arrived, SL_TO_READ | SL_ANYWAY, ns) != SL_READY || read(wait->arrived, &said, 1) < 0) return false;
+    close(wait->arrived);
+    wait->sending = false;
     return true;
 }
 
-/* Sends a cancel, unless the last one is still on its way. */
+/* Sends a cancel, unless the last one is still on its way. It goes on a thread of its own, which takes no signals: not the program's, and not the one for writing
+   to a pipe that nobody reads any more. */
 static void sl_pg_cancel_again(SlPgDb *db, SlPgWait *wait) {
     const uint64_t now = sl_now_ns();
-    if (!sl_pg_cancel_arrived(wait)) {
+    if (!sl_pg_cancel_arrived(wait, 0)) {
         wait->again = now + 1000000ull;
         return;
     }
     wait->again = now + (SL_PG_CANCEL_AGAIN_NS << (wait->sent < 4 ? wait->sent : 4));
     wait->sent++;
     PGcancel *cancel = PQgetCancel(db->conn);
-    if (!cancel) return;
-    wait->sending = calloc(1, sizeof *wait->sending);
-    if (!wait->sending) abort();
-    wait->sending->cancel = cancel;
-    sl_blocking_detached(sl_pg_send_cancel, wait->sending);
+    int ends[2];
+    if (!cancel || pipe(ends) != 0) {
+        PQfreeCancel(cancel);
+        return;
+    }
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[1], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[0], F_SETFL, O_NONBLOCK);
+    SlPgCancel *sending = malloc(sizeof *sending);
+    if (!sending) abort();
+    *sending = (SlPgCancel){cancel, ends[1]};
+    wait->arrived = ends[0];
+    wait->sending = true;
+    sigset_t all, before;
+    sigfillset(&all);
+    pthread_sigmask(SIG_SETMASK, &all, &before);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, sl_pg_send_cancel, sending) == 0) pthread_detach(thread);
+    else sl_pg_send_cancel(sending);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
 }
 
-/* The task carries on as if it were in a `defer` until the server has said what became of the statement, so that the connection stays usable. `sl_pg_ready` sends the
-   cancel again until the statement answers, and `sl_pg_wait_end` puts things back. */
-static void sl_pg_begin_cancel(SlPgDb *db, SlPgWait *wait) {
+/* From here on what waits goes on until the server has said what became of the statement, whether or not the task is cancelled, so that the connection stays
+   usable. `sl_pg_ready` sends the cancel again until the statement answers, and `sl_pg_wait_end` is called once it has. */
+void sl_pg_begin_cancel(SlPgDb *db, SlPgWait *wait) {
     if (wait->cancelling) return;
     wait->cancelling = true;
-    wait->held = sl_defer_begin();
     wait->give_up = sl_now_ns() + SL_PG_CANCEL_GRACE_NS;
-    wait->fd = PQsocket(db->conn);
     /* A check's connection isn't kept once it's late, so there's nothing to keep usable, and a server that's gone quiet isn't waited on to hear a cancel. */
     if (db->checking) {
-        shutdown(wait->fd, SHUT_RDWR);
+        shutdown(PQsocket(db->conn), SHUT_RDWR);
         return;
     }
     sl_pg_cancel_again(db, wait);
@@ -364,19 +295,17 @@ static void sl_pg_begin_cancel(SlPgDb *db, SlPgWait *wait) {
 
 /* A statement can finish while a cancel is on its way, which would then hit the next statement, so the next isn't sent until it has arrived, when the server
    ignores it, as nothing's running. One that hasn't arrived in the grace period never will, and rather than risk it, the connection is given up on. */
-static void sl_pg_wait_end(SlPgWait *wait) {
+void sl_pg_wait_end(SlPgDb *db, SlPgWait *wait) {
     if (!wait->cancelling) return;
     wait->cancelling = false;
-    while (!sl_pg_cancel_arrived(wait) && sl_now_ns() < wait->give_up) sl_sleep_ms(1);
-    if (wait->sending) {
-        if (atomic_exchange(&wait->sending->state, 2) == 1) {
-            free(wait->sending);
-        } else {
-            shutdown(wait->fd, SHUT_RDWR);
-        }
-        wait->sending = NULL;
+    for (;;) {
+        const uint64_t now = sl_now_ns();
+        if (sl_pg_cancel_arrived(wait, now < wait->give_up ? (int64_t)(wait->give_up - now) : 0)) return;
+        if (now >= wait->give_up) break;
     }
-    sl_defer_end(wait->held);
+    close(wait->arrived);
+    wait->sending = false;
+    shutdown(PQsocket(db->conn), SHUT_RDWR);
 }
 
 /* What a deadline or a cancel needs now. A deadline that's passed is a cancel once the whole statement has been sent, since the server would drop one before then,
@@ -404,63 +333,46 @@ static bool sl_pg_keep_time(SlPgDb *db, SlPgWait *wait, bool sending, uint64_t n
     return true;
 }
 
-/* Waits until libpq has a result or the end of them, sending what it has yet to send. False if the connection's gone; PQgetResult then says why. The reactor only
-   says when something changes, and PQconsumeInput may not have read everything, so it asks once more before waiting.
+/* Waits until libpq has a result or the end of them, sending what it has yet to send. False if the connection's gone; PQgetResult then says why.
 
    It reads only when there's something to read. A statement that's just been sent has no answer yet, and the end of its results is usually in what was read with
-   them, so reading first each time was two reads that found nothing for every one that did. Over TLS it reads each time, as it did: OpenSSL can hold what it has
-   read from the socket and libpq hasn't taken yet, which the socket says nothing about, so the reactor would never wake for it. A wait that runs out reads too. */
-static bool sl_pg_ready(SlPgDb *db, SlPgWait *wait) {
+   them, so reading first each time would be two reads that find nothing for every one that does. Over TLS it does read each time, for what OpenSSL can hold: see
+   SL_PG_LOOK_AGAIN_NS. While there's more to send it waits to read too, as a server that's writing until this side reads takes no more. */
+bool sl_pg_ready(SlPgDb *db, SlPgWait *wait) {
     PGconn *conn = db->conn;
     const int fd = PQsocket(conn);
     const bool tls = PQsslInUse(conn);
-    uint64_t reading_since = 0;
     bool readable = false;
     for (;;) {
         const int unsent = PQflush(conn);
         if (unsent < 0) return false;
         if (unsent == 0 && !PQisBusy(conn)) return true;
         if (readable || tls) {
-            readable = false;
             if (!PQconsumeInput(conn)) return false;
             if (unsent == 0 && !PQisBusy(conn)) return true;
         }
-        /* Looked at on every turn, as one that's still sending may never find the socket idle. */
-        uint64_t wake = UINT64_MAX;
-        if ((db->deadline_ns || wait->cancelling) && !sl_pg_keep_time(db, wait, unsent != 0, sl_now_ns(), &wake)) {
-            shutdown(fd, SHUT_RDWR);
-            return false;
-        }
-        struct pollfd there = {.fd = fd, .events = (short)(unsent ? POLLIN | POLLOUT : POLLIN)};
-        if (poll(&there, 1, 0) > 0) {
-            /* Anything but room to write is something to read, or the connection ending, which reading finds out. */
-            readable = (there.revents & ~POLLOUT) != 0;
-            /* A server that's sending many rows flat out never leaves the socket empty, so the other tasks get a turn for each millisecond of it. */
+        uint64_t left = SL_PG_LOOK_AGAIN_NS;
+        if (db->deadline_ns || wait->cancelling) {
             const uint64_t now = sl_now_ns();
-            if (!reading_since) reading_since = now;
-            if (now - reading_since < SL_PG_SLICE_NS) continue;
-            reading_since = 0;
-            sl_yield();
-            if (sl_unwinding) sl_pg_begin_cancel(db, wait);
-            continue;
+            uint64_t next = now + left;
+            if (!sl_pg_keep_time(db, wait, unsent != 0, now, &next)) {
+                shutdown(fd, SHUT_RDWR);
+                return false;
+            }
+            left = next > now ? next - now : 0;
         }
-        reading_since = 0;
-        const uint64_t now = sl_now_ns();
-        if (now + SL_PG_LOOK_AGAIN_NS < wake) wake = now + SL_PG_LOOK_AGAIN_NS;
-        const SlFdWait waited = sl_fd_wait(fd, unsent != 0, wake);
-        if (waited == SL_FD_CANCELLED) sl_pg_begin_cancel(db, wait);
-        /* Woken for the socket while only waiting to read: there's something there, and no need to ask. Once the wait has run out, it's read anyway. */
-        readable = waited != SL_FD_CANCELLED && unsent == 0;
+        const int what = (unsent ? SL_TO_READ | SL_TO_WRITE : SL_TO_READ) | (wait->cancelling ? SL_ANYWAY : 0);
+        readable = sl_wait_fd(fd, what, (int64_t)left) != SL_CANCELLED;
+        if (!readable) {
+            db->stopped = true;
+            sl_pg_begin_cancel(db, wait);
+        }
     }
 }
 
-/* Waits until more of a COPY's rows can be read. As with `sl_pg_ready`, the reactor only says when something changes and PQconsumeInput
-   may not have read everything, so it looks first. Otherwise a server that has stopped writing until this side reads would only be read
-   each time the wait runs out (SL_PG_LOOK_AGAIN_NS), a buffer at a time. */
-static SlFdWait sl_pg_copy_wait(PGconn *conn) {
-    struct pollfd there = {.fd = PQsocket(conn), .events = POLLIN};
-    if (poll(&there, 1, 0) > 0) return SL_FD_READY;
-    return sl_fd_wait(PQsocket(conn), false, sl_now_ns() + SL_PG_LOOK_AGAIN_NS);
+/* Waits until more of a COPY's rows can be read. */
+SlWaited sl_pg_copy_wait(PGconn *conn, bool anyway) {
+    return sl_wait_fd(PQsocket(conn), SL_TO_READ | (anyway ? SL_ANYWAY : 0), SL_PG_LOOK_AGAIN_NS);
 }
 
 /* Nothing here has anywhere to put COPY's rows: they're read and dropped. One that wants to be sent some is told there's none. */
@@ -471,16 +383,13 @@ static void sl_pg_past_copy(SlPgDb *db, SlPgWait *wait) {
         if (row) PQfreemem(row);
         if (got < 0) return;
         if (got > 0) continue;
-        if (sl_pg_copy_wait(db->conn) == SL_FD_CANCELLED) sl_pg_begin_cancel(db, wait);
+        if (sl_pg_copy_wait(db->conn, wait->cancelling) == SL_CANCELLED) {
+            db->stopped = true;
+            sl_pg_begin_cancel(db, wait);
+        }
         if (!PQconsumeInput(db->conn)) return;
     }
 }
-
-static PGresult *sl_pg_collect(SlPgDb *db, int sent) { return sl_pg_gather(db, sent, 0); }
-
-static PGresult *sl_pg_send_text(SlPgDb *db, const char *text) { return sl_pg_collect(db, PQsendQuery(db->conn, text)); }
-static PGresult *sl_pg_send_params(SlPgDb *db, const char *text, int count, const char *const *params) { return sl_pg_collect(db, PQsendQueryParams(db->conn, text, count, NULL, params, NULL, NULL, 0)); }
-static PGresult *sl_pg_exec_prepared(SlPgDb *db, const char *name, int count, const char *const *params, const int *lengths, const int *formats) { return sl_pg_collect(db, PQsendQueryPrepared(db->conn, name, count, params, lengths, formats, 0)); }
 
 typedef struct SlPgStart {
     const char *const *keys, *const *values;
@@ -492,16 +401,15 @@ static void sl_pg_start(void *arg) {
     start->conn = PQconnectStartParams(start->keys, start->values, 1);
 }
 
-/* The handshake is libpq's non-blocking one, on the reactor, so a connection never holds the thread. Name lookup is the system's and can wait,
-   and libpq does it as it starts, so starting goes to the blocking pool, as `net`'s lookups do. A second host in the URL is only looked up if
-   the first fails, and that's done here. libpq can move to another socket on the way, as OAuth's discovery does when it connects again, so
-   the socket to wait on is asked for each time, and told apart by its inode, since a new socket can have the old one's number. Each socket
-   has `connect_timeout`, as `sl_pg_late` says. */
+/* libpq connects a step at a time without waiting, and what it needs the socket for next is waited for here. A name is looked up by the system, which takes as long
+   as it takes, and libpq asks as it starts, so starting is a call that blocks. A second host in the URL is only looked up if the first fails, in a step that then
+   holds the thread. libpq can move to another socket on the way, as OAuth's discovery does when it connects again, so the socket to wait on is asked for each
+   time, and told apart by its inode, since a new socket can have the old one's number. Each socket has `connect_timeout`, as `sl_pg_late` says. */
 static PGconn *sl_pg_open_conn(const char *const *keys, const char *const *values, const char *oauth_token, bool *timed_out) {
     SlPgStart start = {keys, values, NULL};
-    sl_blocking_fs(sl_pg_start, &start);
+    const bool stopped = !sl_wait_call(sl_pg_start, &start);
     PGconn *conn = start.conn;
-    if (!conn) return NULL;
+    if (!conn || stopped) return conn;
     if (!sl_pg_token_for(conn, oauth_token)) {
         PQfinish(conn);
         return NULL;
@@ -517,133 +425,15 @@ static PGconn *sl_pg_open_conn(const char *const *keys, const char *const *value
         struct stat seen;
         if (now < 0 || fstat(now, &seen) != 0) break;
         if (now != fd || seen.st_ino != ino) {
-            if (fd >= 0) sl_fd_forget(fd);
             fd = now;
             ino = seen.st_ino;
-            sl_fd_register(fd);
             deadline = limit ? sl_now_ns() + limit : 0;
             shut = false;
         }
-        /* The reactor is edge-triggered, and libpq can ask to write twice in a row, as the connect completes and then to send the startup
-           packet, with the socket writable all along. So what's ready now isn't waited for. */
-        const bool writing = status == PGRES_POLLING_WRITING;
-        struct pollfd there = {.fd = fd, .events = writing ? POLLOUT : POLLIN};
-        const bool ready = poll(&there, 1, 0) > 0 && (there.revents & (there.events | POLLERR | POLLHUP));
-        if (!ready) {
-            const SlFdWait waited = sl_fd_wait(fd, writing, deadline);
-            if (waited == SL_FD_CANCELLED) break;
-            if (waited == SL_FD_TIMEOUT && deadline && sl_now_ns() >= deadline) {
-                *timed_out = true;
-                if (!sl_pg_late(fd, &shut, &deadline, sl_now_ns())) break;
-            }
-        }
-        status = PQconnectPoll(conn);
-    }
-    sl_pg_token_done(conn);
-    const int last = PQsocket(conn);
-    struct stat seen;
-    if (last >= 0 && (last != fd || (fstat(last, &seen) == 0 && seen.st_ino != ino))) {
-        if (fd >= 0) sl_fd_forget(fd);
-        sl_fd_register(last);
-    }
-    return conn;
-}
-
-/* On the reactor from here on, and nothing it does waits for a full socket. The handshake above has already registered it. */
-static void sl_pg_opened(PGconn *conn) { PQsetnonblocking(conn, 1); }
-
-static void sl_pg_closing(PGconn *conn) {
-    const int fd = PQsocket(conn);
-    if (fd >= 0) sl_fd_forget(fd);
-}
-
-#else
-
-uint64_t sl_now_ns(void); /* tasks.h has it too, which this is made without */
-
-/* Without tasks, PQgetResult waits by itself, and a cancel is sent and waited for there and then. Sending a statement waits until it's all gone, so a cancel always
-   comes after that, but the server may still be reading it, and drops a cancel then. So it's sent again, as with tasks, until the statement answers. */
-#define SL_PG_CANCEL_GRACE_NS 5000000000ull
-#define SL_PG_CANCEL_AGAIN_NS 10000000ull
-typedef struct SlPgWait {
-    bool cancelling;
-    uint64_t give_up, again;
-    int sent;
-} SlPgWait;
-static void sl_pg_begin_cancel(SlPgDb *db, SlPgWait *wait);
-static void sl_pg_cancel_again(SlPgDb *db, SlPgWait *wait);
-
-/* Only a deadline needs watching the socket: without one, PQgetResult can wait however long it takes. */
-static bool sl_pg_ready(SlPgDb *db, SlPgWait *wait) {
-    if (!db->deadline_ns) return true;
-    for (;;) {
-        if (!PQconsumeInput(db->conn)) return false;
-        if (!PQisBusy(db->conn)) return true;
-        const uint64_t now = sl_now_ns();
-        if (!wait->cancelling && now >= db->deadline_ns) {
-            db->timed_out = true;
-            sl_pg_begin_cancel(db, wait);
-            continue;
-        }
-        uint64_t wake = db->deadline_ns;
-        if (wait->cancelling) {
-            if (now > wait->give_up) {
-                shutdown(PQsocket(db->conn), SHUT_RDWR);
-                return false;
-            }
-            if (!db->checking && now >= wait->again) sl_pg_cancel_again(db, wait);
-            wake = db->checking || wait->give_up < wait->again ? wait->give_up : wait->again;
-        }
-        struct pollfd there = {.fd = PQsocket(db->conn), .events = POLLIN};
-        (void)poll(&there, 1, wake > now ? (int)((wake - now + 999999) / 1000000) : 0);
-    }
-}
-
-/* Without tasks the connection blocks, so a COPY's rows are read as they come. */
-static void sl_pg_past_copy(SlPgDb *db, SlPgWait *wait) {
-    (void)wait;
-    for (;;) {
-        char *row = NULL;
-        const int got = PQgetCopyData(db->conn, &row, 0);
-        if (row) PQfreemem(row);
-        if (got < 0) return;
-    }
-}
-
-static PGresult *sl_pg_collect(SlPgDb *db, int sent) { return sl_pg_gather(db, sent, 0); }
-
-/* Not PQexec, which leaves a COPY going for its caller, and nothing here has rows to send one. */
-static PGresult *sl_pg_send_text(SlPgDb *db, const char *text) { return sl_pg_collect(db, PQsendQuery(db->conn, text)); }
-static PGresult *sl_pg_send_params(SlPgDb *db, const char *text, int count, const char *const *params) { return PQexecParams(db->conn, text, count, NULL, params, NULL, NULL, 0); }
-static PGresult *sl_pg_exec_prepared(SlPgDb *db, const char *name, int count, const char *const *params, const int *lengths, const int *formats) {
-    if (!db->deadline_ns) return PQexecPrepared(db->conn, name, count, params, lengths, formats, 0);
-    return sl_pg_collect(db, PQsendQueryPrepared(db->conn, name, count, params, lengths, formats, 0));
-}
-
-/* Without a token it's libpq's blocking connect, which keeps to `connect_timeout` itself. A token has to be kept for its PGconn before the handshake, so that's
-   libpq's non-blocking one, waited on with poll, with `connect_timeout` for each socket as with tasks. */
-static PGconn *sl_pg_open_conn(const char *const *keys, const char *const *values, const char *oauth_token, bool *timed_out) {
-    if (!oauth_token || !*oauth_token) return PQconnectdbParams(keys, values, 1);
-    PGconn *conn = PQconnectStartParams(keys, values, 1);
-    if (!conn) return NULL;
-    if (!sl_pg_token_for(conn, oauth_token)) {
-        PQfinish(conn);
-        return NULL;
-    }
-    const uint64_t limit = sl_pg_connect_timeout_ns(conn);
-    uint64_t deadline = 0;
-    bool shut = false;
-    int fd = -1;
-    PostgresPollingStatusType status = PGRES_POLLING_WRITING;
-    while (status != PGRES_POLLING_OK && status != PGRES_POLLING_FAILED && PQsocket(conn) >= 0) {
-        if (PQsocket(conn) != fd) {
-            fd = PQsocket(conn);
-            deadline = limit ? sl_now_ns() + limit : 0;
-            shut = false;
-        }
-        struct pollfd there = {.fd = fd, .events = status == PGRES_POLLING_WRITING ? POLLOUT : POLLIN};
-        const uint64_t now = sl_now_ns(), ms = deadline > now ? (deadline - now + 999999) / 1000000 : 0;
-        if (poll(&there, 1, !deadline ? -1 : ms > INT32_MAX ? INT32_MAX : (int)ms) == 0 && deadline && sl_now_ns() >= deadline) {
+        const uint64_t at = deadline ? sl_now_ns() : 0;
+        const SlWaited waited = sl_wait_fd(fd, status == PGRES_POLLING_WRITING ? SL_TO_WRITE : SL_TO_READ, !deadline ? -1 : deadline > at ? (int64_t)(deadline - at) : 0);
+        if (waited == SL_CANCELLED) break;
+        if (waited == SL_TIMED_OUT) {
             *timed_out = true;
             if (!sl_pg_late(fd, &shut, &deadline, sl_now_ns())) break;
         }
@@ -652,37 +442,10 @@ static PGconn *sl_pg_open_conn(const char *const *keys, const char *const *value
     sl_pg_token_done(conn);
     return conn;
 }
-static void sl_pg_opened(PGconn *conn) { (void)conn; }
-static void sl_pg_closing(PGconn *conn) { (void)conn; }
-
-/* PQcancel returns once the server has signalled the statement's process, so no cancel is ever left on its way to land on a later statement. */
-static void sl_pg_cancel_again(SlPgDb *db, SlPgWait *wait) {
-    wait->again = sl_now_ns() + (SL_PG_CANCEL_AGAIN_NS << (wait->sent < 4 ? wait->sent : 4));
-    wait->sent++;
-    PGcancel *cancel = PQgetCancel(db->conn);
-    if (!cancel) return;
-    char why[256];
-    PQcancel(cancel, why, sizeof why);
-    PQfreeCancel(cancel);
-}
-
-static void sl_pg_begin_cancel(SlPgDb *db, SlPgWait *wait) {
-    if (wait->cancelling) return;
-    wait->cancelling = true;
-    wait->give_up = sl_now_ns() + SL_PG_CANCEL_GRACE_NS;
-    if (db->checking) {
-        shutdown(PQsocket(db->conn), SHUT_RDWR);
-        return;
-    }
-    sl_pg_cancel_again(db, wait);
-}
-static void sl_pg_wait_end(SlPgWait *wait) { wait->cancelling = false; }
-
-#endif
 
 /* What PQexec gives, from what a PQsend... started, watching for a deadline: the first failure, or the last result. A COPY's rows are read and dropped, and one
-   that wants rows is told there are none, with or without tasks: only the wait differs. In pipeline mode, `statements` says how far: -1 is to the end of the
-   round trip, which leaves the pipeline, and a count is to the end of that many statements' results, unless one fails, when it's to the end of the round trip too. */
+   that wants rows is told there are none. In pipeline mode, `statements` says how far: -1 is to the end of the round trip, which leaves the pipeline, and a count
+   is to the end of that many statements' results, unless one fails, when it's to the end of the round trip too. */
 static PGresult *sl_pg_gather(SlPgDb *db, int sent, int statements) {
     PGresult *kept = NULL;
     const bool pipelined = statements != 0;
@@ -726,7 +489,7 @@ static PGresult *sl_pg_gather(SlPgDb *db, int sent, int statements) {
             if (status == PGRES_COPY_IN) PQputCopyEnd(db->conn, "there's nothing here to send a COPY's data");
             if (PQstatus(db->conn) == CONNECTION_BAD) break;
         }
-        sl_pg_wait_end(&wait);
+        sl_pg_wait_end(db, &wait);
     }
     if (pipelined && !stopped) sl_pg_unpipeline(db);
     /* A connection that's gone doesn't always have a result to say so, and the last good one mustn't be taken for the answer. */
@@ -735,6 +498,12 @@ static PGresult *sl_pg_gather(SlPgDb *db, int sent, int statements) {
         kept = PQmakeEmptyPGresult(db->conn, PGRES_FATAL_ERROR);
     }
     return kept;
+}
+
+PGresult *sl_pg_collect(SlPgDb *db, int sent) { return sl_pg_gather(db, sent, 0); }
+static PGresult *sl_pg_send_text(SlPgDb *db, const char *text) { return sl_pg_collect(db, PQsendQuery(db->conn, text)); }
+static PGresult *sl_pg_send_params(SlPgDb *db, const char *text, int count, const char *const *params) {
+    return sl_pg_collect(db, PQsendQueryParams(db->conn, text, count, NULL, params, NULL, NULL, 0));
 }
 
 /* Whether the session's zone is a zone's name, of letters, digits, `/`, `_`, `+` and `-`, so it's one `-c` option and nothing more. */
@@ -746,7 +515,7 @@ static bool sl_pg_time_zone_fits(const char *zone) {
 /* The timeouts, in ms or 0 for none, go as `-c` options after any the URL has. A `zone` that isn't "" goes as `-c TimeZone=` before them, so a
    `TimeZone` the URL sets is the one the session has. An empty `application_name` is left to the URL. An OAuth token, or "" for none, is given to libpq
    when the server asks for one. */
-static SlPgDb *sl_pg_connect(const char *url, int64_t statement_ms, int64_t lock_ms, int64_t idle_ms, const char *application_name, const char *oauth_token, const char *zone) {
+SlPgDb *sl_pg_connect(const char *url, int64_t statement_ms, int64_t lock_ms, int64_t idle_ms, const char *application_name, const char *oauth_token, const char *zone) {
     char *merged = NULL;
     sl_pg_connect_refused = false;
     if (*zone && !sl_pg_time_zone_fits(zone)) {
@@ -793,12 +562,11 @@ static SlPgDb *sl_pg_connect(const char *url, int64_t statement_ms, int64_t lock
         } else {
             sl_pg_connect_failure = strdup(PQerrorMessage(conn));
         }
-        sl_pg_closing(conn);
         PQfinish(conn);
         return NULL;
     }
     PQsetNoticeProcessor(conn, sl_pg_ignore_notice, NULL);
-    sl_pg_opened(conn);
+    PQsetnonblocking(conn, 1); /* so sending doesn't wait for the server either */
     SlPgDb *db = calloc(1, sizeof(SlPgDb));
     db->engine = 'p';
     db->conn = conn;
@@ -816,21 +584,18 @@ static SlPgDb *sl_pg_connect(const char *url, int64_t statement_ms, int64_t lock
     return db;
 }
 
-static const char *sl_pg_connect_error(void) { return sl_pg_connect_failure ? sl_pg_connect_failure : ""; }
+const char *sl_pg_connect_error(void) { return sl_pg_connect_failure ? sl_pg_connect_failure : ""; }
 /* `22023` for what was refused before anything was sent, as a session's zone that isn't a zone's name, and otherwise `08000`. */
-static const char *sl_pg_connect_state(void) { return sl_pg_connect_refused ? "22023" : "08000"; }
+const char *sl_pg_connect_state(void) { return sl_pg_connect_refused ? "22023" : "08000"; }
 
 /* Called by a `Db`'s last release as well as `close`, so it never waits: the server ends a transaction or stream that's still going, rolling back when the
    connection goes. One a forked worker inherited is its parent's, so it's only freed there, as `sl_pg_abandon` says. */
-static void sl_pg_close(SlPgDb *db) {
+void sl_pg_close(SlPgDb *db) {
     /* A query still holding it is told, without waiting, and forgets this connection. */
     if (db->holder) db->end_holder(db->holder, true);
     sl_db_reader_forget(&db->reader);
     PQclear(db->batch);
-    if (db->conn && db->pid == getpid()) {
-        sl_pg_closing(db->conn);
-        PQfinish(db->conn);
-    }
+    if (db->conn && db->pid == getpid()) PQfinish(db->conn);
     if (db->trace) fclose(db->trace);
     for (int i = 0; i < SL_PG_MAX_PARAMS; i++) free(db->params[i]);
     free(db->prepared);
@@ -841,22 +606,23 @@ static void sl_pg_close(SlPgDb *db) {
     free(db);
 }
 
-static const char *sl_pg_error_state(SlPgDb *db) { return db->state; }
-static const char *sl_pg_error_message(SlPgDb *db) { return db->message ? db->message : ""; }
-static const char *sl_pg_error_constraint(SlPgDb *db) { return db->constraint ? db->constraint : ""; }
+const char *sl_pg_error_state(SlPgDb *db) { return db->state; }
+const char *sl_pg_error_message(SlPgDb *db) { return db->message ? db->message : ""; }
+const char *sl_pg_error_constraint(SlPgDb *db) { return db->constraint ? db->constraint : ""; }
+/* The state as a statement's violations are told apart by: 23001, `restrict_violation`, which PostgreSQL 18 is said to send for a foreign key
+   with `on delete restrict` or `on update restrict`, is a foreign key's 23503. Here rather than in each statement, which stays one comparison. */
+const char *sl_pg_error_violation_state(SlPgDb *db) { return strcmp(db->state, "23001") == 0 ? "23503" : db->state; }
 
-static void sl_pg_param(SlPgDb *db, int64_t index, const char *value) {
+void sl_pg_param(SlPgDb *db, int64_t index, const char *value) {
     /* The compiler refuses a query with more, so only C that goes around it gets here. */
     if (index < 0 || index >= SL_PG_MAX_PARAMS) sl_panic("SQL", "a query can send at most 256 parameters");
     free(db->params[index]);
     db->params[index] = value ? strdup(value) : NULL;
 }
 
-static void sl_pg_stream_close(SlPgDb *db, int64_t stream);
-
 /* A connection has one statement going at a time, and a stream keeps its own going until it's read to the end or closed. One whose reader was dropped
    is ended here first, since ending it meant waiting, which a release can't do. */
-static bool sl_pg_streaming(SlPgDb *db) {
+bool sl_pg_streaming(SlPgDb *db) {
     if (db->stream && db->stream_orphaned) sl_pg_stream_close(db, 0);
     if (!db->stream) return false;
     sl_pg_note(db, "SL003", "a stream on this connection hasn't been read to the end or closed, and a connection runs one statement at a time", NULL);
@@ -891,7 +657,7 @@ static bool sl_pg_exec(SlPgDb *db, const char *text) {
 
 /* Sends what's pending now, on its own, for a statement that can't take it along, as `import std/dynamicsql`'s can't. NULL if it went well, or if there was nothing,
    and otherwise what failed. */
-static PGresult *sl_pg_settle(SlPgDb *db) {
+PGresult *sl_pg_settle(SlPgDb *db) {
     char *joined = sl_pg_joined(db, NULL);
     if (!joined) return NULL;
     PGresult *res = sl_pg_send_text(db, joined);
@@ -902,13 +668,13 @@ static PGresult *sl_pg_settle(SlPgDb *db) {
 }
 
 /* What the server will say of the transaction once it's heard what's pending: one whose `begin` hasn't gone yet is open. */
-static PGTransactionStatusType sl_pg_transaction_status(SlPgDb *db) { return db->begin_pending ? PQTRANS_INTRANS : PQtransactionStatus(db->conn); }
+PGTransactionStatusType sl_pg_transaction_status(SlPgDb *db) { return db->begin_pending ? PQTRANS_INTRANS : PQtransactionStatus(db->conn); }
 
-static bool sl_pg_in_transaction(SlPgDb *db) { return sl_pg_transaction_status(db) != PQTRANS_IDLE; }
+bool sl_pg_in_transaction(SlPgDb *db) { return sl_pg_transaction_status(db) != PQTRANS_IDLE; }
 
 /* A `begin` that's still pending had no statement after it, so there's nothing to commit, and what else is pending is savepoints' releases, which committing does
    anyway. After a statement has failed, `commit` would be a rollback that reports success, so it isn't sent. */
-static bool sl_pg_commit(SlPgDb *db) {
+bool sl_pg_commit(SlPgDb *db) {
     const bool begun = !db->begin_pending;
     sl_pg_forget_pending(db);
     if (!begun) return true;
@@ -919,9 +685,8 @@ static bool sl_pg_commit(SlPgDb *db) {
     return sl_pg_exec(db, "commit");
 }
 
-/* A savepoint waits for the next statement too, unless a failed statement has left the transaction refusing all but a rollback, when it's sent now to be refused,
-   as it always was. */
-static bool sl_pg_savepoint(SlPgDb *db) {
+/* A savepoint waits for the next statement too, unless a failed statement has left the transaction refusing all but a rollback, when it's sent now to be refused. */
+bool sl_pg_savepoint(SlPgDb *db) {
     if (sl_pg_streaming(db)) return false;
     if (sl_pg_transaction_status(db) == PQTRANS_INERROR) return sl_pg_exec(db, "savepoint sloppy_tx");
     sl_pg_defer(db, "savepoint sloppy_tx");
@@ -930,7 +695,7 @@ static bool sl_pg_savepoint(SlPgDb *db) {
 
 /* A savepoint still pending is dropped. Otherwise its release waits for the next statement or the commit, unless the transaction has failed, which the release says
    now. */
-static bool sl_pg_release(SlPgDb *db) {
+bool sl_pg_release(SlPgDb *db) {
     if (sl_pg_streaming(db)) return false;
     if (sl_pg_unpend(db, "savepoint sloppy_tx")) return true;
     if (sl_pg_transaction_status(db) == PQTRANS_INERROR) return sl_pg_exec(db, "release sloppy_tx");
@@ -941,7 +706,7 @@ static bool sl_pg_release(SlPgDb *db) {
 /* Undoes the transaction, or with `nested` the savepoint it's in, and lets go of it. What hasn't reached the server is dropped instead. Failures are ignored: they mean
    the connection is gone, or there's nothing left to undo. A stream that's still going is cancelled, where closing it inside a transaction would read the rest:
    what it did is undone either way. */
-static void sl_pg_rollback(SlPgDb *db, bool nested) {
+void sl_pg_rollback(SlPgDb *db, bool nested) {
     if (db->stream && !db->holder) db->stream_in_transaction = false;
     sl_pg_stream_close(db, 0);
     /* A stream outside a transaction looks like one to libpq while it's going, and once it's ended there's nothing to undo. */
@@ -987,7 +752,7 @@ static PGresult *sl_pg_prepare_trip(SlPgDb *db, const char *name, const char *te
 /* Runs prepared `name` with the parameters set, behind what's pending in the same round trip, if anything is. */
 static PGresult *sl_pg_run_trip(SlPgDb *db, const char *name, int count) {
     const char *const *params = (const char *const *)db->params;
-    if (!db->pending_used) return sl_pg_exec_prepared(db, name, count, params, db->lengths, db->formats);
+    if (!db->pending_used) return sl_pg_collect(db, PQsendQueryPrepared(db->conn, name, count, params, db->lengths, db->formats, 0));
     if (!PQenterPipelineMode(db->conn)) return sl_pg_collect(db, 0);
     const bool sent = sl_pg_send_pending(db) && PQsendQueryPrepared(db->conn, name, count, params, db->lengths, db->formats, 0);
     return sl_pg_trip_end(db, sent);
@@ -1053,10 +818,8 @@ static SlPgRows *sl_pg_run_prepared(SlPgDb *db, int64_t id, const char *text, co
     PGresult *res = NULL;
     for (int tries = 0;; tries++) {
         if (sl_pg_streaming(db) || !sl_pg_prepared(db, id, text, expected_columns, name)) return NULL;
-#ifdef SLOPPY_USES_TASKS
         /* Cancelled while it was prepared: it isn't run, as nobody will take what it gives. */
-        if (sl_unwinding) return NULL;
-#endif
+        if (db->stopped) return NULL;
         const bool alone = !db->pending_used && PQtransactionStatus(db->conn) == PQTRANS_IDLE;
         res = sl_pg_run_trip(db, name, (int)param_count);
         ExecStatusType status = PQresultStatus(res);
@@ -1071,20 +834,19 @@ static SlPgRows *sl_pg_run_prepared(SlPgDb *db, int64_t id, const char *text, co
         PQclear(res);
         return NULL;
     }
-#ifdef SLOPPY_USES_TASKS
     /* Cancelled while it waited: there's no one to take the result, and the caller is about to unwind. */
-    if (sl_unwinding) {
+    if (db->stopped) {
         PQclear(res);
         return NULL;
     }
-#endif
     SlPgRows *rows = malloc(sizeof(SlPgRows));
     rows->result = res;
     return rows;
 }
 
 /* A deadline is for the one statement it was set for, however that ends. */
-static SlPgRows *sl_pg_run(SlPgDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, const char *kinds) {
+SlPgRows *sl_pg_run(SlPgDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, const char *kinds) {
+    db->stopped = false;
     SlPgRows *rows = sl_pg_run_prepared(db, id, text, expected_columns, param_count, kinds);
     db->deadline_ns = 0;
     db->timed_out = false;
@@ -1092,11 +854,11 @@ static SlPgRows *sl_pg_run(SlPgDb *db, int64_t id, const char *text, const char 
 }
 
 /* The next statement is cancelled if it isn't over in `ms`. That's timed on this side, so it costs the server nothing. */
-static void sl_pg_deadline(SlPgDb *db, int64_t ms) { db->deadline_ns = sl_now_ns() + (uint64_t)ms * 1000000ull; }
+void sl_pg_deadline(SlPgDb *db, int64_t ms) { db->deadline_ns = sl_now_ns() + (uint64_t)ms * 1000000ull; }
 
 /* Nothing's sent yet. The `begin`, and the `set local`s that end with the transaction, go in the same round trip as its first statement, so a transaction that runs
    none costs none, and a failure in them is that statement's. */
-static bool sl_pg_begin(SlPgDb *db, int64_t isolation, bool read_only, int64_t statement_ms, int64_t lock_ms) {
+bool sl_pg_begin(SlPgDb *db, int64_t isolation, bool read_only, int64_t statement_ms, int64_t lock_ms) {
     static const char *const LEVELS[] = {"", " isolation level read committed", " isolation level repeatable read", " isolation level serializable"};
     if (sl_pg_streaming(db)) return false;
     char text[128];
@@ -1115,17 +877,17 @@ static bool sl_pg_begin(SlPgDb *db, int64_t isolation, bool read_only, int64_t s
 }
 
 /* What a transaction set has ended with it already. */
-static void sl_pg_finish(SlPgDb *db) { (void)db; }
+void sl_pg_finish(SlPgDb *db) { (void)db; }
 
-static void sl_pg_clear(SlPgRows *rows) {
+void sl_pg_clear(SlPgRows *rows) {
     PQclear(rows->result);
     free(rows);
 }
 
-static int64_t sl_pg_rows(SlPgRows *rows) { return PQntuples(rows->result); }
-static int64_t sl_pg_affected(SlPgRows *rows) { return strtoll(PQcmdTuples(rows->result), NULL, 10); }
+int64_t sl_pg_rows(SlPgRows *rows) { return PQntuples(rows->result); }
+int64_t sl_pg_affected(SlPgRows *rows) { return strtoll(PQcmdTuples(rows->result), NULL, 10); }
 
-static const char *sl_pg_value(SlPgRows *rows, int64_t row, int64_t column) {
+const char *sl_pg_value(SlPgRows *rows, int64_t row, int64_t column) {
     if (PQgetisnull(rows->result, (int)row, (int)column)) return NULL;
     return PQgetvalue(rows->result, (int)row, (int)column);
 }
@@ -1135,9 +897,7 @@ static const char *sl_pg_value(SlPgRows *rows, int64_t row, int64_t column) {
 static int64_t sl_pg_stream_start(SlPgDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, int64_t fetch) {
     char name[32];
     if (sl_pg_streaming(db) || !sl_pg_prepared(db, id, text, expected_columns, name)) return 0;
-#ifdef SLOPPY_USES_TASKS
-    if (sl_unwinding) return 0;
-#endif
+    if (db->stopped) return 0;
     const bool in_transaction = sl_pg_in_transaction(db);
     const char *const *params = (const char *const *)db->params;
     /* What's pending goes first, in the same round trip. Its results are read here, so a failure in it is this statement's, and what comes after them is the
@@ -1171,20 +931,18 @@ static int64_t sl_pg_stream_start(SlPgDb *db, int64_t id, const char *text, cons
 #endif
     db->stream_in_transaction = in_transaction;
     db->stream = ++db->streams;
-#ifdef SLOPPY_USES_TASKS
     /* Cancelled while it waited for what was pending: no one will read the rows. */
-    if (sl_unwinding) {
+    if (db->stopped) {
         sl_pg_stream_close(db, db->stream);
         return 0;
     }
-#endif
     return db->stream;
 }
 
 /* A `.timeout` on a stream covers all of it, from here until it's read to the end or closed, and is checked whenever the stream waits for the server. */
-static int64_t sl_pg_stream(SlPgDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, const char *kinds, int64_t fetch) {
+int64_t sl_pg_stream(SlPgDb *db, int64_t id, const char *text, const char *expected_columns, int64_t param_count, const char *kinds, int64_t fetch) {
     (void)kinds;
-    db->timed_out = false;
+    db->timed_out = db->stopped = false;
     const int64_t stream = sl_pg_stream_start(db, id, text, expected_columns, param_count, fetch);
     if (!stream) db->deadline_ns = 0;
     return stream;
@@ -1208,7 +966,6 @@ static int64_t sl_pg_stream_read(SlPgDb *db, SlPgWait *wait, bool discard) {
             db->batch = res;
             return PQntuples(res);
         }
-#ifdef SLOPPY_USES_TASKS
         /* Only a dynamic query that was dropped leaves a COPY going, and nothing will send or read its rows now. */
         if (status == PGRES_COPY_IN || status == PGRES_COPY_OUT) {
             PQclear(res);
@@ -1219,7 +976,6 @@ static int64_t sl_pg_stream_read(SlPgDb *db, SlPgWait *wait, bool discard) {
             }
             continue;
         }
-#endif
         if (!rows && status != PGRES_COMMAND_OK && !failed) {
             sl_pg_note_result(db, res);
             failed = true;
@@ -1252,7 +1008,7 @@ static int64_t sl_pg_stream_read(SlPgDb *db, SlPgWait *wait, bool discard) {
 }
 
 /* What `stream`'s `DbStream` holds, which its drop ends it with. */
-static SlDbReader *sl_pg_stream_reader(SlPgDb *db, int64_t stream) {
+SlDbReader *sl_pg_stream_reader(SlPgDb *db, int64_t stream) {
     SlDbReader *reader = malloc(sizeof *reader);
     if (!reader) abort();
     *reader = (SlDbReader){stream && db->stream == stream ? db : NULL, stream};
@@ -1261,7 +1017,7 @@ static SlDbReader *sl_pg_stream_reader(SlPgDb *db, int64_t stream) {
 }
 
 /* A `DbStream` was dropped before its stream ended: what's left is cancelled and read by the connection's next statement, as that waits. */
-static void sl_pg_stream_drop(SlPgDb *db, int64_t stream) {
+void sl_pg_stream_drop(SlPgDb *db, int64_t stream) {
     if (db->stream == stream) db->stream_orphaned = true;
     db->reader = NULL;
 }
@@ -1271,7 +1027,7 @@ static const char *const SL_PG_STREAM_GONE = "this stream was ended before it wa
                                              "was undone, so its rows are gone: read it inside `use` or the transaction";
 
 /* How many rows are in the next batch, 0 once it's over, or -1 if it failed or isn't this connection's stream any more. A stream of 0 is one that's over. */
-static int64_t sl_pg_stream_next(SlPgDb *db, int64_t stream) {
+int64_t sl_pg_stream_next(SlPgDb *db, int64_t stream) {
     if (!stream) return 0;
     if (db->stream != stream) {
         sl_pg_note(db, "SL003", SL_PG_STREAM_GONE, NULL);
@@ -1281,24 +1037,22 @@ static int64_t sl_pg_stream_next(SlPgDb *db, int64_t stream) {
     PQclear(db->batch);
     db->batch = NULL;
     SlPgWait wait = {0};
-#ifdef SLOPPY_USES_TASKS
     /* Everything else gets a turn between batches, whether or not the next is here already. */
-    sl_yield();
-    if (sl_unwinding) sl_pg_begin_cancel(db, &wait);
-#endif
+    db->stopped = !sl_wait_turn();
+    if (db->stopped) sl_pg_begin_cancel(db, &wait);
     const int64_t got = sl_pg_stream_read(db, &wait, false);
-    sl_pg_wait_end(&wait);
+    sl_pg_wait_end(db, &wait);
     return got;
 }
 
-static const char *sl_pg_stream_value(SlPgDb *db, int64_t row, int64_t column) {
+const char *sl_pg_stream_value(SlPgDb *db, int64_t row, int64_t column) {
     if (PQgetisnull(db->batch, (int)row, (int)column)) return NULL;
     return PQgetvalue(db->batch, (int)row, (int)column);
 }
 
 /* Ends stream `stream` if it's still going, or whichever one is if `stream` is 0. Outside a transaction what's left is cancelled. Inside one, a cancel would fail the whole
    transaction, so what's left is read and dropped instead. */
-static void sl_pg_stream_close(SlPgDb *db, int64_t stream) {
+void sl_pg_stream_close(SlPgDb *db, int64_t stream) {
     if (!db->stream || (stream && db->stream != stream)) return;
     /* A query of `import std/dynamicsql`'s ends itself, and knows it has. */
     if (db->holder) {
@@ -1312,14 +1066,14 @@ static void sl_pg_stream_close(SlPgDb *db, int64_t stream) {
     SlPgWait wait = {0};
     if (!db->stream_in_transaction && PQstatus(db->conn) != CONNECTION_BAD) sl_pg_begin_cancel(db, &wait);
     (void)sl_pg_stream_read(db, &wait, true);
-    sl_pg_wait_end(&wait);
+    sl_pg_wait_end(db, &wait);
 }
 
-static bool sl_pg_healthy(SlPgDb *db) { return PQstatus(db->conn) == CONNECTION_OK && !db->stream; }
+bool sl_pg_healthy(SlPgDb *db) { return PQstatus(db->conn) == CONNECTION_OK && !db->stream; }
 
 /* `check()`: one round trip, with `ms` to come back. A connection that's late, or whose task is stopped while it waits, is given up on there and then, so it can't be
    used after a failed check. */
-static bool sl_pg_check(SlPgDb *db, int64_t ms) {
+bool sl_pg_check(SlPgDb *db, int64_t ms) {
     if (sl_pg_streaming(db)) return false;
     db->deadline_ns = sl_now_ns() + (uint64_t)ms * 1000000ull;
     db->timed_out = false;
@@ -1342,172 +1096,18 @@ static bool sl_pg_check(SlPgDb *db, int64_t ms) {
 
 /* What a pool asks of a connection it hasn't lent for a while before lending it: a check, so one the server or something in between has gone quiet on is closed
    after 2 s, rather than holding the `use` for good. */
-static bool sl_pg_ping(SlPgDb *db) { return sl_pg_check(db, 2000); }
-
-#if defined(SLOPPY_USES_TASKS) && defined(SLOPPY_USES_NOTIFY)
-
-/* What `import std/notify` needs of a connection that only listens. One task owns it, on the thread that opened it, and nothing else touches it. Only what's
-   compiled with `SLOPPY_USES_NOTIFY`, for a program that imports it, has any of this, the two globals included. */
-
-/* The notification last read, until the next wait. A wait and the reads after it have nothing between them that gives way, so one per thread will do. */
-__attribute__((weak)) _Thread_local PGnotify *sl_pg_heard;
-/* How full the server's queue was when it was last asked, from 0 to 1. */
-__attribute__((weak)) _Thread_local double sl_pg_queue_used;
-
-/* Waits for a notification, for at most `ms`. 1 with one to read, 0 if the time ran out or something woke it with `sl_pg_notify_wake`, -1 if the connection
-   is gone, and -2 if the task was stopped.
-
-   It never parks before it has looked: what libpq already holds is given first, then what the socket has is read, and only when both are empty does it wait.
-   The reactor says when something changes, not what's there, so a wait that started with bytes unread would never end. The caller reads what it's been
-   asked to do right before it calls this, and nothing here gives way before the park, which is what makes a wake safe: one sent while this task was running
-   is lost, but then the caller has already seen why it was sent. Over TLS it looks again every `SL_PG_LOOK_AGAIN_NS`, as OpenSSL can hold bytes that the
-   socket doesn't show. */
-/* The next notification libpq has read, if there's one. What was heard before is freed here and not only where a wait starts: another hub of this thread
-   may have heard one while this one was parked. */
-static bool sl_pg_hear(PGconn *conn) {
-    if (sl_pg_heard) PQfreemem(sl_pg_heard);
-    return (sl_pg_heard = PQnotifies(conn)) != NULL;
-}
-
-static int64_t sl_pg_notify_wait(SlPgDb *db, int64_t ms) {
-    if (sl_pg_heard) {
-        PQfreemem(sl_pg_heard);
-        sl_pg_heard = NULL;
-    }
-    PGconn *conn = db->conn;
-    const int fd = conn ? PQsocket(conn) : -1;
-    if (fd < 0) return -1;
-    const bool tls = PQsslInUse(conn);
-    const uint64_t deadline = sl_now_ns() + (uint64_t)(ms < 0 ? 0 : ms) * 1000000ull;
-    for (;;) {
-        if (PQflush(conn) < 0) return -1;
-        if (sl_pg_hear(conn)) return 1;
-        struct pollfd there = {.fd = fd, .events = POLLIN};
-        const bool readable = poll(&there, 1, 0) > 0;
-        if (readable || tls) {
-            if (!PQconsumeInput(conn)) return -1;
-            if (sl_pg_hear(conn)) return 1;
-            /* What was there has been read, and there may be more behind it. */
-            if (readable) continue;
-        }
-        const uint64_t now = sl_now_ns();
-        if (now >= deadline) return 0;
-        uint64_t until = deadline;
-        if (tls && now + SL_PG_LOOK_AGAIN_NS < until) until = now + SL_PG_LOOK_AGAIN_NS;
-        const SlFdWait waited = sl_fd_wait(fd, false, until);
-        if (waited == SL_FD_CANCELLED) return -2;
-        if (waited == SL_FD_TIMEOUT) continue;
-        /* The socket, or a wake. If nothing has come, it was a wake, and the caller looks at what it's been asked. */
-        if (!PQconsumeInput(conn)) return -1;
-        if (sl_pg_hear(conn)) return 1;
-        return 0;
-    }
-}
-
-static const char *sl_pg_notify_channel(void) { return sl_pg_heard ? sl_pg_heard->relname : ""; }
-static const char *sl_pg_notify_payload(void) { return sl_pg_heard ? sl_pg_heard->extra : ""; }
-
-/* `LISTEN`, or `UNLISTEN`, for each name in `names`, one to a line, as one round trip, so they all take effect at one commit. Each name is quoted, so it's
-   the same name `pg_notify` is given as text. It has 10 s, after which the connection is given up on, as a check's is. */
-static bool sl_pg_listen(SlPgDb *db, const char *names, bool on) {
-    if (sl_pg_streaming(db)) return false;
-    /* A quoted name is at most twice as long, with its quotes, and each has a word and a `;` before it. */
-    size_t room = 32;
-    for (const char *at = names; *at; at++) room += *at == '\n' ? 16 : 2;
-    char *text = malloc(room), *out = text;
-    if (!text) abort();
-    for (const char *at = names; *at;) {
-        const char *end = strchr(at, '\n');
-        const size_t length = end ? (size_t)(end - at) : strlen(at);
-        if (length) {
-            char *quoted = PQescapeIdentifier(db->conn, at, length);
-            if (!quoted) {
-                sl_pg_note(db, "08006", PQerrorMessage(db->conn), NULL);
-                free(text);
-                return false;
-            }
-            out += sprintf(out, "%s%s %s", out == text ? "" : "; ", on ? "listen" : "unlisten", quoted);
-            PQfreemem(quoted);
-        }
-        at += length + (end ? 1 : 0);
-    }
-    if (out == text) {
-        free(text);
-        return true;
-    }
-    db->deadline_ns = sl_now_ns() + 10000000000ull;
-    db->timed_out = false;
-    db->checking = true;
-    PGresult *res = sl_pg_collect(db, PQsendQuery(db->conn, text));
-    db->checking = false;
-    free(text);
-    const bool ok = PQresultStatus(res) == PGRES_COMMAND_OK;
-    if (!ok && db->timed_out) {
-        sl_pg_note(db, "57014", "the database didn't answer a LISTEN in time", NULL);
-    } else if (!ok && PQresultErrorField(res, PG_DIAG_SQLSTATE)) {
-        sl_pg_note_result(db, res);
-    } else if (!ok) {
-        sl_pg_note(db, "08006", PQerrorMessage(db->conn), NULL);
-    }
-    PQclear(res);
-    db->deadline_ns = 0;
-    db->timed_out = false;
-    return ok;
-}
-
-/* How many names the session listens to, as the server has it, or -1 if it didn't say within `ms`, after which the connection is given up on, as with
-   `sl_pg_check`. It asks how full the notification queue is in the same round trip, for `sl_pg_notify_queue`. */
-static int64_t sl_pg_listening(SlPgDb *db, int64_t ms) {
-    if (sl_pg_streaming(db)) return -1;
-    db->deadline_ns = sl_now_ns() + (uint64_t)ms * 1000000ull;
-    db->timed_out = false;
-    db->checking = true;
-    PGresult *res = sl_pg_collect(db, PQsendQuery(db->conn, "select (select count(*) from pg_listening_channels()), pg_notification_queue_usage()"));
-    db->checking = false;
-    int64_t count = -1;
-    if (PQresultStatus(res) == PGRES_TUPLES_OK && PQntuples(res) == 1) {
-        count = strtoll(PQgetvalue(res, 0, 0), NULL, 10);
-        sl_pg_queue_used = strtod(PQgetvalue(res, 0, 1), NULL);
-    } else if (db->timed_out) {
-        sl_pg_note(db, "57014", "the database didn't answer a check in time", NULL);
-    } else if (PQresultErrorField(res, PG_DIAG_SQLSTATE)) {
-        sl_pg_note_result(db, res);
-    } else {
-        sl_pg_note(db, "08006", PQerrorMessage(db->conn), NULL);
-    }
-    PQclear(res);
-    db->deadline_ns = 0;
-    db->timed_out = false;
-    return count;
-}
-
-static double sl_pg_notify_queue(void) { return sl_pg_queue_used; }
-
-/* Where the task that owns `db` parks, for `sl_pg_notify_wake`: this thread, the socket, and which registering of it this is. They're plain numbers, so
-   they can be kept where any thread reads them. */
-static int64_t sl_pg_notify_thread(void) { return (int64_t)(intptr_t)sl_fd_thread(); }
-static int64_t sl_pg_notify_fd(SlPgDb *db) { return db->conn ? PQsocket(db->conn) : -1; }
-static int64_t sl_pg_notify_epoch(SlPgDb *db) { return db->conn && PQsocket(db->conn) >= 0 ? (int64_t)sl_fd_epoch(PQsocket(db->conn)) : 0; }
-
-/* From any thread: a task parked in `sl_pg_notify_wait` on that socket returns 0. It keeps nothing for later, so one that isn't parked there hears nothing. */
-static void sl_pg_notify_wake(int64_t thread, int64_t fd, int64_t epoch) {
-    if (thread && fd >= 0 && epoch) sl_fd_wake((void *)(intptr_t)thread, (int)fd, false, (uint64_t)epoch);
-}
-
-static int64_t sl_pg_notify_pid(void) { return (int64_t)getpid(); }
-
-#endif
+bool sl_pg_ping(SlPgDb *db) { return sl_pg_check(db, 2000); }
 
 /* `db.migrate()`'s record of what each package has applied, in a transaction it has begun. The lock keeps two processes starting at once from both applying
    the same migration, and from racing to create this table, which `if not exists` alone doesn't. */
-static bool sl_pg_ledger_open(SlPgDb *db) {
+bool sl_pg_ledger_open(SlPgDb *db) {
     return sl_pg_exec(db, "select pg_advisory_xact_lock(8317145140560489831); "
                           "create table if not exists sloppy_migrations (package text not null, database text not null, number bigint not null, "
                           "checksum text not null, applied_at timestamptz not null default now(), primary key (package, database, number))");
 }
 
 /* The checksums of what's been applied, in order, one to a line, or NULL if they couldn't be read. */
-static const char *sl_pg_ledger_read(SlPgDb *db, const char *package, const char *database) {
+const char *sl_pg_ledger_read(SlPgDb *db, const char *package, const char *database) {
     static _Thread_local char *out;
     if (sl_pg_streaming(db)) return NULL;
     const char *const params[] = {package, database};
@@ -1529,7 +1129,7 @@ static const char *sl_pg_ledger_read(SlPgDb *db, const char *package, const char
 }
 
 /* One migration, and the row that says it's been applied, in the transaction `sl_pg_ledger_open` was given. */
-static bool sl_pg_ledger_apply(SlPgDb *db, const char *package, const char *database, int64_t number, const char *checksum, const char *script) {
+bool sl_pg_ledger_apply(SlPgDb *db, const char *package, const char *database, int64_t number, const char *checksum, const char *script) {
     if (!sl_pg_exec(db, script)) return false;
     char text[32];
     snprintf(text, sizeof text, "%lld", (long long)number);
@@ -1543,11 +1143,14 @@ static bool sl_pg_ledger_apply(SlPgDb *db, const char *package, const char *data
 
 /* A connection another process opened before a fork belongs to that process. Ending it would end that process's session, and here its socket may be closed and its
    number reused, so nothing is sent or closed. libpq's part of it stays until the process ends, and its release frees the rest. */
-static void sl_pg_abandon(SlPgDb *db) {
+void sl_pg_abandon(SlPgDb *db) {
     PQclear(db->batch);
     db->batch = NULL;
     db->conn = NULL;
 }
+
+/* The rest runs for each value, and not for size. */
+#pragma clang attribute pop
 
 /* PostgreSQL's text form of a one-dimensional array: {a,"b c",NULL}. */
 static const char *sl_pg_array_scan(const char *at, char *out, bool *is_null) {
@@ -1587,12 +1190,11 @@ static const char *sl_pg_array_start(const char *text) {
     return text + 1;
 }
 
-/* Where the next element of the array `sl_pg_array_count` last counted on this thread starts. It's `weak`, as `sl_pg_connect_failure` is, since a
-   program's C is split into files that each have this header, and the count and the reading of the elements can be in different ones. */
-__attribute__((weak)) _Thread_local const char *sl_pg_array_at;
+/* Where the next element of the array `sl_pg_array_count` last counted on this thread starts. */
+static _Thread_local const char *sl_pg_array_at;
 
 /* How many elements, or -1 for what `sl_pg_array_start` can't read. It also starts `sl_pg_array_next` on this array. */
-static int64_t sl_pg_array_count(const char *text) {
+int64_t sl_pg_array_count(const char *text) {
     const char *at = sl_pg_array_start(text);
     sl_pg_array_at = at;
     if (!at) return -1;
@@ -1610,7 +1212,7 @@ static int64_t sl_pg_array_count(const char *text) {
 /* The next element of the array `sl_pg_array_count` last counted on this thread, or NULL for a NULL, called once for each it counted, with nothing
    else counted between. So the array is read once, and its text isn't passed again for each element, which would have it looked through for a NUL
    byte each time: that made 50,000 elements take 85 ms. */
-static const char *sl_pg_array_next(void) {
+const char *sl_pg_array_next(void) {
     static _Thread_local char *element;
     static _Thread_local size_t room;
     const char *at = sl_pg_array_at;
@@ -1628,13 +1230,13 @@ static const char *sl_pg_array_next(void) {
 }
 
 /* Whether `sl_pg_array_next` read to the end of `text`, which is given again so that it's held until then. */
-static bool sl_pg_array_end(const char *text) {
+bool sl_pg_array_end(const char *text) {
     const char *at = sl_pg_array_at;
     return at && at >= text && at[0] == '}' && at[1] == 0;
 }
 
 /* An element in array syntax, for sending a list as one parameter. */
-static const char *sl_pg_array_quote(const char *text) {
+const char *sl_pg_array_quote(const char *text) {
     static _Thread_local char *quoted;
     free(quoted);
     quoted = malloc(strlen(text) * 2 + 3);
@@ -1651,7 +1253,7 @@ static const char *sl_pg_array_quote(const char *text) {
 
 /* A list of rows, as `values ${rows}` and `in (${list})` send it: an array per column, which `unnest` reads, built here as the generated code
    gives each row's values. A number, a bool, text and a `timestamptz` are in PostgreSQL's binary form, which the server reads about three times
-   faster than text and this side makes without any text at all. Anything else is the array's text, as before. A column's kind says which:
+   faster than text and this side makes without any text at all. Anything else is the array's text. A column's kind says which:
 
      i int8   4 int4   2 int2   f float8   b bool   s text   z timestamptz, from nanoseconds since 1970   t anything else, as text
      - not in the list: the same in every row, so the generated code sets it once as an ordinary parameter
@@ -1694,7 +1296,7 @@ static void sl_pg_put_be(SlPgColumn *column, uint64_t value, int size) {
 }
 
 /* Starts a list of `count` rows whose values go in the parameters from `first` on, one column for each letter of `kinds`. `at` is SQLite's. */
-static void sl_pg_rows_begin(SlPgDb *db, int64_t first, const char *kinds, int64_t count, int64_t at) {
+void sl_pg_rows_begin(SlPgDb *db, int64_t first, const char *kinds, int64_t count, int64_t at) {
     (void)at;
     const int64_t width = (int64_t)strlen(kinds);
     if (first < 0 || first + width > SL_PG_MAX_PARAMS) sl_panic("SQL", "a query can send at most 256 parameters");
@@ -1732,7 +1334,7 @@ static SlPgColumn *sl_pg_cell(SlPgDb *db) {
     return column;
 }
 
-static void sl_pg_cell_int(SlPgDb *db, int64_t value) {
+void sl_pg_cell_int(SlPgDb *db, int64_t value) {
     SlPgColumn *column = sl_pg_cell(db);
     switch (column->kind) {
     case '4': sl_pg_put_be(column, (uint64_t)value, 4); break;
@@ -1756,19 +1358,19 @@ static void sl_pg_cell_int(SlPgDb *db, int64_t value) {
     }
 }
 
-static void sl_pg_cell_float(SlPgDb *db, double value) {
+void sl_pg_cell_float(SlPgDb *db, double value) {
     uint64_t bits;
     memcpy(&bits, &value, 8);
     sl_pg_put_be(sl_pg_cell(db), bits, 8);
 }
 
-static void sl_pg_cell_bool(SlPgDb *db, bool value) {
+void sl_pg_cell_bool(SlPgDb *db, bool value) {
     SlPgColumn *column = sl_pg_cell(db);
     sl_pg_put32(column, 1);
     sl_pg_put(column, value ? "\1" : "\0", 1);
 }
 
-static void sl_pg_cell_text(SlPgDb *db, const char *text) {
+void sl_pg_cell_text(SlPgDb *db, const char *text) {
     SlPgColumn *column = sl_pg_cell(db);
     const size_t length = strlen(text);
     if (column->kind == 's') {
@@ -1792,7 +1394,7 @@ static void sl_pg_cell_text(SlPgDb *db, const char *text) {
     column->used = (size_t)(out - column->data);
 }
 
-static void sl_pg_cell_null(SlPgDb *db) {
+void sl_pg_cell_null(SlPgDb *db) {
     SlPgColumn *column = sl_pg_cell(db);
     column->has_null = true;
     if (column->kind == 't') {
@@ -1803,7 +1405,7 @@ static void sl_pg_cell_null(SlPgDb *db) {
 }
 
 /* The arrays become the list's parameters. */
-static void sl_pg_rows_end(SlPgDb *db) {
+void sl_pg_rows_end(SlPgDb *db) {
     SlPgList *list = db->list;
     for (int64_t c = 0; c < list->width; c++) {
         SlPgColumn *column = &list->columns[c];
@@ -1834,7 +1436,7 @@ static void sl_pg_rows_end(SlPgDb *db) {
 
 /* After the statement, or a failure on the way to it: what's left of the list is let go. The generated code defers this, so a list never
    outlives its statement. */
-static void sl_pg_rows_done(SlPgDb *db) {
+void sl_pg_rows_done(SlPgDb *db) {
     SlPgList *list = db->list;
     if (!list) return;
     db->list = list->outer;
@@ -1845,10 +1447,3 @@ static void sl_pg_rows_done(SlPgDb *db) {
     }
     free(list);
 }
-
-/* The state as a statement's violations are told apart by: 23001, `restrict_violation`, which PostgreSQL 18 is said to send for a foreign key
-   with `on delete restrict` or `on update restrict`, is a foreign key's 23503. Here rather than in each statement, which stays one comparison. At the end,
-   so no line above moves: an invariant's message has its line. */
-static const char *sl_pg_error_violation_state(SlPgDb *db) { return strcmp(db->state, "23001") == 0 ? "23503" : db->state; }
-
-#endif

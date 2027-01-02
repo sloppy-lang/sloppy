@@ -33,7 +33,7 @@ unreached() { # each step no path chose, other than as everything
 }
 left=$(unreached)
 [ -z "$left" ] && pass "each of ${#listed[@]} steps is chosen by some file, without running everything" || fail "chosen by nothing but everything: $left"
-left=$(SLOPPY_CHANGED_DROP="compiler/sql/* compiler/src/sql_* compiler/src/prelude_sql* compiler/src/prelude_pg* compiler/src/prelude_sqlite* compiler/lib/sl_sql.* compiler/lib/sl_sqlite*" unreached)
+left=$(SLOPPY_CHANGED_DROP="compiler/sql/* compiler/src/sql_* compiler/src/prelude_sql* compiler/src/prelude_pg* compiler/src/prelude_sqlite* compiler/lib/sl_sql.* compiler/lib/sl_sqlite* compiler/lib/sl_pg.* compiler/lib/sl_pg_own.h" unreached)
 case $left in *"SQL analyzer"*) pass "negative control: without the SQL line, nothing chooses the SQL analyzer" ;; *) fail "negative control: without the SQL line: $left" ;; esac
 
 # What a plain run leaves out is steps by those names, or it would leave out nothing.

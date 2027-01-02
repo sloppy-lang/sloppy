@@ -3,7 +3,7 @@
 #
 #   native.so   the native writer, for debug and release builds on x86-64
 #   llvm.so     the LLVM writer, the default for `--release`, and for ARM64, `-g` and the sanitizers
-#   runtime/    the runtime and PostgreSQL's driver, built for this machine, with their stamps and a manifest (prepare.py), and again
+#   runtime/    the runtime and `std/dynamicsql`'s C, built for this machine, with their stamps and a manifest (prepare.py), and again
 #               with the simulation in runtime/sim, for a test program with a `sim test`
 #   */std/      in each of those, the C that std's packages link, which the compiler prepares as a build prepares a program's
 #               (src/backend_kit_std.odin)
@@ -252,9 +252,9 @@ if [ -n "${with_clang:-}" ]; then
 		"$out/clang/bin/clang" -x c -fsyntax-only - || fail "the kit's clang lacks headers of its own, as above"
 fi
 
-# The runtime: everything prepare.py reads, which is the runtime's sources, PostgreSQL's driver with the preludes and libraries it stamps, and libpg_query.
+# The runtime: everything prepare.py reads, which is the runtime's sources, `std/dynamicsql`'s C with the drivers' headers it includes, and libpg_query.
 pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
-mapfile -t inputs < <(find runtime rt kit/prepare -type f ! -name '*_test.odin'; ls lib/*dynamicsql* lib/notify*.slop lib/sl_sql.h lib/sl_sqlite*.h src/prelude*.slop kit/prepare.py "$pg_query")
+mapfile -t inputs < <(find runtime rt kit/prepare -type f ! -name '*_test.odin'; ls lib/*dynamicsql* lib/sl_sql.h lib/sl_sqlite*.h lib/sl_pg*.h kit/prepare.py "$pg_query")
 odin=$("${ODIN:-odin}" version) || fail "preparing the runtime needs odin"
 extra=("$(clang --version | head -1)" "$odin" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
@@ -270,7 +270,7 @@ else
 	replace_runtime "$out"
 	echo "$runtime" >"$out/runtime.inputs"
 fi
-std_against "$out" "$(versions openssl sqlite3 sdl3 sdl3-ttf wayland-client)"
+std_against "$out" "$(versions openssl sqlite3 libpq sdl3 sdl3-ttf wayland-client)"
 
 # Each target's runtime, from the same sources, with the zig its C library comes from.
 for target in "${targets[@]}"; do

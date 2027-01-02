@@ -32,11 +32,11 @@ if pkg-config --exists libpq 2>/dev/null; then
     printf 'Name: libpq\nDescription: PostgreSQL\nVersion: 17\nLibs: %s\nCflags: %s -I%s\n' "$(pkg-config --libs libpq)" "$(pkg-config --cflags libpq)" \
         "$PWD/tests/package_c/elsewhere/include" >"$work/pkgconfig/libpq.pc"
     for how in "${modes[@]}"; do
-        is "${how:-debug}: it finds a header of a library the program links" $'42\n08000' \
+        is "${how:-debug}: it finds a header of a library that its package links" $'42\n08000' \
             "$(PKG_CONFIG_PATH=$work/pkgconfig printed tests/package_c/elsewhere $how)"
     done
 else
-    skip "a header of a library the program links: pkg-config doesn't know libpq here"
+    skip "a header of a library that its package links: pkg-config doesn't know libpq here"
 fi
 
 # C that waits by sloppy.h's functions. A program has the one that its C calls and no other, and the scheduler's own only if it has tasks. That's so however

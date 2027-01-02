@@ -1,7 +1,7 @@
 ---
 // connections.mdx, after SL003: one connection, lent to a task for the length of `pool.use`. From `sloppy doc Pool.new`, `Pool.use`,
 // `Db.transaction`, `DbStream` and `DbStream.close`, `__poolAcquire` in src/prelude_sql.slop (an idle one, a new one under `max`, or a
-// wait, then `SLP02`), and the two SL003s in lib/sl_sqlite.c and runtime/sloppy_pg.h: a statement while a stream holds the connection,
+// wait, then `SLP02`), and the two SL003s in lib/sl_sqlite.c and lib/sl_pg.c: a statement while a stream holds the connection,
 // and a stream read after it was ended.
 import Arrow from "./Arrow.astro";
 import Box from "./Box.astro";

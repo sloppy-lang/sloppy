@@ -20,11 +20,7 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") {
 		return f.decl.c_sig != nil && f.decl.c_sig.checked
 	}
-	if f.library == "dynamicsql" || f.library == "notify" {
-		// The dynamic query and notify libraries keep their own SlString and
-		// handle ABI; both are called as they're declared.
-		return true
-	}
+	if f.library == "dynamicsql" do return true // it keeps its own SlString and handle ABI, and is called as it's declared
 	if is_sql_pkg(f.pkg) {
 		// PostgreSQL's array text helpers keep no connection state; keep
 		// their checked string and NULL handling through the ordinary adapter.

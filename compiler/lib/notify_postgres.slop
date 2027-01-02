@@ -1,7 +1,11 @@
 // What `import std/notify` is on PostgreSQL: `pg_notify` for a note, and a connection of its own that listens.
 schema {}
 
-extern "sloppy_pg.h" checked {
+link "sl_notify_postgres.c"
+link "sl_pg.c"
+link "pq"
+
+extern "sl_notify_postgres.h" checked {
   fn sl_pg_notify_wait(db: Db, ms: int): int
   fn sl_pg_notify_channel(): string
   fn sl_pg_notify_payload(): string
@@ -12,6 +16,7 @@ extern "sloppy_pg.h" checked {
   fn sl_pg_notify_fd(db: Db): int
   fn sl_pg_notify_epoch(db: Db): int
   fn sl_pg_notify_wake(thread: int, fd: int, epoch: int)
+  fn sl_pg_notify_leave(db: Db)
   fn sl_pg_notify_pid(): int
   fn sl_pg_error_state(db: Db): string
   fn sl_pg_error_message(db: Db): string
@@ -80,7 +85,10 @@ fn Link.listening(self): Result<(int, float), DbError> {
   return Ok((count, sl_pg_notify_queue()))
 }
 
-fn Link.close(self) { self.db.close() }
+fn Link.close(self) {
+  sl_pg_notify_leave(self.db)
+  self.db.close()
+}
 
 // In a forked child, where the connection is the parent's.
 fn Link.abandon(self) { sl_pg_abandon(self.db) }

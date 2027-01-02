@@ -1,8 +1,12 @@
-// What a program using PostgreSQL gets on top of prelude_sql.slop.
-extern "sloppy_pg.h" checked {
+// What a program using PostgreSQL gets on top of prelude_sql.slop. Its C is in sl_pg.c.
+link "sl_pg.c"
+link "pq"
+
+extern "sl_pg.h" checked {
   fn sl_db_connect(url: string, statementMs: int, lockMs: int, idleMs: int, applicationName: string, oauthToken: string, zone: string): Db?
   fn sl_db_connect_error(): string
   fn sl_db_connect_state(): string
+  fn sl_db_error_violation_state(db: Db): string // the error's state, with 23001 as 23503, for telling a statement's violations apart: see `write_run`
   fn sl_pg_array_count(text: string): int
   fn sl_pg_array_next(): string?
   fn sl_pg_array_end(text: string): bool

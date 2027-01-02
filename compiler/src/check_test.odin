@@ -5565,30 +5565,30 @@ top_level_calls_cost_nothing_unless_reached :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
-// What `import std/notify` has in C is only in a program that imports it. For SQLite it's in a file of its own. PostgreSQL's driver has it behind
-// `SLOPPY_USES_NOTIFY`, which only such a program is built with.
+// What `import std/notify` has in C is only in a program that uses it. On SQLite a commit sends what was published, and on PostgreSQL publishing is a statement like any other, so
+// there it's only in one that listens.
 @(test)
 notify_costs_nothing_unless_imported :: proc(t: ^testing.T) {
 	dir := "build/notify_unless_imported"
-	body := "import std/sql { Db, DbError }\nschema sqlite {}\nfn main(): Result<void, DbError> {\n  let db = try Db.open(\":memory:\")\n  try db.transaction(() => {\n    let _ = try db.sql { select 1 as one }\n    return Ok()\n  })\n  return Ok()\n}\n"
-	write_program(t, dir, {{"a.slop", body}})
-	without := built_program(t, dir)
 	notified :: proc(built: Built_Program) -> (found: [dynamic]string) {
 		for name in built.symbols do if strings.contains(name, "_notify_") do append(&found, name)
 		return
 	}
-	testing.expectf(t, without.ok && len(notified(without)) == 0, "a program that doesn't import it has none of it: %v", notified(without))
-	write_program(t, dir, {{"a.slop", strings.concatenate({"import std/notify\n", body, "type Posted: Marshal = { id: int }\nlet POSTED: notify.Topic<Posted> = notify.Topic { name: \"posted\" }\nfn post(db: Db): Result<void, DbError> { return notify.publish(db, POSTED, Posted { id: 1 }) }\n"})}})
-	with := built_program(t, dir)
-	testing.expectf(t, with.ok && "sl_sqlite_notify_flush" in with.symbols, "one that does has it: %v", notified(with))
-	// Everything of it in the header comes after the line that asks for the definition.
-	for header in ([]struct { text, asks: string, own: []string }{
-		{RUNTIME_PG_H, "#if defined(SLOPPY_USES_TASKS) && defined(SLOPPY_USES_NOTIFY)\n", {"sl_pg_notify_", "sl_pg_heard", "sl_pg_queue_used", "sl_pg_listen", "sl_pg_hear("}},
+	TOPIC :: "import std/notify\ntype Posted: Marshal = { id: int }\nlet POSTED: notify.Topic<Posted> = notify.Topic { name: \"posted\" }\n"
+	PUBLISHES :: "    try notify.publish(db, POSTED, Posted { id: 1 })\n"
+	for program in ([]struct { does, before, schema, opens, inside, after, has: string }{
+		{"uses SQLite without it", "", "schema sqlite {}", "Db.open(\":memory:\")", "", "", ""},
+		{"publishes on SQLite", TOPIC, "schema sqlite {}", "Db.open(\":memory:\")", PUBLISHES, "", "sl_sqlite_notify_flush"},
+		{"uses PostgreSQL without it", "", "schema {}", "Db.connect(\"\")", "", "", ""},
+		{"publishes on PostgreSQL", TOPIC, "schema {}", "Db.connect(\"\")", PUBLISHES, "", ""},
+		{"listens on PostgreSQL", TOPIC, "schema {}", "Db.connect(\"\")", "", "  scope s {\n    let hub = try notify.connect(s, () => Db.connect(\"\"))\n    let _ = hub.subscribe(POSTED).next()\n  }\n", "sl_pg_notify_wait"},
 	}) {
-		from := strings.index(header.text, header.asks)
-		testing.expectf(t, from >= 0, "the header asks with %s", header.asks)
-		if from < 0 do continue
-		for name in header.own do testing.expectf(t, !strings.contains(header.text[:from], name), "%s is before %s", name, strings.trim_space(header.asks))
+		text := strings.concatenate({program.before, "import std/sql { Db, DbError }\n", program.schema, "\nfn main(): Result<void, DbError> {\n  let db = try ", program.opens,
+			"\n  try db.transaction(() => {\n    let _ = try db.sql { select 1 as one }\n", program.inside, "    return Ok()\n  })\n", program.after, "  return Ok()\n}\n"})
+		write_program(t, dir, {{"a.slop", text}})
+		built := built_program(t, dir)
+		found := notified(built)
+		testing.expectf(t, built.ok && (program.has == "" ? len(found) == 0 : slice.contains(found[:], program.has)), "a program that %s has of it: %v", program.does, found)
 	}
 	_ = os.remove_all(dir)
 }

@@ -620,52 +620,31 @@ lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit) -> string {
 	runtime := kit.runtime
 	if len(p.bundles) != 0 {
 		for key, signatures in p.bundles {
-			abi := key
 			// A target's kit leaves out what needs one of this machine's libraries.
-			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(key == "pg" ? LAB_NEEDS_POSTGRES : aprintf("`import std/%s`", key)))
-			if key == "pg" {
-				stamp := key
-				notify := c.libraries_imported["notify"]
-				// Its listening connection is only in the driver built with tasks and notify.
-				if notify do stamp, abi = "pg-notify", "pg-tasks-notify"
+			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(aprintf("`import std/%s`", key)))
+			if key != "prelude" {
+				lib, pg := find_library(key), lab_ir_dynamic_engine() == "postgres"
+				stamp := pg ? "dynamicsql-postgres" : key
 				name := aprintf("%s.id", stamp)
 				if found, known := lab_kit_stamp(kit, name); !known {
-					wanted := aprintf("%s:%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)RUNTIME_PG_H), sha256_hex(transmute([]u8)PRELUDE_ENGINE),
-					                  sha256_hex(transmute([]u8)PRELUDE_PG), sha256_hex(transmute([]u8)PRELUDE_PG_CONSTRAINTS))
-					if notify {
-						lib := find_library("notify")
-						wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.postgres))
-					}
-					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
-				}
-			} else if key != "prelude" {
-				lib, stamp := find_library(key), key
-				pg := key == "dynamicsql" && lab_ir_dynamic_engine() == "postgres"
-				if pg do stamp = "dynamicsql-postgres"
-				name := aprintf("%s.id", stamp)
-				if found, known := lab_kit_stamp(kit, name); !known {
-					wanted := aprintf("%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop),
-					                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
-					if key == "dynamicsql" {
-						driver := RUNTIME_PG_H
-						if !pg do driver, _ = std_file("sl_sqlite_own.h")
-						wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
-						                 sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)driver))
-					}
+					driver, _ := std_file(pg ? "sl_pg_own.h" : "sl_sqlite_own.h")
+					wanted := aprintf("%s:%s:%s:%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.c),
+					                  sha256_hex(transmute([]u8)lib.h), sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
+					                  sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)driver))
 					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
 				}
 			}
-			facts, read_err := os.read_entire_file(aprintf("%s/%s.abi", runtime, abi), context.temp_allocator)
-			if read_err != nil do return aprintf("missing %s.abi" + KIT_AGAIN, abi)
+			facts, read_err := os.read_entire_file(aprintf("%s/%s.abi", runtime, key), context.temp_allocator)
+			if read_err != nil do return aprintf("missing %s.abi" + KIT_AGAIN, key)
 			prototypes: map[string]string
 			for line in strings.split_lines(string(facts)) {
 				if line == "" do continue
 				at := strings.index_byte(line, ' ')
-				if at <= 0 || line[:at] in prototypes do return aprintf("invalid %s.abi" + KIT_AGAIN, abi)
+				if at <= 0 || line[:at] in prototypes do return aprintf("invalid %s.abi" + KIT_AGAIN, key)
 				prototypes[line[:at]] = line[at+1:]
 			}
 			for name, sig in signatures {
-				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", abi, name, sig, prototypes[name])
+				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", key, name, sig, prototypes[name])
 			}
 		}
 	}
@@ -777,7 +756,6 @@ lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Ki
 	first_runtime := len(objects^)
 	// The whole runtime is one object, of which the linker leaves out what the program doesn't use. A sanitized one is the same for `--release`.
 	append(objects, aprintf("%s/%s", runtime, release && lab_sanitizer == "" ? "runtime-release.o" : "runtime.o"))
-	if "pg" in p.bundles do append(objects, aprintf("%s/pg%s%s.o", runtime, p.gen.tasks ? "-tasks" : "", c.libraries_imported["notify"] ? "-notify" : ""), "-lpq")
 	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql-%s.o", runtime, lab_ir_dynamic_engine()), aprintf("%s/dynamicsql.o", runtime))
 	if p.gen.tasks do append(objects, "-lpthread")
 	for paths in ([][]string{objects[first_runtime:], own.prebuilt}) do for path in paths {

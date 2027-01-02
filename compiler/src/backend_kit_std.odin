@@ -204,7 +204,7 @@ kit_std_programs :: proc() -> []Kit_Program {
 }
 
 @(private = "file", rodata)
-KIT_ENGINES := []string{"sqlite"}
+KIT_ENGINES := []string{"postgres", "sqlite"}
 
 // What gives a program an engine's driver, with decimals on SQLite, which have C of their own.
 kit_schema :: proc(engine: string) -> string {

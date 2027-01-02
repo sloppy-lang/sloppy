@@ -3,8 +3,7 @@
  */
 #include <stdio.h>
 #include "sloppy.h"
-#include "tasks.h"
-#include "sloppy_pg.h"
+#include "sl_pg_own.h"
 #include "sl_dynamicsql.h"
 
 /* How big a batch may grow, and how long gathering its rows may hold everything else up, before it's sent on. They're there to hold frames to a millisecond or so. */
@@ -160,7 +159,7 @@ static void step_past_copy(DynamicHandle *q, ExecStatusType status) {
         if (got < 0) return;
         if (got == 0) {
             /* `sl_pg_ready` can't be asked here, as libpq isn't busy in a COPY: it's only that no whole row has arrived. */
-            if (sl_pg_copy_wait(conn) == SL_FD_CANCELLED) sl_pg_begin_cancel(q->db, &q->wait);
+            if (sl_pg_copy_wait(conn, q->wait.cancelling) == SL_CANCELLED) sl_pg_begin_cancel(q->db, &q->wait);
             if (!PQconsumeInput(conn)) return;
         }
     }
@@ -177,7 +176,7 @@ static void drain(DynamicHandle *q) {
         step_past_copy(q, status);
         if (PQstatus(q->db->conn) == CONNECTION_BAD) break;
     }
-    sl_pg_wait_end(&q->wait);
+    sl_pg_wait_end(q->db, &q->wait);
     let_go(q);
 }
 
@@ -206,7 +205,7 @@ static int64_t copy_out(DynamicHandle *q, uint64_t began) {
         }
         /* No whole row is here yet. What is goes now, and otherwise the socket's waited on: libpq isn't busy in a COPY, so `sl_pg_ready` can't. */
         if (q->batch.used > 0) return STEP_COPY;
-        if (sl_pg_copy_wait(conn) == SL_FD_CANCELLED) {
+        if (sl_pg_copy_wait(conn, q->wait.cancelling) == SL_CANCELLED) {
             sl_pg_begin_cancel(q->db, &q->wait);
             q->copying = false;
             drain(q);
@@ -232,9 +231,9 @@ int64_t sl_dyn_next(DynamicHandle *q, int64_t max_rows) {
     }
     if (q->ended) return rows_or(q, STEP_END);
     /* Whether or not there's more already, everything else gets a turn between batches. */
-    sl_yield();
+    const bool goes_on = sl_wait_turn();
     if (!q->db) return sl_dyn_next(q, max_rows);
-    if (sl_unwinding) {
+    if (!goes_on) {
         sl_pg_begin_cancel(q->db, &q->wait);
         drain(q);
         q->batch.rows = q->batch.cells = q->batch.used = 0;
@@ -412,7 +411,7 @@ int64_t sl_dyn_copy_wait(DynamicHandle *q) {
         }
         if (PQstatus(conn) == CONNECTION_BAD) break;
     }
-    sl_pg_wait_end(&q->wait);
+    sl_pg_wait_end(q->db, &q->wait);
     if (!q->failure && (!q->refusal || PQstatus(conn) == CONNECTION_BAD)) q->failure = PQmakeEmptyPGresult(conn, PGRES_FATAL_ERROR);
     let_go(q);
     return STEP_FAILED;
@@ -424,7 +423,7 @@ static int64_t end_copy(DynamicHandle *q, const char *reason) {
     PGconn *conn = q->db->conn;
     q->copy_in = false;
     while (PQputCopyEnd(conn, reason) == 0) {
-        if (sl_fd_wait(PQsocket(conn), true, sl_now_ns() + SL_PG_LOOK_AGAIN_NS) == SL_FD_CANCELLED && !reason) reason = "it was cancelled";
+        if (sl_wait_fd(PQsocket(conn), SL_TO_WRITE, SL_PG_LOOK_AGAIN_NS) == SL_CANCELLED && !reason) reason = "it was cancelled";
     }
     for (;;) {
         (void)sl_pg_ready(q->db, &q->wait);
@@ -442,7 +441,7 @@ static int64_t end_copy(DynamicHandle *q, const char *reason) {
         if (PQstatus(conn) == CONNECTION_BAD) break;
     }
     q->finish_due = false;
-    sl_pg_wait_end(&q->wait);
+    sl_pg_wait_end(q->db, &q->wait);
     if (!q->failure && PQstatus(conn) == CONNECTION_BAD) q->failure = PQmakeEmptyPGresult(conn, PGRES_FATAL_ERROR);
     let_go(q);
     return q->failure ? STEP_FAILED : STEP_FINISHED;
@@ -461,7 +460,7 @@ int64_t sl_dyn_copy_send(DynamicHandle *q, const SlString *data) {
             sent += part;
             continue;
         }
-        if (sl_fd_wait(PQsocket(conn), true, sl_now_ns() + SL_PG_LOOK_AGAIN_NS) == SL_FD_CANCELLED) return end_copy(q, "it was cancelled");
+        if (sl_wait_fd(PQsocket(conn), SL_TO_WRITE, SL_PG_LOOK_AGAIN_NS) == SL_CANCELLED) return end_copy(q, "it was cancelled");
     }
     /* As far as the socket takes it now, so a slow server makes this wait rather than libpq's buffer grow, reading what the server says
        meanwhile so that neither waits for the other. */
@@ -469,7 +468,7 @@ int64_t sl_dyn_copy_send(DynamicHandle *q, const SlString *data) {
         const int left = PQflush(conn);
         if (left == 0) return STEP_COPY_IN;
         if (left < 0 || !PQconsumeInput(conn)) return end_copy(q, "the connection failed");
-        if (sl_fd_wait(PQsocket(conn), true, sl_now_ns() + SL_PG_LOOK_AGAIN_NS) == SL_FD_CANCELLED) return end_copy(q, "it was cancelled");
+        if (sl_wait_fd(PQsocket(conn), SL_TO_WRITE, SL_PG_LOOK_AGAIN_NS) == SL_CANCELLED) return end_copy(q, "it was cancelled");
     }
 }
 

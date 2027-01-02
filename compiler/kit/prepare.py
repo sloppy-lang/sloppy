@@ -2,8 +2,8 @@
 
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
-kit/build.sh runs it, once for each change to the runtime or PostgreSQL's driver. kit/prepare makes the runtime's objects out of its Odin, and this
-compiles PostgreSQL's driver, and `std/dynamicsql`'s C, with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
+kit/build.sh runs it, once for each change to the runtime or `std/dynamicsql`'s C. kit/prepare makes the runtime's objects out of its Odin, and this
+compiles that C with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
 compiled from, the header facts of what each exports, the link command, and a manifest with every file's SHA-256. With --llvm, the
 release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
 machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
@@ -16,7 +16,7 @@ With --target TRIPLE and --zig ZIG, the runtime for another target, one of TARGE
 build/kit/TRIPLE/runtime): compiled with this machine's clang for that target against the C library's headers that zig carries, which are
 copied beside OUT, in OUT/../include, for a package's own C, and linked against the C library, its startup files and compiler builtins that
 zig builds for it, which are copied into OUT. zig runs here and nowhere else: a build for the target starts neither zig nor clang, but to
-prepare a package's own C. PostgreSQL's driver is there only with --target-libs, which has libpq built for the target.
+prepare a package's own C. `std/dynamicsql`'s C is there only with --target-libs, which has the databases' libraries built for the target.
 No sanitizer or simulation is prepared for a target.
 """
 import argparse
@@ -349,32 +349,6 @@ def header_abi(clang, flags, header, prefix, exported):
     return "".join(f"{name} {sig}\n" for name, sig in sorted(entries.items()))
 
 
-def prepare_postgres(compiler, work, clang, flags, headers_id):
-    """PostgreSQL's driver, which is header-only, with file-scope functions given external linkage. Static locals stay as they are."""
-    runtime = compiler / "runtime"
-    unit = work / "pg.c"
-    unit.write_text('#include <math.h>\n#include "sloppy.h"\n#line 1 "sloppy_pg.h"\n'
-                    + (runtime / "sloppy_pg.h").read_text().replace("\nstatic ", "\n").replace("\ninline ", "\n"))
-    pq = [] if TARGET else subprocess.check_output(["pkg-config", "--cflags", "libpq"], text=True).split()
-    outputs, variants = [], {}
-    tasks = ["-DSLOPPY_USES_TASKS", "-fstack-clash-protection"]
-    # `import std/notify`: a listening connection needs tasks.
-    for driver, abi, extra in (("pg", "pg.abi", []), ("pg-tasks", "pg.abi", tasks), ("pg-tasks-notify", "pg-tasks-notify.abi", [*tasks, "-DSLOPPY_USES_NOTIFY"])):
-        options = [*flags, *pq, "-I", runtime, "-I", compiler / "lib", *extra]
-        subprocess.run([clang, *options, "-c", unit, "-o", f"{driver}.o"], cwd=work, check=True)
-        outputs.append(f"{driver}.o")
-        variants.setdefault(abi, []).append(set(header_abi(clang, options, unit, "sl_pg_", functions(work / f"{driver}.o")).splitlines()))
-    for abi, group in variants.items():
-        (work / abi).write_text("".join(line + "\n" for line in sorted(set.intersection(*group))))
-        outputs.append(abi)
-    def digests(*paths):
-        return [hashlib.sha256((compiler / path).read_bytes()).hexdigest() for path in paths]
-    stamp = [*headers_id, *digests("runtime/sloppy_pg.h", "src/prelude_engine.slop", "src/prelude_pg.slop", "src/prelude_pg_constraints.slop")]
-    (work / "pg.id").write_text(":".join(stamp))
-    (work / "pg-notify.id").write_text(":".join([*stamp, *digests("lib/notify.slop", "lib/notify_postgres.slop")]))
-    return [*outputs, "pg.id", "pg-notify.id"]
-
-
 def artifact_manifest(work, names):
     """A SHA-256 for each file. A build checks each one it links against it, and knows the whole runtime by the manifest's own SHA-256."""
     return "".join(f"{name} {hashlib.sha256((work / name).read_bytes()).hexdigest()}\n"
@@ -414,7 +388,7 @@ def prepare_dynamicsql(compiler, work, clang, flags, headers_id):
     lib, sources = compiler / "lib", compiler / "runtime"
     def digests(*paths):
         return [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-    options = [*flags, "-DSLOPPY_USES_TASKS", "-fstack-clash-protection", "-I", sources, "-I", lib]
+    options = [*flags, "-fstack-clash-protection", "-I", sources, "-I", lib]
     outputs, exported = [], set()
     # What's the same for both, and each one's own.
     for obj, source, packages in (("dynamicsql.o", "sl_dynamicsql.c", []), ("dynamicsql-sqlite.o", "sl_dynamicsql_sqlite.c", []),
@@ -425,8 +399,8 @@ def prepare_dynamicsql(compiler, work, clang, flags, headers_id):
         outputs.append(obj)
     (work / "dynamicsql.abi").write_text(header_abi(clang, options, lib / "sl_dynamicsql.h", "sl_dyn_", exported))
     shared = [*headers_id, *digests(lib / "dynamicsql.slop", lib / "sl_dynamicsql.c", lib / "sl_dynamicsql.h")]
-    for stamp, engine, header in (("dynamicsql.id", "sqlite", lib / "sl_sqlite_own.h"), ("dynamicsql-postgres.id", "postgres", sources / "sloppy_pg.h")):
-        (work / stamp).write_text(":".join([*shared, *digests(lib / f"dynamicsql_{engine}.slop", lib / f"sl_dynamicsql_{engine}.c", header)]))
+    for stamp, engine, header in (("dynamicsql.id", "sqlite", "sl_sqlite_own.h"), ("dynamicsql-postgres.id", "postgres", "sl_pg_own.h")):
+        (work / stamp).write_text(":".join([*shared, *digests(lib / f"dynamicsql_{engine}.slop", lib / f"sl_dynamicsql_{engine}.c", lib / header)]))
         outputs.append(stamp)
     return [*outputs, "dynamicsql.abi"]
 
@@ -463,9 +437,8 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             flags.append("-DSL_SIM")
         if TARGET:
             flags += TARGET["flags"]
-        # libpq is this machine's, which a target's kit has only where it was given one.
-        drivers = () if lacks_libs() else (prepare_postgres, prepare_dynamicsql)
-        prepared = ["prelude.abi", *(name for driver in drivers for name in driver(compiler, work, clang, flags, digests))]
+        # The databases' libraries are this machine's, which a target's kit has only where it was given them.
+        prepared = ["prelude.abi", *([] if lacks_libs() else prepare_dynamicsql(compiler, work, clang, flags, digests))]
         # The runtime itself, whole in one object: a program's link leaves out what it doesn't use.
         plain, release = runtime_ways(variant)
         runtime = made()

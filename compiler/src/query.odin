@@ -105,8 +105,7 @@ Embedded_File :: struct {
 embedded_files :: proc() -> []Embedded_File {
 	files := make([dynamic]Embedded_File, context.temp_allocator)
 	append(&files, Embedded_File{"prelude.slop", PRELUDE}, Embedded_File{"prelude_sql.slop", PRELUDE_SQL}, Embedded_File{"prelude_pg.slop", PRELUDE_PG}, Embedded_File{"prelude_sqlite.slop", PRELUDE_SQLITE}, Embedded_File{"prelude_engine.slop", PRELUDE_ENGINE})
-	append(&files, Embedded_File{"sloppy.h", RUNTIME_H}, Embedded_File{"sloppy_pg.h", RUNTIME_PG_H})
-	append(&files, Embedded_File{"tasks.h", TASKS_H})
+	append(&files, Embedded_File{"sloppy.h", RUNTIME_H}, Embedded_File{"tasks.h", TASKS_H})
 	// All of each library, `with` parts included, since a position in one counts on from the end of the text before it.
 	for lib in LIBRARIES do append(&files, Embedded_File{fmt.tprintf("%s.slop", lib.name), all_with(lib, context.temp_allocator)})
 	// And the C they link, with its headers.

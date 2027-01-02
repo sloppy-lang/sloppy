@@ -108,7 +108,7 @@ fn $dbMillisOr(timeout: Duration?): int {
 // whose body lasts until the server has stopped, and `pool.use(db => ...)` in a handler. `max` caps connections for the whole program, however many of a
 // server's `workers` use them. Nothing's opened until it's used.
 // `open` makes each connection, so its settings apply to all of them. A pool can go to another core, where `max` still counts: there's one limit for the
-// process, and each thread keeps its own connections, as a connection waits on the reactor of the thread that opened it. A task waits for one of its own
+// process, and each thread keeps its own connections, as a `Db` can't go to another core. A task waits for one of its own
 // thread's, in the order tasks asked. A thread with fewer than its share, which is `max` over the threads using the pool, gets them from threads with more, and
 // what a thread hasn't used for a second goes to another whose tasks are waiting. With more threads than `max` there's no share: a connection that's been on a
 // thread for a second goes, as it comes back, to a thread with none and a task waiting, so each moves at most once a second and every thread gets a turn.
@@ -553,7 +553,7 @@ fn $poolHere<C>(pool: Pool<C>, state: $PoolState): Result<Channel<int>, DbError>
 }
 
 // The pool's own task, on the scope it was made in, until that scope ends. It starts a keeper on each core whose thread uses the pool, as that core asks, this one
-// included, as a connection waits on the reactor of the thread that opened it and only that thread can close it. They're tasks of a scope of its own. The end of the
+// included, as a connection can't go to another core and so only the thread that opened it can close it. They're tasks of a scope of its own. The end of the
 // pool's scope closes `keepers`, and this cancels them, wherever they're waiting, and waits for them to let go of what they have. A core that asked before then gets
 // its keeper even if this is cancelled first, as when the scope is left early, and that keeper closes what the core has as soon as it starts: a cancelled task
 // takes nothing from a channel, but a `defer` puts the cancel aside.

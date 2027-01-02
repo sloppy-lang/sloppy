@@ -235,7 +235,6 @@ all_with :: proc(lib: Library, allocator := context.allocator) -> string {
 // naming it reads none of the 10 MB. `everything_in_the_cache_is_in_its_name` checks nothing's left out.
 BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../runtime/sloppy.h", "fnv64a"),
-	#load_hash("../runtime/sloppy_pg.h", "fnv64a"),
 	#load_hash("../runtime/tasks.h", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.c", "fnv64a"),
 	#load_hash("../lib/sl_dynamicsql.h", "fnv64a"),
@@ -329,23 +328,6 @@ pkg_config :: proc(names: []string, complaint: string) -> []string {
 	for &field in answer do field = strings.clone(field, lasting_allocator())
 	pkg_config_answers[strings.clone(asked, lasting_allocator())] = answer
 	return answer
-}
-
-// Whether pkg-config is here and knows a package, for a question that can go without an answer.
-pkg_config_knows :: proc(name: string) -> bool {
-	asked := fmt.tprintf("pkg-config --exists %s", name)
-	if answer, asked_before := pkg_config_answers[asked]; asked_before do return len(answer) > 0
-	run := run_child({"pkg-config", "--exists", name}, capture = true)
-	exit_if_told_to_stop()
-	knows := run.cant_start == "" && run.code == 0
-	if pkg_config_answers == nil do pkg_config_answers = make(map[string][]string, lasting_allocator())
-	answer: []string
-	if knows {
-		answer = make([]string, 1, lasting_allocator())
-		answer[0] = "yes"
-	}
-	pkg_config_answers[strings.clone(asked, lasting_allocator())] = answer
-	return knows
 }
 
 // What pkg-config answered, for the run, in memory that outlives a test's allocator.

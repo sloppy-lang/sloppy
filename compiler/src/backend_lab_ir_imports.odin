@@ -316,12 +316,11 @@ lab_ir_is_std :: proc(pkg: ^Package) -> bool {
 	return pkg != c.root && is_compilers_own(pkg)
 }
 
-// Whether a package's C goes by its `link` lines and `extern` blocks alone. Every package's does, but for the prelude, PostgreSQL's driver, which `notify` has a
-// part of, and a library whose C is still in LIBRARIES.
+// Whether a package's C goes by its `link` lines and `extern` blocks alone. Every package's does, but for the prelude, and a library whose C is still in
+// LIBRARIES.
 lab_ir_links_its_c :: proc(pkg: ^Package) -> bool {
-	if !lab_ir_is_std(pkg) do return true
-	if is_sql_pkg(pkg) do return pkg.engine != "postgres"
-	return pkg.lib != nil && pkg.lib.c_name == "" && !(pkg.lib.name == "notify" && c.sql_engine == "postgres")
+	if !lab_ir_is_std(pkg) || is_sql_pkg(pkg) do return true
+	return pkg.lib != nil && pkg.lib.c_name == ""
 }
 
 // Whether what a `link` line names is C to compile, rather than what's built already or a library.
@@ -389,20 +388,12 @@ lab_ir_prepared_flags :: proc(package_dir: string) -> (flags: []string, problem:
 
 // What pkg-config says the headers of the libraries the program links by `pkg:` need, `-I` and `-D`:
 // a package's C and headers are prepared with all of them, after its defines, in this order: the root's lines,
-// then the other packages'. So a package's C finds `libpq-fe.h` in a program that uses PostgreSQL, wherever the header is, though the package
-// doesn't link it itself.
+// then the other packages'.
 lab_ir_package_cflags :: proc(pkg: ^Package) -> []string {
 	if pkg == nil || pkg.ast == nil || lab_ir_is_std(pkg) do return nil
 	add :: proc(flags: ^[dynamic]string, pkg: ^Package) {
 		for l in pkg.ast.links do if strings.has_prefix(l.path, "pkg:") {
 			name := l.path[len("pkg:"):]
-			// SQL's own link is only for its library, which the kit can name with no pkg-config on the machine. Nobody wrote it, so where
-			// pkg-config can't answer, what's missing is said by the C that includes the header, if any does.
-			known := pkg == c.root || pkg.file == nil || !strings.has_prefix(pkg.file.path, "<")
-			if !known {
-				_, held := kit_target_packages({name})
-				if !held && (cross_target != "" || lab_target.triple != "" || !pkg_config_knows(name)) do continue
-			}
 			for arg in pkg_config({name}, pkg_config_needs(name)) {
 				if (strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D")) && !slice.contains(flags[:], arg) do append(flags, arg)
 			}
@@ -745,7 +736,7 @@ lab_ir_opaque_spelling :: proc(info: ^Named_Info) -> string {
 // C knows what's at, owned through its `drops` function if it has one.
 lab_ir_opaque :: proc(t: ^Type) -> ^Named_Info {
 	t := prune(t)
-	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil || (t.info.pkg.lib != nil || is_sql_pkg(t.info.pkg)) && !lab_ir_links_its_c(t.info.pkg) do return nil
+	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil || t.info.pkg.lib != nil && !lab_ir_links_its_c(t.info.pkg) do return nil
 	d := t.info.type_decl
 	if d == nil || d.c_struct != nil || d.c_number != "" do return nil
 	return t.info

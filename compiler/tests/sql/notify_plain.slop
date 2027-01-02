@@ -1,0 +1,47 @@
+// `notify.publish` in a program without tasks, which can send notes and has no hub to hear them with. C of its own listens here instead.
+import std/env
+import std/notify
+import std/sql { Db, DbError }
+
+link "pkg:libpq"
+link "support/listens.c"
+
+extern "support/listens.h" checked {
+  fn listens_to(url: string, name: string): bool
+  fn next_heard(ms: int): string?
+}
+
+schema {}
+
+type Posted: Marshal = { id: int, text: string }
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "notify_plain" }
+
+fn post(db: Db, id: int, text: string = "a note"): Result<void, DbError> {
+  return notify.publish(db, POSTED, Posted { id, text })
+}
+
+fn main(): Result<void, DbError> {
+  let url = env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set")
+  assert listens_to(url, "notify_plain")
+  let db = try Db.connect(url)
+  try post(db, 1)
+  print(next_heard(5000) ?? "nothing") // expect: {"id":1,"text":"a note"}
+
+  // In a transaction it's sent once that commits, and never if it's undone.
+  try db.transaction(() => {
+    try post(db, 2)
+    print(next_heard(50) ?? "nothing") // expect: nothing
+    return Ok()
+  })
+  print(next_heard(5000) ?? "nothing") // expect: {"id":2,"text":"a note"}
+  let undone = db.transaction(() => {
+    try post(db, 3)
+    return post(db, 4, text: "a".repeat(8000))
+  })
+  match undone {
+    Ok(_) => print("sent")
+    Err(e) => print(e.state) // expect: SLN01
+  }
+  print(next_heard(50) ?? "nothing") // expect: nothing
+  return Ok()
+}

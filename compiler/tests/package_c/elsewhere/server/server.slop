@@ -1,3 +1,4 @@
+link "pkg:libpq"
 link "server.c"
 
 extern "server.h" {

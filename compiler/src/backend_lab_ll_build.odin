@@ -302,13 +302,6 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 		append(&links, "sqlite3")
 		break
 	}
-	for key in p.bundles {
-		if key == "prelude" do continue
-		// A page has no other library's C, which is said where the program's text calls it.
-		known := false
-		for lib in LIBRARIES do known ||= lib.name == key
-		if !known do return "", lab_ll_not_here(key, "")
-	}
 	slice.sort(links[:])
 	// What starts with a `-` is for the page's clang to be given, and not one of its objects.
 	if p.gen.tasks do for name in C_WAITS_BY do append(&links, aprintf("-Wl,--wrap=%s", name))
@@ -447,27 +440,29 @@ LAB_LL_NOT_HERE :: "isn't available in a build for WebAssembly, as the playgroun
 // The library a function of the runtime that wasm32's hasn't got is called for: the one whose C the program's IR asks for it, or else the
 // one its name starts with, as `sl_http_` is `http`'s. Empty if it's none of them.
 lab_ll_library_of :: proc(p: ^Lab_IR_Program, name: string) -> string {
+	if strings.has_prefix(name, "sl_pg_") do return "postgres" // the driver's, which a `schema` brings, and `notify`'s part for it
 	for key, signatures in p.gen.ir_only.bundles do if key != "prelude" && name in signatures do return key
 	for pkg in c.packages do if pkg.lib != nil && pkg.ast != nil do for d in pkg.ast.fns do if d.is_extern && p.gen.ir_only.imports[d] == name do return pkg.lib.name
 	for lib in LIBRARIES do if strings.has_prefix(name, tprintf("sl_%s_", lib.name)) do return lib.name
 	return ""
 }
 
-// That `std/KEY` isn't available here, at the program's `import` of it where it has one, with what it needs that wasm32's runtime hasn't
-// got where that's known; or, for no library, what isn't there (`detail`).
+// That `std/KEY` isn't available here, or a PostgreSQL database, at the program's `import` of it where it has one, with what it needs that wasm32's
+// runtime hasn't got where that's known; or, for no library, what isn't there (`detail`).
 lab_ll_not_here :: proc(key, detail: string) -> string {
 	if key == "" do return tprintf("unsupported: `%s` %s: the runtime for wasm32 hasn't got it", detail, LAB_LL_NOT_HERE)
 	shown := key
 	for lib in LIBRARIES do if lib.name == key && lib.shown_as != "" do shown = lib.shown_as
-	why := ""
+	what, why := tprintf("`std/%s`", shown), ""
 	switch shown {
+	case "postgres": shown, what, why = "sql", "a PostgreSQL database", ": it's reached over sockets, which its runtime hasn't got"
 	case "http": why = ": it serves over sockets, which its runtime hasn't got"
 	case "fetch": why = ": it connects over sockets, which its runtime hasn't got"
 	case "net": why = ": it listens and connects over sockets, which its runtime hasn't got"
 	case "process": why = ": it starts processes, which its runtime can't"
 	case "term": why = ": it reads and draws on a terminal, which its runtime hasn't got"
 	}
-	message := tprintf("`std/%s` %s%s", shown, LAB_LL_NOT_HERE, why)
+	message := tprintf("%s %s%s", what, LAB_LL_NOT_HERE, why)
 	if lab_ir_say_of_std(shown, message) do return LAB_IR_REPORTED
 	return tprintf("unsupported: %s", message)
 }

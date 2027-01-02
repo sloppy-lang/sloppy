@@ -89,8 +89,8 @@ int64_t sl_db_pid(void) {
     return pid;
 }
 
-/* What each thread holds of each pool, indexed by the pool's number. A pool can move to another core but a connection can't, since it waits on the reactor of the
-   thread that opened it, so each thread has its own idle list and keeper for a pool. What's kept here belongs to this thread alone, and is held until its keeper
+/* What each thread holds of each pool, indexed by the pool's number. A pool can go to another core but a connection can't, as only what never changes and what's
+   made to be shared can, so each thread has its own idle list and keeper for a pool. What's kept here belongs to this thread alone, and is held until its keeper
    says it's finished. */
 static _Atomic int64_t sl_db_next_pool = 1;
 static _Thread_local SlObj **sl_db_here;

@@ -6,9 +6,6 @@ import "base:runtime"
 RUNTIME_H := #load("../runtime/sloppy.h", string)
 TASKS_H := #load("../runtime/tasks.h", string)
 
-// And PostgreSQL's driver.
-RUNTIME_PG_H := #load("../runtime/sloppy_pg.h", string)
-
 // The runtime itself, which the kit has built: only to tell a kit, or a compiler, that was built from something else. See lab_runtime_id.
 RUNTIME_PACKAGES := []struct {
 	name:  string,

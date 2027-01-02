@@ -27,7 +27,7 @@ c_field_names_read_back :: proc(t: ^testing.T) {
 @(test)
 runtime_c_names_are_what_the_headers_declare :: proc(t: ^testing.T) {
 	names := runtime_c_names()
-	for name in ([]string{"sl_buf_free", "SlString", "SlObj", "SL_ADD", "SL_IMMORTAL", "SL_UNWIND_PANIC", "sl_fd_io_hook", "sl_test_reads", "SlStdinRead", "SlTask", "sl_chan_send", "SlPgDb"}) {
+	for name in ([]string{"sl_buf_free", "SlString", "SlObj", "SL_ADD", "SL_IMMORTAL", "SL_UNWIND_PANIC", "sl_fd_io_hook", "sl_test_reads", "SlStdinRead", "SlTask", "sl_chan_send"}) {
 		testing.expectf(t, name in names, "the runtime declares `%s`", name)
 	}
 	for name in ([]string{"int64_t", "msghdr", "sockaddr", "o", "fn", "arg", "block", "int", "__attribute__", "sl_mine", "malloc", "printf"}) {
@@ -78,7 +78,8 @@ int after_quoted;
 	testing.expectf(t, len(got) == len(want), "only those are declared, and found %v", got)
 	// As clang has them: nothing an initializer uses.
 	headers := make(map[string]bool, context.temp_allocator)
-	declared_in_c(RUNTIME_PG_H, &headers)
+	driver, _ := std_file("sl_pg.c")
+	declared_in_c(driver, &headers)
 	for name in ([]string{"sl_pg_tokens_lock", "sl_pg_hook_once"}) do testing.expectf(t, name in headers, "`%s` is declared", name)
 	for name in ([]string{"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_ONCE_INIT"}) do testing.expectf(t, !(name in headers), "`%s` isn't declared where a program sees it", name)
 }
