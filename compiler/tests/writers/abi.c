@@ -94,7 +94,7 @@ static void arguments(void) {
 }
 
 static void options(void) {
-    assert(!strcmp(lab_release_passes(), "inline,lower"));
+    assert(!strcmp(lab_release_passes(), "inline,lower,choose"));
     assert(!lab_target("", error, sizeof error));
     assert(!lab_target("x86_64-linux-gnu", NULL, 0) && !lab_target("x86_64-linux-musl", NULL, 0));
     assert(lab_target("aarch64-linux-musl", error, sizeof error) && strstr(error, "aarch64"));
