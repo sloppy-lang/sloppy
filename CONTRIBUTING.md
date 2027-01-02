@@ -112,18 +112,30 @@ build/sloppy check ../examples/window/window.slop
 
 ## Tests
 
-`./test.sh` runs everything but the apps' own tests. It goes on past a failure and lists every failure at the end. Each step's output goes to `build/steps/NAME.log`.
+`./test.sh` leaves out the apps' own tests, and the steps that [have nothing new to test](#steps-that-are-left-out). It runs everything else, goes on past a failure and lists every failure at the end. Each step's output goes to `build/steps/NAME.log`.
 
 - `./test.sh --quick` leaves out the sweeps through broken code, the servers, the apps and the programs that wait on purpose. Use it while changing something. It also checks that the compiler still compiles for WebAssembly.
 - `./test.sh --only a,b` runs only those compiler tests.
 - `./test.sh --lanes a,b` runs only those lanes of `LANES` in `test.sh`, or `sweeps`. The Nightly runs a few lanes on each runner.
 - `./test.sh --changed` runs the steps that your changes touch since this branch left master, or since `--changed BASE`. It prints which steps it chose and why. The map from paths to steps is `CHANGED` in `test.sh`. `./test.sh --which PATH...` shows what it would choose.
-- `./test.sh --all` runs the apps' tests too, once the rest is done.
+- `./test.sh --all` runs every step, and the apps' tests once the rest is done.
 - `SLOPPY_TEST_JOBS=1` runs the programs in `tests/run` one at a time.
 
 One run goes at a time on a machine, whichever checkout it's in. Another waits for it, and says where it is. `--quick` and `--only` don't wait.
 
 Runs share a cache of their own, `sloppy-tests` beside the `sloppy` that your builds use. What LLVM wrote is kept there by what it was made from, so the first run after a change to what the compiler writes takes longer than the next. It's safe to delete.
+
+### Steps that are left out
+
+Most of the libraries' steps build programs, run them and check what they do. If the programs are the same as when the step last passed, running them again shows nothing new, so `./test.sh` leaves the step out.
+
+When one of these steps passes, `test.sh` saves each command that the step gave the compiler, with the messages and a hash of the program that came back. The next run gives the compiler the same commands. If every result is the same, and so are the step's own files, the step is skipped and its programs don't run. Its `SKIP` line says when and where it passed.
+
+- A pass counts for two days, in every checkout on the machine. On a system that doesn't let you make user namespaces, it only counts in its own checkout.
+- `./test.sh --all` runs these steps anyway, and so does the Nightly.
+- `build/seen/NAME.differs` says which result was different, for each pass that was compared. If there's no such file, the step's own files or settings changed, or it hasn't passed in the last two days.
+- All of them run after a change to how the compiler runs a program, which is in `src/main.odin` and `src/processes.odin`.
+- `UNCHANGED` in `tests/unchanged.sh` lists these steps. All others always run. Only add a step if all its checks are about its programs and the compiler's messages.
 
 ### What to run for a change
 
@@ -154,7 +166,7 @@ The workflows are in `.github/workflows`, and `.github/actions/setup` sets up a 
 | Workflow | When | What |
 |---|---|---|
 | `test.yml` | Each pull request and push to master | `./test.sh --quick` |
-| `nightly.yml` | Each night master has moved, or by hand | `./test.sh`, its lanes shared out over four runners with `--lanes`, and `./test_alpine.sh --suite` |
+| `nightly.yml` | Each night master has moved, or by hand | `./test.sh --all` without the apps, its lanes shared out over four runners with `--lanes`, and `./test_alpine.sh --suite` |
 | `image.yml` | A push to master or a `v*` tag that changes what's in the image, or by hand | The Dockerfile's `build` stage, for x86-64 and ARM64, tried with `./test_alpine.sh`. From master or a tag, it's then pushed as `ghcr.io/sloppy-lang/sloppy` |
 | `site.yml` | A push to master, and a pull request, that changes the site or the compiler | The site, built and checked. From master, it's deployed to Cloudflare, as a Worker with only static assets |
 | `release.yml` | A `v*` tag, each night master has moved, or by hand | `release.sh`, each binary run on a machine of its kind, then a draft release for the tag or the `nightly` prerelease |

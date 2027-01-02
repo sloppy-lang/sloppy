@@ -101,6 +101,9 @@ main :: proc() {
 	batch := command != "lsp" && command != "__test-broker" && command != "clean" && !slice.contains(args, "--watch")
 	context.allocator = batch ? bump_allocator(&bump) : context.allocator
 	context.temp_allocator = batch ? context.allocator : context.temp_allocator
+	seen_start(args)
+	if SEEN && command == SEEN_AGAIN_COMMAND do os.exit(run_seen_again(args[1:]))
+	if SEEN && command == SEEN_ASK_COMMAND do os.exit(run_seen_ask(args[1:]))
 	if command == "emit-ll" do os.exit(run_emit_ll(args[1:]))
 	if command == "emit-c" {
 		fmt.eprintln(NO_C_EMIT)
@@ -145,7 +148,10 @@ main :: proc() {
 	if command == "__test-broker" do os.exit(run_test_broker(args[1:]))
 	if command == "test" {
 		for arg, i in args[1:] {
-			if arg == "..." || strings.has_suffix(arg, "/...") do os.exit(run_tests_below(args, i + 1))
+			if arg == "..." || strings.has_suffix(arg, "/...") {
+				seen_never("it runs the tests of more than one program")
+				os.exit(run_tests_below(args, i + 1))
+			}
 		}
 	}
 	if command == "sql" do os.exit(run_sql(args[1:]))
@@ -359,6 +365,7 @@ main :: proc() {
 			fmt.eprintfln("sloppy: `--report` and `%s` don't go together: `%s` is for %s, and writes no reports.", machine ? "--machine" : "--watch", machine ? "--machine" : "--watch", machine ? "an editor" : "someone watching")
 			os.exit(2)
 		}
+		seen_never("it writes a report")
 		if events_file != "" do os.exit(report_events_from(reports[:], events_file))
 		os.exit(run_with_reports(reports[:], args, path))
 	}
@@ -403,7 +410,10 @@ main :: proc() {
 		if (command != "run" && command != "test") || (command == "run" && path == "") || machine do usage()
 		os.exit(run_watch(command, path, program_args, options))
 	}
-	if path == "" && command == "test" do os.exit(run_project_tests(options))
+	if path == "" && command == "test" {
+		seen_never("it runs the tests of more than one program")
+		os.exit(run_project_tests(options))
+	}
 	if path == "" && command == "run" && list_run_entries() do os.exit(0)
 	if path == "" do command_needs(command, fmt.tprintf("`%s` needs a PATH: a .slop file, or a directory whose .slop files are one program", command))
 	if command != "run" && command != "debug" && len(program_args) > 0 do command_needs(command, fmt.tprintf("`%s` takes one PATH, and `%s` is another", command, program_args[0]))
@@ -465,7 +475,9 @@ main :: proc() {
 		kit_runs_gooey(command, options, &ir_runtime)
 		if command == "test" {
 			test_cover = test_since || os.get_env("SLOPPY_TEST_SELECT", context.temp_allocator) != ""
-			run_test_program(file, path, lab_ir_test_build(file, path, ir_runtime, options), options)
+			binary := lab_ir_test_build(file, path, ir_runtime, options)
+			seen_built(binary)
+			run_test_program(file, path, binary, options)
 		}
 		output := options.output
 		if output == "" {
@@ -476,12 +488,14 @@ main :: proc() {
 				os.exit(1)
 			}
 		}
+		output = seen_output(output)
 		if err := lab_ir_build(file, ir_runtime, options.lab_plugin, output, options.show_time, options.release); err != "" {
 			// The program's own mistakes in its C imports, said as the checker's are.
 			if err == LAB_IR_REPORTED || program_has_errors(file) do stop_on_errors(file)
 			fmt.eprintln(backend_problem("IR-only build", err))
 			os.exit(1)
 		}
+		seen_built(output)
 		if command == "run" do run_built(output, program_args)
 		else if command == "debug" do os.exit(debug_program(output, program_args))
 		else if command == "loops" do os.exit(report_loops(loops_ir_text))

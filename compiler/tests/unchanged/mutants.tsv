@@ -1,0 +1,32 @@
+# Bugs for tests/mutate.sh to put in one at a time, each of which tests/unchanged/test.sh has to notice. See there.
+a step's files don't count	compiler/tests/unchanged.sh	(cd .. && sha256sum -- "${files[@]}" 2>/dev/null)	:
+only the step's own directory counts	compiler/tests/unchanged.sh	[ "${#named[@]}" -gt 0 ] || break	break
+settings don't count	compiler/tests/unchanged.sh	[ -z "${!name+set}" ] || printf '%s=%s\n' "$name" "${!name}"	:
+how the compiler runs a program doesn't count	compiler/tests/unchanged.sh	cat src/main.odin src/processes.odin src/test_broker.odin src/test_options.odin src/build_limits.odin	:
+a failure is kept as a pass	compiler/tests/unchanged.sh	[ "$code" -eq 0 ] && [ ! -e "$seen/never" ]	[ ! -e "$seen/never" ]
+what can't be asked again is kept	compiler/tests/unchanged.sh	"$code" -eq 0 ] && [ ! -e "$seen/never" ]	"$code" -eq 0 ]
+a pass counts for ever	compiler/tests/unchanged.sh	-mmin +$((UNCHANGED_DAYS * 24 * 60)) -exec rm -rf {} +	-mmin +99999999 -print
+--all leaves steps out	compiler/tests/unchanged.sh	! $all || return 1	:
+a pass from another checkout is asked about in this one	compiler/tests/unchanged.sh	in_folder "$(cat "$pass/folder")" build/sloppy	build/sloppy
+a checkout that's gone isn't put back	compiler/tests/unchanged.sh	{ mount -t tmpfs tmpfs "$there" && mkdir -p "$1"; } || exit	exit
+what's in a program doesn't count	compiler/src/seen.odin	chash.update(&state, bytes)	
+names in the debug information don't count	compiler/src/seen.odin	if name != ".debug_str" do continue	if name != "" do continue
+names of files count	compiler/src/seen.odin	if strings.contains(word, "/") || strings.has_suffix(word, ".slop") do continue	
+what's built doesn't count	compiler/src/seen.odin	case now.built != was.built:	case false:
+messages don't count	compiler/src/seen.odin	case strings.to_string(now.said) != strings.to_string(was.said):	case false:
+the exit code doesn't count	compiler/src/seen.odin	case now.left != was.left:	case false:
+a reader that has seen enough ends the compiler	compiler/src/seen.odin	posix.signal(.SIGPIPE, proc "c" (_: posix.Signal) {})	
+a script's settings aren't set again	compiler/src/seen.odin	posix.setenv(strings.clone_to_cstring(name), strings.clone_to_cstring(value), true)	_, _ = name, value
+what a script wrote isn't written again	compiler/src/seen.odin	seen_note("text", string(text))	
+where temporary files go isn't made again	compiler/src/seen.odin	[]string{seen.dir, os.get_env("TMPDIR", context.allocator)}	[]string{seen.dir}
+the whole environment is written down	compiler/src/seen.odin	if was, found := given[name]; !found || was != value do seen_note("set", line)	seen_note("set", line)
+files don't count where there's no git	compiler/tests/unchanged.sh	git rev-parse --git-dir >/dev/null 2>&1 || return 1	:
+a tool that comes doesn't count	compiler/tests/unchanged.sh	echo "$name: $("${look[@]}" 2>/dev/null) $?"	:
+a link counts as what it leads to	compiler/tests/unchanged.sh	(cd .. && find "${files[@]}" -maxdepth 0 \( -type l -o -perm -u+x \) -printf '%p %y %l\n' 2>/dev/null)	:
+a name after a variable isn't found	compiler/tests/unchanged.sh	sub(/^[$][A-Za-z0-9_]+/, "", name)	
+what an example's files name doesn't count	compiler/tests/unchanged.sh	compiler/tests/* | examples/*/*) more+=("$path")	compiler/tests/*) more+=("$path")
+what makes a kit doesn't count	compiler/tests/unchanged.sh	compiler/kit/* | compiler/build/kit/*) kit=true ;;	compiler/kit/* | compiler/build/kit/*) ;;
+only kit/ counts for a kit	compiler/tests/unchanged.sh	':(glob)compiler/*/**'	compiler/kit
+how the compiler makes a kit doesn't count	compiler/tests/unchanged.sh	-- 'compiler/src/backend_kit_*.odin'	-- compiler/none
+the compiler's source counts for a kit	compiler/tests/unchanged.sh	 ':!compiler/src/*.odin'	
+a directory of one name doesn't count	compiler/tests/unchanged.sh	[[ $name != /* || $name == /*/* ]]	[[ $name == /*/* ]]

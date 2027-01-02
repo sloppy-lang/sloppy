@@ -149,10 +149,11 @@ note_rerun_inputs :: proc(path: string) {
 
 // Called before the compiler reads anything a program is made from, so a change after that counts.
 note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {
-	if watch_inputs_fd < 0 && !test_since do return false
+	if watch_inputs_fd < 0 && !test_since && !seen_on() do return false
 	key := fmt.aprintf("%v\t%s", kind, path)
 	if key in noted_paths do return false
 	noted_paths[key] = true
+	if kind == .File do seen_source(path)
 	stamp := input_stamp(kind, path)
 	// What isn't source, which `--since` runs every test for when it changes, as a watcher does: see `more_than_source_changed`.
 	if test_since && (kind == .Matches || kind == .File && !strings.has_suffix(path, ".slop") && !strings.has_suffix(path, ".feature")) do since_inputs += stamp ~ hash.fnv64a(transmute([]u8)path)
@@ -211,7 +212,7 @@ note_c_file :: proc(path, package_dir, root_dir: string) {
 
 // What's been read so far, plus the C the packages name. That C is only read when it's compiled, which is after this.
 write_watch_inputs :: proc(path: string) {
-	if watch_inputs_fd < 0 && !test_since do return
+	if watch_inputs_fd < 0 && !test_since && !seen_on() do return
 	root := c.root != nil ? root_package_dir() : path_is_dir(path) ? path : filepath.dir(path)
 	for pkg in c.packages {
 		if pkg.lib != nil || pkg.ast == nil do continue

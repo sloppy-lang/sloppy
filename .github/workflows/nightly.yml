@@ -1,7 +1,8 @@
 # What's too slow for each push: the whole of test.sh, sweeps and all, and the Alpine image's checks with the compiler's tests on musl.
 # Once a night, and only when master moved since the last run that passed. Run it by hand from the Actions tab for a branch.
 # test.sh is shared out over four runners by its lanes, as on one runner's four cores it was still going at its own limit of 50 minutes,
-# with a share of its time spent waiting for a core. Together they're `./test.sh`, which runs every lane.
+# with a share of its time spent waiting for a core. Together they're every lane but the apps'. With --all, as a plain run leaves out the
+# steps whose programs are what they were when they last passed.
 name: Nightly
 
 on:
@@ -60,7 +61,7 @@ jobs:
 
       - name: test.sh
         working-directory: compiler
-        run: ./test.sh --lanes ${{ matrix.lanes }}
+        run: ./test.sh --all --lanes ${{ matrix.lanes }}
 
       - name: What it said
         if: ${{ !cancelled() }}

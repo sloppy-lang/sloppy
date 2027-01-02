@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs the compiler's tests: the samples, the deliberate mistakes, and broken code that mustn't crash it.
 #
-#   ./test.sh               everything but the apps (APPS below), and it goes on past a failure to report them all
-#   ./test.sh --all         everything, the apps too
+#   ./test.sh               everything but the apps (APPS below) and the steps whose programs are what they were when they last passed (tests/unchanged.sh), and
+#                           it goes on past a failure to report them all
+#   ./test.sh --all         everything, those steps and the apps too
 #   ./test.sh --changed [BASE]   the steps what changed since BASE touches, committed or not, the apps among them: see CHANGED below. BASE is where this branch left master unless given
 #   ./test.sh --quick       about a minute, for while changing something: no broken-code sweeps, servers or apps, and no timed programs. It does say whether the
 #                           compiler still compiles for WebAssembly
@@ -126,6 +127,7 @@ tests_built() { # once `build_tests` is done, whether it went well
 	[ "$(cat build/tests.built)" = 0 ]
 }
 
+. tests/unchanged.sh
 report=()
 failed=()
 # Each step's output goes to a log of its own, and a line says how it went as it finishes, so steps can run alongside each other without their output mixing.
@@ -141,8 +143,11 @@ step() { # what to call it, then what to run
 	# bash reads a script as it runs it, so a script that doesn't parse runs up to the mistake and can end as if all was well.
 	if [[ $1 == *.sh ]] && ! bash -n "$1" >"$log" 2>&1; then
 		code=1
+	elif unchanged "$name" "$@"; then
+		echo "SKIPPED it passed at $unchanged_since, with the same programs" >"$log"
+		code=77
 	else
-		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
+		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" run_noting "$name" "$log" "$@"
 		code=$?
 	fi
 	printf '%5ds  %s\t%s\n' $((SECONDS - started)) "$name" "$code" >>build/steps/report
@@ -261,6 +266,7 @@ compiler_lane() {
 	step "changed" tests/changed/test.sh
 	step "writers" tests/writers/test.sh
 	step "turns" tests/turns/test.sh
+	step "unchanged" tests/unchanged/test.sh
 	step "container" tests/container/test.sh
 	step "install" tests/install/test.sh
 	step "csv" tests/csv/test.sh
@@ -653,6 +659,7 @@ prune_cache() {
 	build/sloppy __prune "$SLOPPY_TEST_CACHE/sloppy" 2
 	find "$SLOPPY_TEST_CACHE/sloppy/strict-objects" -name '*.o' -printf '%T@ %s %p\n' 2>/dev/null | sort -rn |
 		awk -v most=$((4 << 30)) '{ kept += $2 } kept > most { print $3 }' | xargs -r rm -f
+	prune_passes
 }
 
 mkdir -p build/steps
@@ -726,7 +733,7 @@ while IFS=$'\t' read -r line code; do
 	if [ "$code" -ne 0 ] && [ "$code" -ne 77 ] && ! grep -qs $'^test\tfail\t' "$events"; then
 		printf 'test\tfail\t%s: exit code %s\t0\tsee build/steps/%s.log\n' "$name" "$code" "${name//[ \/]/_}"
 	elif [ ! -s "$events" ]; then
-		[ "$code" -eq 77 ] && printf 'test\tskip\t%s\t0\t\n' "$name"
+		[ "$code" -eq 77 ] && printf 'test\tskip\t%s\t0\t%s\n' "$name" "$(grep -m1 '^SKIPPED' "${events%.events}.log" | cut -c9-)"
 		[ "$code" -eq 0 ] && printf 'test\tpass\t%s\t0\t\n' "$name"
 	fi
 done <build/steps/report >build/steps/all.events
@@ -740,6 +747,8 @@ done
 echo
 printf '%s\n' "${report[@]}"
 printf '%5ds  in all\n' "$SECONDS"
+left_out=$(grep -l '^SKIPPED it passed at ' build/steps/*.log 2>/dev/null | wc -l)
+[ "$left_out" = 0 ] || echo "Left out, as their programs are what they were when they last passed: $left_out of those, each with a SKIP above. --all runs them too."
 if [ "${#failed[@]}" -gt 0 ]; then
 	echo
 	echo "FAILED: ${failed[*]}"
