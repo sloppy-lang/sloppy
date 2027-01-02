@@ -655,9 +655,13 @@ socket_pair :: proc(t: ^testing.T) -> (ends: [2]libc.FD, made: bool) {
 
 // As much as the other end has room for.
 @(private = "file")
-fill :: proc "contextless" (fd: libc.FD) {
+fill :: proc "contextless" (fd: libc.FD) -> (put: int) {
 	some: [4096]u8
-	for libc.write(fd, raw_data(some[:]), len(some)) > 0 {}
+	for {
+		n := libc.write(fd, raw_data(some[:]), len(some))
+		if n <= 0 do return
+		put += n
+	}
 }
 
 @(private = "file")
@@ -832,6 +836,47 @@ c_goes_on_with_what_is_there :: proc(t: ^testing.T) {
 		testing.expect(t, stop)
 		end(s)
 	}
+}
+
+// A pipe can bring more to stdin than is ever read, and the others get their turn all the same.
+@(test)
+who_reads_stdin_lets_others_run :: proc(t: ^testing.T) {
+	begin(t)
+	ends := socket_pair(t) or_else {}
+	before := libc.dup(libc.STDIN_FILENO)
+	libc.dup2(ends[0], libc.STDIN_FILENO)
+	defer {
+		libc.dup2(before, libc.STDIN_FILENO)
+		for end in ([?]libc.FD{before, ends[0], ends[1]}) do libc.close(end)
+	}
+	there := fill(ends[1])
+	turns, stop := 0, false
+	s := sl_scope_new()
+	spawn(s, {stop = &stop, data = &turns, does = proc "contextless" (w: ^Work) {
+		for !w.stop^ {
+			(^int)(w.data)^ += 1
+			sl_yield()
+		}
+	}})
+	for left := there / 2; turns == 0 && left > 0; left -= 1 {
+		byte: u8
+		if !testing.expect_value(t, sl_stdin_read(&byte, 1), 1) do break
+	}
+	testing.expect_value(t, turns, 1)
+
+	// In an `Atom`'s `update` no other can run, and reading what's there is no reason to refuse it.
+	read := 0
+	in_update := work({data = &read, does = proc "contextless" (w: ^Work) {
+		byte: u8
+		for until := sl_now_ns() + 3 * MILLISECOND; sl_now_ns() < until; do (^int)(w.data)^ += int(sl_stdin_read(&byte, 1))
+	}})
+	defer core.release(in_update)
+	sl_hold_still(in_update)
+	testing.expect(t, read > 1)
+	testing.expect_value(t, turns, 1)
+	testing.expect_value(t, sl_unwinding, abi.Unwinding.None)
+	stop = true
+	end(s)
 }
 
 // One reads while another writes more than there's room for. Then the one that reads gives up while the other waits, and is stopped while it does.

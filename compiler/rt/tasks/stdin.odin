@@ -45,6 +45,7 @@ stdin_wait :: proc "contextless" (ns: i64) -> abi.Fd_Wait {
 sl_stdin_read :: proc "c" (into: [^]u8, room: uint) -> i64 {
 	if stdin_kind() == .On_Reactor {
 		for !stdin_ready() do if sl_fd_wait(STDIN, false, 0) == .Cancelled do return -2
+		if current_task.held == 0 && go_on() == .Cancelled do return -2
 		return i64(libc.read(libc.STDIN_FILENO, into, room))
 	}
 	// As `fs` does: this is also where a task that reads one piece after another gives the others their turn.
