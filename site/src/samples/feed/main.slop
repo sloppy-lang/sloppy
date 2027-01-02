@@ -1,0 +1,21 @@
+link "feed.c"
+
+extern "feed.h" {
+  type Feed drops feed_close
+  fn feed_open(): Feed
+  fn feed_read(feed: Feed, into: pointer MutBytes, room: csize = lengthOf into): i32
+  fn feed_close(feed: Feed)
+  fn feed_send(text: string)
+}
+
+fn main() {
+  let feed = feed_open()
+  let text = MutBytes.zeroed(100)
+  scope s {
+    s.spawn(() => {
+      print("another task ran meanwhile")
+      feed_send("hello")
+    })
+    print("read ${feed_read(feed, text)} bytes")
+  }
+}

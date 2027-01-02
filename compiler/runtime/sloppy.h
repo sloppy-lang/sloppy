@@ -599,9 +599,9 @@ void sl_stderr_write(SlString *text, bool newline);
 typedef int64_t (*SlStdinRead)(char *into, size_t room);
 SlString *sl_stdin_line(SlStdinRead on); /* NULL at the end of the input */
 SlFileResult sl_stdin_all(bool text, SlStdinRead on);
-/* For C that reads stdin itself, such as the keys of a terminal: the next byte, -1 at the end of the input or if the task was cancelled, or -2 if nothing came
- * within `wait_ns` nanoseconds. If `wait_ns` is negative, there's no limit. While it waits, the program's other tasks run, as with `sl_wait_fd` below. What
- * `stdin.readLine` has read and not returned comes first, and it returns what's left here. */
+/* For C that reads stdin itself, such as the keys of a terminal. Returns the next byte, or -1 if there's no more to read, because the input has ended or the task
+ * was cancelled. It returns -2 if nothing came within `wait_ns` nanoseconds. If `wait_ns` is negative, there's no limit. While it waits, the program's other tasks
+ * run, as with `sl_wait_fd` below. It shares what has been read ahead with `stdin.readLine`, so a program can use both. */
 int64_t sl_stdin_byte(int64_t wait_ns);
 
 /* Words split on whitespace, for `string.words`, appended to a list. These only read what they're lent. */
@@ -688,13 +688,11 @@ void sl_bytes_free(uint8_t *data);
 SlString *sl_bytes_adopt(SlBytes made, const char *where, const char *fn); /* the generated code's: what C returned, now a `Bytes` */
 
 /*
- * For C that a `blocking fn` calls, which can wait a long time: whether the task that called it has been cancelled, so C can stop early. It's true once the
- * task is cancelled, by a `Cancel`, a scope ending, a panic in a task beside it, or a time limit, whether that was before the call or while it runs on the
- * blocking pool. A call made where its task is, which a task alone on its thread does, is told what was so when it started, as nothing else on that thread
- * runs meanwhile. Once C has been told true and returns, the task stops right there, and what C returned is still released.
+ * For C that's declared as a `blocking fn` and can take long: whether the task that called it was cancelled, such as by a time limit. If it's true, clean up and
+ * return. The task stops as soon as your function has returned, and the program never sees what it returned. If that's a handle, it's closed.
  *
- * It's false outside a `blocking` call, on a thread the runtime didn't start, in a program without tasks, inside a `defer`, and inside an `Atom`'s
- * `update`, where the task can't stop. It reads no clock and takes no lock, so a loop can ask it every time round.
+ * It's true too if the task was cancelled before the call. It's false in a plain `fn`, on a thread that C started, and in a program without tasks. It's also
+ * false inside a `defer` and inside an `Atom`'s `update`, where the task can't stop. It only reads a flag, so a loop can ask every time round.
  */
 bool sl_cancelled(void);
 
@@ -708,15 +706,17 @@ bool sl_cancelled(void);
  *
  * This reads from a non-blocking socket, and waits until something arrives. If the task is cancelled before that, the wait ends early.
  *
- * Each function says whether the task was cancelled. If it was, clean up and return. The task stops when your function returns, and what your function returned
- * is released. Hold no lock while you wait, because another task can call the same C.
+ * If a function says that the task was cancelled, clean up and return. The task stops as soon as your function has returned, and the program never sees what it
+ * returned. If that's a handle, it's closed.
  *
- * A `blocking fn` doesn't need these, because its C doesn't hold up the other tasks. There, `sl_cancelled` says whether the task was cancelled.
+ * Hold no lock while you wait, because another task can call the same C.
  *
- * - Inside a `defer`, and in the function that `drops` names, a task isn't cancelled until the cleanup is done.
- * - In a `blocking` call and on a thread that C started, the thread waits, and a cancel doesn't end the wait.
+ * C that's declared as a `blocking fn` doesn't need these, because it doesn't hold up the other tasks. It can ask `sl_cancelled` instead.
+ *
+ * - Inside a `defer`, and in the function that `drops` names, a cancel doesn't end a wait, and no function says that the task was cancelled.
+ * - It's the same in a `blocking` call and on a thread that C started. There the thread waits.
  * - Inside an `Atom`'s `update`, no other task can run. So `sl_wait_fd` and `sl_stdin_byte` panic there, because what they wait for can depend on another task.
- *   With the others, the thread waits.
+ *   `sl_wait_turn` returns at once. `sl_wait_ns` and `sl_wait_call` hold up the thread.
  */
 bool sl_wait_turn(void); /* Lets the other tasks run. In a long computation, call it about once a millisecond. Returns false if the task was cancelled. */
 bool sl_wait_ns(int64_t ns); /* Waits for `ns` nanoseconds. Returns false if the task was cancelled. */
@@ -724,16 +724,20 @@ typedef enum SlWaited { SL_READY, SL_TIMED_OUT, SL_CANCELLED } SlWaited;
 enum { SL_TO_READ = 1, SL_TO_WRITE = 2, SL_ANYWAY = 4 };
 /*
  * Waits until `fd` can be read or written, for at most `ns` nanoseconds. If `ns` is negative, there's no limit. `what` is SL_TO_READ or SL_TO_WRITE, or
- * `SL_TO_READ | SL_TO_WRITE` to wait for the first of the two. Add SL_ANYWAY to keep waiting when the task is cancelled, for what C has to finish first.
+ * `SL_TO_READ | SL_TO_WRITE` to wait for the first of the two. SL_READY doesn't say which one it was.
  *
- * Make `fd` non-blocking, because SL_READY can come too soon. If `recv` still fails with EAGAIN then, wait again. A descriptor that can't be waited for, such as
- * a file, a closed one or -1, is SL_READY at once. Your next call on it says what's wrong, if anything is.
+ * Make `fd` non-blocking, because SL_READY can come too soon. If `recv` still fails with EAGAIN then, wait again. SL_READY also comes when the other end hangs
+ * up. It comes at once for a descriptor that can't be waited for, such as a file, a closed one or -1. Your next call on it says what's wrong, if anything is.
  *
- * One task can wait to read while another waits to write. If two tasks wait to read from the same descriptor, or to write to it, the second one panics.
+ * Add SL_ANYWAY for what C has to finish even if the task is cancelled. A cancel then doesn't end the wait, and SL_CANCELLED is never returned. The task stops
+ * later, at its next wait in Sloppy.
+ *
+ * One task can wait to read while another waits to write. If two tasks wait to read from the same descriptor, or to write to it, the second one panics. Don't
+ * close a descriptor that a task is waiting for, because that doesn't end the wait.
  */
 SlWaited sl_wait_fd(int fd, int what, int64_t ns);
-/* Runs `call(arg)` and waits until it returns. Use it for a call that blocks, such as `fsync`. It can run on another thread, and it always runs to its end,
- * even if the task is cancelled. Returns false if the task was cancelled. */
+/* Calls `call(arg)`, and returns once that has returned. Use it for a call that blocks, such as `fsync`. If other tasks could run meanwhile, it's made on
+ * another thread. It's made even if the task was cancelled, and a cancel doesn't cut it short. Returns false if the task was cancelled. */
 bool sl_wait_call(void (*call)(void *), void *arg);
 /* The time in nanoseconds, on the clock that these wait by. Use it to measure how long something takes. In a simulated test it's the test's clock. */
 uint64_t sl_now_ns(void);

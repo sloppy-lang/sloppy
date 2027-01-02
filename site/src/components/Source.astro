@@ -1,0 +1,10 @@
+---
+// A link to a file of the repository, as it is on master. The build fails if this checkout doesn't have it.
+import { existsSync } from "node:fs";
+import { repository } from "../source";
+
+const { file } = Astro.props;
+if (!existsSync(`../${file}`)) throw new Error(`<Source file="${file}">: there's no such file in the repository`);
+---
+
+{repository === "" ? <slot /> : <a href={`${repository}/blob/master/${file}`}><slot /></a>}

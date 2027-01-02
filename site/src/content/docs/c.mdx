@@ -168,24 +168,28 @@ Without `drops`, close it yourself with a `defer`.
 
 ## C that waits
 
-A C function that sleeps or reads blocks every task on its thread. `blocking fn` runs the call on a pool of threads, so only the calling task waits. That's how the other task above got to run first.
+A C function that sleeps or reads blocks every task on its thread. `blocking fn` runs the call on a pool of threads, so only the calling task waits. In [the example above](#a-library-of-your-own), that's how the other task got to run first.
 
-It runs on another thread, so it can't rely on a thread-local that an earlier call set.
+A `blocking` call runs on another thread, so thread-locals such as `errno` don't carry over from one call to the next.
 
-A cancelled task stops at its next wait, and C can't be interrupted. A `blocking` call coming back isn't such a wait, on the pool or not: what C returned may be something the program has to close, so the task goes on with it. So a loop of `blocking` calls, as one that hands a decoder its input a piece at a time, runs to its end however its task was cancelled, unless there's a wait in it. `yield()` is one, and costs next to nothing:
+C that you write yourself can also [wait without another thread](#waiting-without-another-thread).
+
+### Stopping a `blocking` call
+
+C can't be interrupted, so a `blocking` call runs to its end even if its task is cancelled. Then the task goes on until its next `yield()`, `sleep` or other wait in Sloppy. A loop that only makes `blocking` calls has none of those, so add a `yield()`:
 
 ```slop from pieces/main.slop
 fn total(pieces: int): int {
   var sum = 0
   for piece in 0..pieces {
     sum = sum + work_on(piece)
-    yield() // where a cancelled task stops, as the call coming back isn't
+    yield() // a cancelled task stops here
   }
   return sum
 }
 ```
 
-That stops a loop between two calls. Within one call, C that runs a long time can ask whether to stop, with `sl_cancelled()`. It's in `sloppy.h`, which a `link`ed file can include, or it can declare `bool sl_cancelled(void);` itself:
+C that runs for a long time in one `blocking` call can ask whether its task was cancelled. It calls `sl_cancelled`, which is in <Source file="compiler/runtime/sloppy.h">`sloppy.h`</Source>. A `link`ed file can include that:
 
 ```c
 #include "sloppy.h"
@@ -199,11 +203,38 @@ int64_t decode(const uint8_t *data, int64_t length) {
 }
 ```
 
-It's true once the task that made the call is cancelled, by a `Cancel`, a scope that ends, a panic in a task beside it, or `withTimeout`, whether that was before the call or while it runs. When C has been told true and returns, the task stops right there, and what C returned is released. What it returns then is up to it: anything will do, `NULL` or an empty `SlBytes` too, even where the declaration doesn't say it can be empty. A call that never asks is left alone, and the task stops at its next wait as before.
+When `sl_cancelled()` returns true, clean up and return. The task then stops as soon as your function has returned, and the program never sees what it returned. So a function that's declared to return a `string` can return `NULL`. If you return a handle, it's closed.
 
-A call made where its task is, as one is when nothing else on the thread is waiting, is told what was so when it started. It's false outside a `blocking` call, on a thread the runtime didn't start, in a program without tasks, inside a `defer`, and inside an `Atom`'s `update`, where the task can't stop. It reads no clock and takes no lock, so a loop can ask every time round. A cancel from a task on another core waits for a call made where its task is to come back, as it always has.
+### Waiting without another thread
 
-C that reads stdin itself, a byte at a time as a terminal's keys come, does it with `sl_stdin_byte(wait_ns)` from `sloppy.h`, which shares what's read with `stdin.readLine`. It gives the byte, -1 at the end, or -2 if `wait_ns` ran out first, and a negative `wait_ns` waits for good. Calling `stdin.readFromC()`, from `import std/io`, before it makes that wait park only the task that's waiting, in a program with tasks, as `readLine` does. Otherwise it holds up the thread. `term.readKey` does just that, and a program that never calls it pays nothing for it.
+The pool has at most one thread for each CPU, or 4 on a machine with fewer. While C waits for something on each of them, every other `blocking` call has to wait too.
+
+C that you write yourself doesn't have to use one of them. Make its socket non-blocking, and call `sl_wait_fd` when there's nothing to read yet:
+
+```c from feed/feed.c
+int feed_read(Feed *feed, uint8_t *into, size_t room) {
+    int n;
+    while ((n = recv(feed->socket, into, room, 0)) < 0 && errno == EAGAIN) {
+        if (sl_wait_fd(feed->socket, SL_TO_READ, -1) == SL_CANCELLED) return -1;
+    }
+    return n;
+}
+```
+
+Declare `feed_read` as a plain `fn`. `sl_wait_fd` waits until there's something to read, and the program's other tasks run meanwhile. Then the loop calls `recv` again.
+
+If the task is cancelled, `sl_wait_fd` returns `SL_CANCELLED` at once. Clean up and return, as with `sl_cancelled()`.
+
+The last argument of `sl_wait_fd` is a time limit, and `-1` means that there's none. The caller can set one with [`withTimeout`](/docs/tasks#timeouts), which cancels the task.
+
+Don't hold a lock while you wait. Another task on the same thread can call the same C. If that waits for the lock, it blocks the thread, and the lock is never unlocked.
+
+`sloppy.h` has more functions for C that waits. Its comments say how to use them. The first three return `false` if the task was cancelled:
+
+- `sl_wait_ns` waits for a number of nanoseconds.
+- `sl_wait_turn` lets the other tasks run. Call it now and then in a long computation.
+- `sl_wait_call` calls a C function that blocks, such as `fsync`, on another thread.
+- `sl_stdin_byte` reads a byte from stdin, such as a key from a terminal.
 
 ## Results through pointers
 

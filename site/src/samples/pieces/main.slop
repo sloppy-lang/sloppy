@@ -9,7 +9,7 @@ fn total(pieces: int): int {
   var sum = 0
   for piece in 0..pieces {
     sum = sum + work_on(piece)
-    yield() // where a cancelled task stops, as the call coming back isn't
+    yield() // a cancelled task stops here
   }
   return sum
 }
