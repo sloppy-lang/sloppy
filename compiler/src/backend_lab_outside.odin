@@ -151,10 +151,10 @@ unfit :: proc(c: ^Lab_Con, s: Site, symbol: string, value: int, what: string) {
 }
 
 @(private = "file")
-fail :: proc(c: ^Lab_Con, s: Site, why: string) {
+fail :: proc(c: ^Lab_Con, s: Site, why: string, soft := "sl_panic_soft") {
 	at := place_of(c, s)
 	append(&c.texts, strings.clone(why))
-	lab_con_words(c, c.g.tasks ? "sl_panic_soft" : "sl_panic", {at, lab_mem_op(&c.b, .Text, .I64, len(c.texts) - 1)})
+	lab_con_words(c, c.g.tasks ? soft : "sl_panic", {at, lab_mem_op(&c.b, .Text, .I64, len(c.texts) - 1)})
 }
 
 // Goes back with nothing if the task is stopping, once what's `held` is let go of.
@@ -1394,6 +1394,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			lab_mem_land(&c.b, closed)
 			got := lab_mem_op(&c.b, .Load, .I64, r)
 			if known && n.wide == 8 && !n.signed {
+				unwind(&c, s)
 				fits := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, got, lab_mem_const(&c.b, 0)))
 				unfit(&c, s, "sl_c_unfit_back", got, aprintf("`%s` returned it as a C `%s`", f.name, c_type))
 				lab_mem_land(&c.b, fits)
@@ -1618,12 +1619,12 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		r, _ := hand_over(c, thunk, f, args, gives)
 		return r
 	}
-	// Stops where C gave nothing and says it doesn't. One that was told its task is cancelled can.
-	not_null :: proc(c: ^Lab_Con, s: Site, r: int, thunk, why: string) {
+	// Stops where C gave nothing and says it doesn't, once what's `held` is let go of. It's no panic if C was told that its task is cancelled, which any `fn`
+	// that waits can be, and not only a `blocking` one.
+	not_null :: proc(c: ^Lab_Con, s: Site, r: int, why: string, held: ..int) {
 		some := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(c, r, 0))
-		told := thunk == "" ? -1 : lab_mem_op(&c.b, .Unless, .Void, lab_con_is(c, lab_con_unwinding(c), 0))
-		fail(c, s, why)
-		if told >= 0 do lab_mem_land(&c.b, told)
+		fail(c, s, why, "sl_panic_null")
+		for object in held do lab_con_words(c, "lab_release", {object})
 		lab_con_zero(c)
 		lab_mem_land(&c.b, some)
 	}
@@ -1664,6 +1665,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		objects := make([dynamic]bool, context.temp_allocator)
 		inline_text := make([dynamic]bool, context.temp_allocator) // a `string?`, which a tuple holds whole: see the end
 		ret_text := -1 // a string C returned, copied once every number's been checked
+		some, unsigned := -1, -1 // what C returned, where it can't be nothing, and where it can be more than an `int` has room for
 		held := make([dynamic]int, context.temp_allocator) // what C made, as words, which goes back if the task stops here
 		if returns_struct && thunk != "" {
 			hand_over(&c, thunk, f, args[:], "v", ret_room)
@@ -1691,7 +1693,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			// A string or `Bytes` C made with the runtime beside the slots, which is the program's from here on.
 			r := go(&c, thunk, f, name, args[:], "p")
 			option := canon(sig.ret_resolved).info == option_info
-			if !option do not_null(&c, s, r, thunk, null)
+			if !option do some = r
 			append(&held, r)
 			append(&parts, r)
 			append(&objects, !option)
@@ -1701,7 +1703,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			if thunk != "" && frees == "" do return nil
 			ret_text = go(&c, thunk, f, name, args[:], "p")
 			option := canon(sig.ret_resolved).kind == .Named
-			if !option do not_null(&c, s, ret_text, thunk, null)
+			if !option do some = ret_text
 			append(&parts, -1)
 			append(&objects, !option)
 			append(&inline_text, option)
@@ -1714,24 +1716,20 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			if ret_is_c do gives = aprintf("%s%d", ret_c.signed ? "i" : "u", ret_c.wide)
 			if gives == "" do return nil
 			r := go(&c, thunk, f, name, args[:], gives)
-			if ret_is_c && ret_c.wide == 8 && !ret_c.signed {
-				fits := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, r, lab_mem_const(&c.b, 0)))
-				unfit(&c, s, "sl_c_unfit_back", r, aprintf("`%s` returned it as a C `%s`", f.decl.shown_as != "" ? f.decl.shown_as : f.name, sig.ret_c_type))
-				lab_mem_land(&c.b, fits)
-			}
+			if ret_is_c && ret_c.wide == 8 && !ret_c.signed do unsigned = r
 			append(&parts, r)
 			append(&objects, false)
 			append(&inline_text, false)
 		} else do go(&c, thunk, f, name, args[:], "v")
-		if ret_text >= 0 && thunk != "" && g.tasks {
+		// What C made for the caller goes back if the task stops as soon as it's back.
+		if ret_text >= 0 && frees != "" && g.tasks {
 			stopping := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, lab_con_unwinding(&c), 0))
 			given := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, ret_text, 0))
 			enter(&c, frees, {{ret_text, 'p'}}, "v")
 			lab_mem_land(&c.b, given)
 			lab_mem_land(&c.b, stopping)
 		}
-		// What C made for the caller goes back if the task stops as soon as it's back.
-		if thunk != "" && g.tasks do for slot in slots {
+		if g.tasks do for slot in slots {
 			x := sig.params[slot.param]
 			if x.frees_fn == nil || !lab_ir_slot_text(x.resolved) do continue
 			left := lab_mem_op(&c.b, .Read, .I64, slot.room, width = 8)
@@ -1761,8 +1759,14 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			append(&held, lab_mem_op(&c.b, .Load, .I64, at))
 		}
 		unwind(&c, s, ..held[:])
+		if some >= 0 do not_null(&c, s, some, null, ..held[:])
 		// Every number is checked before any record is made, so a panic leaves none behind.
 		if returns_struct do struct_back(&c, s, f, sig.ret_resolved, ret_room, 0, true)
+		if unsigned >= 0 {
+			fits := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, unsigned, lab_mem_const(&c.b, 0)))
+			unfit(&c, s, "sl_c_unfit_back", unsigned, aprintf("`%s` returned it as a C `%s`", f.decl.shown_as != "" ? f.decl.shown_as : f.name, sig.ret_c_type))
+			lab_mem_land(&c.b, fits)
+		}
 		for slot in slots {
 			x := sig.params[slot.param]
 			if c_struct_of(x.resolved) != nil {
@@ -1828,7 +1832,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		// A string or `Bytes` C made with the runtime, which is the program's from here on.
 		r := go(&c, thunk, f, name, args[:], "p")
 		unwind(&c, s, r)
-		if ret.info != option_info do not_null(&c, s, r, thunk, null)
+		if ret.info != option_info do not_null(&c, s, r, null)
 		else if !lab_ref_option(ret) do return nil
 		lab_mem_op(&c.b, .Return, a = r)
 	case !runtime && is_c_bytes(ret) && sig != nil && site.sql == .None:
@@ -1842,8 +1846,8 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			length = lab_mem_op(&c.b, .Payload, .I64, data)
 		}
 		option := ret.info == option_info
-		if !option do not_null(&c, s, data, thunk, null)
-		if thunk != "" && g.tasks {
+		if !option do not_null(&c, s, data, null)
+		if g.tasks {
 			stopping := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, lab_con_unwinding(&c), 0))
 			given := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, data, 0))
 			lab_con_words(&c, "sl_bytes_free", {data})
@@ -1866,7 +1870,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		lab_con_zero(&c)
 	case ret.kind == .Prim && ret.prim == .String && !(runtime && site.sql != .ErrorText && site.sql != .Quote):
 		r := go(&c, thunk, f, name, args[:], "p")
-		not_null(&c, s, r, thunk, null)
+		not_null(&c, s, r, null)
 		if frees != "" && g.tasks {
 			calm := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, lab_con_unwinding(&c), 0))
 			enter(&c, frees, {{r, 'p'}}, "v")
@@ -1924,7 +1928,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			break
 		}
 		r := go(&c, thunk, f, name, args[:], "p")
-		not_null(&c, s, r, thunk, null)
+		not_null(&c, s, r, null)
 		if is_handle(ret) {
 			made := handle_of(&c, r, lab_box_ctype(ret).drop_fn)
 			unwind(&c, s, made)

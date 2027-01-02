@@ -18,6 +18,8 @@ bool sl_unwound(void);
 /* A panic starts unwinding the current task instead of exiting, so these return. Generated code checks right after. */
 void sl_panic_soft(const char *where, const char *why);
 void sl_panic_string_soft(const char *where, SlString *why);
+/* The same for C that returned nothing where its declaration says it returns something, unless the task is stopping already: C that was told so may. */
+void sl_panic_null(const char *where, const char *why);
 /* The same, without saying so: a failed `assert` or a `snapshot` that differs in a test program has said what failed already. */
 void sl_panic_quiet(const char *where, const char *why);
 /* The message of the panic being unwound, and stops the unwinding. */

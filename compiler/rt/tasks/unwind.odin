@@ -83,6 +83,12 @@ sl_panic_soft :: proc "c" (place, why: cstring) {
 	unwind_with(copied(what))
 }
 
+// C returned nothing where its declaration says it returns something. If the task is stopping already, that's how C comes back once it's been told to.
+@(export, cold)
+sl_panic_null :: proc "c" (place, why: cstring) {
+	if sl_unwinding == .None do sl_panic_soft(place, why)
+}
+
 // It takes `why`.
 @(export, cold)
 sl_panic_string_soft :: proc "c" (place: cstring, why: ^abi.String) {
