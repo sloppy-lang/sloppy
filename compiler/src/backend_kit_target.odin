@@ -13,9 +13,9 @@ import "core:sys/posix"
 //               startup files and compiler builtins, the link recipe that names them, and libc.names, what the C library defines
 //   include/    the C library's headers for the target, which a package's own C is prepared with
 //
-// The writers are the kit's own, for every target: LLVM writes any of them, and the native writer x86-64 only, so a debug build for AArch64
-// is LLVM's, unoptimized, as `--backend llvm` writes one (see choose_backend). What a build runs while it builds, a rule's or a `comptime`
-// evaluator, is built for this machine, with this machine's kit.
+// The writers are the kit's own, for every target. Both write for any of them, but a native release is for x86-64 only, and LLVM is the default
+// for AArch64 (see choose_backend). What a build runs while it builds, a rule's or a `comptime` evaluator, is built for this machine, with this
+// machine's kit.
 //
 // A musl target is linked statically, and a glibc one dynamically against the stubs zig made of its glibc.
 // `--static` isn't a target: it's this machine's kit linked as runtime/link-static.txt says.

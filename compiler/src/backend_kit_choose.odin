@@ -43,7 +43,7 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 		if said != "" {
 			backend = backend_named(command, said, "SLOPPY_BACKEND")
 		} else if command != "check" && runtime^ == "" && builds_one(command, options) {
-			// The writer must cover both the program and the evaluators that run here while it builds. An ARM64 kit has LLVM alone.
+			// The native writer is the default only where both the program and the evaluators that run here while it builds are for x86-64.
 			backend = !options.release && LAB_HOST_ARCH == .X86_64 && kit_target_arch(cross_target) == .X86_64 ? .Native : .LLVM
 			backend_implied = true
 		}
@@ -82,12 +82,9 @@ choose_backend :: proc(command: string, options: ^Options, watch: bool, runtime,
 			refuse("sloppy: %s links `--static` as the kit's runtime/link-static.txt says, and the kit at %s has none. `compiler/kit/build.sh` prepares it where this machine's C library has libc.a. `--target x86_64-linux-musl` is static too, with musl, where the kit has a runtime for it.",
 			       name, kit)
 		}
-		if backend == .Native && cross_target != "" && kit_target_arch(cross_target) != .X86_64 {
-			refuse("sloppy: `--backend native` writes x86-64, and not %s. `--backend llvm` writes it, unoptimized without `--release`.", cross_target)
-		}
 	}
-	when LAB_HOST_ARCH != .X86_64 do if backend == .Native {
-		refuse("sloppy: the kit on ARM64 has only `--backend llvm`, even when building for x86-64. Leave out `--backend native` here.")
+	if backend == .Native && options.release && !test_bench && kit_target_arch(cross_target) != .X86_64 {
+		refuse("sloppy: `--backend native` can't write a release for ARM64 yet. Use `--backend llvm --release`.")
 	}
 	needs_debug := options.symbols || command == "debug" || options.sanitize || options.tsan
 	if backend == .Native && options.release && needs_debug {
