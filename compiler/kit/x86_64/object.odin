@@ -237,7 +237,7 @@ write_object :: proc(o: ^Object, path: cstring) -> opt.Problem {
 	relocation :: proc(names: ^[dynamic]u8, label: string, symtab, for_section: int) -> elf.Section {
 		return {name = elf.add_string(names, label), kind = 4, flags = 64, link = u32le(symtab), info = u32le(for_section), entsize = size_of(elf.Rela)}
 	}
-	sections[TEXT] = {name = name(&o.names, ".text"), kind = 1, flags = 6}
+	sections[TEXT] = {name = name(&o.names, ".text"), kind = 1, flags = 6, alignment = LINE}
 	sections[RODATA] = {name = name(&o.names, ".rodata"), kind = 1, flags = 2}
 	sections[3] = relocation(&o.names, ".rela.text", symtab, TEXT)
 	sections[EH_FRAME] = {name = name(&o.names, ".eh_frame"), kind = 0x70000001, flags = 2} // SHT_X86_64_UNWIND

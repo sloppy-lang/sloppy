@@ -111,3 +111,76 @@ allocation :: proc(t: ^testing.T) {
 		used[r.home] = true
 	}
 }
+
+@(test)
+long_value_and_loop :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	s: Scan
+	// Three short loops one after another, each with a value of its own.
+	// 1 is live through all of them, used once in each, and costs more
+	// than any of the others but less than they do together.
+	order := []Block_Id{0, 1, 2, 3, 4}
+	reset(&s, 5, 5)
+	begin(&s, 0, 1)
+	define(&s, 1, bit(3))
+	end(&s)
+	for b in Block_Id(1) ..= 3 {
+		begin(&s, b, 8)
+		define(&s, Id(b)+1, bit(3))
+		for _ in 0 ..< 2 {
+			advance(&s, 0)
+			use(&s, Id(b)+1)
+		}
+		use(&s, 1)
+		end(&s)
+	}
+	begin(&s, 4, 8)
+	use(&s, 1)
+	end(&s)
+	intervals(&s, []u32{0, 0, 2, 4, 6, 7}, []opt.Pred{{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {3, 1}})
+	testing.expect(t, s.ranges[1].cost > s.ranges[2].cost)
+	allocate(&s, order, 0)
+	testing.expect_value(t, s.ranges[1].home, SPILL)
+	for i in 2 ..= 4 do testing.expect_value(t, s.ranges[i].home, 3)
+}
+
+@(test)
+saved_around_calls :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	// A value used in a loop, which a call on a rare way through it is in
+	// the middle of. Every register is one that calls overwrite.
+	for weight in ([]u32{1, 64}) {
+		s: Scan
+		reset(&s, 3, 3)
+		begin(&s, 0, 4)
+		define(&s, 1, bit(1))
+		end(&s)
+		begin(&s, 1, weight)
+		call := advance_call(&s, bit(1))
+		end(&s)
+		begin(&s, 2, 32)
+		use(&s, 1)
+		end(&s)
+		intervals(&s, []u32{0, 0, 1, 3}, []opt.Pred{{0, 0}, {0, 1}, {1, 0}})
+		order := []Block_Id{0, 1, 2}
+		allocate(&s, order, 0)
+		count := slots(&s, order, 40)
+		r := &s.ranges[1]
+		testing.expect_value(t, count, 1)
+		if weight == 1 {
+			testing.expect(t, saved_around(&s, r) && r.home == 1 && r.slot == 40)
+			a := s.calls[call].across
+			testing.expect(t, a != 0 && s.across[a].id == 1 && s.across[a].next == 0)
+		} else {
+			// A call that's made as often as the value is used isn't worth it.
+			testing.expect(t, !saved_around(&s, r) && r.home == 40)
+			testing.expect_value(t, s.calls[call].across, 0)
+		}
+	}
+}

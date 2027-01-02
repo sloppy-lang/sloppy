@@ -48,6 +48,7 @@ Address :: struct {
 Step :: struct {
 	id, first, second: Id,
 	lost: Mask,
+	call: u32, // its number in the scan
 }
 
 Code :: struct {
@@ -67,6 +68,7 @@ Scratch :: struct {
 	code: [dynamic]Code,
 	order, target: [dynamic]Block_Id,
 	placed: [dynamic]bool,
+	around: [dynamic]bool, // by loop: whether there are others in it
 	labels: [dynamic]int,
 	jumps: [dynamic]Jump,
 	params: [dynamic]Id,
@@ -144,7 +146,8 @@ select_steps :: proc(w: ^Writer) {
 		for at := 0; at < len(code); at += 1 {
 			id := code[at]
 			i := &w.insts[id]
-			if i.op == .Select || i.op == .Cas do w.registers &~= bit(R10)
+			if i.op == .Select && takes_flags(w, i, previous) do w.values[previous].folded = true
+			else if i.op == .Select || i.op == .Cas do w.registers &~= bit(R10)
 			if i.op == .Load || i.op == .Store {
 				w.values[id].at = i32(len(w.addresses))
 				a := match_address(w, i)
@@ -193,7 +196,7 @@ select_steps :: proc(w: ^Writer) {
 			}
 			op := operation(w, id)
 			second := w.values[op].second
-			append(&w.steps, Step{id, w.values[id].uses != 0 ? id : NONE, w.values[second].uses != 0 ? second : NONE, clobbers(w, &w.insts[op])})
+			append(&w.steps, Step{id, w.values[id].uses != 0 ? id : NONE, w.values[second].uses != 0 ? second : NONE, clobbers(w, &w.insts[op]), 0})
 		}
 		w.code[b].end = len(w.steps)
 		increment_last(w, b)
@@ -290,6 +293,13 @@ takes_load :: proc(w: ^Writer, id, value: Id) -> bool {
 	if .Signed not_in load.flags do return u64(n) < u64(1)<<bits
 	high := i64(1) << (bits-1)
 	return -high <= n && n < high
+}
+
+// A Select right after the comparison that only it needs. Its two values
+// are moved between them, which has to leave the flags alone.
+takes_flags :: proc(w: ^Writer, i: ^opt.Inst, previous: Id) -> bool {
+	if i.a != previous || w.values[previous].uses != 1 || w.values[previous].folded || !word_test(w.insts[previous].op) do return false
+	return .Thread not_in w.insts[i.b].flags && .Thread not_in w.insts[i.c].flags
 }
 
 can_take :: proc(w: ^Writer, i: ^opt.Inst, v: Id) -> bool {

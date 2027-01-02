@@ -283,7 +283,11 @@ Jump :: struct {
 	at: int, // position of the rel32 field
 	target: u32, // label number
 	cut: int, // bytes removed up through this jump
+	room: int, // instead of a jump, up to this many bytes of padding to a multiple of one more
 }
+
+// The longest instructions that do nothing, by their length.
+NOPS := [?]string{"", "\x90", "\x66\x90", "\x0f\x1f\x00", "\x0f\x1f\x40\x00", "\x0f\x1f\x44\x00\x00", "\x66\x0f\x1f\x44\x00\x00", "\x0f\x1f\x80\x00\x00\x00\x00", "\x0f\x1f\x84\x00\x00\x00\x00\x00", "\x66\x0f\x1f\x84\x00\x00\x00\x00\x00"}
 
 branch :: proc(o: ^Object, condition: u32 = ABSENT) -> int {
 	if condition == ABSENT {
@@ -313,6 +317,20 @@ moved :: proc(jumps: []Jump, at: int) -> int {
 finish :: proc(o: ^Object, start: int, jumps: []Jump, labels: []int) -> opt.Problem {
 	cut, from := 0, start
 	for &j in jumps {
+		if j.room != 0 {
+			if cut != 0 do copy(o.text[from-cut:], o.text[from:j.at])
+			at := j.at-cut
+			need := -at & j.room
+			for left := need; left > 0; {
+				n := min(left, len(NOPS)-1)
+				copy(o.text[at:], NOPS[n])
+				at, left = at+n, left-n
+			}
+			from = j.at+j.room
+			cut += j.room-need
+			j.cut = cut
+			continue
+		}
 		op := o.text[j.at-1]
 		less := op == 0xe9 ? 3 : 4
 		end := j.at+4
@@ -328,13 +346,17 @@ finish :: proc(o: ^Object, start: int, jumps: []Jump, labels: []int) -> opt.Prob
 		j.cut = cut
 	}
 	if cut == 0 {
-		for j in jumps do patch(o.text[:], j.at, i32(labels[j.target]-j.at-4))
+		for j in jumps do if j.room == 0 do patch(o.text[:], j.at, i32(labels[j.target]-j.at-4))
 		return nil
 	}
 	copy(o.text[from-cut:], o.text[from:])
 	resize(&o.text, len(o.text)-cut)
 	before := 0
 	for j in jumps {
+		if j.room != 0 {
+			before = j.cut
+			continue
+		}
 		end := j.at+4-j.cut
 		by := moved(jumps, labels[j.target])-end
 		if j.cut == before {

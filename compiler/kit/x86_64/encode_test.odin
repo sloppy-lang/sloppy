@@ -159,3 +159,46 @@ short_jumps :: proc(t: ^testing.T) {
 	text_address(&o, DI, "where")
 	testing.expect(t, o.places[0].addend == o.places[1].addend && string(o.rodata[:]) == "where\x00")
 }
+
+// Padding before a loop, after jumps that get shorter by different amounts.
+@(test)
+padding :: proc(t: ^testing.T) {
+	arena: opt.Arena
+	defer opt.arena_clear(&arena)
+	context.allocator = opt.arena_allocator(&arena)
+	for to in ([2]int{32, 64}) {
+		for before in 0 ..< 2*to {
+			for after in ([2]int{1, 200}) {
+				o: Object
+				append(&o.written, Written{})
+				for _ in 0 ..< before do emit_byte(&o, 0xc3)
+				// Over the padding and what follows, and back to the loop.
+				forward := branch(&o, EQUAL)
+				pad := len(o.text)
+				extend_bytes(&o.text, to-1)
+				head := len(o.text)
+				for _ in 0 ..< after do emit_byte(&o, 0xf4)
+				back := branch(&o)
+				end := len(o.text)
+				emit_byte(&o, 0xc3)
+				jumps := []Jump{{at = forward}, {at = pad, room = to-1}, {at = back, target = 1}}
+				testing.expect(t, finish(&o, before, jumps, {end, head}) == nil)
+				first := after == 1 ? 2 : 6
+				at := before+first
+				for o.text[at] != 0xf4 do at += 1
+				testing.expect(t, at%to == 0 && at-before-first < to)
+				testing.expect_value(t, len(o.text), at+after+(after == 1 ? 2 : 5)+1)
+				if after == 1 {
+					testing.expect_value(t, before+2+int(i8(o.text[before+1])), len(o.text)-1)
+					testing.expect_value(t, len(o.text)-1+int(i8(o.text[len(o.text)-2])), at)
+				} else {
+					a, b: [4]u8
+					copy(a[:], o.text[before+2:])
+					copy(b[:], o.text[len(o.text)-5:])
+					testing.expect_value(t, before+6+int(transmute(i32)a), len(o.text)-1)
+					testing.expect_value(t, len(o.text)-1+int(transmute(i32)b), at)
+				}
+			}
+		}
+	}
+}
