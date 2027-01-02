@@ -1,4 +1,4 @@
-package x86_64
+package codegen
 
 import "core:encoding/varint"
 import "core:sys/posix"
@@ -51,7 +51,7 @@ line_table :: proc(o: ^Object) -> (d: Debug_Tables) {
 	append(l, 0)
 	patch(l^[:], header-4, u32(len(l^)-header))
 	append(l, "\x00\x09\x02") // DW_LNE_set_address .text
-	append(&d.line_refs, elf.Rela{u64le(len(l^)), 1, 2, 0})
+	append(&d.line_refs, elf.Rela{u64le(len(l^)), o.machine.address, 2, 0})
 	put(l, u64(0))
 	address, line, file := 0, 1, 1
 	for f, i in o.lines {
@@ -89,17 +89,17 @@ line_table :: proc(o: ^Object) -> (d: Debug_Tables) {
 	info := &d.info
 	put(info, u32(0))
 	put(info, u16(4))
-	append(&d.info_refs, elf.Rela{u64le(len(info^)), 10, 3, 0}) // R_X86_64_32 .debug_abbrev
+	append(&d.info_refs, elf.Rela{u64le(len(info^)), o.machine.offset, 3, 0}) // .debug_abbrev
 	put(info, u32(0))
 	append(info, "\x08\x01sloppy native writer\x00")
 	put(info, u16(0x0c)) // DW_LANG_C99 for debugger expressions
 	elf.add_string(info, files[0])
-	append(&d.info_refs, elf.Rela{u64le(len(info^)), 10, 4, 0}) // .debug_line
+	append(&d.info_refs, elf.Rela{u64le(len(info^)), o.machine.offset, 4, 0}) // .debug_line
 	put(info, u32(0))
 	// The lab supplies the captured compilation directory through getcwd.
 	dir: [4096]u8
 	elf.add_string(info, string(posix.getcwd(raw_data(dir[:]), len(dir))))
-	append(&d.info_refs, elf.Rela{u64le(len(info^)), 1, 2, 0}) // R_X86_64_64 .text
+	append(&d.info_refs, elf.Rela{u64le(len(info^)), o.machine.address, 2, 0}) // .text
 	put(info, u64(0))
 	put(info, u64(len(o.text)))
 	for f, i in o.lines {
@@ -107,7 +107,7 @@ line_table :: proc(o: ^Object) -> (d: Debug_Tables) {
 		sym := &o.symbols[o.first+i]
 		append(info, 2)
 		elf.add_string(info, string(f.name))
-		append(&d.info_refs, elf.Rela{u64le(len(info^)), 1, 2, i64le(sym.value)})
+		append(&d.info_refs, elf.Rela{u64le(len(info^)), o.machine.address, 2, i64le(sym.value)})
 		put(info, u64(0))
 		put(info, u32(sym.size))
 	}

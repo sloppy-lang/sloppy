@@ -4,9 +4,9 @@ import "core:fmt"
 import "core:strings"
 
 // `--backend`: what writes a program's machine code. A build lowers the checked program to the compiler's own IR and writes objects from it
-// with one of the kit's two writers, `native` for a debug build and `llvm` for `--release` where neither is named:
+// with one of the kit's two writers. Where neither is named, it's `native` for a debug build on x86-64 and `llvm` for the rest:
 //
-//   native   the compiler's own x86-64 writer, optimized with `--release`
+//   native   the compiler's own writer. It optimizes with `--release`, which it has for x86-64 only
 //   llvm     LLVM, for `--release`, and unoptimized for a debug build
 //
 // The kit is what those two build with: the writers, `native.so` and `llvm.so`, and `runtime/`, the runtime and the libraries' C compiled for this

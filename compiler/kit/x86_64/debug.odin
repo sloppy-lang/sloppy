@@ -1,30 +1,25 @@
 package x86_64
 
-import "base:runtime"
-import "core:fmt"
-import "core:os"
 import "../../opt"
 import "../codegen"
-import "../elf"
 
-// The short path for a debug build. It reads the packed module directly,
-// once for the frame and once to emit, in the order the compiler gave it.
-// A worker keeps this space from one function to the next.
-Frame :: struct {
-	last, ends: [dynamic]int,
-	target: [dynamic]bool,
-	home: [dynamic]u32, // AX for a value that goes straight to the next instruction
-	room: [dynamic]i32,
-	param: [opt.LAB_MAX_PARAMS]u32,
-	positions: [dynamic]int,
-	jumps: [dynamic]Jump,
+Debug_Run :: codegen.Debug_Run
+Frame :: codegen.Frame
+
+debug_ref :: proc(run: ^Debug_Run, name: cstring, kind: u32, weak := false, text: u8 = 0) {
+	append(&run.refs, codegen.Debug_Ref{
+		name = name, at = len(run.o.text), kind = kind, addend = kind == TPOFF32 ? 0 : -4,
+		weak = weak, thread = kind == TPOFF32 || kind == GOTTPOFF, text = text,
+	})
+	put(&run.o.text, i32(0))
 }
 
-// Only forward to a consumer whose first action would be to load this
-// value into rax. Nobody else can enter at that instruction.
-forward :: proc(f: ^opt.Lab_Fn, frame: ^Frame, i: int) -> bool {
-	if frame.last[i] != i+1 || frame.target[i+1] || f.code[i].op == .Slot || f.code[i].op == .Payload do return false
-	next := &f.code[i+1]
+debug_jump :: proc(o: ^Object, frame: ^Frame, target: u16, cc: u32 = ABSENT) {
+	append(&frame.jumps, codegen.Debug_Jump{branch(o, cc), u32(target)})
+}
+
+// Whether an instruction starts by loading the value of i into rax.
+debug_takes :: proc(next: ^opt.Lab_Inst, i: int) -> bool {
 	#partial switch next.op {
 	case .Store: return int(next.b) == i
 	case .Slot, .Return, .Read, .At, .Extend: return int(next.a) == i
@@ -35,277 +30,323 @@ forward :: proc(f: ^opt.Lab_Fn, frame: ^Frame, i: int) -> bool {
 	return false
 }
 
-debug_frame :: proc(frame: ^Frame, f: ^opt.Lab_Fn, params: ^Places) -> (size: u32, problem: opt.Problem) {
-	code := f.code
-	codegen.fit(&frame.last, len(code))
-	codegen.fit(&frame.target, len(code))
-	for &t in frame.target do t = false
-	read :: #force_inline proc(code: []opt.Lab_Inst, last: []int, i: int, v: u16) -> opt.Problem {
-		if int(v) >= i || code[v].kind == .Void do return "invalid native operand"
-		last[v] = i
+debug_constant :: proc(o: ^Object, reg: u32, value: i64) {
+	wide := value != i64(u32(value))
+	rex(o, wide, 0, reg)
+	emit_byte(o, 0xb8 | (reg & 7))
+	if wide do put(&o.text, value)
+	else do put(&o.text, i32(value))
+}
+
+debug_passes_on :: proc(run: ^Debug_Run, f: ^opt.Lab_Fn) {
+	call := &f.code[len(f.code)-2]
+	for j in int(f.sig.count) ..< int(call.callee.count) {
+		from, reg := &f.code[call.args[j]], ARGUMENTS[j]
+		if from.op == .Symbol {
+			rex(&run.o, true, reg, 0)
+			append(&run.o.text, 0x8b, u8(5 | ((reg & 7)<<3)))
+			debug_ref(run, from.text[0], REX_GOTPCRELX)
+		} else {
+			debug_constant(&run.o, reg, from.value)
+		}
+	}
+	emit_byte(&run.o, 0xe9)
+	debug_ref(run, call.callee.name, PLT32)
+}
+
+debug_float :: proc(o: ^Object, reg, slot: u32, save: bool, width: u16 = 8) {
+	emit_byte(o, width == 4 ? 0xf3 : 0xf2)
+	ins(o, save ? 0x0f11 : 0x0f10, reg, operand(slot), false)
+}
+
+debug_call :: proc(run: ^Debug_Run, frame: ^Frame, f: ^opt.Lab_Fn, call: ^opt.Lab_Inst) -> opt.Problem {
+	o, home := &run.o, frame.home[:]
+	sig := call.callee
+	switch short := codegen.shortcut(f, call); short {
+	case .None:
+	case .Null:
+		append(&o.text, "\x31\xc0")
+		return nil
+	case .Present:
+		append(&o.text, "\x31\xc0")
+		group(o, 7, operand(home[call.args[0]]), 0)
+		append(&o.text, "\x0f\x95\xc0")
+		return nil
+	case .Itself, .Is_Ok, .Is_Err, .Value:
+		move(o, home[call.args[0]], AX)
+		#partial switch short {
+		case .Is_Ok, .Is_Err:
+			compare_immediate(o, indirect(AX, 16), 1, i64(short == .Is_Err))
+			append(&o.text, "\x0f\x94\xc0\x0f\xb6\xc0")
+		case .Value: ins(o, 0x8b, AX, indirect(AX, 24))
+		}
 		return nil
 	}
-	outgoing, rooms := 0, false
-	last := frame.last[:]
-	for &inst, i in code {
-		if int(inst.target) < len(code) do frame.target[inst.target] = true
-		last[i] = i
-		#partial switch inst.op {
-		case .Room: rooms = true
-		case .Literal, .Symbol:
-			if !opt.lab_named(inst.text[0]) do return 0, "missing symbol name"
-		case .Text:
-			if inst.text[0] == nil do return 0, "missing text"
-		case .Store, .Lt, .Le, .Gt, .Ge, .Eq, .Ne, .Add, .Sub, .Mul, .Write, .Offset, .And, .Pair, .Or, .Xor,
-		     .Shl, .Shr, .Sar, .Wmul, .Ult, .Ule, .Div, .Udiv, .Rem, .Urem, .Float, .Swap, .Cas:
-			if inst.op == .Cas do read(code, last, i, inst.few[1]) or_return
-			read(code, last, i, inst.b) or_return
-			fallthrough
-		case .Slot, .Load, .When, .Unless, .Some, .Read, .At, .Extend, .Convert:
-			read(code, last, i, inst.a) or_return
-		case .Return:
-			if f.sig.result != .Void do read(code, last, i, inst.a) or_return
-		case .Call_Ptr, .Call, .Guard, .Byte_At, .Panic:
-			if inst.op == .Call_Ptr do read(code, last, i, inst.a) or_return
-			sig := inst.callee
-			if !opt.lab_has_signature(&inst) do return 0, "invalid call signature"
-			if sig.count > 0 do outgoing = max(outgoing, int(places(sig).words))
-			for kind, j in sig.params[:sig.count] {
-				if kind == .Addr do continue
-				if inst.args == nil do return 0, "missing call arguments"
-				read(code, last, i, inst.args[j]) or_return
-			}
-		case .Jump:
-			// Extend every interval crossing the loop header to this
-			// backedge. An enclosing loop sees these extensions too.
-			if int(inst.target) < i {
-				for &end in last[:inst.target] do if end >= int(inst.target) do end = i
-			}
-		case .Payload:
-			if int(inst.a) >= i || code[inst.a].callee == nil do return 0, "invalid payload"
-		}
-	}
-	// Entry spills the integer registers, then the XMM registers. A
-	// parameter passed on the stack already has a home above rbp.
-	spills := int(f.sig.count)-int(params.words)
-	regs := LOCAL
-	for at, j in params.at[:f.sig.count] {
-		if integer(at) {
-			frame.param[j] = regs
-			regs += 1
-		} else if vector_reg(at) {
-			frame.param[j] = LOCAL+u32(spills)-params.xmms+(at-XMM0)
-		} else {
-			frame.param[j] = at
-		}
-	}
-	codegen.fit(&frame.home, len(code))
-	clear(&frame.ends)
-	for &inst, i in code {
-		if inst.op == .Arg {
-			if inst.a >= u16(f.sig.count) do return 0, "invalid argument index"
-			if f.sig.params[inst.a] != .Bool {
-				frame.home[i] = frame.param[inst.a]
-				continue
-			}
-		}
-		if inst.kind == .Void do continue
-		if forward(f, frame, i) {
-			frame.home[i] = AX
+	p := places(sig)
+	for kind, j in sig.params[:sig.count] {
+		to := p.at[j]
+		if kind == .Addr {
+			if j >= len(call.text) || call.text[j] == nil do return "missing address argument"
+			append(&o.text, 0x48, 0x8d, u8(5 | (to << 3)))
+			debug_ref(run, call.text[j], PC32, text = u8(1+j))
 			continue
 		}
-		// The first free slot, with both ends of an interval included.
-		ends := frame.ends[:]
-		slot := 0
-		for slot < len(ends) && ends[slot] >= i do slot += 1
-		if slot == len(ends) do append(&frame.ends, last[i])
-		else do ends[slot] = last[i]
-		frame.home[i] = LOCAL+u32(spills+slot)
-	}
-	words := spills+len(frame.ends)
-	if rooms {
-		codegen.fit(&frame.room, len(code))
-		for &inst, i in code {
-			if inst.op != .Room do continue
-			if inst.value <= 0 || inst.value > 1<<20 do return 0, "invalid room"
-			words += (int(inst.value)+7)/8
-			if words > int(max(i32))/8 do return 0, "native frame too large"
-			frame.room[i] = -8*i32(words)
+		from := home[call.args[j]]
+		if integer(to) {
+			move(o, from, to)
+		} else if vector_reg(to) {
+			debug_float(o, to, from, false)
+		} else {
+			move(o, from, AX)
+			dest := operand(to)
+			dest.displaced = true
+			ins(o, 0x89, AX, dest)
 		}
 	}
-	// Keep rsp aligned and fixed, with space at rsp for the widest call.
-	bytes := (words+outgoing+1)/2*16
-	if bytes > int(max(i32)) do return 0, "native frame too large"
-	return u32(bytes), nil
-}
-
-Debug_Ref :: struct {
-	name: cstring,
-	at: int,
-	kind: u32,
-	weak: bool,
-	text: u8, // which of the two strings, for PC32
-}
-
-Debug_Run :: struct {
-	arena: opt.Arena,
-	functions: []opt.Lab_Fn,
-	symbols: []elf.Symbol,
-	written: []Written,
-	lines: []Lines,
-	o: Object,
-	rows: [dynamic]Row,
-	refs: [dynamic]Debug_Ref,
-}
-
-debug_run :: proc(run: ^Debug_Run) -> opt.Problem {
-	caller := context.allocator
-	context.allocator = opt.arena_allocator(&run.arena)
-	frame: Frame
-	code := 0
-	for &f in run.functions do code += len(f.code)
-	non_zero_reserve(&run.o.text, 64*len(run.functions) + 20*code)
-	// A runtime call and its guard each refer to a symbol. Reserve for
-	// these up front: growing an array in the arena keeps all the copies.
-	non_zero_reserve(&run.refs, code/2 + len(run.functions)*4)
-	non_zero_reserve(&run.o.rets, 2*len(run.functions))
-	if run.lines != nil do non_zero_reserve(&run.rows, 2*len(run.functions) + code/8)
-	for &f, i in run.functions {
-		start, row := len(run.o.text), len(run.rows)
-		run.written[i].rets = len(run.o.rets)
-		if why, failed := debug_function(run, &frame, &f, i).?; failed {
-			context.allocator = caller
-			return fmt.aprintf("%s: %s", f.sig.name, why)
-		}
-		if len(run.lines) != 0 do run.lines[i] = {f.file, f.name, run.rows[row:]}
-		run.symbols[i].value = u64le(start)
-		run.symbols[i].size = u64le(len(run.o.text)-start)
+	if call.op == .Call_Ptr do move(o, home[call.a], R11)
+	if call.value != 0 && (call.op == .Call || call.op == .Call_Ptr) {
+		if call.value < 1 || call.value > 1+i64(sig.count) do return "invalid variadic call"
+		debug_constant(o, AX, i64(p.floats))
+	}
+	if call.op == .Call_Ptr {
+		append(&o.text, "\x41\xff\xd3")
+	} else {
+		emit_byte(o, 0xe8)
+		debug_ref(run, sig.name, PLT32)
+	}
+	if call.op == .Byte_At {
+		append(&o.text, "\x48\x85\xc0")
+		debug_jump(o, frame, call.target, 8) // js cleanup
+	} else if sig.result == .Bool {
+		append(&o.text, "\x48\x0f\xb6\xc0")
+	} else if result(sig.result) == XMM0 {
+		if sig.result == .F64_I64 do append(&o.text, "\x48\x89\xc2")
+		move(o, XMM0, AX)
 	}
 	return nil
 }
 
-// Keep the last four misses in insertion order. Consecutive checks often
-// have the same source location; overflow diagnostics repeat across functions.
-Recent :: struct {
-	value: [4]string,
-	at: [4]int,
-	count: int,
-}
-
-debug_string :: proc(o: ^Object, recent: ^Recent, value: string) -> int {
-	for i in 0 ..< min(4, recent.count) do if recent.value[i] == value do return recent.at[i]
-	i := recent.count % 4
-	recent.count += 1
-	recent.value[i] = value
-	recent.at[i] = int(elf.add_string(&o.rodata, value))
-	return recent.at[i]
-}
-
-// Each thread writes consecutive functions. Assign external names and
-// place strings in program order so worker count never changes an object.
-join_debug :: proc(o: ^Object, runs: []Debug_Run) {
-	code, refs, rets := 0, 0, 0
-	for &run in runs {
-		code += len(run.o.text)
-		refs += len(run.refs)
-		rets += len(run.o.rets)
-	}
-	if len(runs) > 1 {
-		non_zero_reserve(&o.text, code)
-		non_zero_reserve(&o.rets, rets)
-	}
-	non_zero_reserve(&o.references, refs)
-	// Finish the slices into o.symbols before interning external names
-	// can move the array.
-	base := 0
-	for &run in runs {
-		for &sym in run.symbols {
-			sym.info, sym.section = 0x12, TEXT
-			sym.value += u64le(base)
+debug_floats :: proc(o: ^Object, inst: ^opt.Lab_Inst, home: []u32) -> opt.Problem {
+	width, to := inst.few[0], inst.few[1]
+	a := home[inst.a]
+	if inst.op == .Convert {
+		if inst.value == 2 && width == to {
+			move(o, a, AX)
+			return nil
 		}
-		base += len(run.o.text)
-	}
-	recent: [2]Recent
-	// As in opt.find_name, repeated calls usually have the very same
-	// pointer. Names and signatures live until the module is written.
-	known: [256]struct {name: rawptr, symbol: u32}
-	for &run in runs {
-		base := len(o.text)
-		for &w in run.written do w.rets += len(o.rets)
-		for r in run.refs {
-			at := u64le(base+r.at)
-			if r.kind == PC32 {
-				offset := debug_string(o, &recent[r.text], string(r.name))
-				append(&o.places, elf.Rela{at, PC32, 1, i64le(offset-4)})
-				continue
-			}
-			key := uintptr(rawptr(r.name))
-			entry := &known[(key ~ key >> 10) % len(known)]
-			if entry.name != rawptr(r.name) {
-				// A later call with the same name must still upgrade a weak reference.
-				entry^ = {r.weak ? nil : rawptr(r.name), symbol(o, string(r.name), r.weak)}
-			}
-			s := entry.symbol
-			if r.kind == TPOFF32 || r.kind == GOTTPOFF do o.symbols[s].info = 0x16
-			append(&o.references, elf.Rela{at, u32le(r.kind), u32le(s), r.kind == TPOFF32 ? 0 : -4})
+		emit_byte(o, (inst.value != 0 ? width : to) == 4 ? 0xf3 : 0xf2)
+		switch inst.value {
+		case 0: ins(o, 0x0f2a, XMM0, operand(a))
+		case 1:
+			ins(o, 0x0f2c, AX, operand(a), to == 8)
+			return nil
+		case 2: ins(o, 0x0f5a, XMM0, operand(a), false)
+		case: return "invalid conversion"
 		}
-		if len(runs) == 1 {
-			o.text, o.rets = run.o.text, run.o.rets
-		} else {
-			append(&o.text, ..run.o.text[:])
-			append(&o.rets, ..run.o.rets[:])
-		}
-	}
-}
-
-write_debug :: proc(functions: []opt.Lab_Fn, path: cstring) -> opt.Problem {
-	o: Object
-	count, code := len(functions), 0
-	for &f in functions {
-		if f.file != nil && f.lines != nil && o.lines == nil do o.lines = make([]Lines, count)
-		code += len(f.code)
-	}
-	begin_object(&o, count)
-	for &f, i in functions {
-		if int(symbol(&o, string(f.sig.name))) != o.first+i do return "duplicate function symbol"
-	}
-	resize(&o.written, count)
-	threads := 1
-	if code >= 40000 && count >= 64 do threads = clamp(os.get_processor_core_count(), 1, min(8, code/20000))
-	runs := make([]Debug_Run, threads)
-	defer for &run in runs do opt.arena_clear(&run.arena)
-	from, to, done := 0, 0, 0
-	for &run, k in runs {
-		for to < count && done*threads < (code+8*count)*(k+1) {
-			done += len(functions[to].code)+8
-			to += 1
-		}
-		run.functions = functions[from:to]
-		run.symbols = o.symbols[o.first+from:o.first+to]
-		run.written = o.written[from:to]
-		if o.lines != nil do run.lines = o.lines[from:to]
-		from = to
-	}
-	if threads == 1 {
-		debug_run(&runs[0]) or_return
+		width = to
+	} else if inst.value >= 0 && inst.value < 4 {
+		ops := [4]u32{0x0f58, 0x0f5c, 0x0f59, 0x0f5e}
+		debug_float(o, XMM0, a, false, width)
+		emit_byte(o, width == 4 ? 0xf3 : 0xf2)
+		ins(o, ops[inst.value], XMM0, operand(home[inst.b]), false)
 	} else {
-		opt.each(threads, threads, &runs, proc(runs: ^[]Debug_Run, i, thread: int) -> opt.Problem {
-			return debug_run(&runs^[i])
-		}) or_return
+		// a < b is b > a, false if either isn't a number.
+		b := home[inst.b]
+		if inst.value < 6 do a, b = b, a
+		debug_float(o, XMM0, a, false, width)
+		if width == 8 do emit_byte(o, 0x66)
+		ins(o, 0x0f2e, XMM0, operand(b), false)
+		switch inst.value {
+		case 4: append(&o.text, "\x0f\x97\xc0")
+		case 5: append(&o.text, "\x0f\x93\xc0")
+		case 6: append(&o.text, "\x0f\x94\xc0\x0f\x9b\xc1\x20\xc8") // sete and setnp
+		case 7: append(&o.text, "\x0f\x95\xc0\x0f\x9a\xc1\x08\xc8") // setne or setp
+		case: return "invalid floating-point operation"
+		}
+		append(&o.text, "\x0f\xb6\xc0")
+		return nil
 	}
-	join_debug(&o, runs)
-	return write_object(&o, path)
+	emit_byte(o, 0x66)
+	ins(o, 0x0f7e, XMM0, direct(AX), width == 8)
+	return nil
 }
 
-@(export)
-lab_emit :: proc "c" (module: ^opt.Lab_Module, path: cstring, error: [^]u8, capacity: uintptr) -> i32 {
-	context = runtime.default_context()
-	arena: opt.Arena
-	defer opt.arena_clear(&arena)
-	context.allocator = opt.arena_allocator(&arena)
-	context.temp_allocator = context.allocator
-	if why, wrong := check_module(module, false).?; wrong do return fail(error, capacity, why)
-	if string(path) == "" do return fail(error, capacity, "missing object path")
-	if why, wrong := write_debug(module.functions, path).?; wrong do return fail(error, capacity, why)
-	return 0
+debug_function :: proc(run: ^Debug_Run, frame: ^Frame, f: ^opt.Lab_Fn, index: int) -> opt.Problem {
+	o, code := &run.o, f.code
+	start := len(o.text)
+	codegen.first_row(run, f)
+	if codegen.passes_on(f, len(ARGUMENTS)) {
+		debug_passes_on(run, f)
+		return nil
+	}
+	run.written[index].framed = true
+	p := places(&f.sig, true)
+	size := codegen.debug_frame(frame, f, &p, XMM0, false, places, debug_takes) or_return
+	home := frame.home[:]
+	enter(o, size, 0)
+	for at, i in p.at[:f.sig.count] {
+		if integer(at) do move(o, at, frame.param[i])
+		else if vector_reg(at) do debug_float(o, at, frame.param[i], true)
+	}
+	codegen.fit(&frame.positions, len(code))
+	clear(&frame.jumps)
+	if run.lines != nil do append(&run.rows, codegen.Row{u32(len(o.text)-start), run.line})
+	for i := 0; i < len(code); i += 1 {
+		frame.positions[i] = len(o.text)
+		codegen.next_row(run, f, start, i)
+		n := &code[i]
+		a, b, op := n.a, n.b, n.op
+		width := n.few[0]
+		switch op {
+		case .Loop, .Defer_Push: continue
+		case .Arg:
+			if f.sig.params[a] != .Bool do continue
+			ins(o, 0x0fb6, AX, operand(frame.param[a])) // only the low byte is defined
+		case .Const: debug_constant(o, AX, n.value)
+		case .Literal:
+			append(&o.text, "\x48\x8b\x05")
+			debug_ref(run, n.text[0], GOTPCREL)
+			append(&o.text, "\x48\x8b\x00")
+		case .Slot, .Load: move(o, home[a], AX)
+		case .Store:
+			move(o, home[b], AX)
+			move(o, AX, home[a])
+		case .Read, .Write:
+			if !fits32(n.value) do return "offset too large"
+			if width != 1 && width != 2 && width != 4 && width != 8 do return "invalid memory width"
+			move(o, home[a], AX)
+			mem := indirect(AX, i32(n.value))
+			mem.displaced = true
+			if op == .Read {
+				if n.kind == .Bool && width != 1 do return "invalid bool width"
+				extend(o, AX, mem, u8(width), n.few[1] != 0)
+			} else {
+				move(o, home[b], CX)
+				store_reg(o, mem, CX, u8(width))
+			}
+		case .Offset:
+			if !fits32(n.value) do return "invalid scale"
+			if n.value == 1 || n.value == -1 {
+				move(o, home[a], AX)
+				ins(o, n.value == 1 ? 0x03 : 0x2b, AX, operand(home[b]))
+			} else {
+				ins(o, 0x69, AX, operand(home[b]))
+				put(&o.text, i32(n.value))
+				ins(o, 0x03, AX, operand(home[a]))
+			}
+		case .And, .Or, .Xor, .Wmul:
+			move(o, home[a], AX)
+			ins(o, op == .And ? 0x23 : op == .Or ? 0x0b : op == .Xor ? 0x33 : 0x0faf, AX, operand(home[b]))
+		case .Shl, .Shr, .Sar:
+			move(o, home[a], AX)
+			move(o, home[b], CX)
+			ins(o, 0xd3, op == .Shl ? 4 : op == .Shr ? 5 : 7, direct(AX))
+		case .Div, .Rem, .Udiv, .Urem:
+			signed := op == .Div || op == .Rem
+			move(o, home[a], AX)
+			if signed do append(&o.text, "\x48\x99")
+			else do append(&o.text, "\x31\xd2")
+			ins(o, 0xf7, signed ? 7 : 6, operand(home[b]))
+			if op == .Rem || op == .Urem do append(&o.text, "\x48\x89\xd0")
+		case .At:
+			if !fits32(n.value) do return "offset too large"
+			move(o, home[a], AX)
+			append(&o.text, "\x48\x05")
+			put(&o.text, i32(n.value))
+		case .Extend:
+			if width != 1 && width != 2 && width != 4 do return "invalid extension"
+			extend(o, AX, operand(home[a]), u8(width), n.value != 0)
+		case .Float, .Convert: debug_floats(o, n, home) or_return
+		case .Swap, .Cas:
+			if width != 1 && width != 2 && width != 4 && width != 8 do return "invalid atomic width"
+			move(o, home[a], R11)
+			cas := op == .Cas
+			reg := cas ? CX : AX
+			move(o, home[b], reg)
+			if cas do move(o, home[n.few[1]], AX)
+			exchange(o, reg, u8(width), cas, n.value != 0)
+			if width < 4 do extend(o, AX, direct(AX), u8(width), false)
+			if cas && width == 4 do append(&o.text, "\x89\xc0")
+		case .Trap:
+			append(&o.text, "\x0f\x0b")
+			continue
+		case .Symbol:
+			if n.value == 2 {
+				append(&o.text, "\x64\x48\x8b\x04\x25\x00\x00\x00\x00\x48\x03\x05")
+				debug_ref(run, n.text[0], GOTTPOFF)
+			} else {
+				append(&o.text, "\x48\x8b\x05")
+				debug_ref(run, n.text[0], REX_GOTPCRELX, n.value == 1)
+			}
+		case .Text:
+			append(&o.text, "\x48\x8d\x05")
+			debug_ref(run, n.text[0], PC32, text = 2)
+		case .Jump: debug_jump(o, frame, n.target)
+		case .Lt, .Le, .Gt, .Ge, .Eq, .Ne, .Ult, .Ule:
+			conditions := [8]u32{12, 14, 15, 13, 4, 5, 2, 6}
+			cc := conditions[op >= .Ult ? 6+u8(op)-u8(opt.Lab_Opcode.Ult) : u8(op)-u8(opt.Lab_Opcode.Lt)]
+			move(o, home[a], AX)
+			ins(o, 0x3b, AX, operand(home[b]))
+			// A following branch can read the flags directly.
+			if frame.last[i] == i+1 && !frame.target[i+1] {
+				next := &code[i+1]
+				if (next.op == .When || next.op == .Unless) && int(next.a) == i {
+					debug_jump(o, frame, next.target, cc ~ u32(next.op == .Unless))
+					i += 1
+					continue
+				}
+			}
+			append(&o.text, 0x0f, 0x90 | u8(cc), 0xc0, 0x48, 0x0f, 0xb6, 0xc0)
+		case .Add, .Sub, .Mul:
+			move(o, home[a], AX)
+			wide := width != 4
+			signed := wide || n.few[1] != 0
+			if op == .Mul && !signed {
+				ins(o, 0xf7, 4, operand(home[b]), false)
+			} else {
+				ins(o, op == .Add ? 0x03 : op == .Sub ? 0x2b : 0x0faf, AX, operand(home[b]), wide)
+			}
+			debug_jump(o, frame, n.target, signed ? OVERFLOW : CARRY)
+			if !wide && signed do append(&o.text, "\x48\x63\xc0")
+		case .When, .Unless:
+			group(o, 7, operand(home[a]), 0)
+			debug_jump(o, frame, n.target, op == .When ? UNEQUAL : EQUAL)
+		case .Guard:
+			append(&o.text, "\x64\x80\x3c\x25") // cmpb $0,%fs:sl_unwinding
+			debug_ref(run, "sl_unwinding", TPOFF32)
+			emit_byte(o, 0)
+			debug_jump(o, frame, n.target, UNEQUAL)
+		case .Call, .Call_Ptr, .Byte_At, .Panic: debug_call(run, frame, f, n) or_return
+		case .Payload:
+			kind := code[a].callee.result
+			if kind == .Pair_F64 || kind == .F64_F64 do debug_float(o, result(kind, true), home[i], true)
+			else do move(o, DX, home[i])
+			continue
+		case .Room: ins(o, 0x8d, AX, indirect(BP, frame.room[i]))
+		case .Pair:
+			for word, j in ([2]u16{a, b}) {
+				reg := result(f.sig.result, j == 1)
+				if vector_reg(reg) do debug_float(o, reg, home[word], false)
+				else do move(o, home[word], reg)
+			}
+			leave(o, start, 0, 0)
+		case .Return, .Some, .None, .Unwind:
+			if op == .Return {
+				if f.sig.result != .Void do move(o, home[a], AX)
+				if f.sig.result == .F64 do move(o, AX, XMM0)
+			} else {
+				debug_constant(o, AX, i64(op == .None))
+				if op == .Some do move(o, home[a], DX)
+				else do append(&o.text, "\x31\xd2")
+			}
+			leave(o, start, 0, 0)
+		case: return "unknown native opcode"
+		}
+		if n.kind != .Void do move(o, AX, home[i])
+	}
+	for j in frame.jumps {
+		if int(j.target) >= len(code) do return "invalid branch target"
+		patch(o.text[:], j.at, i32(frame.positions[j.target]-j.at-4))
+	}
+	return nil
 }

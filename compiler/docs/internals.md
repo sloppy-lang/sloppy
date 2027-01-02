@@ -134,7 +134,7 @@ A file that calls what WASI hasn't got says `#+build !wasi`, and `wasi_stubs.odi
 
 ## How programs compile
 
-The checked tree is lowered to the compiler's own IR (`src/backend_lab.odin`; `kit/lab.h` describes each operation), and a writer from the kit makes machine code of it. On x86-64 `native.so` writes ordinary debug builds and [native releases](#native-releases). `llvm.so` writes the rest, including `--release` by default. Then the linker puts it together with the kit's runtime. No C is written.
+The checked tree is lowered to the compiler's own IR (`src/backend_lab.odin`; `kit/lab.h` describes each operation), and a writer from the kit makes machine code of it. On x86-64 `native.so` writes ordinary [debug builds](#native-debug-builds) and [native releases](#native-releases). For ARM64 it writes debug builds, with `--backend native`. `llvm.so` writes the rest, including `--release` by default. Then the linker puts it together with the kit's runtime. No C is written.
 
 Each function is lowered once per set of concrete type arguments, and only what the program reaches is. A variant is its union there, unless the function can tell them apart: `variant_part` in `src/instances.odin` says, from what `sees` finds in the calls `note_generic_use` kept while checking, and the values `note_implicit_use` kept that are shown or put in order. A variant that's handed rather than meant (matched out, or written as a type anywhere) is its union at a call that asks what a type is (`widen_handed`), so a generic that only passes one on to such calls is the union's instance. A meant variant is a type of its own to `intern`, laid out the same. A type holding a variant at any depth, as `List<Box<Kinds.Late>>`, is told apart where its methods can tell (`held_part`), and so are the helpers that call them with no call written: an interface's table (`key_apart`), `compare` and showing. A function given a type nested more than `MAX_TYPE_NESTING` deep, or made of more than `MAX_TYPE_SIZE` types, as one that calls itself with `(b, b)` makes, is reported at the call that grew it and not made, as the next would be bigger again. The size is asked first, and stops counting at the limit, as a type that doubles each time would take all the memory there is to walk or name long before it's nested too deep. The runtime in `runtime/` is compiled at `-O2` when the kit is built, and linked into every program, debug builds too.
 
@@ -187,9 +187,23 @@ Each function is lowered once per set of concrete type arguments, and only what 
 - **Written against the runtime:** `import std/http`'s functions get `SlString *`, lent going in and owned coming out, so text with NUL bytes survives. Using it links the scheduler.
 - **Freeing:** iterative, so a long chain can't overflow the stack.
 
+### Native debug builds
+
+`lab_emit` in `kit/native/native.odin` writes the IR as it is, without the optimizer. `kit/codegen/debug.odin` first goes over a function to see where each value is last used, and gives each a word in the frame. A value that only the next instruction reads stays in a register. Then `debug.odin` in `kit/x86_64/` or `kit/arm64/` writes the instructions. One register takes every result, and nothing is kept in the others.
+
+What doesn't depend on the processor is decided in `kit/codegen/debug.odin` for both: when a line gets a row in the table, which wrappers can jump to what they call, and which calls to the runtime are written as a load or a comparison.
+
+`lab_target` says which processor to write for. A cross build writes for both in turns, because what the compiler runs during a build runs on this machine.
+
+ARM64 differs in three ways:
+
+- **Constants** have no word in the frame. They're made where they're used, and a small one often fits in the instruction.
+- **x0** takes every result. The writer remembers which word it's still a copy of, and doesn't load that again. It forgets at each place that something jumps to.
+- **Conditional branches** reach 1 MiB. A function where one doesn't reach is written again with longer branches.
+
 ### Native releases
 
-`--backend native --release` on Linux x86-64 takes the same verified `LabModule` as LLVM. `src/backend_lab_plugin.odin` calls `lab_emit_release_parts_with` in `kit/x86_64/release.odin`. The debug entry, `lab_emit` in `kit/x86_64/debug.odin`, takes a shorter path. Both share the System V argument locations, ELF relocations, stack probes and unwind tables in `kit/x86_64/`. The compiler and the writers share ELF layouts in `kit/elf/`.
+`--backend native --release` on Linux x86-64 takes the same verified `LabModule` as LLVM. `src/backend_lab_plugin.odin` calls `lab_emit_release_parts_with` in `kit/native/native.odin`. Releases share the System V argument locations, ELF relocations, stack probes and unwind tables in `kit/x86_64/` with debug builds, and the object and its line table in `kit/codegen/`. The compiler and the writers share ELF layouts in `kit/elf/`. There are none for ARM64 yet: its `Machine` in `kit/arm64/object.odin` has no `release_parts`.
 
 1. **What to keep.** `opt/linked.odin` reads the other objects and archives going into the link. Start at `main` and what they refer to, including callbacks in tables. When `pkg-config` names a shared library by path, its dynamic symbols tell us which callbacks to keep even when it's stripped. For a thin archive, read the objects it names relative to the archive. With no list of inputs, keep every function. Only plain objects can tell the optimizer the bytes and addresses at an immutable symbol, or the text of a literal. A weak or ambiguous definition tells it nothing.
 2. **What Sloppy knows.** `opt.optimize_for` in `opt/driver.odin` reads the functions, finds their calls and runs `inline,lower`. The first simplifies and inlines across the program. The second turns operations such as the test for unwinding into loads and branches. The kit's release runtime exposes the thread's free lists so `opt/quick.odin` can inline the common case of a small allocation. `rt/core/memory.odin` gives them their names. In a kit without LLVM, `kit/prepare` marks the object with `sl_release_runtime.sloppy`. The native writer never reads bitcode. It takes the optimized `Program` directly, while the input, its data and the optimizer's arenas are still alive.

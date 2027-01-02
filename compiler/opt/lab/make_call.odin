@@ -275,7 +275,8 @@ taken_as :: proc(m: ^Maker, callee: ^Callee) -> opt.Lab_Kind {
 // What it gave, where one can use it.
 taken :: proc(m: ^Maker, made: Value, result: u8) -> Value {
 	kind := result_kind(result)
-	if opt.two_words(kind) || kind == .Void || result == 'r' || m.code[made].kind == .Void do return made
+	if opt.two_words(kind) || kind == .Void || m.code[made].kind == .Void do return made
+	if result == 'r' do return chance(m, 50) ? value(m, as(m, .Obj, made), of_letter('r')) : made // where the call was told to put it
 	return settle(m, made, result)
 }
 

@@ -87,7 +87,7 @@ jobs:
         with:
           version: ${{ env.ZIG_VERSION }}
 
-      # Which compiles the runtime and, on x86-64, the native writer.
+      # Which compiles the runtime and the native writer.
       - name: Odin
         run: |
           case "${{ matrix.arch }}" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
@@ -218,7 +218,7 @@ jobs:
           grep -qx 'hello from 2' said
           cat err; [ ! -s err ]
           target=$(uname -m)-linux-musl
-          for how in --release --static "--release --static" "--target $target" "--backend native --release"; do
+          for how in --release --static "--release --static" "--target $target" "--backend native" "--backend native --release"; do
             [ "$how" != "--target $target" ] || [ -d kit/$target ] || continue
             [ "$how" != "--backend native --release" ] || [ "$(uname -m)" = x86_64 ] || continue
             ./sloppy build $how -o hello hello.slop 2>err || { cat err; exit 1; }

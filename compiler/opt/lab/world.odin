@@ -128,9 +128,9 @@ Block_Set :: distinct bit_set[0 ..< BLOCK_COUNT;u32]
 PARAM_LETTERS, RESULT_LETTERS :: "inydbfkpuwcqsoxear", "iybfpusoxvtjmlhr"
 @(private = "file", rodata)
 LITERAL_TEXTS := [LITERAL_COUNT]string{"", "a", "sloppy", "floppy", "a longer piece of text, for more", "søt", "slo", "a sloppy text"}
-// Some are one of those, or differ from one in a single byte, or have one at an end.
+// Some are one of those, or differ from one in a single byte, or have one at an end. And one has a byte of 0.
 @(private = "file", rodata)
-STRING_TEXTS := [STRING_COUNT]string{"a", "sloppy", "slippy", "", "it's sloppy", "a sloppy test", "slow", "a longer piece of test, for more"}
+STRING_TEXTS := [STRING_COUNT]string{"a", "sloppy", "slippy", "", "it's sloppy", "a sloppy test", "sl\x00w", "a longer piece of test, for more"}
 
 // What a name says, and whether it's one of the above.
 read_name :: proc(text: string) -> (name: Name, is: bool) {

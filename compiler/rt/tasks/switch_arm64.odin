@@ -43,3 +43,20 @@ Switched :: struct {
 	returns:   proc "c" (),
 	floats:    [8]f64,
 }
+
+// A new stack's first switch goes to `enter`, which finds `entry` in x19.
+@(private)
+first_switch :: proc "contextless" (entry: proc "c" ()) -> Switched {
+	return {registers = {0 = uintptr(rawptr(entry))}, returns = (proc "c" ())(rawptr(enter))}
+}
+
+// A switch leaves x30 with where it went, and `entry` would keep that as where it returns to. It has nowhere to return to, and a zero there is how a backtrace
+// or a debugger sees that the stack ends. Without it, they read past the top of the stack.
+@(private = "file")
+enter :: proc "naked" () {
+	asm() -> ! [#volatile] {
+		#byte 0xfe, 0x03, 0x1f, 0xaa // mov x30, xzr
+		#byte 0x60, 0x02, 0x1f, 0xd6 // br x19
+		brk 1 // never reached
+	}()
+}

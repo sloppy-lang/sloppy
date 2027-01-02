@@ -160,12 +160,10 @@ load_ways :: proc() {
 	for &way in all {
 		named := slice.contains(options.wanted[:], way.name)
 		if len(options.wanted) > 0 && !named do continue
+		if way.name == "native-release" && options.how.arm64 && !named do continue // it writes only debug builds for ARM64
 		if !way.by_passes {
 			writer, problem := lab.open_writer(way.path, options.target)
-			if why, wrong := problem.?; wrong {
-				if !named && options.target != "" do continue // native.so writes x86-64 alone
-				fail("%s", why)
-			}
+			if why, wrong := problem.?; wrong do fail("%s", why)
 			if !lab.has_entry(writer, way.entry) do fail("%s has no %s", way.path, way.entry)
 			way.writer = writer
 			way.llvm = lab.has_entry(writer, "lab_prepare_runtime")
@@ -272,7 +270,7 @@ read_options :: proc() {
 	delete_key(&options.settings, "LAB_LLVM_THREADS") // which `main` sets
 	delete_key(&options.settings, "LAB_X64_THREADS")
 	delete_key(&options.settings, "LAB_LLVM_PRUNE") // which test.sh sets, and says what stays in the cache and nothing of what's written
-	options.how.arm64 = strings.has_prefix(options.target, "aarch64")
+	options.how.arm64 = lab.for_arm64(options.target)
 	if runner == "" {
 		self, err := os.get_executable_directory(context.allocator)
 		if err != nil do fail("where is lab-runner? %s", os.error_string(err))

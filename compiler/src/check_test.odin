@@ -1380,6 +1380,18 @@ programs_produce_the_right_output :: proc(t: ^testing.T) {
 	fmt.printfln("ran %d programs, %d at a time", len(runs), program_jobs())
 }
 
+// A debug build on ARM64 is LLVM's unless it says otherwise, so what the native writer makes there would hardly be run. On x86-64 most of the suite's programs
+// are native ones.
+@(test)
+programs_run_as_native_debug_builds_on_arm64 :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux && ODIN_ARCH == .arm64 {
+		runs := make([dynamic]Program_Run)
+		for path in list_slop(TESTS_DIR + "/run") do if !is_slow_on_purpose(path) || test_tier() != "quick" do append(&runs, program_run(path, sanitize = false, backend = "native"))
+		run_all(t, runs[:])
+		fmt.printfln("ran %d programs as native debug builds, %d at a time", len(runs), program_jobs())
+	}
+}
+
 // `debug` with no limit given shows a value as `debug` without limits does. Each program here that calls `debug` is built from a copy of it
 // whose every `debug(` goes through `debugBothWays`, which also writes the value with limits too large to cut anything and says on standard
 // error where the two differ, and two built to differ show that it does: one of a record, and one of a record holding a value of an

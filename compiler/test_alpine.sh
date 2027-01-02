@@ -125,6 +125,9 @@ glibc=$(docker run --rm "$build_image" uname -m)-linux-gnu
 if [ "$glibc" = x86_64-linux-gnu ]; then
     expect "a native release with the kit's C libraries" $'15 digits, SQLite 3\ntrue\nselect 1 parses: true, selec 1: false' "$(in_image 'sloppy run --backend native --release main.slop')"
     expect "and its simulated tests" "2 passed, 0 failed" "$(in_image 'sloppy test --backend native --release main_test.slop' | tail -1)"
+else
+    expect "a native debug build with the kit's C libraries" $'15 digits, SQLite 3\ntrue\nselect 1 parses: true, selec 1: false' "$(in_image 'sloppy run --backend native main.slop')"
+    expect "and its simulated tests" "2 passed, 0 failed" "$(in_image 'sloppy test --backend native main_test.slop' | tail -1)"
 fi
 # A desktop app, which is for glibc and has SDL, SQLite and OpenSSL in it. Run with no display, on an Ubuntu with none of those and no libwayland-client, which
 # a desktop has: the kit's, which has only the names in it, stands in.

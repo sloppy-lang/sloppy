@@ -76,7 +76,7 @@ COMMANDS := []Command_Help {
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
 			{"--target TRIPLE", "for another platform: x86_64-linux-musl, aarch64-linux-musl, x86_64-linux-gnu or aarch64-linux-gnu with the kit's runtime for it, which `kit/build.sh --target TRIPLE` prepares"},
-			{"--backend NAME", "what writes the machine code: `native` on x86-64 or `llvm`. Both optimize with --release. Without --backend, SLOPPY_BACKEND chooses, then `native` for x86-64 debug builds and `llvm` otherwise. Use `llvm` for -g and sanitizers"},
+			{"--backend NAME", "what writes the machine code: `native` or `llvm`. Both optimize with --release, `native` only for x86-64. Without --backend, SLOPPY_BACKEND chooses, then `native` for x86-64 debug builds and `llvm` otherwise. Use `llvm` for -g and sanitizers"},
 			{"-o OUT", "where to write it"},
 			{"--time", "says how long each step took"},
 		},

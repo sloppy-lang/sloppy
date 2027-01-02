@@ -119,6 +119,8 @@ write_enter :: proc(to: ^Piece) {
 	for i in 0 ..< KEPT_COUNT do put(to, .LDR, kept_register(i), at(X16, offset_of(Invoke, kept), i))
 	put(to, .LDR, X8, at(X16, offset_of(Invoke, sret)))
 	put(to, .LDR, X17, at(X16, offset_of(Invoke, function)))
+	put_word(to, X9, 0xa9a9a9a9a9a9a9a9)
+	for i in 10 ..< 16 do put(to, .MOV, x(i), X9)
 	for i in 0 ..< 8 do put(to, .LDR, x(i), at(X16, offset_of(Invoke, ints), i))
 	put(to, .BLR, X17)
 	put_word(to, X9, u64(uintptr(&current)))
@@ -213,7 +215,7 @@ relocate :: proc(program: ^Program, at: rawptr, kind: u32, symbol: u64, add: i64
 	LDST8_ABS_LO12_NC, LDST16_ABS_LO12_NC, LDST32_ABS_LO12_NC, LDST64_ABS_LO12_NC, LDST128_ABS_LO12_NC :: 278, 284, 285, 286, 299
 	TSTBR14, CONDBR19, JUMP26, CALL26 :: 279, 280, 282, 283
 	ADR_GOT_PAGE, LD64_GOT_LO12_NC :: 311, 312
-	TLSIE_ADR_GOTTPREL_PAGE21, TLSIE_LD64_GOTTPREL_LO12_NC, TLSLE_ADD_TPREL_HI12, TLSLE_ADD_TPREL_LO12_NC :: 541, 542, 549, 551
+	TLSIE_ADR_GOTTPREL_PAGE21, TLSIE_LD64_GOTTPREL_LO12_NC, TLSLE_ADD_TPREL_HI12, TLSLE_ADD_TPREL_LO12_NC, TLSLE_LDST8_TPREL_LO12_NC :: 541, 542, 549, 551, 553
 	put_64 :: proc(at: rawptr, n: u64) -> bool {
 		intrinsics.unaligned_store((^u64)(at), n)
 		return true
@@ -272,7 +274,7 @@ relocate :: proc(program: ^Program, at: rawptr, kind: u32, symbol: u64, add: i64
 	case TLSIE_ADR_GOTTPREL_PAGE21: return page(at, table_entry(program, offset))
 	case TLSIE_LD64_GOTTPREL_LO12_NC: return low_12(at, table_entry(program, offset), 3)
 	case TLSLE_ADD_TPREL_HI12: return field(at, offset >> 12, 12, 10)
-	case TLSLE_ADD_TPREL_LO12_NC: return field(at, offset & 4095, 12, 10)
+	case TLSLE_ADD_TPREL_LO12_NC, TLSLE_LDST8_TPREL_LO12_NC: return field(at, offset & 4095, 12, 10)
 	}
 	return false
 }

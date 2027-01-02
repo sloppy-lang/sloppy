@@ -34,7 +34,7 @@ There are two ways to build it:
 
 **The kit** is what a program is built with, on Linux, with glibc or musl: `native.so` and `llvm.so`, the writers of machine code, and `runtime/`, which has the runtime and the libraries' C, compiled for this machine. The compiler itself makes that: the runtime with `kit/prepare`, which compiles its Odin, and the libraries' C with the code that prepares a program's own (`src/backend_kit_make.odin`, `src/backend_kit_std.odin`). So build the compiler first, and again after a change to the runtime or a library's C. A compiler in `build/` finds it in `build/kit`, and without one it checks programs and can't build them. `kit/build.sh` builds only what changed since it last ran; the first time takes about a minute on three cores, and `--no-sanitizers` leaves out the ASan and TSan runtimes. It needs Odin (`ODIN` says which), clang, and `pkg-config` with the development files of SQLite, libpq and OpenSSL. `llvm.so` needs clang++ and `llvm-config` from the same LLVM version as clang.
 
-On x86-64, `native.so` writes ordinary debug builds and `--backend native --release`. That works even without `llvm.so`. LLVM is the default for `--release`, writes full debug information and sanitized builds, and is the only writer on ARM64. The test suite needs both writers on x86-64.
+On x86-64, `native.so` writes ordinary debug builds and `--backend native --release`. That works even without `llvm.so`. LLVM is the default for `--release` and for every build on or for ARM64, and it writes full debug information and sanitized builds. With `--backend native`, `native.so` writes debug builds for ARM64 too. The test suite needs both writers on x86-64.
 
 With `KIT_LLVM`, `llvm.so` also has lld and a clang for a package's own C in it (`kit/lld.cpp`, `kit/clang.cpp`), `KIT_LIBS=1` with `--target` adds the static libraries `kit/libs.sh` builds, which also needs `bison`, `flex` and `perl`, and `KIT_GOOEY=1` with `--target ARCH-linux-gnu` adds SDL and what draws text, for a desktop app, from `kit/gooey.sh`, which says what it needs. A release and the Docker image have all of these. OpenSSL's version is pinned in `kit/libs.sh`, and SDL's, FreeType's and the rest in `kit/gooey.sh`: a security fix takes a new pin and a new release, as programs built with the kit have it inside them. A compiler built after a change to the runtime or a library's C refuses a kit built before it, and says to run `kit/build.sh`.
 
@@ -81,7 +81,7 @@ build/sloppy check ../examples/window/window.slop
 | `kit/` | The IR the writers read (`lab.h`), LLVM (`llvm.cpp`) and what builds the kit: `build.sh`, and `prepare/` for the runtime's objects |
 | `opt/` | Our own optimizer for that IR, which native releases use. `ir.odin` explains the form it works on, and `src/backend_lab_optimize.odin` how to run it before another writer |
 | `opt/lab/` | Programs that test the optimizer and the kit's writers, mostly with random modules. The start of each one's `main.odin` says how to use it |
-| `kit/x86_64/`, `kit/codegen/`, `kit/elf/` | Native debug and release builds, register allocation, parallel moves and the ELF layouts shared with the compiler |
+| `kit/native/`, `kit/codegen/`, `kit/x86_64/`, `kit/arm64/`, `kit/elf/` | The native writer: its entries, what every processor's code shares, each processor's instructions and rules for calls, and the ELF layouts shared with the compiler |
 | `src/packages.odin` | Finding packages, what each shows, and what a name in a file can mean |
 | `src/libraries.odin` | What `import` can name |
 | `src/cache.odin` | The cache, its locks and pruning |
@@ -129,7 +129,7 @@ Runs share a cache of their own, `sloppy-tests` beside the `sloppy` that your bu
 
 Run `./test.sh --quick`, then the step that covers your change, which can run on its own: for example `tests/fetch/test.sh` or `examples/gallery/test.sh`. `./test.sh --changed` runs every step the change touches. Before landing, `./test.sh --all` has to pass, plus `./test_alpine.sh --suite` if you changed the runtime or a library's C, as both are also linked with musl.
 
-For a change to the optimizer or a writer, run `odin test opt`, `odin test opt/lab`, `odin test kit/codegen` and `odin test kit/x86_64` from `compiler/`. On x86-64, `odin test opt/lab/runner` holds the runner to hand-written machine code. `kit/build.sh` followed by `tests/writers/test.sh` exercises the built writers. Then `build/lab/lab-random --ways native-release --seeds 1000-2000 --set LAB_OPT_CHECK=1` compares another thousand modules with the interpreter, checking the optimizer and register allocation too. The start of `opt/lab/random/main.odin` lists the options. [How native releases are written](compiler/docs/internals.md#native-releases) says what to look at.
+For a change to the optimizer or a writer, run `odin test opt`, `odin test opt/lab`, `odin test kit/codegen`, `odin test kit/x86_64` and `odin test kit/arm64` from `compiler/`. On x86-64, `odin test opt/lab/runner` holds the runner to hand-written machine code. `kit/build.sh` followed by `tests/writers/test.sh` exercises the built writers, for the processor it runs on. On x86-64 it also runs what they write for ARM64 if `LAB_ARM64_CC` says how to link for it and `LAB_ARM64_RUN` how to run that, for example `zig cc -target aarch64-linux-musl` and `qemu-aarch64`. Then `build/lab/lab-random --ways native-release --seeds 1000-2000 --set LAB_OPT_CHECK=1` compares another thousand modules with the interpreter, checking the optimizer and register allocation too. The start of `opt/lab/random/main.odin` lists the options. [How native releases are written](compiler/docs/internals.md#native-releases) says what to look at.
 
 These scripts aren't part of `test.sh`, as they need Docker or a server. Each says `SKIPPED` without it:
 
@@ -153,8 +153,8 @@ The workflows are in `.github/workflows`, and `.github/actions/setup` sets up a 
 
 | Workflow | When | What |
 |---|---|---|
-| `test.yml` | Each pull request and push to master | `./test.sh --quick` |
-| `nightly.yml` | Each night master has moved, or by hand | `./test.sh`, its lanes shared out over four runners with `--lanes`, and `./test_alpine.sh --suite` |
+| `test.yml` | Each pull request and push to master | `./test.sh --quick`, on x86-64 and ARM64 |
+| `nightly.yml` | Each night master has moved, or by hand | `./test.sh` on x86-64 and ARM64, its lanes shared out over seven runners with `--lanes`, and `./test_alpine.sh --suite` |
 | `image.yml` | A push to master or a `v*` tag that changes what's in the image, or by hand | The Dockerfile's `build` stage, for x86-64 and ARM64, tried with `./test_alpine.sh`. From master or a tag, it's then pushed as `ghcr.io/sloppy-lang/sloppy` |
 | `site.yml` | A push to master, and a pull request, that changes the site or the compiler | The site, built and checked. From master, it's deployed to Cloudflare, as a Worker with only static assets |
 | `release.yml` | A `v*` tag, each night master has moved, or by hand | `release.sh`, each binary run on a machine of its kind, then a draft release for the tag or the `nightly` prerelease |

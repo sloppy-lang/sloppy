@@ -4,8 +4,8 @@ import "core:fmt"
 import "core:mem"
 import "core:slice"
 import "core:strconv"
-import "core:strings"
 import "core:sys/linux"
+import lab "../"
 import opt "../../"
 
 // What the optimizer takes for a module, step by step: reading, each pass with the tidying after it, and writing.
@@ -39,7 +39,7 @@ time :: proc(args: []string) {
 		read_module(path, &file)
 		defer opt.arena_clear(&file.arena)
 		without_lines(&file.module)
-		how.arm64 = strings.has_prefix(file.called.target, "aarch64")
+		how.arm64 = lab.for_arm64(file.called.target)
 		best, rounds, first := fastest(&file.module, how, seconds)
 		code := 0
 		for f in file.module.functions do code += len(f.code)

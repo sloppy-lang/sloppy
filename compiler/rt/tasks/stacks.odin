@@ -180,7 +180,7 @@ when WASI {
 	@(private)
 	stack_start :: proc "contextless" (stack: [^]u8, entry: proc "c" ()) -> (sp: rawptr) {
 		switched := (^Switched)(&stack[scheduler.stack_size - size_of(Switched)])
-		switched^ = {returns = entry}
+		switched^ = first_switch(entry)
 		return switched
 	}
 }

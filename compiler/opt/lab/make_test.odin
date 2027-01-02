@@ -12,15 +12,15 @@ Way :: struct {
 }
 @(private = "file", rodata)
 WAYS := [?]Way {
-	{{functions = 32, size = 60, cas = true, beyond = true}, 16, 0x0b7ab84c2c27e999},
-	{{functions = 32, size = 60, cas = true, beyond = true, arm64 = true}, 16, 0x4540028dc6becec0},
-	{{functions = 32, size = 60, cas = true, beyond = true, today = true}, 16, 0xb0c846432f342832},
-	{{functions = 32, size = 60, beyond = true}, 16, 0xcad544966f582b8b},
-	{{functions = 32, size = 60, cas = true}, 16, 0x3bc307de37bc992c},
-	{{functions = 1, size = 60, cas = true, beyond = true}, 200, 0xdbba594d5f432c15},
-	{{functions = 100, size = 60, cas = true, beyond = true}, 5, 0x0da1fcaca99de81a},
-	{{functions = 32, size = 10, cas = true, beyond = true}, 60, 0xf4d1edd21274876f},
-	{{functions = 32, size = 200, cas = true, beyond = true}, 5, 0x2f166a86c70f1ab5},
+	{{functions = 32, size = 60, cas = true, beyond = true}, 16, 0xd8afaa2137e2420f},
+	{{functions = 32, size = 60, cas = true, beyond = true, arm64 = true}, 16, 0x7513ef88be7c7e0c},
+	{{functions = 32, size = 60, cas = true, beyond = true, today = true}, 16, 0x76c6eb6e03a6f91c},
+	{{functions = 32, size = 60, beyond = true}, 16, 0xad4b83ed3a77333a},
+	{{functions = 32, size = 60, cas = true}, 16, 0x88fd06fe4c463914},
+	{{functions = 1, size = 60, cas = true, beyond = true}, 200, 0x712b043d1c4750d7},
+	{{functions = 100, size = 60, cas = true, beyond = true}, 5, 0x60d95b1323595398},
+	{{functions = 32, size = 10, cas = true, beyond = true}, 60, 0x759bafb126b68090},
+	{{functions = 32, size = 200, cas = true, beyond = true}, 5, 0xb4192d6e0337fefa},
 }
 
 // Each module of a way, for as long as `look` has it.

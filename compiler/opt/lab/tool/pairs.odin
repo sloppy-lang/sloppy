@@ -47,7 +47,7 @@ pairs :: proc(args: []string) {
 		file: opt.Module_File
 		read_module(path, &file)
 		defer opt.arena_clear(&file.arena)
-		count_pairs(&real, &file.module, how, strings.has_prefix(file.called.target, "aarch64"))
+		count_pairs(&real, &file.module, how, lab.for_arm64(file.called.target))
 	}
 	for seed in from ..< to {
 		memory: opt.Arena

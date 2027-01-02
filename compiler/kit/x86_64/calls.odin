@@ -131,7 +131,7 @@ call :: proc(w: ^Writer, id: Id) {
 		if text == nil do break
 		text_address(o, ARGUMENTS[k], string(text))
 	}
-	if c.variadic != 0 do immediate(o, AX, i64(p.xmms))
+	if c.variadic != 0 do immediate(o, AX, i64(p.floats))
 	if i.op == .Call_Ptr {
 		append(&o.text, "\x41\xff\xd3") // call *%r11
 	} else {
