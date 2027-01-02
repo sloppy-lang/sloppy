@@ -2,6 +2,7 @@ package codegen
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "../../opt"
 import "../elf"
 
@@ -168,7 +169,96 @@ Debug_Run :: struct {
 	lines: []Lines,
 	o: Object,
 	rows: [dynamic]Row,
+	line: u32, // the last row's
 	refs: [dynamic]Debug_Ref,
+}
+
+// A function starts with a row for its prologue, and after it another.
+first_row :: proc(run: ^Debug_Run, f: ^opt.Lab_Fn) {
+	run.line = 0
+	if run.lines == nil do return
+	if f.lines != nil {
+		for line in f.lines[:len(f.code)] {
+			run.line = line
+			if line != 0 do break
+		}
+	}
+	append(&run.rows, Row{0, run.line})
+}
+
+// The instruction i of the function at start is next. It gets a row if its
+// line is another one.
+next_row :: #force_inline proc(run: ^Debug_Run, f: ^opt.Lab_Fn, start, i: int) {
+	if run.lines == nil || f.lines == nil || f.lines[i] == 0 || f.lines[i] == run.line do return
+	run.line = f.lines[i]
+	last := &run.rows[len(run.rows)-1]
+	here := u32(len(run.o.text)-start)
+	if last.offset == here do last.line = run.line
+	else do append(&run.rows, Row{here, run.line})
+}
+
+// Whether a function is a wrapper that can jump, without a frame: it passes
+// its arguments on in their original registers, of which there are so many,
+// followed only by constants and addresses.
+passes_on :: proc(f: ^opt.Lab_Fn, registers: int) -> bool {
+	argc, at := int(f.sig.count), len(f.code)-2
+	if argc > registers || at < argc || at > argc+registers do return false
+	call, done := &f.code[at], &f.code[at+1]
+	if call.op != .Call || done.op != .Return || call.value != 0 || !opt.lab_has_signature(call) do return false
+	callee := call.callee
+	if int(callee.count) < argc || int(callee.count) > registers || callee.result != f.sig.result do return false
+	if callee.result != .Void {
+		if callee.result != .I64 && callee.result != .Obj && callee.result != .Str || int(done.a) != at do return false
+	}
+	if callee.count != 0 && call.args == nil do return false
+	target := string(callee.name)
+	if strings.has_prefix(target, "lab_ref_") || strings.has_prefix(target, "lab_result_") do return false
+	for kind, i in f.sig.params[:argc] {
+		if kind == .Bool || kind >= .F64 || f.code[i].op != .Arg || int(f.code[i].a) != i || int(call.args[i]) != i do return false
+	}
+	for &inst in f.code[argc:at] {
+		if inst.op != .Const && (inst.op != .Symbol || inst.value != 0 || !opt.lab_named(inst.text[0])) do return false
+	}
+	for kind, j in callee.params[:callee.count] {
+		if kind >= .Addr || j >= argc && (int(call.args[j]) < argc || int(call.args[j]) >= at) do return false
+	}
+	return true
+}
+
+// Shortcuts for reserved calls after verification: what they make of their
+// only argument. Get and cast still need the runtime's retain; some
+// transfers ownership.
+Shortcut :: enum {
+	None, // it has to be called
+	Null, // 0, without an argument
+	Present, // whether it isn't 0
+	Itself,
+	Is_Ok, // whether the byte after the 16 bytes an object starts with is 0
+	Is_Err, // or 1
+	Value, // the word after those 24
+}
+
+shortcut :: proc(f: ^opt.Lab_Fn, call: ^opt.Lab_Inst) -> Shortcut {
+	sig := call.callee
+	if call.op != .Call || call.kind != sig.result || sig.name == nil || (^u8)(sig.name)^ != 'l' do return .None
+	if sig.count == 0 do return call.kind == .Obj && sig.name == "lab_ref_none" ? .Null : .None
+	if sig.count != 1 || call.kind == .Void || sig.params[0] == .Addr || f.code[call.args[0]].kind != sig.params[0] do return .None
+	name := string(sig.name)
+	#partial switch sig.params[0] {
+	case .Str:
+		if call.kind == .Obj && name == "lab_ref_some_str" do return .Itself
+	case .Obj:
+		#partial switch call.kind {
+		case .Obj: if name == "lab_ref_some_obj" do return .Itself
+		case .I64: if name == "lab_result_get_i64" do return .Value
+		case .Bool: switch name {
+			case "lab_ref_present": return .Present
+			case "lab_result_is_ok": return .Is_Ok
+			case "lab_result_is_err": return .Is_Err
+			}
+		}
+	}
+	return .None
 }
 
 debug_run :: proc(run: ^Debug_Run) -> opt.Problem {

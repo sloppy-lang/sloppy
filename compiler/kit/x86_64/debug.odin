@@ -1,6 +1,5 @@
 package x86_64
 
-import "core:strings"
 import "../../opt"
 import "../codegen"
 
@@ -39,31 +38,9 @@ debug_constant :: proc(o: ^Object, reg: u32, value: i64) {
 	else do put(&o.text, i32(value))
 }
 
-// A wrapper that passes its arguments on in their original registers,
-// followed only by constants and addresses, can jump without a frame.
-passes_on :: proc(run: ^Debug_Run, f: ^opt.Lab_Fn) -> bool {
-	argc, at := int(f.sig.count), len(f.code)-2
-	if argc > len(ARGUMENTS) || at < argc || at > argc+len(ARGUMENTS) do return false
-	call, done := &f.code[at], &f.code[at+1]
-	if call.op != .Call || done.op != .Return || call.value != 0 || !opt.lab_has_signature(call) do return false
-	callee := call.callee
-	if int(callee.count) < argc || int(callee.count) > len(ARGUMENTS) || callee.result != f.sig.result do return false
-	if callee.result != .Void {
-		if callee.result != .I64 && callee.result != .Obj && callee.result != .Str || int(done.a) != at do return false
-	}
-	if callee.count != 0 && call.args == nil do return false
-	target := string(callee.name)
-	if strings.has_prefix(target, "lab_ref_") || strings.has_prefix(target, "lab_result_") do return false
-	for kind, i in f.sig.params[:argc] {
-		if kind == .Bool || kind >= .F64 || f.code[i].op != .Arg || int(f.code[i].a) != i || int(call.args[i]) != i do return false
-	}
-	for &inst in f.code[argc:at] {
-		if inst.op != .Const && (inst.op != .Symbol || inst.value != 0 || !opt.lab_named(inst.text[0])) do return false
-	}
-	for kind, j in callee.params[:callee.count] {
-		if kind >= .Addr || j >= argc && (int(call.args[j]) < argc || int(call.args[j]) >= at) do return false
-	}
-	for j in argc ..< int(callee.count) {
+debug_passes_on :: proc(run: ^Debug_Run, f: ^opt.Lab_Fn) {
+	call := &f.code[len(f.code)-2]
+	for j in int(f.sig.count) ..< int(call.callee.count) {
 		from, reg := &f.code[call.args[j]], ARGUMENTS[j]
 		if from.op == .Symbol {
 			rex(&run.o, true, reg, 0)
@@ -74,8 +51,7 @@ passes_on :: proc(run: ^Debug_Run, f: ^opt.Lab_Fn) -> bool {
 		}
 	}
 	emit_byte(&run.o, 0xe9)
-	debug_ref(run, callee.name, PLT32)
-	return true
+	debug_ref(run, call.callee.name, PLT32)
 }
 
 debug_float :: proc(o: ^Object, reg, slot: u32, save: bool, width: u16 = 8) {
@@ -83,41 +59,29 @@ debug_float :: proc(o: ^Object, reg, slot: u32, save: bool, width: u16 = 8) {
 	ins(o, save ? 0x0f11 : 0x0f10, reg, operand(slot), false)
 }
 
-// Shortcuts for reserved calls after verification. Get and cast still
-// need the runtime's retain; some transfers ownership.
-shortcut :: proc(o: ^Object, f: ^opt.Lab_Fn, call: ^opt.Lab_Inst, home: []u32) -> bool {
-	sig := call.callee
-	if call.kind != sig.result || sig.name == nil || (^u8)(sig.name)^ != 'l' do return false
-	if sig.count == 0 && call.kind == .Obj && sig.name == "lab_ref_none" {
-		append(&o.text, "\x31\xc0")
-		return true
-	}
-	if sig.count != 1 || call.kind == .Void || sig.params[0] == .Addr || f.code[call.args[0]].kind != sig.params[0] do return false
-	name := string(sig.name)
-	param, from := sig.params[0], home[call.args[0]]
-	switch {
-	case call.kind == .Bool && param == .Obj && name == "lab_ref_present":
-		append(&o.text, "\x31\xc0")
-		group(o, 7, operand(from), 0)
-		append(&o.text, "\x0f\x95\xc0")
-	case call.kind == .Obj && (param == .Obj && name == "lab_ref_some_obj" || param == .Str && name == "lab_ref_some_str"):
-		move(o, from, AX)
-	case call.kind == .Bool && param == .Obj && (name == "lab_result_is_ok" || name == "lab_result_is_err"):
-		move(o, from, AX)
-		compare_immediate(o, indirect(AX, 16), 1, i64(name == "lab_result_is_err"))
-		append(&o.text, "\x0f\x94\xc0\x0f\xb6\xc0")
-	case call.kind == .I64 && param == .Obj && name == "lab_result_get_i64":
-		move(o, from, AX)
-		ins(o, 0x8b, AX, indirect(AX, 24))
-	case: return false
-	}
-	return true
-}
-
 debug_call :: proc(run: ^Debug_Run, frame: ^Frame, f: ^opt.Lab_Fn, call: ^opt.Lab_Inst) -> opt.Problem {
 	o, home := &run.o, frame.home[:]
-	if call.op == .Call && shortcut(o, f, call, home) do return nil
 	sig := call.callee
+	switch short := codegen.shortcut(f, call); short {
+	case .None:
+	case .Null:
+		append(&o.text, "\x31\xc0")
+		return nil
+	case .Present:
+		append(&o.text, "\x31\xc0")
+		group(o, 7, operand(home[call.args[0]]), 0)
+		append(&o.text, "\x0f\x95\xc0")
+		return nil
+	case .Itself, .Is_Ok, .Is_Err, .Value:
+		move(o, home[call.args[0]], AX)
+		#partial switch short {
+		case .Is_Ok, .Is_Err:
+			compare_immediate(o, indirect(AX, 16), 1, i64(short == .Is_Err))
+			append(&o.text, "\x0f\x94\xc0\x0f\xb6\xc0")
+		case .Value: ins(o, 0x8b, AX, indirect(AX, 24))
+		}
+		return nil
+	}
 	p := places(sig)
 	for kind, j in sig.params[:sig.count] {
 		to := p.at[j]
@@ -210,18 +174,11 @@ debug_floats :: proc(o: ^Object, inst: ^opt.Lab_Inst, home: []u32) -> opt.Proble
 debug_function :: proc(run: ^Debug_Run, frame: ^Frame, f: ^opt.Lab_Fn, index: int) -> opt.Problem {
 	o, code := &run.o, f.code
 	start := len(o.text)
-	debug := run.lines != nil
-	line: u32
-	if debug {
-		if f.lines != nil {
-			for l in f.lines[:len(code)] {
-				line = l
-				if line != 0 do break
-			}
-		}
-		append(&run.rows, codegen.Row{0, line})
+	codegen.first_row(run, f)
+	if codegen.passes_on(f, len(ARGUMENTS)) {
+		debug_passes_on(run, f)
+		return nil
 	}
-	if passes_on(run, f) do return nil
 	run.written[index].framed = true
 	p := places(&f.sig, true)
 	size := codegen.debug_frame(frame, f, &p, XMM0, places, debug_takes) or_return
@@ -233,16 +190,10 @@ debug_function :: proc(run: ^Debug_Run, frame: ^Frame, f: ^opt.Lab_Fn, index: in
 	}
 	codegen.fit(&frame.positions, len(code))
 	clear(&frame.jumps)
-	if debug do append(&run.rows, codegen.Row{u32(len(o.text)-start), line})
+	if run.lines != nil do append(&run.rows, codegen.Row{u32(len(o.text)-start), run.line})
 	for i := 0; i < len(code); i += 1 {
 		frame.positions[i] = len(o.text)
-		if debug && f.lines != nil && f.lines[i] != 0 && f.lines[i] != line {
-			line = f.lines[i]
-			last := &run.rows[len(run.rows)-1]
-			here := u32(len(o.text)-start)
-			if last.offset == here do last.line = line
-			else do append(&run.rows, codegen.Row{here, line})
-		}
+		codegen.next_row(run, f, start, i)
 		n := &code[i]
 		a, b, op := n.a, n.b, n.op
 		width := n.few[0]
