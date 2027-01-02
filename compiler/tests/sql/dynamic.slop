@@ -95,8 +95,10 @@ fn batches(db: Db): Result<void, dynamicsql.Failure> {
     }
   }
   let got = first.recv() else { return Ok() }
-  print(counts.freeze().map(n => "${n}").join(","))
-  print("channel rows: ${got.rows}")
+  // A batch can also end after a millisecond, so there may be more than three of them.
+  let all = counts.freeze()
+  print("${all.fold(0, (sum, n) => sum + n)} rows, at most 100 at a time: ${all.all(n => n <= 100)}")
+  print("over a channel: ${cell(got, 0, 0)} to ${cell(got, got.rows - 1, 0) == "${got.rows}"}")
   return Ok()
 }
 
@@ -260,8 +262,8 @@ fn main(): Result<void, dynamicsql.Failure> {
 // expect: note:text:Text
 // expect: still here
 // expect: SELECT 1 (1)
-// expect: 100,100,50
-// expect: channel rows: 100
+// expect: 250 rows, at most 100 at a time: true
+// expect: over a channel: 1 to true
 // expect: stopped at true
 // expect: note:text:Text
 // expect: next statement
