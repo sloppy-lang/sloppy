@@ -217,6 +217,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		os.set_working_directory(was_here)
 		os.set_env(MAPPER_READS_VARIABLE, was_reads)
 		os.set_env(MAPPER_ROOT_VARIABLE, was_root)
+		note_told_inputs(told)
 		if run.cant_start != "" do return failed(pkg, d, fmt.tprintf("the compiler couldn't run itself: %s", run.cant_start))
 		if run.code != 0 {
 			said := said_shortly(strings.trim_prefix(strings.trim_space(string(run.stderr)), "error: "))

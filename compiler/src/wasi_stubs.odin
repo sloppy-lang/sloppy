@@ -40,6 +40,7 @@ Input_Kind :: enum {
 }
 
 note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {return false}
+note_told_inputs :: proc(told: string, listed := true) {}
 read_identity :: proc(path: string) -> string {return "-"}
 read_link :: proc(path: string) -> (to: string, is_link: bool) {return "", false}
 hold_cache_dir :: proc(dir: string) -> os.Error {return nil}

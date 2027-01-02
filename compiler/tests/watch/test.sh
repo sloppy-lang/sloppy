@@ -590,6 +590,75 @@ printf 'x' >"$embedded/dist/assets/app.js"
 wait_for "a new file in a new directory in it counts" "$limit" says '^page 2 two$'
 stop_watcher "that: nothing's left"
 
+# A mistake in a file that's read while the program is built can stop the build, as `config.load` holds the settings it names to their type. Once that's built,
+# it's a file the program reads when it runs, which doesn't count, and which it can write, as this one does each time it starts.
+settings=$work/settings
+mkdir -p "$settings/config"
+cat >"$settings/settings.slop" <<'EOF'
+import std/config
+import std/fs
+import std/io { stdout }
+
+type App = { port: int }
+
+fn main(): Result<void> {
+  let app = try config.load<App>("config/app.scoop", profiles: [])
+  try fs.writeText("config/app.scoop", "port: ${app.port + 1}\n")
+  print("port ${app.port}")
+  stdout.flush()
+  return Ok()
+}
+EOF
+printf 'prot: 1\n' >"$settings/config/app.scoop"
+watch_in "$settings" -- run --watch settings.slop
+wait_for "a mistake in a settings file stops the build" "$limit" says "that doesn't compile"
+printf 'port: 1\n' >"$settings/config/app.scoop"
+wait_for "putting it right counts" "$limit" says '^port 1$'
+sleep 0.5
+check "what the program writes there doesn't" count_is 'changed' -eq 1
+printf 'prot: 5\n' >"$settings/config/app.scoop"
+echo >>"$settings/settings.slop"
+wait_for "a mistake there stops a later build too" "$limit" count_is "that doesn't compile" -eq 2
+printf 'port: 5\n' >"$settings/config/app.scoop"
+wait_for "and putting that right counts as well" "$limit" says '^port 5$'
+stop_watcher "that: nothing's left"
+
+# A function that makes a package can read files that its call doesn't name.
+made=$work/made
+mkdir -p "$made/tables"
+echo 'source: "."' >"$made/sloppy.scoop"
+cat >"$made/tables/tables.slop" <<'EOF'
+import std/build
+import std/fs
+
+pub fn table(path: string): Result<build.PackageSource, Error> {
+  let other = (try fs.readText(path)).trim()
+  let count = (try fs.readText(other)).trim()
+  if count == "" { return Err(Error("${other} says nothing")) }
+  return Ok(build.PackageSource.of("pub fn length(): int { return ${count} }"))
+}
+EOF
+cat >"$made/main.slop" <<'EOF'
+import std/io { stdout }
+import tables
+
+let people = tables.table("people.txt")
+
+fn main() {
+  print("length ${people.length()}")
+  stdout.flush()
+}
+EOF
+printf 'more.txt\n' >"$made/people.txt"
+printf '\n' >"$made/more.txt"
+watch_in "$made" -- run --watch .
+wait_for "a mistake in a file that such a function reads stops the build" "$limit" says "that doesn't compile"
+printf '1\n' >"$made/more.txt"
+wait_for "putting it right counts, though the call doesn't name it" "$limit" says '^length 1$'
+printf '2\n' >"$made/more.txt"
+wait_for "and so does an edit after that" "$limit" says '^length 2$'
+stop_watcher "that: nothing's left"
+
 # Links: a file that's reached through one, whose real directory is somewhere else.
 linked=$work/linked
 mkdir -p "$linked/real" "$linked/here"

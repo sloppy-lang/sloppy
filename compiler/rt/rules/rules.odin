@@ -21,6 +21,7 @@ sl_ir_limited_start :: proc "c" () -> i64 {
 // tries to read.
 @(export)
 sl_ir_rules_start :: proc "c" () -> i64 {
+	tell_reads()
 	if limit() != nil {
 		libc.fputs("\x1e!\n", libc.stdout)
 		libc.fflush(libc.stdout)
