@@ -1,0 +1,89 @@
+// C that's told its task was cancelled can return anything, also what its declaration says it can't. The task stops there, so nothing looks at it, and what has
+// to be released is. The compiler makes different code for each of these kinds.
+import std/resilience { withTimeout }
+
+link "kinds.c"
+
+extern "kinds.h" checked {
+  type Pair = struct { big: csize, n: i32 }
+  type Large = struct { big: csize[4], n: i32 }
+  type Floats = struct { a: f32, b: f32 }
+  type Thing drops thing_free
+  type Raw
+  fn kind_void()
+  fn kind_bool(): bool
+  fn kind_int(): i32
+  fn kind_u64(): u64
+  fn kind_size(): csize
+  fn kind_f32(): f32
+  fn kind_f64(): float
+  fn kind_text(some: bool): string
+  fn kind_text_maybe(some: bool): string?
+  fn kind_whole(some: bool): string
+  fn kind_whole_maybe(some: bool): string?
+  fn kind_bytes(some: bool): Bytes
+  fn kind_pair(): Pair
+  fn kind_large(): Large
+  fn kind_floats(): Floats
+  fn kind_raw(some: bool): Raw
+  fn kind_raw_maybe(some: bool): Raw?
+  fn kind_inout(n: inout csize)
+  fn kind_lent(text: string, bytes: Bytes, into: pointer MutBytes, room: csize = lengthOf into): int
+  fn kind_out_size(n: out csize)
+  fn kind_out_pair(pair: out Pair)
+  fn kind_out_all(n: out csize, pair: out Pair, text: out string, copy: out string frees free, thing: out Thing): i32
+  fn kind_whole_beside(some: bool, n: out csize, thing: out Thing): string
+  fn kind_pair_beside(n: out csize, thing: out Thing): Pair
+  fn thing_free(thing: Thing)
+  fn things_live(): int
+}
+
+extern "stdlib.h" {
+  fn free(text: string?)
+}
+
+// Runs each until it's been stopped, and returns how many were.
+fn stopped(kinds: List<fn()>): int {
+  return kinds.filter(kind => withTimeout(Duration.millis(2), kind).isErr()).length
+}
+
+fn main() {
+  for some in [false, true] {
+    let numbers = stopped([
+      () => { kind_void(); print("went on: void") },
+      () => { let _ = kind_bool(); print("went on: bool") },
+      () => { let _ = kind_int(); print("went on: int") },
+      () => { let _ = kind_u64(); print("went on: u64") },
+      () => { let _ = kind_size(); print("went on: size") },
+      () => { let _ = kind_f32(); print("went on: f32") },
+      () => { let _ = kind_f64(); print("went on: f64") },
+      () => { let _ = kind_inout(3); print("went on: inout") },
+      () => { let _ = kind_out_size(); print("went on: out size") },
+    ])
+    let held = stopped([
+      () => { let _ = kind_text(some); print("went on: text") },
+      () => { let _ = kind_text_maybe(some); print("went on: text maybe") },
+      () => { let _ = kind_whole(some); print("went on: whole") },
+      () => { let _ = kind_whole_maybe(some); print("went on: whole maybe") },
+      () => { let _ = kind_bytes(some); print("went on: bytes") },
+      () => { let _ = kind_raw(some); print("went on: raw") },
+      () => { let _ = kind_raw_maybe(some); print("went on: raw maybe") },
+      () => {
+        let into = MutBytes.zeroed(100)
+        let _ = kind_lent("text ${some}", "bytes".toBytes(), into)
+        print("went on: lent")
+      },
+    ])
+    let structs = stopped([
+      () => { let _ = kind_pair(); print("went on: pair") },
+      () => { let _ = kind_large(); print("went on: large") },
+      () => { let _ = kind_floats(); print("went on: floats") },
+      () => { let _ = kind_out_pair(); print("went on: out pair") },
+      () => { let _ = kind_out_all(); print("went on: out all") },
+      () => { let _ = kind_whole_beside(some); print("went on: whole beside") },
+      () => { let _ = kind_pair_beside(); print("went on: pair beside") },
+    ])
+    print("${numbers} ${held} ${structs}, ${things_live()} left") // expect: 9 8 7, 0 left
+    // expect: 9 8 7, 0 left
+  }
+}
