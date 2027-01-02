@@ -313,6 +313,8 @@ lab_ll_build :: proc(file: ^Source_File, sigs: ^Lab_LL_C_Sigs, roots: []Rule_Roo
 		if !known do return "", lab_ll_not_here(key, "")
 	}
 	slice.sort(links[:])
+	// What starts with a `-` is for the page's clang to be given, and not one of its objects.
+	if p.gen.tasks do for name in C_WAITS_BY do append(&links, aprintf("-Wl,--wrap=%s", name))
 	// What the runtime calls through its address, with C's types: see ll_wordy.
 	natural: map[string]bool
 	for f in p.module.functions do if f.c_form do natural[f.name] = true

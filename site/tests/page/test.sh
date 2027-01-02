@@ -6,6 +6,7 @@
 # page hasn't got and have to say so in those words. One with a mistake in it, which some samples are to show, has to be told of it alike.
 # What uses a library or a `sim test` that a page can't have, Run says it can't build, in the compiler's words, so it's counted and not failed.
 # Anything else `emit-ll` can't write is a sample Run fell over, and fails. The programs beside this file are for what no sample shows, and are held to the same.
+# The one in waits/ is linked with C of its own.
 #
 #   site/tests/page/test.sh              every sample, and the programs here
 #   site/tests/page/test.sh NAME...      only these, as src/samples/NAME.slop or tests/page/NAME.slop
@@ -105,4 +106,16 @@ for name in "${names[@]}"; do
     fi
 done
 [ "$failures" -gt 0 ] || pass "of ${#names[@]} samples and programs, $alike do in the page what they do natively, $lacking say what a page hasn't got, $refused use what a page can't have, which Run says it can't build, and $mistaken have a mistake that both say alike"
+
+# C that waits holds up no other task here either.
+if [ $# = 0 ]; then
+    dir=$work/waits
+    mkdir -p "$dir"
+    said=$(cd "$dir" && {
+        "$sloppy" emit-ll --c-sigs "$work/objects/c-sigs.ll" "$site/tests/page/waits/main.slop" >ll.ll && sed -i '1s/$/ rand/' ll.ll &&
+            "$sdk/bin/clang" --target=wasm32-wasip1 -O2 "-I$work/objects" -c "$site/tests/page/waits/rand.c" -o "$work/objects/rand.o" &&
+            "$site/tests/page/build.sh" "$sdk" "$work/objects" ll.ll ll.wasm && node --no-warnings "$site/tests/page/run.mjs" "$dir/ll.wasm"
+    } 2>&1)
+    is "C that waits holds up no other task" "another, C: 1" "$said"
+fi
 finish_tests

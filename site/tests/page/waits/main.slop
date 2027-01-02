@@ -1,0 +1,15 @@
+import std/tasks { Atom }
+
+extern "stdlib.h" { fn rand(): cint }
+
+fn main() {
+  let done = Atom.new([])
+  scope s {
+    s.spawn(() => {
+      let n = rand()
+      done.update(d => d.concat(["C: ${n}"]))
+    })
+    s.spawn(() => done.update(d => d.concat(["another"])))
+  }
+  print(done.get().join(", "))
+}

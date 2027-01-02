@@ -122,12 +122,12 @@ function commands(module: WebAssembly.Module, files: Map<string, Inode>, args: s
 }
 
 // A program as LLVM IR: what it links besides the runtime is on its first line, `; sloppy-link: NAME...`, by the names the compiler
-// has for them (backend_lab_ll_build.odin), and its `main` is C's. A library that isn't here fails the link, which says what's missing.
+// has for them (backend_lab_ll_build.odin), or as clang's own flags, and its `main` is C's. A library that isn't here fails the link, which says what's missing.
 function buildText(module: WebAssembly.Module, root: Map<string, Inode>, ll: string) {
   const named: Record<string, string> = { "sqlite-extension": "sl_sqlite_decimal.o" };
   const links = (/^; sloppy-link:(.*)$/m.exec(ll)?.[1] ?? "").split(" ").filter(name => name !== "");
   // SQLite and its driver (sqlite3, sqlite-tasks-decimal...), and what's prepared of a package's C (std/sl_time.c/object).
-  const objects = ["/sloppy/runtime.o", ...links.map(name => `/sloppy/${named[name] ?? `${name}.o`}`)];
+  const objects = ["/sloppy/runtime.o", ...links.map(name => (name.startsWith("-") ? name : `/sloppy/${named[name] ?? `${name}.o`}`))];
   const work = new Map<string, Inode>([["main.ll", new File(new TextEncoder().encode(ll))]]);
   const files = new Map<string, Inode>([...root, ["work", new Directory(work)], ["tmp", new Directory(new Map())]]);
   const args = ["--target=wasm32-wasip1", "-w", "-O0", "/work/main.ll", ...objects];

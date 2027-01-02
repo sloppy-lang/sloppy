@@ -10,6 +10,7 @@ link=(-lwasi-emulated-getpid -lsetjmp -Wl,-z,stack-size=8388608 -Wl,--max-memory
 linked=("$objects/runtime.o")
 for name in $(sed -n '1s/^; sloppy-link://p' "$source"); do
   case $name in
+  -*) linked+=("$name") ;;
   sqlite-extension) linked+=("$objects/sl_sqlite_decimal.o") ;;
   *) linked+=("$objects/$name.o") ;;
   esac
