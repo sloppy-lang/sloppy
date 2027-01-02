@@ -310,12 +310,18 @@ kit_add_target :: proc(m: ^Kit_Making, r: ^Kit_Runtime) {
 		if strings.has_suffix(name, ".a") do append(&archives, fmt.aprintf("@RUNTIME@/%s", name))
 		if strings.contains(name, ".so") do append(&shared, fmt.aprintf("@RUNTIME@/%s", name))
 	}
-	// What `-lm` and the like find. glibc's are zig's by the names they have there, and with musl they're all in libc.a.
+	// What `-lm` and the like find. glibc's are zig's by the names they have there, as links: the compiler reads what a library has (kit_each_name), and can't
+	// read a linker script. With musl they're all in libc.a.
 	for lib in ([]string{"m", "pthread", "dl", "rt"}) {
 		found := ""
 		for path in m.libc do if strings.has_prefix(filepath.base(path), fmt.tprintf("lib%s.so.", lib)) do found = filepath.base(path)
-		if found != "" do kit_put(r, fmt.aprintf("lib%s.so", lib), fmt.tprintf("INPUT(%s)\n", found))
-		else do kit_put(r, fmt.aprintf("lib%s.a", lib), "!<arch>\n")
+		if found == "" {
+			kit_put(r, fmt.aprintf("lib%s.a", lib), "!<arch>\n")
+			continue
+		}
+		name := fmt.aprintf("lib%s.so", lib)
+		r.files[name] = r.files[found]
+		if err := os.symlink(found, fmt.tprintf("%s/%s", r.dir, name)); err != nil do kit_stop("can't write %s/%s: %s", r.dir, name, os.error_string(err))
 	}
 	for held in ([]string{m.libs, m.gooey}) do if held != "" {
 		inside, err := os.read_all_directory_by_path(fmt.tprintf("%s/lib", held), context.allocator)

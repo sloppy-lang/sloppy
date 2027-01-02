@@ -1,0 +1,6 @@
+// What's used of std/http here needs none of its C, its libraries or the scheduler.
+import std/http
+
+fn main() {
+  print(http.text("hi").body)
+}

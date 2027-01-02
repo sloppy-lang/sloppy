@@ -54,6 +54,13 @@ if [ "$musl" = aarch64-linux-musl ]; then
         no_target_kit "x86-64 Linux"
     fi
 fi
+glibc=$(uname -m)-linux-gnu
+if target_kit "$glibc"; then
+    "$sloppy" build --release --target "$glibc" -o "$work/plain" "$here/plain.slop" 2>"$work/err" || cat "$work/err"
+    is "a glibc build, without the C and the libraries that it does without" "hi" "$("$work/plain" 2>&1)"
+else
+    no_target_kit "a glibc build"
+fi
 if target_kit aarch64-linux-musl; then
     "$sloppy" build --release --target aarch64-linux-musl -o "$work/arm" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
     check "ARM Linux" says "$work/arm" "ARM aarch64"
