@@ -146,3 +146,41 @@ long_value_and_loop :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.ranges[1].home, SPILL)
 	for i in 2 ..= 4 do testing.expect_value(t, s.ranges[i].home, 3)
 }
+
+@(test)
+saved_around_calls :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	// A value used in a loop, which a call on a rare way through it is in
+	// the middle of. Every register is one that calls overwrite.
+	for weight in ([]u32{1, 64}) {
+		s: Scan
+		reset(&s, 3, 3)
+		begin(&s, 0, 4)
+		define(&s, 1, bit(1))
+		end(&s)
+		begin(&s, 1, weight)
+		call := advance_call(&s, bit(1))
+		end(&s)
+		begin(&s, 2, 32)
+		use(&s, 1)
+		end(&s)
+		intervals(&s, []u32{0, 0, 1, 3}, []opt.Pred{{0, 0}, {0, 1}, {1, 0}})
+		order := []Block_Id{0, 1, 2}
+		allocate(&s, order, 0)
+		count := slots(&s, order, 40)
+		r := &s.ranges[1]
+		testing.expect_value(t, count, 1)
+		if weight == 1 {
+			testing.expect(t, saved_around(&s, r) && r.home == 1 && r.slot == 40)
+			a := s.calls[call].across
+			testing.expect(t, a != 0 && s.across[a].id == 1 && s.across[a].next == 0)
+		} else {
+			// A call that's made as often as the value is used isn't worth it.
+			testing.expect(t, !saved_around(&s, r) && r.home == 40)
+			testing.expect_value(t, s.calls[call].across, 0)
+		}
+	}
+}

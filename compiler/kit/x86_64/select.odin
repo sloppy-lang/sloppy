@@ -48,6 +48,7 @@ Address :: struct {
 Step :: struct {
 	id, first, second: Id,
 	lost: Mask,
+	call: u32, // its number in the scan
 }
 
 Code :: struct {
@@ -193,7 +194,7 @@ select_steps :: proc(w: ^Writer) {
 			}
 			op := operation(w, id)
 			second := w.values[op].second
-			append(&w.steps, Step{id, w.values[id].uses != 0 ? id : NONE, w.values[second].uses != 0 ? second : NONE, clobbers(w, &w.insts[op])})
+			append(&w.steps, Step{id, w.values[id].uses != 0 ? id : NONE, w.values[second].uses != 0 ? second : NONE, clobbers(w, &w.insts[op]), 0})
 		}
 		w.code[b].end = len(w.steps)
 		increment_last(w, b)

@@ -338,7 +338,7 @@ emit :: proc(w: ^Writer, step: ^Step, next: Block_Id) {
 	to := destination(w, id)
 	switch i.op {
 	case .Call, .Call_Ptr:
-		call(w, id)
+		call(w, step)
 		return
 	case .Jump:
 		go(w, &w.blocks[i.block].out[0], next)

@@ -75,22 +75,41 @@ define_step :: proc(w: ^Writer, step: ^Step) {
 	}
 }
 
+// The unusual way through what's inlined of the runtime: a buffer that's full,
+// an empty free list, an object with flags.
+rare :: proc(w: ^Writer, steps: []Step) -> bool {
+	for step in steps {
+		i := &w.insts[step.id]
+		if i.op != .Call do continue
+		switch string(opt.get_call(w.f, i).sig.name) {
+		case "sl_mutbytes_reserve", "sl_list_grow", "sl_buf_grow", "sl_alloc_more", "sl_retain_slow", "sl_retain_counted_slow", "sl_release_slow": return true
+		}
+	}
+	return false
+}
+
 allocate :: proc(w: ^Writer) {
 	scan := &w.scan
 	codegen.reset(scan, len(w.insts), len(w.blocks))
 	p := places(&w.f.sig, true)
 	for b in w.f.order.items {
 		block := &w.blocks[b]
-		codegen.begin(scan, b, block.cold ? 1 : 4 << (3*min(3, w.shape.depth[b])))
+		steps := w.steps[w.code[b].begin:w.code[b].end]
+		weight := u32(block.cold ? 1 : 4 << (3*min(3, w.shape.depth[b])))
+		unusual := rare(w, steps)
+		if unusual do weight = max(weight/32, 1)
+		codegen.begin(scan, b, weight)
 		if b == 0 do for id in w.params do define(w, id, NONE, p.at[w.insts[id].imm])
 		for id, k in block.params.items {
 			pred := w.shape.preds[w.shape.first[b]]
 			define(w, id, w.blocks[pred.from].out[pred.edge].args[k])
 		}
-		steps := w.steps[w.code[b].begin:w.code[b].end]
 		for &step in steps {
 			inputs(w, &step, false)
-			codegen.advance(scan, step.lost)
+			// Saving values around a call that's always made was slower than
+			// keeping them in the stack, where many uses can read them.
+			if unusual && step.lost == CALLER_SAVED do step.call = codegen.advance_call(scan, step.lost)
+			else do codegen.advance(scan, step.lost)
 			define_step(w, &step)
 		}
 		// Nothing needs scratch between the last operation and a return
@@ -129,6 +148,7 @@ homes :: proc(w: ^Writer) -> opt.Problem {
 		place := w.scan.ranges[id].home
 		if place != ABSENT do w.saved |= bit(place) & SAVED
 		else do spilled = true
+		if codegen.saved_around(&w.scan, &w.scan.ranges[id]) do spilled = true
 	}
 	pushed := intrinsics.count_ones(w.saved)*8
 	bytes := u64(pushed)

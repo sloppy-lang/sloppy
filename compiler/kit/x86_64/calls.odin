@@ -110,7 +110,17 @@ parameters :: proc(w: ^Writer) {
 	}
 }
 
-call :: proc(w: ^Writer, id: Id) {
+call :: proc(w: ^Writer, step: ^Step) {
+	id := step.id
+	// What's in registers that the call overwrites and is needed after it.
+	for a := w.scan.calls[step.call].across; a != 0; a = w.scan.across[a].next {
+		r := &w.scan.ranges[w.scan.across[a].id]
+		if w.opts.check {
+			expect(w, w.scan.across[a].id, r.home)
+			w.state[r.slot] = w.scan.across[a].id
+		}
+		move(w.o, r.home, r.slot)
+	}
 	o, i := w.o, &w.insts[id]
 	c := opt.get_call(w.f, i)
 	sig := c.sig
@@ -145,6 +155,14 @@ call :: proc(w: ^Writer, id: Id) {
 	}
 	if w.values[other].uses != 0 do codegen.add(&w.moves, result(sig.result, true), w.values[other].home)
 	move_all(w)
+	for a := w.scan.calls[step.call].across; a != 0; a = w.scan.across[a].next {
+		r := &w.scan.ranges[w.scan.across[a].id]
+		move(w.o, r.slot, r.home)
+		if w.opts.check {
+			expect(w, w.scan.across[a].id, r.slot)
+			w.state[r.home] = w.scan.across[a].id
+		}
+	}
 	if w.opts.check {
 		if w.values[id].uses != 0 do expect(w, id, w.values[id].home)
 		if w.values[other].uses != 0 do expect(w, other, w.values[other].home)
