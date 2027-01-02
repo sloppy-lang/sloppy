@@ -93,7 +93,7 @@ main :: proc() {
 	_ = os.remove_all(s.source)
 	assembly := strings.builder_make()
 	copy_sources(s.rt, s.source, "_wasm32.s" if s.wasm else "", &assembly, &s.left_alone)
-	for path in ([]^string{&s.rt, &s.source}) {
+	for path in ([]^string{&s.rt, &s.source, &s.out}) {
 		whole, err := os.get_absolute_path(path^, context.allocator)
 		if err != nil do fail("can't find %s: %v", path^, err)
 		path^ = whole
@@ -153,10 +153,11 @@ make_object :: proc(s: ^Settings, way: Way) -> (problem: string) {
 	case .Address: append(&clang, "-fsanitize=address")
 	case .Thread: append(&clang, "-fsanitize=thread")
 	}
-	append(&clang, "-c", text_path, "-o")
+	// By its name from OUT, as a sanitizer puts the name in the object, which is to be the same in every checkout.
+	append(&clang, "-c", fmt.aprintf("%s.ll", way.name), "-o")
 	if way.release && s.writer != nil {
 		append(&clang, bitcode, "-emit-llvm")
-		if why := run(..clang[:]); why != "" do return why
+		if why := run(..clang[:], from = s.out); why != "" do return why
 		said: [1024]u8
 		if s.writer(strings.clone_to_cstring(bitcode), strings.clone_to_cstring(promoted), strings.clone_to_cstring(object), raw_data(&said), len(said) - 1) != 0 {
 			return strings.clone(string(cstring(raw_data(&said))))
@@ -164,7 +165,7 @@ make_object :: proc(s: ^Settings, way: Way) -> (problem: string) {
 	} else {
 		append(&clang, object)
 		if !s.wasm do append(&clang, "-fPIE")
-		if why := run(..clang[:]); why != "" do return why
+		if why := run(..clang[:], from = s.out); why != "" do return why
 	}
 	_ = os.remove_all(text_dir)
 	if !s.keeps_text do _ = os.remove(text_path)
@@ -206,8 +207,8 @@ copy_sources :: proc(from, to, ours: string, assembly: ^strings.Builder, left_al
 	}
 }
 
-run :: proc(command: ..string) -> (problem: string) {
-	state, stdout, stderr, err := os.process_exec({command = command}, context.allocator)
+run :: proc(command: ..string, from := "") -> (problem: string) {
+	state, stdout, stderr, err := os.process_exec({command = command, working_dir = from}, context.allocator)
 	if err != nil do return fmt.aprintf("can't run %s: %v", command[0], err)
 	if state.exited && state.exit_code == 0 do return ""
 	return fmt.aprintf("%s\n%s%s", strings.join(command, " "), stdout, stderr)

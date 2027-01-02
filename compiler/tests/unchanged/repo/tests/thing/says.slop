@@ -1,0 +1,15 @@
+// A release build writes `word` where it's called, so its name is only in the debug information, which some steps read. What's used of `url` is apart from
+// the rest, and LLVM writes that once for every program that has it.
+import std/url
+
+fn word(): string {
+  return "hello"
+}
+
+fn main() {
+  print(word())
+  match url.parse("http://example.com/there") {
+    Ok(u) => print(u.path)
+    Err(_) => print("nowhere")
+  }
+}

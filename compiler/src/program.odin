@@ -111,7 +111,10 @@ print_machine_diagnostics :: proc(source: ^Source_File) {
 
 // Ends this run with `code`, without waiting for the memory it used to be given back: see exit_linux.odin. `os.exit` runs nothing that would see to that.
 leave :: proc(code: int) -> ! {
-	when ODIN_OS == .Linux do leave_memory()
+	when ODIN_OS == .Linux {
+		seen_left(code)
+		leave_memory()
+	}
 	os.exit(code)
 }
 

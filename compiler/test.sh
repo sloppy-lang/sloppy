@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # Runs the compiler's tests: the samples, the deliberate mistakes, and broken code that mustn't crash it.
 #
-#   ./test.sh               everything but the apps (APPS below), and it goes on past a failure to report them all
-#   ./test.sh --all         everything, the apps too
+#   ./test.sh               everything but the apps (APPS below) and the steps whose programs are what they were when they last passed (tests/unchanged.sh), and
+#                           it goes on past a failure to report them all
+#   ./test.sh --all         everything, those steps and the apps too
 #   ./test.sh --changed [BASE]   the steps what changed since BASE touches, committed or not, the apps among them: see CHANGED below. BASE is where this branch left master unless given
-#   ./test.sh --quick       about a minute, for while changing something: no broken-code sweeps, servers or apps, and no timed programs
+#   ./test.sh --quick       about a minute, for while changing something: no broken-code sweeps, servers or apps, and no timed programs. It does say whether the
+#                           compiler still compiles for WebAssembly
 #   ./test.sh --only a,b    just those compiler tests, by name
 #   ./test.sh --lanes a,b   just those lanes, of those in LANES below without `_lane`, and `sweeps`: the Nightly runs a few on each of its machines
 #   ./test.sh --which PATH...    nothing run: each path and a step it would run, a line each, or `all`; with no paths, each step and its directory
 #
 # All but the last two write build/test-results/junit.xml, with a suite for each step and a test for each check. A script that can't run here exits with 77, which shows as SKIP.
+# A step that fails runs again once the rest have ended, by itself, and if it passes then it's listed and the run hasn't failed: see `run_failed_again`.
 #
 # Anything else is passed to `odin test`.
 set -uo pipefail
@@ -125,8 +128,10 @@ tests_built() { # once `build_tests` is done, whether it went well
 	[ "$(cat build/tests.built)" = 0 ]
 }
 
+. tests/unchanged.sh
 report=()
 failed=()
+alone=false # whether what runs now is what failed, once more
 # Each step's output goes to a log of its own, and a line says how it went as it finishes, so steps can run alongside each other without their output mixing.
 step() { # what to call it, then what to run
 	local name=$1 started=$SECONDS code log
@@ -140,8 +145,11 @@ step() { # what to call it, then what to run
 	# bash reads a script as it runs it, so a script that doesn't parse runs up to the mistake and can end as if all was well.
 	if [[ $1 == *.sh ]] && ! bash -n "$1" >"$log" 2>&1; then
 		code=1
+	elif unchanged "$name" "$@"; then
+		echo "SKIPPED it passed at $unchanged_since, with the same programs" >"$log"
+		code=77
 	else
-		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
+		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" run_noting "$name" "$log" "$@"
 		code=$?
 	fi
 	printf '%5ds  %s\t%s\n' $((SECONDS - started)) "$name" "$code" >>build/steps/report
@@ -183,12 +191,19 @@ $quick || tier=swept
 # A quick run has the machine to itself, so it can have more of them; a full one shares its cores with the lanes and the sweeps. Each process takes a few
 # hundred MB at most, so either count fits the suite's memory limit.
 COMPILER_SHARDS=$($quick && echo 12 || echo 6)
+compiler_test_names() {
+	grep -h -A1 '^@(test)' src/*_test.odin | sed -n 's/^\([a-z_0-9]*\) :: proc.*/\1/p'
+}
 # A part gets tests by how long each took last time (build/test_times, which each run leaves), so the parts end together: by position, one part once had two
 # thirds of the work.
 compiler_tests() {
 	local lists=() pids=() code=0 i
 	tests_built || { cat build/tests_build.log; return 1; }
-	mapfile -t lists < <(grep -h -A1 '^@(test)' src/*_test.odin | sed -n 's/^\([a-z_0-9]*\) :: proc.*/\1/p' | awk -v parts="$COMPILER_SHARDS" '
+	if $alone; then
+		failed_compiler_tests
+		return
+	fi
+	mapfile -t lists < <(compiler_test_names | awk -v parts="$COMPILER_SHARDS" '
 		FILENAME != "-" { took[$2] = $1; next }
 		{ names[++count] = $1; if (!($1 in took)) took[$1] = 1 }
 		END {
@@ -246,23 +261,7 @@ compiler_lane() {
 	step "x86-64" optimizer_tests kit/x86_64 x86-64
 	step "compiler" compiler_tests
 	step "site lists" ../site/tests/lists.sh
-	$quick && return
-	step "LSP" tests/lsp/test.sh
-	step "debug" tests/debug/test.sh
-	step "VS Code grammar" ../editors/vscode/tests/test.sh build/vscode_grammar
-	step "crash" tests/crash/test.sh
-	step "sim" tests/sim/test.sh
-	step "generated inputs" tests/generated_inputs/test.sh
-	step "chat" ../examples/chat/test.sh
-	step "mutate.sh" tests/mutate_test.sh
-	step "lib.sh" tests/lib_test.sh
-	step "changed" tests/changed/test.sh
-	step "writers" tests/writers/test.sh
-	step "turns" tests/turns/test.sh
-	step "container" tests/container/test.sh
-	step "install" tests/install/test.sh
-	step "csv" tests/csv/test.sh
-	step "url" tests/url/test.sh
+	step "wasm check" odin check src -target:wasi_wasm32
 }
 formats_lane() {
 	step "paths" tests/paths/test.sh
@@ -314,6 +313,24 @@ fetch_lane() {
 	step "OpenAPI" tests/openapi/test.sh
 	step "queue/admin as a user's package" tests/queue_admin/test.sh
 	step "DNS" tests/dns/test.sh
+	# What else tests the compiler: in the compiler's lane, every run waited for it.
+	step "LSP" tests/lsp/test.sh
+	step "debug" tests/debug/test.sh
+	step "VS Code grammar" ../editors/vscode/tests/test.sh build/vscode_grammar
+	step "crash" tests/crash/test.sh
+	step "sim" tests/sim/test.sh
+	step "generated inputs" tests/generated_inputs/test.sh
+	step "chat" ../examples/chat/test.sh
+	step "mutate.sh" tests/mutate_test.sh
+	step "lib.sh" tests/lib_test.sh
+	step "changed" tests/changed/test.sh
+	step "writers" tests/writers/test.sh
+	step "turns" tests/turns/test.sh
+	step "unchanged" tests/unchanged/test.sh
+	step "container" tests/container/test.sh
+	step "install" tests/install/test.sh
+	step "csv" tests/csv/test.sh
+	step "url" tests/url/test.sh
 }
 network_lane() {
 	step "net" tests/net/test.sh
@@ -594,6 +611,11 @@ choose() {
 			esac
 		done < <(sed 's/, /\n/g' <<<"$targets")
 	done
+	# What the compiler's tests are for can also stop it compiling for WebAssembly, which takes no time to ask.
+	if [ -n "${seen[compiler]:-}" ]; then
+		chosen+="wasm check|"
+		why+=("$(printf '  %-16s %s' "wasm check" "the compiler's tests run")")
+	fi
 	echo "$(( ${#why[@]} )) of ${#steps[@]} steps:"
 	[ "${#why[@]}" -gt 0 ] && printf '%s\n' "${why[@]}"
 }
@@ -641,11 +663,67 @@ if ! $all && ! $changed && ! $quick; then
 	echo "Without the apps, which --all runs too: ${apps//|/, }"
 fi
 
+# A step can fail because the machine was busy, and not because of what it tests: it waited for something that came a second later. So what failed runs again once
+# nothing else here does, a step at a time. One that passes then hasn't failed, and is listed with what it said the first time, as it could still be wrong.
+# When more than these few fail, of the steps or of the compiler's tests, it isn't that, and they'd take as long again.
+FAILED_AGAIN_AT_MOST=5
+passed_alone=()
+# The compiler's tests that didn't pass, by name, which are more than failed where one ended its process.
+compiler_tests_left() {
+	compiler_test_names | grep -vxFf <(awk -F'"' '/"success":/ { ok = /true/ } /"name":/ && ok { print $4 }' build/steps/compiler.json 2>/dev/null)
+}
+# Those, in one process. The report has how each went last.
+failed_compiler_tests() {
+	local names code
+	names=$(compiler_tests_left | sed 's/^/sloppy./' | paste -sd,)
+	awk '/"success":/ { said = $0 } /"name":/ && said ~ /true/ { print said "\n" $0 }' build/steps/compiler.json >build/steps/compiler.passed
+	SLOPPY_TEST_TIER=$tier build/tests "-tests:$names" 2>&1 9>build/steps/compiler.json | grep -v ' changed state to ' | tee build/tests.log
+	code=${PIPESTATUS[0]}
+	cat build/steps/compiler.passed >>build/steps/compiler.json
+	return "$code"
+}
+run_failed_again() {
+	local failures=() names=() name id lane left
+	mapfile -t failures < <(awk -F'\t' '$2 != 0 && $2 != 77 { sub(/^ *[0-9]+s  /, "", $1); print $1 }' build/steps/report)
+	[ "${#failures[@]}" -le "$FAILED_AGAIN_AT_MOST" ] || return 0
+	for name in "${failures[@]}"; do
+		if [ "$name" = compiler ]; then
+			left=$(compiler_tests_left | wc -l)
+			[ "$left" -gt 0 ] && [ "$left" -le "$FAILED_AGAIN_AT_MOST" ] || continue
+			compiler_tests_left >build/steps/compiler.again
+		fi
+		names+=("$name")
+	done
+	[ "${#names[@]}" -gt 0 ] || return 0
+	echo "What failed, once more with nothing beside it:"
+	alone=true
+	chosen="|"
+	for name in "${names[@]}"; do
+		id=${name//[ \/]/_}
+		chosen+="$name|"
+		mv "build/steps/$id.log" "build/steps/$id.first.log"
+		rm -f "build/steps/$id.events"
+	done
+	mv build/steps/report build/steps/report.first
+	: >build/steps/report
+	for lane in "${LANES[@]}"; do ("$lane"); done
+	# How each went last, so one that somehow didn't run again still failed.
+	awk -F'\t' '{ name = $1; sub(/^ *[0-9]+s  /, "", name) } FILENAME == ARGV[1] { again[name]; next } !(name in again)' build/steps/report build/steps/report.first >build/steps/report.last
+	cat build/steps/report >>build/steps/report.last
+	mv build/steps/report.last build/steps/report
+	for name in "${names[@]}"; do
+		grep -qxE " *[0-9]+s  $name"$'\t0' build/steps/report || continue
+		[ "$name" != compiler ] || name+=" ($(paste -sd, build/steps/compiler.again | sed 's/,/, /g'))"
+		passed_alone+=("$name")
+	done
+}
+
 # What's kept from run to run in the tests' cache: what one used in the last two days, and of what LLVM wrote, which is most of it, the last four gigabytes used.
 prune_cache() {
 	build/sloppy __prune "$SLOPPY_TEST_CACHE/sloppy" 2
 	find "$SLOPPY_TEST_CACHE/sloppy/strict-objects" -name '*.o' -printf '%T@ %s %p\n' 2>/dev/null | sort -rn |
 		awk -v most=$((4 << 30)) '{ kept += $2 } kept > most { print $3 }' | xargs -r rm -f
+	prune_passes
 }
 
 mkdir -p build/steps
@@ -685,6 +763,7 @@ if $sweeping; then
 fi
 # Once nothing else here is running, as some of what they check has to be on time to 20 ms, and beside the rest it was late.
 if ! $quick && lane_on apps; then (apps_lane); fi
+run_failed_again
 
 while IFS=$'\t' read -r line code; do
 	report+=("$line")
@@ -716,10 +795,11 @@ while IFS=$'\t' read -r line code; do
 	events="build/steps/${name//[ \/]/_}.events"
 	printf 'package\t%s\n' "$name"
 	[ -f "$events" ] && cat "$events"
+	[ "$code" -eq 0 ] && [ -f "${events%.events}.first.log" ] && printf 'test\tskip\tfailed beside the other steps, and passed alone\t0\tsee %s\n' "${events%.events}.first.log"
 	if [ "$code" -ne 0 ] && [ "$code" -ne 77 ] && ! grep -qs $'^test\tfail\t' "$events"; then
 		printf 'test\tfail\t%s: exit code %s\t0\tsee build/steps/%s.log\n' "$name" "$code" "${name//[ \/]/_}"
 	elif [ ! -s "$events" ]; then
-		[ "$code" -eq 77 ] && printf 'test\tskip\t%s\t0\t\n' "$name"
+		[ "$code" -eq 77 ] && printf 'test\tskip\t%s\t0\t%s\n' "$name" "$(grep -m1 '^SKIPPED' "${events%.events}.log" | cut -c9-)"
 		[ "$code" -eq 0 ] && printf 'test\tpass\t%s\t0\t\n' "$name"
 	fi
 done <build/steps/report >build/steps/all.events
@@ -733,6 +813,13 @@ done
 echo
 printf '%s\n' "${report[@]}"
 printf '%5ds  in all\n' "$SECONDS"
+left_out=$(grep -l '^SKIPPED it passed at ' build/steps/*.log 2>/dev/null | wc -l)
+[ "$left_out" = 0 ] || echo "Left out, as their programs are what they were when they last passed: $left_out of those, each with a SKIP above. --all runs them too."
+if [ "${#passed_alone[@]}" -gt 0 ]; then
+	said="Failed beside the other steps, and passed alone: $(printf '%s, ' "${passed_alone[@]}" | sed 's/, $//')"
+	echo "$said. What each said the first time is in build/steps/NAME.first.log."
+	[ -z "${GITHUB_ACTIONS:-}" ] || echo "::warning::$said"
+fi
 if [ "${#failed[@]}" -gt 0 ]; then
 	echo
 	echo "FAILED: ${failed[*]}"
