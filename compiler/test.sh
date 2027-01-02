@@ -262,24 +262,6 @@ compiler_lane() {
 	step "compiler" compiler_tests
 	step "site lists" ../site/tests/lists.sh
 	step "wasm check" odin check src -target:wasi_wasm32
-	$quick && return
-	step "LSP" tests/lsp/test.sh
-	step "debug" tests/debug/test.sh
-	step "VS Code grammar" ../editors/vscode/tests/test.sh build/vscode_grammar
-	step "crash" tests/crash/test.sh
-	step "sim" tests/sim/test.sh
-	step "generated inputs" tests/generated_inputs/test.sh
-	step "chat" ../examples/chat/test.sh
-	step "mutate.sh" tests/mutate_test.sh
-	step "lib.sh" tests/lib_test.sh
-	step "changed" tests/changed/test.sh
-	step "writers" tests/writers/test.sh
-	step "turns" tests/turns/test.sh
-	step "unchanged" tests/unchanged/test.sh
-	step "container" tests/container/test.sh
-	step "install" tests/install/test.sh
-	step "csv" tests/csv/test.sh
-	step "url" tests/url/test.sh
 }
 formats_lane() {
 	step "paths" tests/paths/test.sh
@@ -331,6 +313,24 @@ fetch_lane() {
 	step "OpenAPI" tests/openapi/test.sh
 	step "queue/admin as a user's package" tests/queue_admin/test.sh
 	step "DNS" tests/dns/test.sh
+	# What else tests the compiler: in the compiler's lane, every run waited for it.
+	step "LSP" tests/lsp/test.sh
+	step "debug" tests/debug/test.sh
+	step "VS Code grammar" ../editors/vscode/tests/test.sh build/vscode_grammar
+	step "crash" tests/crash/test.sh
+	step "sim" tests/sim/test.sh
+	step "generated inputs" tests/generated_inputs/test.sh
+	step "chat" ../examples/chat/test.sh
+	step "mutate.sh" tests/mutate_test.sh
+	step "lib.sh" tests/lib_test.sh
+	step "changed" tests/changed/test.sh
+	step "writers" tests/writers/test.sh
+	step "turns" tests/turns/test.sh
+	step "unchanged" tests/unchanged/test.sh
+	step "container" tests/container/test.sh
+	step "install" tests/install/test.sh
+	step "csv" tests/csv/test.sh
+	step "url" tests/url/test.sh
 }
 network_lane() {
 	step "net" tests/net/test.sh
