@@ -44,6 +44,8 @@ COPY --from=pack /out/ /
 
 # What release.sh makes for Linux with glibc, on the oldest it's for, Ubuntu 22.04's 2.35, as .github/workflows/release.yml builds it.
 FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS ubuntu
+# Each step that installs packages fetches the list of them first. Docker can have an earlier step in its cache, and Ubuntu doesn't keep the
+# versions that an old list names.
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl xz-utils >/dev/null
 
 FROM ubuntu AS llvm
@@ -51,10 +53,10 @@ COPY compiler/kit/llvm.sh /
 RUN /llvm.sh /llvm-22
 
 FROM ubuntu AS toolchain
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils bison bzip2 flex g++-12 gcc libpq-dev libsqlite3-dev libssl-dev make openssl perl \
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils bison bzip2 flex g++-12 gcc libpq-dev libsqlite3-dev libssl-dev make openssl perl \
     pkg-config unzip zstd >/dev/null
 # What kit/gooey.sh builds SDL against: only headers.
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake ninja-build libdbus-1-dev libdecor-0-dev libegl-dev libgl-dev \
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake ninja-build libdbus-1-dev libdecor-0-dev libegl-dev libgl-dev \
     libgles-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev libxrender-dev \
     libxss-dev libxtst-dev wayland-protocols >/dev/null
 RUN case "$(uname -m)" in \
