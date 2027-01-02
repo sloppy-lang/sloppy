@@ -26,7 +26,8 @@ Built_Symbol :: struct {
 
 // A function's name is the one a debugger shows, `Box.area` or `closure in main`, which an instance of a generic one shares. Its code is its
 // instructions, with where it is taken out of them: what it calls and jumps to is by name, or by offset within itself, and what it reads of the
-// program's data is by the symbol it's in, as `<sl_where>(%rip)`. Two functions the compiler made the same have the same code.
+// program's data is by the symbol it's in, as `<sl_where>(%rip)`. Two functions the compiler made the same have the same code. On ARM64 a call
+// and a jump have x86-64's names for them, as built_arm64_instruction says.
 Built_Function :: struct {
 	name, code: string,
 }
@@ -79,6 +80,7 @@ built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (buil
 	for &b in codes do b = strings.builder_make()
 	made := strings.builder_make()
 	symbol, at := "", -1 // the symbol whose code this is, and the function of the debug information it's in, if it's one
+	seen: Built_Arm64_Seen
 	for line in strings.split_lines(listing) {
 		address_text, _, instruction := strings.partition(strings.trim_left_space(line), ":\t")
 		address, is_address := strconv.parse_u64(address_text, 16)
@@ -91,6 +93,7 @@ built_program :: proc(t: ^testing.T, path: string, env: []string = nil) -> (buil
 			}
 			continue
 		}
+		when ODIN_ARCH == .arm64 do instruction = built_arm64_instruction(instruction, &seen)
 		normal := built_instruction(instruction, symbol)
 		if at >= 0 && address < spans[at].high {
 			strings.write_string(&codes[at], normal)
@@ -183,6 +186,50 @@ built_instruction :: proc(instruction, own: string) -> string {
 	}
 	strings.write_string(&b, text)
 	return strings.to_string(b)
+}
+
+// What the instructions before this one left in a register: the page that something is in, and whether an arithmetic instruction overflowed.
+@(private = "file")
+Built_Arm64_Seen :: struct {
+	page, overflowed: string,
+}
+
+// An ARM64 instruction as objdump writes it, with x86-64's words for what's looked for here, so a test asks the same of both: `bl` is `call`, `b` is
+// `jmp`, and one that jumps on a condition starts with `j`, and is `jo` after an overflow. An address takes two instructions, one for its page and
+// one for where it is in that, and what's there isn't said. Comments go, as a `#` is before a number here.
+@(private = "file")
+built_arm64_instruction :: proc(instruction: string, seen: ^Built_Arm64_Seen) -> string {
+	text, _, _ := strings.partition(instruction, "//")
+	text = strings.trim_space(text)
+	name, _, rest := strings.partition(text, "\t")
+	register, _, _ := strings.partition(rest, ",")
+	before := seen^
+	seen.overflowed = ""
+	switch name {
+	case "bl": return fmt.aprintf("call   %s", rest)
+	case "blr": return fmt.aprintf("call   *%s", rest)
+	case "b": return fmt.aprintf("jmp    %s", rest)
+	case "br": return fmt.aprintf("jmp    *%s", rest)
+	case "b.vs": return fmt.aprintf("jo     %s", rest)
+	case "cset":
+		if strings.has_suffix(rest, ", vs") do seen.overflowed = register
+	case "tbnz":
+		if register == before.overflowed do return fmt.aprintf("jo     %s", rest)
+		return fmt.aprintf("j%s %s", name, rest)
+	case "cbz", "cbnz", "tbz": return fmt.aprintf("j%s %s", name, rest)
+	case "adrp":
+		seen.page = register
+		return fmt.aprintf("adrp   %s", register)
+	case:
+		if strings.has_prefix(name, "b.") do return fmt.aprintf("j%s %s", name, rest)
+		if before.page == "" do break
+		for use in ([]string{fmt.tprintf("%s, #", before.page), fmt.tprintf("[%s]", before.page)}) do if at := strings.index(text, use); at >= 0 {
+			seen.page = ""
+			end := strings.index_byte(text[at:], ']')
+			return fmt.aprintf("%s, <data>%s", text[:at + len(before.page) + (use[0] == '[' ? 1 : 0)], end < 0 ? "" : text[at + end:])
+		}
+	}
+	return text
 }
 
 // Each of the program's functions of this name, one for each instance of a generic one.
