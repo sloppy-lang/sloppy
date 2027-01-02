@@ -7,6 +7,11 @@ a failure is kept as a pass	compiler/tests/unchanged.sh	[ "$code" -eq 0 ] && [ !
 what can't be asked again is kept	compiler/tests/unchanged.sh	"$code" -eq 0 ] && [ ! -e "$seen/never" ]	"$code" -eq 0 ]
 a pass counts for ever	compiler/tests/unchanged.sh	-mmin +$((UNCHANGED_DAYS * 24 * 60)) -exec rm -rf {} +	-mmin +99999999 -print
 --all leaves steps out	compiler/tests/unchanged.sh	! $all || return 1	:
+what failed here can be left out for a pass elsewhere	compiler/tests/unchanged.sh	! $alone && 	
+any number of failures runs again	compiler/test.sh	[ "${#failures[@]}" -le "$FAILED_AGAIN_AT_MOST" ] || return 0	:
+any number of the compiler's tests runs again	compiler/test.sh	[ "$left" -gt 0 ] && [ "$left" -le "$FAILED_AGAIN_AT_MOST" ] || continue	:
+what failed the first time is lost	compiler/test.sh	mv "build/steps/$id.log" "build/steps/$id.first.log"	:
+what failed twice is listed as passed	compiler/test.sh	grep -qxE " *[0-9]+s  $name"$'\t0' build/steps/report || continue	:
 a pass from another checkout is asked about in this one	compiler/tests/unchanged.sh	in_folder "$(cat "$pass/folder")" build/sloppy	build/sloppy
 a checkout that's gone isn't put back	compiler/tests/unchanged.sh	{ mount -t tmpfs tmpfs "$there" && mkdir -p "$1"; } || exit	exit
 what's in a program doesn't count	compiler/src/seen.odin	chash.update(&state, bytes)	
@@ -29,4 +34,5 @@ what makes a kit doesn't count	compiler/tests/unchanged.sh	compiler/kit/* | comp
 only kit/ counts for a kit	compiler/tests/unchanged.sh	':(glob)compiler/*/**'	compiler/kit
 how the compiler makes a kit doesn't count	compiler/tests/unchanged.sh	-- 'compiler/src/backend_kit_*.odin'	-- compiler/none
 the compiler's source counts for a kit	compiler/tests/unchanged.sh	 ':!compiler/src/*.odin'	
+a failure that doesn't run again is lost	compiler/test.sh	cat build/steps/report >>build/steps/report.last	cp build/steps/report build/steps/report.last
 a directory of one name doesn't count	compiler/tests/unchanged.sh	[[ $name != /* || $name == /*/* ]]	[[ $name == /*/* ]]

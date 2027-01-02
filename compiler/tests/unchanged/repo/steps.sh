@@ -13,6 +13,7 @@ other_lane() {
 	step "once" tests/counted/test.sh once
 	step "always" tests/counted/test.sh always
 	step "more" tests/counted/test.sh more
+	$alone || step "first" tests/counted/test.sh first # which isn't there to run again
 }
 LANES=(compiler_lane other_lane)
 UNCHANGED="|thing|formats|partly|"

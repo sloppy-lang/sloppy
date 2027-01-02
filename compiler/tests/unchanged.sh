@@ -130,7 +130,8 @@ in_folder() { # the folder, then the command
 unchanged() { # the step's name, then what it runs
 	local id=${1//[ \/]/_} pass passes
 	unchanged_since="" unchanged_key=""
-	[[ $UNCHANGED == *"|$1|"* ]] && [ -n "${SLOPPY_TEST_CACHE:-}" ] || return 1
+	# One that failed in this run has to pass in it, and where it only does so alone, that isn't a pass to keep.
+	! $alone && [[ $UNCHANGED == *"|$1|"* ]] && [ -n "${SLOPPY_TEST_CACHE:-}" ] || return 1
 	rm -rf "build/seen/$id" "build/seen/$id.differs"
 	mkdir -p "build/seen/$id"
 	git rev-parse --git-dir >/dev/null 2>&1 || return 1 # which is what says what a step's files are

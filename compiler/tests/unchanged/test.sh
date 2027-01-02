@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What test.sh leaves out, as its programs are what they were when it last passed. It's seen in a small
+# What test.sh leaves out, as its programs are what they were when it last passed, and what it runs again, as it failed beside the rest. Both are seen in a small
 # repository of repo/'s own, which has the real test.sh, unchanged.sh and compiler, with repo/steps.sh for what they'd build and run: a few steps that take no
 # time, and fail as often as they're told to.
 #
@@ -40,7 +40,7 @@ fails() { # in which checkout, then how many more times each step or compiler te
 	for one in "${@:2}"; do echo "${one#*=}" >"$work/$in/compiler/build/fails/${one%%=*}"; done
 }
 run() { # in which checkout, then test.sh's arguments. What it says is in $work/said.
-	(cd "$work/$1/compiler" && SLOPPY_TEST_CAPPED=1 SLOPPY_TEST_TURN=1 SLOPPY_TEST_CACHE=$cache ./test.sh "${@:2}") >"$work/said" 2>&1
+	(cd "$work/$1/compiler" && SLOPPY_TEST_CAPPED=1 SLOPPY_TEST_TURN=1 SLOPPY_TEST_CACHE=$cache GITHUB_ACTIONS=${on_github:-} ./test.sh "${@:2}") >"$work/said" 2>&1
 }
 says() { grep -qF -- "$1" "$work/said"; }
 silent() { ! says "$1"; }
@@ -48,7 +48,7 @@ left_out() { # in which checkout, then which of its steps, or `thing`: whether i
 	(
 		cd "$work/$1/compiler" || exit 2
 		export SLOPPY_TEST_CACHE=$cache
-		all=${all:-false}
+		all=${all:-false} alone=${alone:-false}
 		. tests/unchanged.sh
 		UNCHANGED="|${2:-thing}|"
 		unchanged "${2:-thing}" "tests/${2:-thing}/test.sh"
@@ -69,11 +69,17 @@ changed() { # a file in the checkout `one`, what to change in it and to what, an
 }
 
 checkout one
-fails one always=1
+fails one once=1 always=9 b=1
 A_SECRET=hunter2-$$ run one
 is "a run with a step that always fails fails" 1 "$?"
 check "which is the one it lists" grep -qx 'FAILED: always' "$work/said"
+check "after running it again" test "$(grep -c '^FAIL always, in ' "$work/said")" = 2
+check "a step that failed once passes alone, and so does a compiler test" says "Failed beside the other steps, and passed alone: compiler (b), once. What each said the first time is in build/steps/NAME.first.log."
+check "what it said the first time is kept" grep -q 'once failed' "$work/one/compiler/build/steps/once.first.log"
+is "only that one of the compiler's tests ran again" "-tests:sloppy.b" "$(tail -1 "$work/one/compiler/build/asked")"
 report=$work/one/compiler/build/test-results/junit.xml
+check "the report has the compiler's tests that passed the first time too" test "$(grep -cE 'name="(a|b|c)"' "$report")" = 3
+check "and says what passed alone" grep -q 'failed beside the other steps, and passed alone' "$report"
 check "what could be left out ran" says "ok   thing, in "
 check "and nothing was" silent "Left out"
 check "what's kept of that is without what was in the environment" test -z "$(grep -rl "hunter2-$$" "$cache" "$work/one/compiler/build")"
@@ -105,6 +111,7 @@ chmod +x "$work/none/unshare"
 PATH=$work/none:$PATH check "where nothing can be mounted, it only counts in its own" runs two
 PATH=$work/none:$PATH check "where it does" left_out one
 all=true check "--all runs it" runs one
+alone=true check "and so does a run it failed in, whatever passed elsewhere" runs one
 check "a change to a program runs it" changed tests/thing/says.slop hello goodbye
 check "a change to what it compares with runs it" changed tests/thing/says.expect hello goodbye
 check "with nothing from the compiler that differs" test ! -e "$work/one/compiler/build/seen/thing.differs"
@@ -183,10 +190,24 @@ touch -d '3 days ago' "$kept"
 )
 check "a pass from three days ago doesn't count" runs one
 
-fails one thing=1
+fails one once=1 thing=1 always=1 more=1 formats=1 b=1
+on_github=true run one
+is "a run with six failures fails" 1 "$?"
+check "and runs none again" silent "once more"
+check "what failed isn't left out next time" runs one
+fails one all=1
+run one --lanes compiler
+is "a run where each of the compiler's tests fails fails" 1 "$?"
+check "and runs none again" silent "once more"
+fails one once=1
+on_github=true run one
+is "one where a step fails only beside the rest passes on GitHub too" 0 "$?"
+check "which warns of it there" grep -q '^::warning::Failed beside the other steps, and passed alone: once$' "$work/said"
+
+fails one first=1
 run one
-is "a run where it fails fails" 1 "$?"
-check "and it isn't left out next time" runs one
+is "one where a step fails that somehow doesn't run again fails" 1 "$?"
+check "and lists it" grep -qx 'FAILED: first' "$work/said"
 
 # The names it goes by are ones there are.
 . tests/unchanged.sh

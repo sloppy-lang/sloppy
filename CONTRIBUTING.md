@@ -137,6 +137,12 @@ When one of these steps passes, `test.sh` saves each command that the step gave 
 - All of them run after a change to how the compiler runs a program, which is in `src/main.odin` and `src/processes.odin`.
 - `UNCHANGED` in `tests/unchanged.sh` lists these steps. All others always run. Only add a step if all its checks are about its programs and the compiler's messages.
 
+### Steps that fail once
+
+A test can fail only because the machine is busy. So at the end, `test.sh` runs the failed steps again, one at a time. From the `compiler` step, it runs only the tests that failed. If all of them pass this time, so does the run. It still lists them, and on GitHub as a warning.
+
+The first failure can still be a real one, so read its output in `build/steps/NAME.first.log`. If more than five steps fail, none of them run again. The same goes for the compiler's tests.
+
 ### What to run for a change
 
 Run `./test.sh --quick`, then the step that covers your change, which can run on its own: for example `tests/fetch/test.sh` or `examples/gallery/test.sh`. `./test.sh --changed` runs every step the change touches. Before landing, `./test.sh --all` has to pass, plus `./test_alpine.sh --suite` if you changed the runtime or a library's C, as both are also linked with musl.
