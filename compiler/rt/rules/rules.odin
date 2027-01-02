@@ -3,6 +3,7 @@
 package rules
 
 import "../abi"
+import "../core"
 import "../libc"
 
 // For a program that makes a package, and that prints and reads as any program does. It comes before the program's first value, so none of it runs without
@@ -45,12 +46,12 @@ line: cstring
 @(private)
 line_room: uint
 @(private)
-parts: []abi.Word(cstring) // has room for the longest question so far
+parts: []string // has room for the longest question so far
 @(private)
 count: int // of the question's parts
 
 // Reads the next question, and gives the number of the function it's for, which is its first part, or -1 when there are no more. A tab is between two parts. In
-// a part, a tab, a line break, a carriage return and a backslash are written with a backslash in front.
+// a part, a tab, a line break, a carriage return and a backslash are written with a backslash in front, and anything else is as it was, a 0 too.
 @(export)
 sl_ir_rules_next :: proc "c" () -> i64 {
 	length := libc.getline(&line, &line_room, questions)
@@ -61,21 +62,21 @@ sl_ir_rules_next :: proc "c" () -> i64 {
 	count = 0
 	for char in rest do count += int(char == '\t')
 	if count > len(parts) {
-		more := ([^]abi.Word(cstring))(libc.realloc(raw_data(parts), uint(count * size_of(parts[0]))))
+		more := ([^]string)(libc.realloc(raw_data(parts), uint(count * size_of(parts[0]))))
 		if more == nil do return -1
 		parts = more[:count]
 	}
 	for &part in parts[:count] {
-		part = {word = u64(uintptr(raw_data(rest)))}
-		rest = rest[unescape(rest):]
+		length, next := unescape(rest)
+		part = string(rest[:length])
+		rest = rest[next:]
 	}
-	return libc.strtoll(parts[0].value, nil, 10)
+	return libc.strtoll(cstring(raw_data(parts[0])), nil, 10)
 }
 
-// Writes a part back as it was before it was escaped, with a 0 after it as an argument of a program has, and gives where the next one starts.
+// Writes a part back as it was before it was escaped, with a 0 after it for who reads it as a number, and gives its length and where the next one starts.
 @(private)
-unescape :: proc "contextless" (text: []u8) -> (next: int) {
-	to := 0
+unescape :: proc "contextless" (text: []u8) -> (to, next: int) {
 	for ; text[next] != '\t'; next += 1 {
 		char := text[next]
 		if char == '\\' && text[next + 1] != '\t' {
@@ -91,14 +92,17 @@ unescape :: proc "contextless" (text: []u8) -> (next: int) {
 		to += 1
 	}
 	text[to] = 0
-	return next + 1
+	return to, next + 1
 }
 
-// The question's parts, until the next one is read.
 @(export)
 sl_ir_rules_count :: proc "c" () -> i64 {return i64(count)}
+
+// One of the question's parts, as a string of the program's own.
 @(export)
-sl_ir_rules_parts :: proc "c" () -> [^]abi.Word(cstring) {return raw_data(parts)}
+sl_ir_rules_part :: proc "c" (i: i64) -> ^abi.String {
+	return core.sl_string_copy_valid(raw_data(parts[i]), i64(len(parts[i])))
+}
 
 @(export)
 sl_ir_rules_answer :: proc "c" (said: ^abi.String) {

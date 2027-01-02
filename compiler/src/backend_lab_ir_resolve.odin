@@ -25,14 +25,12 @@ lab_ir_main :: proc(p: ^Lab_IR_Program, bodies: map[string]^Lab_Function, entrie
 	result := -1
 	kind := p.main_result != nil ? Lab_Kind.Obj : Lab_Kind.I64
 	if len(p.rule_entries) > 0 {
-		// Dispatch only to the checked roots in this build. The transport
-		// lends the current row until we ask it for the next one.
+		// Dispatch only to the checked roots in this build.
 		head := lab_mem_op(&main.b, .Loop)
 		which := lab_con_words(&main, "sl_ir_rules_next", {}, .I64)
 		done := lab_mem_op(&main.b, .When, .Void, lab_con_is(&main, which, -1))
 		argc := lab_con_words(&main, "sl_ir_rules_count", {}, .I64)
-		argv := lab_con_words(&main, "sl_ir_rules_parts", {}, .Obj)
-		args := lab_con_arguments(&main, p.argv, lab_ir_layout(p.gen, t_string), argc, argv)
+		args := lab_con_arguments(&main, p.argv, lab_ir_layout(p.gen, t_string), argc, -1)
 		if !main.ok do return false
 		for name, i in p.rule_entries {
 			fn := bodies[name]

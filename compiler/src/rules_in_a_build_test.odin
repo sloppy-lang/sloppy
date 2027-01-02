@@ -207,7 +207,8 @@ fn main() {
   let much = Share { top: 1e3, bottom: 0.25, on: true, small: 2 }
   let first = Slot(1)
   let past = Slot(LAST)
-  print("${leap.day} ${never.day} ${nobody.value} ${tabbed.value} ${third.top} ${much.top} ${first.value} ${past.value} ${HOME.value}")
+  let zeroed = Email("a\u{0}@b") // all of it is asked about, and not what's before the 0
+  print("${leap.day} ${never.day} ${nobody.value} ${tabbed.value} ${third.top} ${much.top} ${first.value} ${past.value} ${zeroed.value} ${HOME.value}")
 }
 `}})
 	cwd, _ := os.get_working_directory(context.allocator)

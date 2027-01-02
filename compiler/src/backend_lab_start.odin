@@ -2,7 +2,8 @@ package sloppy
 
 // What runs before the program's own `main` and after it, as IR.
 
-// Skip argv[0] and copy each remaining argument as valid UTF-8.
+// Skip argv[0] and copy each remaining argument as valid UTF-8. With -1 for `argv` they're the parts of a question that a build asks a rule, each with its
+// length, as one can have a 0 in it.
 lab_con_arguments :: proc(c: ^Lab_Con, ct, text: ^C_Type, argc, argv: int) -> int {
 	one := lab_mem_const(&c.b, 1)
 	list := lab_con_new_list(c, ct, argc)
@@ -10,8 +11,13 @@ lab_con_arguments :: proc(c: ^Lab_Con, ct, text: ^C_Type, argc, argv: int) -> in
 	head := lab_mem_op(&c.b, .Loop)
 	i := lab_mem_op(&c.b, .Load, .I64, at)
 	done := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, i, argc))
-	arg := lab_mem_op(&c.b, .Read, .I64, lab_mem_op(&c.b, .Offset, .Obj, argv, i, 8), width = 8)
-	copied := lab_con_words(c, "sl_string_copy_valid", {arg, lab_con_words(c, "strlen", {arg}, .I64)}, .Obj)
+	copied: int
+	if argv < 0 {
+		copied = lab_con_words(c, "sl_ir_rules_part", {i}, .Obj)
+	} else {
+		arg := lab_mem_op(&c.b, .Read, .I64, lab_mem_op(&c.b, .Offset, .Obj, argv, i, 8), width = 8)
+		copied = lab_con_words(c, "sl_string_copy_valid", {arg, lab_con_words(c, "strlen", {arg}, .I64)}, .Obj)
+	}
 	lab_con_push(c, list, ct, {ct = text, count = 1, room = -1, words = {copied, 0}})
 	lab_mem_op(&c.b, .Store, .Void, at, lab_mem_op(&c.b, .Offset, .I64, i, one, 1))
 	back := lab_mem_op(&c.b, .Jump)

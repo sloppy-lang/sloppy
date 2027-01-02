@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+import "../core"
 import "../libc"
 
 // Something to read from and something to write to, where the program has the rest of the system.
@@ -20,7 +21,7 @@ questions_come_apart_as_they_were_put_together :: proc(t: ^testing.T) {
 	from, to := pipe()
 	questions = libc.fdopen(from, "r")
 	long := strings.repeat("ab\\n", 10_000, context.temp_allocator)
-	parts := []string{"3\tone\t\ttwo \\t \\n\\r\\\\n\n", "12\n", "0\t", long, "\n", "1\tends with \\\\\t\\\n", "7\tno line's end"}
+	parts := []string{"3\tone\t\ttwo \\t \\n\\r\\\\n\n", "12\n", "0\t", long, "\n", "1\tends with \\\\\t\\\n", "4\ta\x00b\x00\n", "7\tno line's end"}
 	text := strings.concatenate(parts, context.temp_allocator)
 	libc.write(to, raw_data(text), len(text))
 	libc.close(to)
@@ -28,12 +29,17 @@ questions_come_apart_as_they_were_put_together :: proc(t: ^testing.T) {
 	expect_next :: proc(t: ^testing.T, which: i64, expected: ..string, at := #caller_location) {
 		testing.expect_value(t, sl_ir_rules_next(), which, at)
 		if !testing.expect_value(t, sl_ir_rules_count(), i64(len(expected)), at) do return
-		for part, i in sl_ir_rules_parts()[:len(expected)] do testing.expect_value(t, string(part.value), expected[i], at)
+		for want, i in expected {
+			part := sl_ir_rules_part(i64(i))
+			testing.expect_value(t, string(part.bytes[:part.len]), want, at)
+			core.release(part)
+		}
 	}
 	expect_next(t, 3, "3", "one", "", "two \t \n\r\\n")
 	expect_next(t, 12, "12")
 	expect_next(t, 0, "0", strings.repeat("ab\n", 10_000, context.temp_allocator))
 	expect_next(t, 1, "1", "ends with \\", "\\")
+	expect_next(t, 4, "4", "a\x00b\x00")
 	expect_next(t, 7, "7", "no line's end")
 	testing.expect_value(t, sl_ir_rules_next(), -1)
 	libc.fclose(questions)
