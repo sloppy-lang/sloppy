@@ -8,8 +8,9 @@
 typedef struct DynamicHandle DynamicHandle;
 
 /* The parameters are the ones the engine's `param` left on the connection. `db` is NULL once `close` has been called on it. While the query
-   runs it holds the connection, and the connection tells it when it's taken back or closed, so neither outlives the other's pointer. */
-DynamicHandle *sl_dyn_start(void *db, SlString *sql, int64_t params);
+   runs it holds the connection, and the connection tells it when it's taken back or closed, so neither outlives the other's pointer. `refusal` is why the text
+   or a parameter can't be sent, or "" if they can. With one, nothing is sent, and the query fails with it as the message and 22021 as the state. */
+DynamicHandle *sl_dyn_start(void *db, SlString *sql, int64_t params, const SlString *refusal);
 void sl_dyn_param(void *db, int64_t index, const SlString *value); /* the engine's `param`, which does nothing on a closed one, so `sl_dyn_start` can say so */
 /* 0 for the end, 1 for columns, 2 for rows, 3 for a statement's end, 4 for a failure, 5 for part of a COPY's data. */
 int64_t sl_dyn_next(DynamicHandle *q, int64_t rows);

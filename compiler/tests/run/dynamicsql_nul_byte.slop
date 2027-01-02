@@ -1,0 +1,37 @@
+// A statement or a parameter that contains a NUL byte isn't run, because SQLite would only see the part before it. It's a `Failure`, and the connection still
+// works. `tests/sql/dynamic_nul_byte.slop` is the same on PostgreSQL.
+import std/dynamicsql
+import std/sql { Db }
+
+schema sqlite {}
+
+fn run(db: Db, sql: string, params: List<string?> = []) {
+  match dynamicsql.collect(db, sql, params: params) {
+    Ok(found) => print("${found.tag}, ${found.batches.first()?.text(0, 0) ?? "no rows"}")
+    Err(e) => print("${e}")
+  }
+}
+
+fn said(next: Result<dynamicsql.Step?, dynamicsql.Failure>): string {
+  return match next { Ok(None) => "the end", Ok(_) => "a step", Err(e) => e.state }
+}
+
+fn main() {
+  let db = Db.open(":memory:").expect("opens")
+  run(db, "create table notes (body text)") // expect: CREATE TABLE, no rows
+  // The part before the byte could run alone.
+  run(db, "insert into notes values ('a'); \0 delete from notes") // expect: 22021: the statement contains a NUL byte, so it wasn't run
+  run(db, "insert into notes values ($1), ($2)", params: ["b", "c\0d"]) // expect: 22021: parameter $2 contains a NUL byte, so the statement wasn't run
+  run(db, "select count(*) from notes") // expect: SELECT 1, 0
+
+  let q = dynamicsql.unchecked(db, "select \0 1")
+  print("${said(q.next())}, then ${said(q.next())}") // expect: 22021, then the end
+  q.close()
+
+  // A transaction goes on after it.
+  run(db, "begin") // expect: BEGIN, no rows
+  run(db, "insert into notes values ($1)", params: ["\0"]) // expect: 22021: parameter $1 contains a NUL byte, so the statement wasn't run
+  run(db, "insert into notes values ($1)", params: ["whole"]) // expect: INSERT 0 1, no rows
+  run(db, "commit") // expect: COMMIT, no rows
+  run(db, "select body from notes") // expect: SELECT 1, whole
+}

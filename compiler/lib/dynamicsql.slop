@@ -128,11 +128,20 @@ pub mutable opaque type Query = {
   var open: bool,
 }
 
-// Sends it and returns at once: `next` reports whether it succeeded.
+// Sends it and returns at once: `next` reports whether it succeeded. If `sql` or a parameter contains a NUL byte, nothing is sent and `next` fails with `22021`.
 pub fn unchecked(db: Db, sql: string, params: List<string?> = [], types: TypeCatalog? = None): Query {
   if params.length > 256 { panic("that's ${params.length} parameters, and at most 256 can be sent") }
   for i, param in params { setParam(db, i, param) }
-  return Query { db, handle: sl_dyn_start(Some(db), sql, params.length), catalog: types, open: true }
+  return Query { db, handle: sl_dyn_start(Some(db), sql, params.length, unsendable(sql, params)), catalog: types, open: true }
+}
+
+// Why the statement can't be sent, or "" if it can. C takes text to end at its first NUL byte, so it would send only the part before one.
+fn unsendable(sql: string, params: List<string?>): string {
+  if sql.contains("\0") { return "the statement contains a NUL byte, so it wasn't run" }
+  for i, param in params {
+    if (param ?? "").contains("\0") { return "parameter $${i + 1} contains a NUL byte, so the statement wasn't run" }
+  }
+  return ""
 }
 
 // The next step, or `None` once it's all over. `rows` caps a `Batch`. It only waits if nothing has arrived yet, so what's there isn't held up waiting for more.
@@ -244,7 +253,7 @@ pub fn copyIn(db: Db, sql: string): Result<CopyIn, Failure> {
   if !(head.startsWith("copy ") || head.startsWith("copy\n") || head.startsWith("copy\t")) {
     return Err(Failure { state: "", message: "`copyIn` is for a COPY ... FROM STDIN, and this doesn't start with COPY", detail: "", hint: "", position: 0 })
   }
-  let c = CopyIn { db, handle: sl_dyn_start(Some(db), sql, 0), open: true }
+  let c = CopyIn { db, handle: sl_dyn_start(Some(db), sql, 0, unsendable(sql, [])), open: true }
   if sl_dyn_copy_wait(c.handle) == 6 { return Ok(c) }
   let failure = failureOf(c.handle)
   c.close()

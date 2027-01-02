@@ -25,7 +25,7 @@ struct DynamicHandle {
     bool failure_due; /* it failed, and that's to be said after the rows that came first */
     bool copying; /* a COPY ... TO STDOUT's data is coming, which is gathered in `values` */
     bool copy_in; /* a COPY ... FROM STDIN is waiting for what `sl_dyn_copy_send` sends, until `sl_dyn_copy_end` */
-    char *send_error; /* what libpq said when it wouldn't even start, which isn't on a result */
+    char *send_error; /* why it wasn't sent, which isn't on a result */
     const char *refusal; /* why this side wouldn't go on, which isn't the server's to say */
     const char *refusal_state; /* and its SQLSTATE, or NULL for none */
     char *tag;
@@ -92,13 +92,19 @@ void sl_dyn_param(void *db, int64_t index, const SlString *value) {
     if (db) sl_pg_param(db, index, value ? value->bytes : NULL);
 }
 
-DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params) {
+DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params, const SlString *refusal) {
     SlPgDb *db = connection;
     DynamicHandle *q = must(calloc(1, sizeof *q));
     q->db = db;
     /* `db.close()` has been called, or another query or stream has the connection. */
     if (!db || sl_pg_streaming(db)) {
         refuse(q, db ? "SL003" : "08006", db ? "a query or stream on this connection hasn't been read to the end or closed, and a connection runs one statement at a time" : CLOSED);
+        let_go(q);
+        return q;
+    }
+    if (refusal->len > 0) {
+        q->send_error = must(strdup(refusal->bytes));
+        refuse(q, "22021", q->send_error);
         let_go(q);
         return q;
     }

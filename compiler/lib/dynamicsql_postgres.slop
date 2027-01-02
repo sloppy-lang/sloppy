@@ -33,7 +33,7 @@ extern "sl_dynamicsql.h" checked {
 
   // `Db?`, as they're given NULL for one that's closed, and say so or do nothing.
   fn sl_dyn_param(db: Db?, index: int, value: string?)
-  fn sl_dyn_start(db: Db?, sql: string, params: int): DynamicHandle
+  fn sl_dyn_start(db: Db?, sql: string, params: int, refusal: string): DynamicHandle
   fn sl_dyn_transaction(db: Db?): int
   fn sl_dyn_backend_pid(db: Db?): int
   fn sl_dyn_keep_notices(db: Db?)

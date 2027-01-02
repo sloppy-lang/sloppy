@@ -231,9 +231,7 @@ static bool prepare_next(DynamicHandle *q) {
             q->failure_due = true;
             return false;
         }
-        /* A NUL byte ends the text for SQLite. */
-        const int64_t next = tail ? tail - q->text : q->length;
-        q->at = next > q->at ? next : q->length;
+        q->at = tail - q->text;
         if (q->stmt) break;
     }
     if (!q->stmt) return false;
@@ -260,7 +258,7 @@ void sl_dyn_param(void *db, int64_t index, const SlString *value) {
     if (db) sl_sqlite_param(db, index, value ? value->bytes : NULL);
 }
 
-DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params) {
+DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params, const SlString *refusal) {
     SlSqliteDb *db = connection;
     DynamicHandle *q = must(calloc(1, sizeof *q));
     q->db = db;
@@ -279,6 +277,12 @@ DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params) {
     /* Another query or stream has the connection, or a statement on it has given way. */
     if (sl_sqlite_streaming(db)) {
         fail_with(q, db->state, db->message, -1);
+        q->failure_due = true;
+        stop(q);
+        return q;
+    }
+    if (refusal->len > 0) {
+        fail_with(q, "22021", refusal->bytes, -1);
         q->failure_due = true;
         stop(q);
         return q;
