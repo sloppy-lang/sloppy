@@ -98,6 +98,20 @@ fallthroughs :: proc(w: ^Writer) {
 	}
 }
 
+// Whether a loop with no other in it starts here, as its blocks are laid out.
+starts_loop :: proc(w: ^Writer, at: int) -> bool {
+	loop := w.shape.loop[w.order[at]]
+	if loop == NOWHERE || w.blocks[loop].cold || w.around[loop] do return false
+	return at == 0 || w.shape.loop[w.order[at-1]] != loop
+}
+
+// Room for the padding. How much of it is needed is known once the jumps
+// before it have their final size: see finish.
+align :: proc(w: ^Writer, to: int) {
+	append(&w.jumps, Jump{at = len(w.o.text), room = to-1})
+	extend_bytes(&w.o.text, to-1)
+}
+
 jump :: proc(w: ^Writer, #any_int to: u32, cc: u32 = ABSENT) {
 	append(&w.jumps, Jump{at = branch(w.o, cc), target = to})
 }

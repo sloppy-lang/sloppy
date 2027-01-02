@@ -1,9 +1,15 @@
 package x86_64
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "../../opt"
 import "../codegen"
+
+// Functions and the loops with no other in them start at a multiple of this.
+// How fast a loop runs depends on where it is in such lines, so without it
+// an edit elsewhere made one up to 8% slower. It makes a program 3% larger.
+LINE :: 32
 
 // Select from the program after lower, while its values and the arguments
 // of each edge are still there. Joining the working threads here keeps all
@@ -20,6 +26,9 @@ write_function :: proc(w: ^Writer) -> opt.Problem {
 	codegen.fit(&w.labels, len(w.blocks))
 	clear(&w.jumps)
 	fallthroughs(w)
+	codegen.fit(&w.around, len(w.blocks))
+	mem.zero_slice(w.around[:])
+	for b in w.f.order.items do if w.blocks[b].head && w.shape.outer[b] != NOWHERE do w.around[w.shape.outer[b]] = true
 	scalar := 0
 	for j := 0; j < len(w.order); j += 1 {
 		b := w.order[j]
@@ -28,6 +37,7 @@ write_function :: proc(w: ^Writer) -> opt.Problem {
 			// The loop's ordinary label is already on the groups of eight.
 			w.labels[scalar], scalar = len(w.o.text), 0
 		} else {
+			if starts_loop(w, j) do align(w, LINE)
 			if next != NOWHERE && w.blocks[next].head do scalar = byte_sums(w, next, b)
 			w.labels[b] = len(w.o.text)
 		}
@@ -70,6 +80,7 @@ write_part :: proc(part: ^Part, opts: Options) -> opt.Problem {
 	defer opt.arena_clear(&temporary)
 	for named, i in part.functions {
 		f := named.f
+		for len(o.text) % LINE != 0 do append(&o.text, 0xcc)
 		w := Writer{scratch = &scratch, f = f, insts = f.insts.items, blocks = f.blocks.items, o = &o,
 		            opts = opts, registers = opts.registers, start = len(o.text)}
 		{

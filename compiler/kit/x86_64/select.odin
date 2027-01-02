@@ -68,6 +68,7 @@ Scratch :: struct {
 	code: [dynamic]Code,
 	order, target: [dynamic]Block_Id,
 	placed: [dynamic]bool,
+	around: [dynamic]bool, // by loop: whether there are others in it
 	labels: [dynamic]int,
 	jumps: [dynamic]Jump,
 	params: [dynamic]Id,
