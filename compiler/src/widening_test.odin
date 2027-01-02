@@ -133,7 +133,7 @@ values_widen_into_nested_unions :: proc(t: ^testing.T) {
 	write_program(t, dir, {{"main.slop", text}})
 	code, output := sloppy_in(dir, "build", "--sanitize", "-o", "widening", "main.slop")
 	if !testing.expectf(t, code == 0, "didn't build:\n%s", output) do return
-	state, stdout, stderr, err := os.process_exec(os.Process_Desc{command = {"timeout", "-s", "KILL", "120", fmt.aprintf("%s/widening", dir)}}, context.allocator)
+	state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = {"timeout", "-s", "KILL", "120", fmt.aprintf("%s/widening", dir)}})
 	testing.expectf(t, err == nil && state.exit_code == 0, "exit %d (%v):\n%s", state.exit_code, err, string(stderr))
 	got := strings.split_lines(strings.trim_right(string(stdout), "\n"))
 	testing.expectf(t, len(got) == len(shown), "%d lines, wanted %d", len(got), len(shown))
