@@ -19,6 +19,16 @@ reactor_add :: proc "contextless" (_: i32, _: u64) -> bool {
 }
 
 @(private)
+reactor_again :: proc "contextless" (_: i32, _: u64) -> bool {
+	return false
+}
+
+@(private)
+reactor_once :: proc "contextless" (_: i32, _, _: bool, _: u64) -> bool {
+	return false
+}
+
+@(private)
 reactor_wait :: proc "contextless" (timeout_ms: i64) {
 	if timeout_ms == 0 do return
 	ms := timeout_ms < 0 ? LONGEST : min(timeout_ms, LONGEST)

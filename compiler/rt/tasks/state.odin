@@ -53,7 +53,6 @@ Task :: struct {
 	alarm:                        ^Alarm, // that of its sleep, or of a limit on how long a wait can last
 
 	wait_fd:                      i32,
-	wait_write:                   bool,
 	fd_deadline:                  u64, // or 0 for none
 	deadline_next, deadline_prev: ^Task,
 
@@ -147,6 +146,7 @@ Fd_State :: struct {
 	read_ready, write_ready: bool,
 	hung_up:                 bool, // the other side is done sending: no further edge is coming, so waiting to read would wait forever
 	registered:              bool,
+	once:                    bool, // only for the waits that C has on it now, as it may be closed after any of them: see `sl_wait_fd`
 	shared:                  bool, // other threads wait on it too, so it's not this one's to close after a fork: see `sl_fd_join`
 	epoch:                   u64, // which registering of the number this is, unique across threads, so a wake meant for one that's gone finds another
 }

@@ -1,0 +1,173 @@
+// C that waits by sloppy.h's functions parks only the task that called it. It's told when that's cancelled, and the task stops once C has returned, with what it
+// returned released. What it waits on can be closed after any wait, and be another's the next time. `c_waits_alone.slop` has the same C in a program without
+// tasks, where the thread waits.
+import std/resilience { withTimeout }
+import std/tasks { Atom, catchPanic }
+
+link "support/c_waits.c"
+
+extern "support/c_waits.h" checked {
+  type Thing drops thing_free
+  fn ends_open(): i32
+  fn ends_other(end: i32): i32
+  fn ends_close(end: i32)
+  fn ends_read(end: i32, count: int, ms: int): int
+  fn ends_write(end: i32, count: int): int
+  fn ends_ask(end: i32, ms: int): int
+  fn ends_last(): int
+  fn ends_either(end: i32, ms: int): i32
+  fn wait_ms(ms: int): bool
+  fn wait_turns(count: int): bool
+  fn wait_for_call(ms: int): bool
+  blocking fn blocking_wait_ms(ms: int): int
+  fn thing_after(ms: int, anyway: bool): Thing
+  fn thing_maybe(ms: int, anyway: bool): Thing?
+  fn thing_free(thing: Thing)
+  fn text_after(ms: int, anyway: bool): string frees text_free
+  fn text_free(text: string?)
+  fn bytes_after(ms: int, anyway: bool): Bytes
+  fn size_after(ms: int, anyway: bool): csize
+  fn size_beside(ms: int, anyway: bool, text: out string frees text_free, thing: out Thing): csize
+  fn text_beside(ms: int, anyway: bool, text: out string frees text_free, thing: out Thing): string frees text_free
+  fn things_live(): int
+  fn frees_told(): int
+}
+
+// Whether `work` was stopped while it waited, which it would do for a minute.
+fn stops(work: fn()): bool { return withTimeout(Duration.millis(5), work).isErr() }
+
+// What `work` and another task did, in the order they did it.
+fn order(work: fn()): string {
+  let done = Atom.new([])
+  scope s {
+    s.spawn(() => {
+      work()
+      done.update(d => d.concat(["waited"]))
+    })
+    s.spawn(() => done.update(d => d.concat(["another"])))
+  }
+  return done.get().join(", ")
+}
+
+// C closes what it waited on and tells nobody, and the next one has its number at once. What's left to read when the other end hangs up is still read.
+fn reopened(): string {
+  let old = ends_open()
+  let other = ends_other(old)
+  let stopped = stops(() => { let _ = ends_read(old, 1, -1) })
+  ends_close(old)
+  ends_close(other)
+  let next = ends_open()
+  let early = ends_read(next, 1, 5)
+  let read = Atom.new(0)
+  scope s {
+    s.spawn(() => read.set(ends_read(next, 100, -1)))
+    yield()
+    let _ = ends_write(ends_other(next), 7)
+    ends_close(ends_other(next))
+  }
+  ends_close(next)
+  return "${stopped}, ${next == old}, ${early} and ${read.get()}"
+}
+
+// What C returns when it's told can be nothing, and what it made is released.
+fn released(anyway: bool): string {
+  let stopped = [
+    stops(() => { let _ = thing_after(60000, anyway) }),
+    stops(() => { let _ = thing_maybe(60000, anyway) }),
+    stops(() => { let _ = text_after(60000, anyway) }),
+    stops(() => { let _ = bytes_after(60000, anyway) }),
+    stops(() => { let _ = size_after(60000, anyway) }),
+    stops(() => { let _ = size_beside(60000, anyway) }),
+    stops(() => { let _ = text_beside(60000, anyway) }),
+  ]
+  return "${stopped.filter(s => s).length} stopped, ${things_live()} left, ${frees_told()} told as they were freed"
+}
+
+fn main() {
+  let near = ends_open()
+  let far = ends_other(near)
+  let more = 3000000 // than a socket has room for
+
+  // One task reads at an end while another writes there, and the other end is read only once both wait.
+  scope s {
+    s.spawn(() => print("read ${ends_read(near, 10, -1)}"))
+    s.spawn(() => print("wrote ${ends_write(near, more)}"))
+    yield()
+    print("${ends_write(far, 10)}") // expect: 10
+    sleep(Duration.millis(5)) // expect: read 10
+    print("${ends_read(far, more, -1)}") // expect: wrote 3000000
+    // expect: 3000000
+  }
+
+  // The one that reads has enough of it, and the other goes on waiting.
+  scope s {
+    s.spawn(() => {
+      print("read ${ends_read(near, 10, 5)}") // expect: read 0
+      print("${ends_read(far, more, -1)}") // expect: wrote 3000000
+      // expect: 3000000
+    })
+    s.spawn(() => print("wrote ${ends_write(near, more)}"))
+  }
+
+  // For both at once.
+  print("${ends_either(near, 1000)}") // expect: 2
+  let _ = ends_write(far, 1)
+  print("${ends_either(near, 1000)} ${ends_read(near, 1, 0)} ${ends_read(far, 2, 0)}") // expect: 3 1 2
+
+  // Two tasks can't wait for the same thing: the one that came first would never hear of it.
+  let both = catchPanic(() => {
+    scope s {
+      s.spawn(() => { let _ = ends_read(near, 1, -1) })
+      s.spawn(() => { let _ = ends_read(near, 1, -1) })
+    }
+  })
+  let why = both.err()?.message ?? ""
+  print("${why.replace("${near}", "N")}") // expect: two tasks are waiting to read from descriptor N: use what C has open there, such as a connection, in one task at a time
+
+  // Cancelled while it waits, and again in the task after it.
+  for _ in 0..2 {
+    print("${stops(() => { let _ = ends_read(near, 1, -1) })} ${ends_last()}") // expect: true -125
+    // expect: true -125
+  }
+  // It waits for the rest anyway, which is what has to be read before anything else is asked.
+  scope s {
+    s.spawn(() => {
+      print("${ends_read(far, 2, -1)}") // expect: 2
+      sleep(Duration.millis(5))
+      let _ = ends_write(far, 1)
+    })
+    s.spawn(() => print("${stops(() => { let _ = ends_ask(near, -1) })} ${ends_last()}")) // expect: true 1
+  }
+
+  print(reopened()) // expect: true, true, 0 and 7
+  print(reopened()) // expect: true, true, 0 and 7
+  // What isn't open isn't waited for, so what C does next says so.
+  print("${ends_either(-1, 60000)} ${ends_either(1000, 60000)}") // expect: 0 0
+
+  // Others run meanwhile.
+  print(order(() => { let _ = wait_ms(1) })) // expect: another, waited
+  print(order(() => { let _ = wait_turns(1) })) // expect: another, waited
+  print(order(() => { let _ = wait_for_call(1) })) // expect: another, waited
+  print(order(() => { let _ = blocking_wait_ms(1) })) // expect: another, waited
+
+  // In a `defer` it isn't told of a cancel, and in an `update` nothing else runs.
+  let notes = Atom.new("")
+  print("${stops(() => {
+    defer notes.set("${wait_ms(1)} ${wait_turns(1)} ${wait_for_call(1)}")
+    let _ = wait_ms(60000)
+  })} ${notes.get()}") // expect: true true true true
+  print(order(() => notes.update(_ => "${wait_ms(1)} ${wait_turns(1)} ${wait_for_call(1)}"))) // expect: waited, another
+  print(notes.get()) // expect: true true true
+  let held = catchPanic(() => notes.update(_ => "${ends_read(near, 1, -1)}"))
+  print((held.err()?.message ?? "").split(":")[0]) // expect: what's given to `update` can't give way
+
+  print(released(anyway: false)) // expect: 7 stopped, 0 left, 0 told as they were freed
+  print(released(anyway: true)) // expect: 7 stopped, 0 left, 0 told as they were freed
+  // And without a cancel they're what they always are.
+  let (size, left, thing) = size_beside(1, anyway: false)
+  print("${size} ${left ?? ""} ${thing.isSome()} ${thing_maybe(1, anyway: false).isSome()}") // expect: 7 left true true
+  let (text, beside, _) = text_beside(1, anyway: false)
+  print("${text}, ${beside ?? ""}, ${text_after(1, anyway: false)}, ${bytes_after(1, anyway: false).length}, ${size_after(1, anyway: false)}") // expect: some text, left, some text, 3, 7
+  ends_close(near)
+  ends_close(far)
+}

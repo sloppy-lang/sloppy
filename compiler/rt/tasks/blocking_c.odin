@@ -4,7 +4,7 @@ import "base:intrinsics"
 
 // C functions marked `blocking`.
 
-@(private = "file", thread_local = "localexec")
+@(private, thread_local = "localexec")
 blocking_now: ^Blocking_Call // the one this thread is in
 
 // For C that a `blocking fn` calls: whether the task that's waiting for it has been cancelled, so it may as well stop. Elsewhere it's false.

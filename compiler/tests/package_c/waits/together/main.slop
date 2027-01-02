@@ -1,0 +1,12 @@
+import nap { napped }
+
+// The long nap holds up no other task, and is over once it's cancelled.
+fn main() {
+  scope s {
+    s.spawn(() => print(napped(60000)))
+    s.spawn(() => {
+      print(napped(2))
+      s.cancel()
+    })
+  }
+}

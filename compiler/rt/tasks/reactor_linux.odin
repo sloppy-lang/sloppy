@@ -12,8 +12,30 @@ reactor_create :: proc "contextless" () {
 // with the epoch, as closing a descriptor ends this only once nobody else has it open. A program that's being started has a copy of each until it's running.
 @(private)
 reactor_add :: proc "contextless" (fd: i32, epoch: u64) -> bool {
-	event := libc.epoll_event{events = {.IN, .OUT, .RDHUP, .ET}, data = {u64 = u64(u32(fd)) | epoch << 32}}
-	return libc.epoll_ctl(scheduler.reactor_fd, libc.EPOLL_CTL_ADD, libc.FD(fd), &event) == .OK
+	if control(libc.EPOLL_CTL_ADD, fd, {.IN, .OUT, .RDHUP, .ET}, epoch) do return true
+	return libc.errno() == .EEXIST && reactor_again(fd, epoch) // C has waited on it by `reactor_once`
+}
+
+// Has the reactor say again how it is now with one that was added. False if that one's been closed, whatever has its number now.
+@(private)
+reactor_again :: proc "contextless" (fd: i32, epoch: u64) -> bool {
+	return control(libc.EPOLL_CTL_MOD, fd, {.IN, .OUT, .RDHUP, .ET}, epoch)
+}
+
+// For a single change, which can be one that's there already. After it the reactor says no more of the descriptor, so nothing has to tell it that it's closed.
+// One that was waited on like this before is still in there, unless it was closed since.
+@(private)
+reactor_once :: proc "contextless" (fd: i32, reading, writing: bool, epoch: u64) -> bool {
+	events := libc.Epoll_Events{.ONESHOT}
+	if reading do events += {.IN, .RDHUP}
+	if writing do events += {.OUT}
+	return control(libc.EPOLL_CTL_MOD, fd, events, epoch) || libc.errno() == .ENOENT && control(libc.EPOLL_CTL_ADD, fd, events, epoch)
+}
+
+@(private = "file")
+control :: proc "contextless" (what: i32, fd: i32, events: libc.Epoll_Events, epoch: u64) -> bool {
+	event := libc.epoll_event{events = events, data = {u64 = u64(u32(fd)) | epoch << 32}}
+	return libc.epoll_ctl(scheduler.reactor_fd, what, libc.FD(fd), &event) == .OK
 }
 
 @(private)

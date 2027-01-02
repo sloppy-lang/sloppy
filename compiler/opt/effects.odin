@@ -48,7 +48,7 @@ KNOWN_FUNCTIONS := []Known_Function{
 	{"sl_retain_slow", {.Reads_Memory, .Counts}, 0xb1af6aa4},
 	// One less. With the last of an object goes what it holds, and what closes that can be a package's own C, or can wait. So it may do anything but start to
 	// unwind: a panic there ends the program, and a cancel is noticed at a wait after it. The number is made of what sees to that.
-	{"lab_release", QUIET, 0xb0a8b4d7},
+	{"lab_release", QUIET, 0x0c9b8d6e},
 
 	// They read what's in the strings that they're lent, or in the reader.
 	{"sl_string_eq", {.Reads_Memory}, 0xbeb3ab45},
@@ -88,12 +88,12 @@ KNOWN_FUNCTIONS := []Known_Function{
 	{"sl_string_trim", {.Reads_Memory, .Runtime, .Fresh}, 0xab09eb03},
 	{"sl_string_trim_ends", {.Reads_Memory, .Runtime, .Fresh}, 0x35ade31c},
 	// This does so where it fails too.
-	{"sl_string_slice", FAILS + {.Fresh}, 0x20f40e9e},
-	{"sl_string_byte_at", FAILS, 0x8daf280d},
-	{"sl_string_char_at", FAILS, 0xb80997cf},
-	{"sl_index_unfit", FAILS, 0xaa6810ef},
-	{"sl_bytes_index_unfit", FAILS, 0x69490063},
-	{"sl_float_unfit", FAILS, 0x40e4c55b},
+	{"sl_string_slice", FAILS + {.Fresh}, 0x1d95f8d2},
+	{"sl_string_byte_at", FAILS, 0xc5089471},
+	{"sl_string_char_at", FAILS, 0x8b6db3fb},
+	{"sl_index_unfit", FAILS, 0xe7191d17},
+	{"sl_bytes_index_unfit", FAILS, 0x848c26bb},
+	{"sl_float_unfit", FAILS, 0x86b6f523},
 	// These end what they take the text from, by a 0 after it or by taking it away, and then make a new string of it.
 	{"sl_b_finish", QUIET + {.Fresh}, 0xb3e19bdd},
 	{"sl_json_take", QUIET + {.Fresh}, 0x1fa014aa},

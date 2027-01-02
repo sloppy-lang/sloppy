@@ -69,6 +69,21 @@ sim_set_now :: proc "contextless" (now: u64) {
 	core.sl_clock_hold(SIM_STARTS_AT + i64(sim.now - sim.began))
 }
 
+// What a simulated test's task waits on has to be a socket of the test's own, as nothing else is ready at the same time for the same seed.
+@(private)
+sim_waits_on :: proc "contextless" (fd: i32) {
+	NOT_MADE_HERE :: "a simulated test can only wait on a socket of its own, and not on a pipe, another process or a descriptor it was handed: " +
+		"make it a `test` without `sim`"
+	if !sim_made(fd) do die(NOT_MADE_HERE)
+	sim.sockets = true
+}
+
+// C holds the thread for so long, which takes no time. What's due by then comes after it, as it would.
+@(private)
+sim_hold :: proc "contextless" (ns: i64) {
+	sim_set_now(sim.now + u64(max(ns, 0)))
+}
+
 // Takes one of the tasks that can run, whichever the seed says.
 @(private = "file")
 sim_take :: proc "contextless" () -> ^Task {
@@ -121,7 +136,7 @@ sim_schedule_next :: proc "contextless" (finishing: bool) {
 	}
 }
 
-@(private = "file", cold)
+@(private, cold)
 sim_stuck :: proc "contextless" () -> ! {
 	why: [160]u8 = ---
 	libc.snprintf(raw_data(why[:]), len(why), "deadlock in a simulated test, with seed %llu: every task is waiting, and nothing can wake them", sim.seed)

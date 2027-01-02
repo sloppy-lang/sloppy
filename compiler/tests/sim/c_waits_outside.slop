@@ -1,0 +1,12 @@
+link "../run/support/c_waits.c"
+
+extern "../run/support/c_waits.h" checked {
+  fn ends_open(): i32
+  fn ends_read(end: i32, count: int, ms: int): int
+}
+
+// What comes over a socket that C made comes in the system's own time, so a simulated test can't wait for it.
+sim test "a socket of C's own is refused" {
+  let n = ends_read(ends_open(), 1, 1000)
+  print("${n}")
+}

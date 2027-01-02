@@ -27,6 +27,7 @@ what_the_runtime_exports_is_the_programs :: proc(t: ^testing.T) {
 		{"define extern_weak i1 @sl_cancelled() #3 {", "define weak dso_local i1 @sl_cancelled() #3 {"},
 		{"define dso_local void @sl_cleanup(ptr %0) #3 {", "define dso_local void @sl_cleanup(ptr %0) #3 {"},
 		{"define dllexport ptr @__tsan_default_suppressions() #3 {", "define dso_local ptr @__tsan_default_suppressions() #3 {"},
+		{"define dllexport i1 @__wrap_sl_wait_turn() #3 {", "define dso_local i1 @__wrap_sl_wait_turn() #3 {"},
 		{"@sl_where = dllexport global ptr null, align 8", "@sl_where = dso_local global ptr null, align 8"},
 		{"@sl_unwinding = internal thread_local(initialexec) global i8 0", "@sl_unwinding = dso_local thread_local(initialexec) global i8 0"},
 		// A thread's variable that only the runtime uses isn't called `sl_*`, and no other variable of its own is.

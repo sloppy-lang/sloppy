@@ -1,0 +1,36 @@
+import std/resilience { withTimeout }
+import std/tasks { Atom }
+
+link "../run/support/c_waits.c"
+
+extern "../run/support/c_waits.h" checked {
+  fn wait_ms(ms: int): bool
+  fn waited_ms(ms: int): int
+  blocking fn blocking_wait_ms(ms: int): int
+}
+
+let hour = 3600000
+
+sim test "what C waits for is on the test's clock" {
+  assert waited_ms(hour) == hour
+  // Where the thread waits, nothing else moves the clock.
+  assert blocking_wait_ms(hour) == hour
+  let held = Atom.new(0)
+  held.update(_ => waited_ms(hour))
+  assert held.get() == hour
+
+  let order = Atom.new([])
+  scope s {
+    s.spawn(() => {
+      let _ = wait_ms(hour)
+      order.update(o => o.concat(["C"]))
+    })
+    s.spawn(() => {
+      sleep(Duration.minutes(59))
+      order.update(o => o.concat(["another"]))
+    })
+  }
+  assert order.get().join(", ") == "another, C"
+  assert withTimeout(Duration.minutes(59), () => wait_ms(hour)).isErr()
+  print("waited for hours")
+}

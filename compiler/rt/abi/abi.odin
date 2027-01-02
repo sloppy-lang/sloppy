@@ -178,3 +178,7 @@ Cancel :: struct($Run: typeid) {
 }
 
 Fd_Wait :: enum i32 { Ready, Timeout, Cancelled }
+
+// What `sl_wait_fd` waits for, and whether it does so in a cancelled task too.
+Fd_For :: enum u8 { Read, Write, Anyway }
+Fd_Fors :: bit_set[Fd_For; i32]

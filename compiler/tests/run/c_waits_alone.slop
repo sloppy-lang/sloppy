@@ -1,0 +1,45 @@
+// In a program without tasks, C that waits by sloppy.h's functions holds the thread, and hears the same as it does in `c_waits.slop`. It's never told to stop.
+link "support/c_waits.c"
+
+extern "support/c_waits.h" checked {
+  type Thing drops thing_free
+  fn ends_open(): i32
+  fn ends_other(end: i32): i32
+  fn ends_close(end: i32)
+  fn ends_read(end: i32, count: int, ms: int): int
+  fn ends_write(end: i32, count: int): int
+  fn ends_either(end: i32, ms: int): i32
+  fn wait_ms(ms: int): bool
+  fn wait_turns(count: int): bool
+  fn wait_for_call(ms: int): bool
+  fn waited_ms(ms: int): int
+  fn thing_after(ms: int, anyway: bool): Thing
+  fn thing_free(thing: Thing)
+  fn frees_told(): int
+}
+
+fn main() {
+  let near = ends_open()
+  let far = ends_other(near)
+  print("${ends_read(near, 1, 5)} ${ends_write(near, 10)} ${ends_read(far, 10, -1)}") // expect: 0 10 10
+
+  print("${ends_either(near, 1000)}") // expect: 2
+  let _ = ends_write(far, 1)
+  print("${ends_either(near, 1000)} ${ends_read(near, 1, 0)} ${ends_read(far, 2, 0)}") // expect: 3 1 2
+
+  // C closes it, and the next one has its number. What's left to read when the other end hangs up is still read.
+  ends_close(near)
+  ends_close(far)
+  let next = ends_open()
+  print("${next == near} ${ends_read(next, 1, 1)}") // expect: true 0
+  let _ = ends_write(ends_other(next), 7)
+  ends_close(ends_other(next))
+  print("${ends_read(next, 100, -1)}") // expect: 7
+  ends_close(next)
+  print("${ends_either(-1, 60000)} ${ends_either(1000, 60000)}") // expect: 0 0
+
+  print("${wait_ms(1)} ${wait_turns(3)} ${wait_for_call(1)}") // expect: true true true
+  print("${waited_ms(5) >= 5} ${waited_ms(-1) < 1000}") // expect: true true
+  let _ = thing_after(1, anyway: false)
+  print("${frees_told()}") // expect: 0
+}

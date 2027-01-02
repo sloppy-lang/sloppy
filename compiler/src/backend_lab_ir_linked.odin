@@ -9,6 +9,11 @@ import "core:strings"
 // package can have its TLS in a file of its own, and a program that only uses the rest doesn't link OpenSSL. It's decided here, by object and not by the
 // linker, from what preparing the C found each defines and needs.
 
+// What C calls to wait. In a program with tasks the linker makes each call of one in C a call of the scheduler's own, `__wrap_sl_wait_ns` and the like in
+// rt/tasks/waiting.odin. So only the task waits, and the program has no more of that than its C calls. `the_scheduler_waits_for_c` holds the list to the
+// runtime.
+C_WAITS_BY :: [?]string{"sl_wait_turn", "sl_wait_ns", "sl_wait_fd", "sl_wait_call"}
+
 // An object made from a package's C, and what decides whether a program has it: objects.txt, which `kit_object_facts` reads from it.
 Lab_IR_Object :: struct {
 	name, path: string,

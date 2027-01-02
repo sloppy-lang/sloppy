@@ -381,12 +381,13 @@ when ODIN_OS == .Linux {
 	SOCK_CLOEXEC :: 0o2000000
 
 	Epoll_Event_Bits :: enum u32 {
-		IN    = 0,
-		OUT   = 2,
-		ERR   = 3,
-		HUP   = 4,
-		RDHUP = 13,
-		ET    = 31,
+		IN      = 0,
+		OUT     = 2,
+		ERR     = 3,
+		HUP     = 4,
+		RDHUP   = 13,
+		ONESHOT = 30,
+		ET      = 31,
 	}
 	Epoll_Events :: bit_set[Epoll_Event_Bits;u32]
 	epoll_data :: struct #raw_union {

@@ -4,7 +4,7 @@
 # the same seeds give the same runs, that a test nothing can wake stops and says why, and so does one that starts another process. And its network: lines over a socket
 # between two tasks, and an HTTP server with its clients, where every request gets its answer however the bytes were cut up. Under ASan and UBSan too, as a seed switches stacks
 # in an order no ordinary test does. A health route's checks, and gRPC's health service's, run once for callers at once. Also a client that a scope's `onEnd` closes, whose tasks sleep until then, and a fixture whose scope ends as soon as its
-# last task does.
+# last task does. And C that waits by sloppy.h's functions, on the test's clock, and not on a socket of its own.
 set -u
 guard_seconds=300
 . "$(dirname "$0")/../guard.sh"
@@ -135,6 +135,13 @@ is "a hundred Checks at once ran the checks once, on each seed" 100 "$(grep -c '
 is "and twenty watchers for 11 s ran them 11 times, on each seed" 100 "$(grep -c '^20 heard, ran 11$' "$work/grpc_health.out")"
 is "and a caller whose deadline is 2 ms, against a check of 5 ms, for 2.5 s ran them 3 times, on each seed" 100 "$(grep -c '^125 calls, ran 3$' "$work/grpc_health.out")"
 is "with nothing for a sanitizer to say" "" "$(grep -E 'AddressSanitizer|LeakSanitizer|runtime error' "$work/grpc_health.err")"
+
+build/sloppy test --sanitize tests/sim/c_waits.slop >"$work/c_waits.out" 2>"$work/c_waits.err"
+is "C that waits for hours does so on the test's clock, on each seed" "1 passed, 0 failed 100" "$(tail -1 "$work/c_waits.out") $(grep -c '^waited for hours$' "$work/c_waits.out")"
+is "with nothing for a sanitizer to say" "" "$(cat "$work/c_waits.err")"
+said=$(build/sloppy test tests/sim/c_waits_outside.slop 2>&1)
+is "C that waits on a socket of its own stops" 101 $?
+is "and what to do about it is said" "sloppy: a simulated test can only wait on a socket of its own, and not on a pipe, another process or a descriptor it was handed: make it a \`test\` without \`sim\`" "$said"
 
 if said=$(build/sloppy test tests/sim/process.slop 2>&1); then fail "another process in a simulated test went ahead"; else pass "another process in a simulated test is refused"; fi
 case $said in

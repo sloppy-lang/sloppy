@@ -701,6 +701,45 @@ SlString *sl_bytes_adopt(SlBytes made, const char *where, const char *fn); /* th
  */
 bool sl_cancelled(void);
 
+/*
+ * For C that waits, such as for a socket or a timer. While a task waits in one of these, the program's other tasks run. In a program without tasks, the thread
+ * waits.
+ *
+ *     while ((n = recv(fd, into, size, 0)) < 0 && errno == EAGAIN) {
+ *         if (sl_wait_fd(fd, SL_TO_READ, -1) == SL_CANCELLED) return -1;
+ *     }
+ *
+ * This reads from a non-blocking socket, and waits until something arrives. If the task is cancelled before that, the wait ends early.
+ *
+ * Each function says whether the task was cancelled. If it was, clean up and return. The task stops when your function returns, and what your function returned
+ * is released. Hold no lock while you wait, because another task can call the same C.
+ *
+ * A `blocking fn` doesn't need these, because its C doesn't hold up the other tasks. There, `sl_cancelled` says whether the task was cancelled.
+ *
+ * - Inside a `defer`, and in the function that `drops` names, a task isn't cancelled until the cleanup is done.
+ * - In a `blocking` call, on a thread that C started and inside an `Atom`'s `update`, the thread waits, and a cancel doesn't end the wait.
+ * - Inside an `update`, `sl_wait_fd` panics, because what it waits for can depend on another task.
+ */
+bool sl_wait_turn(void); /* Lets the other tasks run. In a long computation, call it about once a millisecond. Returns false if the task was cancelled. */
+bool sl_wait_ns(int64_t ns); /* Waits for `ns` nanoseconds. Returns false if the task was cancelled. */
+typedef enum SlWaited { SL_READY, SL_TIMED_OUT, SL_CANCELLED } SlWaited;
+enum { SL_TO_READ = 1, SL_TO_WRITE = 2, SL_ANYWAY = 4 };
+/*
+ * Waits until `fd` can be read or written, for at most `ns` nanoseconds. If `ns` is negative, there's no limit. `what` is SL_TO_READ or SL_TO_WRITE, or
+ * `SL_TO_READ | SL_TO_WRITE` to wait for the first of the two. Add SL_ANYWAY to keep waiting when the task is cancelled, for what C has to finish first.
+ *
+ * Make `fd` non-blocking, because SL_READY can come too soon. If `recv` still fails with EAGAIN then, wait again. A descriptor that can't be waited for, such as
+ * a file, a closed one or -1, is SL_READY at once. Your next call on it says what's wrong, if anything is.
+ *
+ * One task can wait to read while another waits to write. If two tasks wait to read from the same descriptor, or to write to it, the second one panics.
+ */
+SlWaited sl_wait_fd(int fd, int what, int64_t ns);
+/* Runs `call(arg)` and waits until it returns. Use it for a call that blocks, such as `fsync`. It can run on another thread, and it always runs to its end,
+ * even if the task is cancelled. Returns false if the task was cancelled. */
+bool sl_wait_call(void (*call)(void *), void *arg);
+/* The time in nanoseconds, on the clock that these wait by. Use it to measure how long something takes. In a simulated test it's the test's clock. */
+uint64_t sl_now_ns(void);
+
 /* The first byte from `p` that can't be in an HTTP field's value, or `end`: a control character other than a tab, or DEL. */
 const unsigned char *sl_field_unsafe_at(const unsigned char *p, const unsigned char *end);
 

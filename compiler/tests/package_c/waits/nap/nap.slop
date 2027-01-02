@@ -1,0 +1,7 @@
+link "nap.c"
+
+extern "nap.h" checked {
+  fn nap(ms: int): bool
+}
+
+pub fn napped(ms: int): string { return "${ms} ms: ${nap(ms)}" }

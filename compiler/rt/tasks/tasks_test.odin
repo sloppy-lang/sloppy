@@ -3,8 +3,10 @@ package tasks
 
 import "base:intrinsics"
 import "core:sync"
+import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:thread"
 
 import "../abi"
 import "../core"
@@ -637,6 +639,307 @@ who_has_hung_up_is_not_waited_for :: proc(t: ^testing.T) {
 	libc.close(ends[1])
 	for _ in 0 ..< 3 do testing.expect_value(t, sl_fd_wait(reader, false, sl_deadline_ns(NEVER / 120)), abi.Fd_Wait.Ready)
 	sl_fd_forget(reader)
+}
+
+// How C waits on a descriptor here, and how it does in a program without tasks, where the thread waits. Both tell it the same.
+@(private = "file")
+C_WAITS := [2]proc "c" (fd: i32, what: abi.Fd_Fors, ns: i64) -> abi.Fd_Wait{wait_fd, core.sl_wait_fd}
+
+// Two ends, each of which can be read and written, and neither of which waits.
+@(private = "file")
+socket_pair :: proc(t: ^testing.T) -> (ends: [2]libc.FD, made: bool) {
+	if !testing.expect_value(t, posix.socketpair(.UNIX, .STREAM, .IP, &ends), libc.result.OK) do return
+	for end in ends do libc.fcntl(end, .SETFL, libc.O_Flags{.NONBLOCK})
+	return ends, true
+}
+
+// As much as the other end has room for.
+@(private = "file")
+fill :: proc "contextless" (fd: libc.FD) {
+	some: [4096]u8
+	for libc.write(fd, raw_data(some[:]), len(some)) > 0 {}
+}
+
+@(private = "file")
+empty :: proc "contextless" (fd: libc.FD) -> (had: int) {
+	some: [4096]u8
+	for {
+		n := libc.read(fd, raw_data(some[:]), len(some))
+		if n <= 0 do return
+		had += n
+	}
+}
+
+@(test)
+c_hears_how_a_descriptor_is_now :: proc(t: ^testing.T) {
+	begin(t)
+	for waits in C_WAITS {
+		ends := socket_pair(t) or_break
+		here := i32(ends[0])
+		testing.expect_value(t, waits(here, {.Read}, SOON), abi.Fd_Wait.Timeout)
+		testing.expect_value(t, waits(here, {.Write}, -1), abi.Fd_Wait.Ready)
+		testing.expect_value(t, waits(here, {.Read, .Write}, -1), abi.Fd_Wait.Ready)
+		libc.write(ends[1], raw_data(string("ab")), 2)
+		for _ in 0 ..< 2 { // it left some of it the first time
+			byte: u8
+			testing.expect_value(t, waits(here, {.Read}, -1), abi.Fd_Wait.Ready)
+			testing.expect_value(t, libc.read(ends[0], &byte, 1), 1)
+		}
+		testing.expect_value(t, waits(here, {.Read}, 0), abi.Fd_Wait.Timeout)
+
+		// For both sides, whichever comes first.
+		fill(ends[0])
+		testing.expect_value(t, waits(here, {.Read, .Write}, SOON), abi.Fd_Wait.Timeout)
+		libc.write(ends[1], raw_data(string("ab")), 2)
+		testing.expect_value(t, waits(here, {.Read, .Write}, -1), abi.Fd_Wait.Ready)
+		empty(ends[0])
+		testing.expect_value(t, waits(here, {.Read, .Write}, SOON), abi.Fd_Wait.Timeout)
+		empty(ends[1])
+		testing.expect_value(t, waits(here, {.Read, .Write}, -1), abi.Fd_Wait.Ready)
+
+		// The other end has hung up, and what it had sent is still there.
+		libc.write(ends[1], raw_data(string("ab")), 2)
+		libc.close(ends[1])
+		for left in ([?]int{1, 1, 0, 0}) {
+			byte: u8
+			testing.expect_value(t, waits(here, {.Read}, -1), abi.Fd_Wait.Ready)
+			testing.expect_value(t, libc.read(ends[0], &byte, 1), left)
+		}
+		testing.expect_value(t, waits(here, {.Write}, -1), abi.Fd_Wait.Ready)
+		libc.close(ends[0])
+	}
+}
+
+// C's next call says what's wrong with it, or that nothing is.
+@(test)
+c_does_not_wait_for_what_has_nothing_to_wait_for :: proc(t: ^testing.T) {
+	begin(t)
+	NOT_OPEN :: 1000 // more than the tests have at once. One that was closed here can be another test's by now
+	file := posix.open("/proc/self/exe" when ODIN_OS == .Linux else "/bin/sh", {})
+	defer posix.close(file)
+	known := len(scheduler.fds)
+	for waits in C_WAITS do for fd in ([?]i32{-1, NOT_OPEN, max(i32), i32(file)}) do for ns in ([?]i64{-1, 0, NEVER}) {
+		testing.expect_value(t, waits(fd, {.Read}, ns), abi.Fd_Wait.Ready)
+	}
+	testing.expect_value(t, len(scheduler.fds), known) // the largest number there is would have made it as large
+}
+
+// C says nothing when it closes one, and another has its number at once. What was said of the first isn't about that, while another process still has a copy
+// of it.
+@(test)
+c_may_close_what_it_waited_on :: proc(t: ^testing.T) {
+	begin(t)
+	for waits in C_WAITS do for registered in ([2]bool{false, true}) {
+		old := socket_pair(t) or_break
+		next := socket_pair(t) or_break
+		fd := i32(old[0])
+		if registered do sl_fd_register(fd) // as one that std's C had waited on, and that C closed itself
+		testing.expect_value(t, waits(fd, {.Read}, SOON), abi.Fd_Wait.Timeout)
+		copied := libc.dup(old[0])
+		libc.dup2(next[0], old[0]) // which closes it, before another thread can have its number
+		libc.close(old[1])
+		testing.expect_value(t, waits(fd, {.Read}, SOON), abi.Fd_Wait.Timeout)
+		libc.write(next[1], raw_data(string("x")), 1)
+		testing.expect_value(t, waits(fd, {.Read}, -1), abi.Fd_Wait.Ready)
+		if registered do sl_fd_forget(fd)
+		for end in ([?]libc.FD{old[0], copied, next[0], next[1]}) do libc.close(end)
+	}
+}
+
+// What std's C registers once and C waits on each time can be the same one, in either order.
+@(test)
+c_waits_on_what_is_registered :: proc(t: ^testing.T) {
+	begin(t)
+	ends := socket_pair(t) or_else {}
+	defer for end in ends do libc.close(end)
+	here := i32(ends[0])
+	testing.expect_value(t, wait_fd(here, {.Read}, SOON), abi.Fd_Wait.Timeout)
+	sl_fd_register(here)
+	testing.expect_value(t, sl_fd_wait(here, false, sl_deadline_ns(SOON)), abi.Fd_Wait.Timeout)
+	libc.write(ends[1], raw_data(string("ab")), 2)
+	testing.expect_value(t, sl_fd_wait(here, false, 0), abi.Fd_Wait.Ready)
+	for _ in 0 ..< 2 { // the reactor only says once that it changed
+		byte: u8
+		testing.expect_value(t, wait_fd(here, {.Read}, -1), abi.Fd_Wait.Ready)
+		libc.read(ends[0], &byte, 1)
+	}
+	testing.expect_value(t, wait_fd(here, {.Read}, SOON), abi.Fd_Wait.Timeout)
+	s := sl_scope_new()
+	spawn(s, {fd = i32(ends[1]), does = proc "contextless" (w: ^Work) {libc.write(libc.FD(w.fd), raw_data(string("x")), 1)}})
+	testing.expect_value(t, sl_fd_wait(here, false, 0), abi.Fd_Wait.Ready)
+	end(s)
+	sl_fd_forget(here)
+	testing.expect_value(t, wait_fd(here, {.Read}, -1), abi.Fd_Wait.Ready) // still there
+}
+
+// One reads while another writes more than there's room for. Then the one that reads gives up while the other waits, and is stopped while it does.
+@(test)
+two_tasks_wait_on_both_sides_for_c :: proc(t: ^testing.T) {
+	begin(t)
+	ends := socket_pair(t) or_else {}
+	defer for end in ends do libc.close(end)
+	said: Said
+	limit: i64
+	waits :: proc "contextless" (w: ^Work) {
+		side: abi.Fd_Fors = w.n == 'r' ? {.Read} : {.Write}
+		waited := wait_fd(w.fd, side, (^i64)(w.data)^ if w.n == 'r' else -1)
+		say(w.said, u8(w.n))
+		say(w.said, waited == .Ready ? '.' : waited == .Timeout ? 't' : 'c')
+	}
+	for limit_now in ([?]i64{-1, SOON, NEVER}) {
+		limit = limit_now
+		said = {}
+		fill(ends[0])
+		s, stopped := sl_scope_new(), sl_scope_new()
+		for name in "rw" do spawn(limit == NEVER && name == 'r' ? stopped : s, {said = &said, n = int(name), fd = i32(ends[0]), data = &limit, does = waits})
+		sl_yield()
+		switch limit {
+		case -1: libc.write(ends[1], raw_data(string("x")), 1)
+		case SOON: for said.count == 0 do sl_sleep_ns(SOON / 20)
+		case NEVER: sl_scope_cancel(stopped)
+		}
+		end(stopped)
+		for said.count == 0 do sl_yield()
+		testing.expect_value(t, text(&said), limit == -1 ? "r." : limit == SOON ? "rt" : "rc")
+		if limit != -1 do libc.write(ends[1], raw_data(string("x")), 1) // nobody waits for it any more
+		for _ in 0 ..< 3 do sl_sleep_ns(SOON / 20)
+		testing.expect_value(t, said.count, 2) // the other goes on waiting
+		empty(ends[1])
+		end(s)
+		testing.expect_value(t, text(&said)[2:], "w.")
+		empty(ends[0])
+		testing.expect(t, !fd_known(i32(ends[0])).registered) // and nothing's kept of it
+	}
+}
+
+// The second would take the first's place. It hears what's wrong, and C gets to clean up.
+@(test)
+two_tasks_do_not_wait_on_one_side_for_c :: proc(t: ^testing.T) {
+	begin(t)
+	ends := socket_pair(t) or_else {}
+	defer for end in ends do libc.close(end)
+	said: Said
+	s := sl_scope_new()
+	spawn(s, {said = &said, fd = i32(ends[0]), does = proc "contextless" (w: ^Work) {
+		say(w.said, wait_fd(w.fd, {.Read}, NEVER) == .Ready ? 'r' : '!')
+	}})
+	sl_yield()
+	testing.expect_value(t, wait_fd(i32(ends[0]), {.Read, .Write}, NEVER), abi.Fd_Wait.Cancelled)
+	testing.expect_value(t, sl_unwinding, abi.Unwinding.Panic)
+	testing.expect_value(t, wait_ns(NEVER), false) // and it isn't held up by whatever else it waits for
+	why := sl_take_panic()
+	defer core.release(why)
+	testing.expectf(t, strings.has_prefix(core.text_of(why), "two tasks are waiting to read from descriptor"), "%s", core.text_of(why))
+	libc.write(ends[1], raw_data(string("x")), 1)
+	end(s)
+	testing.expect_value(t, text(&said), "r")
+}
+
+@(test)
+others_run_while_c_waits :: proc(t: ^testing.T) {
+	begin(t)
+	sync.guard(&on_the_pool)
+	said: Said
+	waits := [?]proc "contextless" (w: ^Work) {
+		proc "contextless" (w: ^Work) {w.n = int(wait_turn())},
+		proc "contextless" (w: ^Work) {w.n = int(wait_ns(SOON / 20))},
+		proc "contextless" (w: ^Work) {w.n = int(wait_call(proc "c" (arg: rawptr) {libc.nanosleep(&libc.timespec{0, SOON / 20}, nil)}, nil))},
+	}
+	for does in waits {
+		s := sl_scope_new()
+		waiting := work({said = &said, does = does})
+		defer core.release(waiting)
+		core.retain(waiting)
+		sl_scope_spawn(s, waiting)
+		spawn(s, {said = &said, data = waiting, does = proc "contextless" (w: ^Work) {say(w.said, (^Work)(w.data).n == 0 ? '.' : '!')}})
+		end(s)
+		testing.expect_value(t, (^Work)(waiting).n, 1)
+	}
+	testing.expect_value(t, text(&said), "...")
+}
+
+// It's told so once it's cancelled, and can still finish what it has to. So can the function that `drops` names, which isn't told.
+@(test)
+c_is_told_that_its_task_was_cancelled :: proc(t: ^testing.T) {
+	begin(t)
+	sync.guard(&on_the_pool)
+	ends := socket_pair(t) or_else {}
+	defer for end in ends do libc.close(end)
+	said: Said
+	s := sl_scope_new()
+	spawn(s, {said = &said, fd = i32(ends[0]), does = proc "contextless" (w: ^Work) {
+		for _ in 0 ..< 2 do say(w.said, wait_fd(w.fd, {.Read}, NEVER) == .Cancelled ? 'c' : '!')
+		say(w.said, wait_ns(NEVER) || wait_turn() ? '!' : 'c')
+		say(w.said, wait_call(proc "c" (arg: rawptr) {say((^Said)(arg), 'm')}, w.said) ? '!' : 'c') // made all the same
+		say(w.said, wait_fd(w.fd, {.Read, .Anyway}, SOON / 20) == .Timeout ? 't' : '!')
+		say(w.said, wait_fd(w.fd, {.Read, .Anyway}, -1) == .Ready ? 'r' : '!')
+		say(w.said, sl_unwinding == .Cancel ? 's' : '!')
+		core.sl_draining = true
+		byte: u8
+		libc.read(libc.FD(w.fd), &byte, 1)
+		say(w.said, wait_fd(w.fd, {.Read}, SOON / 20) == .Timeout ? 't' : '!')
+		say(w.said, wait_ns(SOON / 20) && wait_turn() && wait_call(nothing, nil) ? 'd' : '!')
+		core.sl_draining = false
+		say(w.said, wait_turn() ? '!' : 'c')
+	}})
+	sl_yield()
+	sl_scope_cancel(s)
+	for said.count < 6 do sl_sleep_ns(SOON / 20)
+	sl_sleep_ns(SOON / 20)
+	testing.expect_value(t, text(&said), "cccmct")
+	libc.write(ends[1], raw_data(string("x")), 1)
+	end(s)
+	testing.expect_value(t, text(&said), "cccmctrstdc")
+}
+
+// In what's given to `update` nothing else may run, so the thread waits. For a descriptor that can be for good, as what it waits for may be another task's to
+// do.
+@(test)
+c_holds_the_thread_in_an_update :: proc(t: ^testing.T) {
+	begin(t)
+	ends := socket_pair(t) or_else {}
+	defer for end in ends do libc.close(end)
+	said: Said
+	s := sl_scope_new()
+	spawn(s, {said = &said, does = proc "contextless" (w: ^Work) {say(w.said, '.')}})
+	in_update := work({said = &said, fd = i32(ends[0]), does = proc "contextless" (w: ^Work) {
+		say(w.said, wait_turn() && wait_ns(SOON / 20) && wait_call(nothing, nil) ? 'h' : '!')
+		say(w.said, wait_fd(w.fd, {.Read, .Anyway}, SOON / 20) == .Timeout ? 't' : '!')
+		say(w.said, wait_fd(w.fd, {.Read}, NEVER) == .Cancelled ? 'c' : '!')
+	}})
+	defer core.release(in_update)
+	sl_hold_still(in_update)
+	testing.expect_value(t, sl_unwinding, abi.Unwinding.Panic)
+	core.release(sl_take_panic())
+	end(s)
+	testing.expect_value(t, text(&said), "htc.")
+}
+
+// A call on the pool, one that's made where its task is, and a thread that C started have no task that could give way.
+@(test)
+c_holds_the_thread_where_there_is_no_task :: proc(t: ^testing.T) {
+	begin(t)
+	sync.guard(&on_the_pool)
+	ends := socket_pair(t) or_else {}
+	defer for end in ends do libc.close(end)
+	waits :: proc "c" (arg: rawptr) {
+		w := (^Work)(arg)
+		going := wait_turn() && wait_ns(SOON / 20) && wait_call(nothing, nil)
+		w.n = int(going && wait_fd(w.fd, {.Read}, SOON / 20) == .Timeout && wait_fd(w.fd, {.Write}, -1) == .Ready)
+	}
+	for with_another in ([2]bool{false, true}) {
+		s := sl_scope_new()
+		if with_another do spawn(s, {does = proc "contextless" (w: ^Work) {sl_sleep_ns(SOON / 5)}})
+		sl_yield()
+		w := Work{fd = i32(ends[0])}
+		sl_blocking_extern(waits, &w)
+		testing.expect_value(t, w.n, 1)
+		end(s)
+	}
+	w := Work{fd = i32(ends[0])}
+	other := thread.create_and_start_with_poly_data(&w, proc(w: ^Work) {waits(w)})
+	thread.destroy(other) // which waits for it
+	testing.expect_value(t, w.n, 1)
 }
 
 @(test)

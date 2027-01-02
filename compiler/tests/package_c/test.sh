@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What a package's own C is compiled with: _GNU_SOURCE, as the program's is; what pkg-config says of any library the program links, though the package
 # with the C doesn't link it; and, in a build for a debugger, no optimisation and symbols, so a debugger steps into it. And that what a build kept of a
-# file's C for one of those isn't taken for the other.
+# file's C for one of those isn't taken for the other. Also what a program has of the functions that C waits by.
 set -u
 guard_seconds=300
 . "$(dirname "$0")/../guard.sh"
@@ -38,6 +38,38 @@ if pkg-config --exists libpq 2>/dev/null; then
 else
     skip "a header of a library the program links: pkg-config doesn't know libpq here"
 fi
+
+# C that waits by sloppy.h's functions. A program has the one that its C calls and no other, and the scheduler's own only if it has tasks. That's so however
+# the C is linked: compiled here, as an archive made ready, or as a library that the linker finds.
+waits_in() { nm "$work/program" | sed -nE 's/^.* ((__wrap_)?sl_wait_[a-z]+)$/\1/p' | sort | tr '\n' ' '; }
+cp -r tests/package_c/waits "$work/waits"
+linked_as() { # what the package links, then what to call that here
+    sed -i "s|^link .*|link \"$1\"|" "$work/waits/nap/nap.slop"
+    for how in "" --release; do
+        is "$2, ${how:-debug}: C that waits holds up no other task" "2 ms: true" "$(printed "$work/waits/together" $how)"
+        [ -n "$how" ] || is "$2: and the program has the scheduler's side of the one it calls" "__wrap_sl_wait_ns " "$(waits_in)"
+        is "$2, ${how:-debug}: and in a program without tasks it waits there" "2 ms: true" "$(printed "$work/waits/alone" $how)"
+        [ -n "$how" ] || is "$2: and the program has nothing of the scheduler's" "sl_wait_ns " "$(waits_in)"
+    done
+}
+linked_as nap.c "a C file"
+cc=$(command -v cc || command -v clang || command -v gcc)
+if [ -n "$cc" ] && command -v ar >/dev/null; then
+    $cc -O2 -Iruntime -c "$work/waits/nap/nap.c" -o "$work/nap.o" && ar rcs "$work/waits/nap/libnap.a" "$work/nap.o" || fail "the archive didn't build"
+    linked_as libnap.a "an archive"
+    if command -v pkg-config >/dev/null; then
+        printf 'Name: nap\nDescription: naps\nVersion: 1\nLibs: -L%s -lnap\n' "$work/waits/nap" >"$work/pkgconfig/nap.pc"
+        export PKG_CONFIG_PATH=$work/pkgconfig
+        linked_as pkg:nap "a library"
+        unset PKG_CONFIG_PATH
+    else
+        skip "a library that waits: there's no pkg-config"
+    fi
+else
+    skip "an archive that waits: there's no C compiler or \`ar\`"
+fi
+printed tests/run/blocking_extern.slop >/dev/null
+is "a program whose C doesn't call them has none of them" "" "$(waits_in)"
 
 if command -v gdb >/dev/null; then
     stopped() { # where a debugger stops in it, and what it's told there

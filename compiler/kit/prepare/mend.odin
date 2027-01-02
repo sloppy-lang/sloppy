@@ -9,7 +9,8 @@ import "core:strings"
 //
 // - A procedure or variable called `sl_*` is the whole program's, which is an executable, so nothing outside can take its place. Odin exports it as from a
 //   shared library, writes a weak procedure as `extern_weak`, which only a declaration can be, and won't export a thread's variable at all.
-// - So is one called `__tsan_default_*`, which the thread sanitizer asks for what it should do in this program.
+// - So is one called `__tsan_default_*`, which the thread sanitizer asks for what it should do in this program, and `__wrap_sl_*`, which a program with tasks
+//   is linked to have in the place of an `sl_*`.
 // - Everything else that's defined is this object's own. Odin gives helpers of its own, as `__divti3`, names that every object it makes has.
 // - A procedure has what clang says of C: it can be unwound through, as a trace after a panic does, and it touches a frame larger than a page one page at a
 //   time (`-fstack-clash-protection`), so it can't step over a guard page. The sanitizers read a stack by its frame pointers.
@@ -43,7 +44,7 @@ mend :: proc(text: string, way: Way, wasm: bool, left_alone: []string = nil) -> 
 				write(&out, "define ")
 				switch {
 				case how == "internal", how == "private": write(&out, before)
-				case strings.has_prefix(name, "@sl_"), strings.has_prefix(name, "@__tsan_default_"):
+				case strings.has_prefix(name, "@sl_"), strings.has_prefix(name, "@__tsan_default_"), strings.has_prefix(name, "@__wrap_sl_"):
 					if strings.has_suffix(how, "weak") do write(&out, "weak ")
 					write(&out, "dso_local ")
 					write(&out, type)

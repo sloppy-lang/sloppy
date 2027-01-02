@@ -1,0 +1,12 @@
+// What C asks to wait for is one of two things, or both. Anything else would be one thing in a program with tasks and another without, so it's refused.
+extern "support/c_waits_for.h" {
+  fn waits_for(what: cint)
+}
+
+fn main() {
+  waits_for(3)
+  print("for both") // expect: for both
+  waits_for(4) // expect-stderr: sl_wait_fd: panic: `what` is 4: pass SL_TO_READ, SL_TO_WRITE or both, with or without SL_ANYWAY
+  print("not reached")
+}
+// expect-exit: 101

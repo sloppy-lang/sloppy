@@ -26,16 +26,58 @@ reactor_create :: proc "contextless" () {
 	libc.fcntl(scheduler.reactor_fd, .SETFD, i32(libc.FD_CLOEXEC))
 }
 
-// Edge-triggered, which is what `Clear` is. A receipt comes back for each, so only the half that matters has to work: a listener has nothing to say about
-// writing. False if the reactor won't take it. Closing a descriptor ends this at once, whoever else has it open, so nothing has to say which it was.
+// Edge-triggered, which is what `Clear` is. Only the half that matters has to work: a listener has nothing to say about writing. False if the reactor won't
+// take it. Closing a descriptor ends this at once, whoever else has it open, so nothing has to say which it was.
 @(private)
 reactor_add :: proc "contextless" (fd: i32, _: u64) -> bool {
-	changes, results: [2]kqueue.KEvent
-	for filter, at in ([2]kqueue.Filter{.Read, .Write}) do changes[at] = {ident = uintptr(fd), filter = filter, flags = {.Add, .Clear, .Receipt}}
-	count := kevent(scheduler.reactor_fd, raw_data(changes[:]), 2, raw_data(results[:]), 2, nil)
-	if count < 0 do return false
-	for result in results[:count] do if result.filter == .Read && result.data != 0 do return false
-	return true
+	_, watched := watch_sides(fd, {.Read, .Write}, .Clear)
+	return .Read in watched
+}
+
+// Has the reactor say again how it is now with one that was added. False if that one's been closed, whatever has its number now.
+@(private)
+reactor_again :: proc "contextless" (fd: i32, _: u64) -> bool {
+	before, watched := watch_sides(fd, {.Read, .Write}, .Clear)
+	return .Read in before && .Read in watched
+}
+
+// For a single change on each of these sides, which can be one that's there already. After it the reactor says no more of that side, so nothing has to tell it
+// that the descriptor's closed.
+@(private)
+reactor_once :: proc "contextless" (fd: i32, reading, writing: bool, _: u64) -> bool {
+	// It would take a file, and then say nothing of one that's been read to its end.
+	info: libc.stat_t
+	if libc.fstat(libc.FD(fd), &info) == .OK && (libc.S_ISREG(info.st_mode) || libc.S_ISDIR(info.st_mode)) do return false
+	sides: bit_set[Side]
+	if reading do sides += {.Read}
+	if writing do sides += {.Write}
+	_, watched := watch_sides(fd, sides, .One_Shot)
+	return watched == sides
+}
+
+@(private = "file")
+Side :: enum { Read, Write }
+
+// Which of these sides it watched before, and which it watches now. What it watched goes first, as adding that again may not change whether it's for a single
+// change.
+@(private = "file")
+watch_sides :: proc "contextless" (fd: i32, sides: bit_set[Side], how: kqueue.Flag) -> (before, watched: bit_set[Side]) {
+	changes, results: [4]kqueue.KEvent
+	count: i32
+	for side in sides {
+		filter := side == .Read ? kqueue.Filter.Read : .Write
+		changes[count] = {ident = uintptr(fd), filter = filter, flags = {.Delete, .Receipt}}
+		changes[count + 1] = {ident = uintptr(fd), filter = filter, flags = {.Add, .Receipt, how}}
+		count += 2
+	}
+	// A receipt comes back for each, in order, with why it couldn't be done.
+	done := kevent(scheduler.reactor_fd, raw_data(changes[:]), count, raw_data(results[:]), count, nil)
+	for result, at in results[:max(done, 0)] do if result.data == 0 {
+		side := result.filter == .Read ? Side.Read : .Write
+		if at % 2 == 0 do before += {side}
+		else do watched += {side}
+	}
+	return
 }
 
 @(private)

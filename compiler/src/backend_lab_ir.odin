@@ -593,6 +593,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	append(&command, ..searched[:])
 	// What nothing uses goes, as every program is given the whole runtime. It takes `ld.lld` no time that shows.
 	append(&command, "--gc-sections")
+	if p.gen.tasks do for name in C_WAITS_BY do append(&command, aprintf("--wrap=%s", name))
 	// A release build without `-g` or a sanitizer is stripped: every library nothing is used from goes, and the symbols with it.
 	stripped := release && !lab_line_tables
 	if stripped do append(&command, "--strip-all")

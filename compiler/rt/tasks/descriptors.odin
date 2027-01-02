@@ -45,16 +45,16 @@ fd_wake :: proc "contextless" (t: ^Task) {
 	f := fd_state(t.wait_fd)
 	// The other side of `sl_fd_wait`: the descriptor still says this is who's waiting. If it was forgotten or registered again meanwhile, the slot is someone
 	// else's, and clearing it would lose them.
-	core.invariant(t.wait == .Descriptor && (t.wait_write ? f.writer : f.reader) == t)
-	if t.wait_write do f.writer = nil
-	else do f.reader = nil
+	core.invariant(t.wait == .Descriptor && (f.reader == t || f.writer == t))
+	if f.reader == t do f.reader = nil
+	if f.writer == t do f.writer = nil
 	scheduler.fd_waiters -= 1
 	if t.fd_deadline != 0 do deadline_remove(t)
 	t.fd_deadline = 0
 	make_runnable(t)
 }
 
-@(private = "file")
+@(private)
 next_epoch :: proc "contextless" () -> u64 {
 	@(static)
 	epochs: u64
@@ -64,12 +64,7 @@ next_epoch :: proc "contextless" () -> u64 {
 // Registers a non-blocking descriptor with the reactor.
 @(export)
 sl_fd_register :: proc "c" (fd: i32) {
-	when core.SIM do if sim.on {
-		NOT_MADE_HERE :: "a simulated test can only wait on a socket of its own, and not on a pipe, another process or a descriptor it was handed: " +
-			"make it a `test` without `sim`"
-		if !sim_made(fd) do die(NOT_MADE_HERE)
-		sim.sockets = true
-	}
+	when core.SIM do if sim.on do sim_waits_on(fd)
 	fd_add(fd, {registered = true, epoch = next_epoch()})
 }
 
@@ -169,11 +164,23 @@ sl_fd_wait :: proc "c" (fd: i32, write: bool, deadline: u64) -> abi.Fd_Wait {
 	}
 	// One task a side: a second would take the first's place, and nothing would ever wake the first.
 	waiting := write ? &f.writer : &f.reader
-	core.invariant(waiting^ == nil && t.fd_deadline == 0 && !t.runnable)
+	core.invariant(waiting^ == nil)
 	waiting^ = t
+	waited := fd_park(fd, deadline)
+	if waited != .Ready do return waited
+	f = fd_state(fd) // the table may have moved
+	if write do f.write_ready = false
+	else do f.read_ready = false
+	return .Ready
+}
+
+// Parks this task, which is already the one waiting on a side of `fd`, or on both.
+@(private)
+fd_park :: #force_inline proc "contextless" (fd: i32, deadline: u64) -> abi.Fd_Wait {
+	t := current_task
+	core.invariant(t.fd_deadline == 0 && !t.runnable)
 	t.wait = .Descriptor
 	t.wait_fd = fd
-	t.wait_write = write
 	t.timed_out = false
 	scheduler.fd_waiters += 1
 	if deadline != 0 {
@@ -182,11 +189,7 @@ sl_fd_wait :: proc "c" (fd: i32, write: bool, deadline: u64) -> abi.Fd_Wait {
 	}
 	schedule()
 	if cancel_due() do return .Cancelled
-	if t.timed_out do return .Timeout
-	f = fd_state(fd) // the table may have moved
-	if write do f.write_ready = false
-	else do f.read_ready = false
-	return .Ready
+	return t.timed_out ? .Timeout : .Ready
 }
 
 // `sl_fd_io_hook`'s, for what `fs` opens that isn't a file, such as a FIFO or a terminal. Its descriptor doesn't wait, and this task parks on the reactor until

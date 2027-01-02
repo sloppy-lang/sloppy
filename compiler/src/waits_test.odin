@@ -202,8 +202,14 @@ read_the_c :: proc(t: ^testing.T) -> (m: C_Mentions) {
 		}
 	}
 	read_the_runtime(t, &m)
+	// In a program with tasks, C's calls of these are of the scheduler's.
+	for name in C_WAITS_BY do (&m.of[name])[fmt.aprintf("%s%s", LINKED_IN_PLACE, name)] = true
 	return
 }
+
+// What the linker puts before the name that `--wrap` gives it, for the one that's called in its place.
+@(private = "file")
+LINKED_IN_PLACE :: "__wrap_"
 
 // Everything that can come to one of `queue`, by any way at all but through `past`, and what each comes to it by.
 @(private = "file")
@@ -308,6 +314,18 @@ the_runtime_has_what_its_headers_declare :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.has_prefix(m.home[name], "rt/"), "%s declares `%s`, and the runtime has none that C can name", file, name)
 	}
 	testing.expect(t, "sl_panic" in m.said && "sl_share_work" in m.said && "sl_io_socket" in m.said, "what the headers declare wasn't found")
+}
+
+@(test)
+the_scheduler_waits_for_c :: proc(t: ^testing.T) {
+	m := read_the_c(t)
+	listed := C_WAITS_BY
+	for name in listed do testing.expectf(t, strings.has_prefix(m.home[fmt.tprintf("%s%s", LINKED_IN_PLACE, name)], "rt/tasks"), "rt/tasks has no `%s` for C", name)
+	for name in m.home do if strings.has_prefix(name, LINKED_IN_PLACE) {
+		testing.expectf(t, slice.contains(listed[:], name[len(LINKED_IN_PLACE):]), "`%s` is in the runtime, and C_WAITS_BY doesn't have it", name)
+	}
+	waits := what_waits(t, &m)
+	for name in listed do testing.expectf(t, name in waits, "`%s` wasn't found to wait", name)
 }
 
 @(test)

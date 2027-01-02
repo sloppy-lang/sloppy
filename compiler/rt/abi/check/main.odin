@@ -52,6 +52,10 @@ main :: proc() {
 	choice(abi.Scope_End, "SL_SCOPE_ENDED", "SL_SCOPE_LATE", "SL_SCOPE_TASK_PANICKED")
 	choice(abi.Cancel_State, "SL_CANCEL_LIVE", "SL_CANCEL_CANCELLED", "SL_CANCEL_TIMED_OUT")
 	choice(abi.Fd_Wait, "SL_FD_READY", "SL_FD_TIMEOUT", "SL_FD_CANCELLED")
+	choice(abi.Fd_Wait, "SL_READY", "SL_TIMED_OUT", "SL_CANCELLED")
+	number("SL_TO_READ", transmute(i32)abi.Fd_Fors{.Read})
+	number("SL_TO_WRITE", transmute(i32)abi.Fd_Fors{.Write})
+	number("SL_ANYWAY", transmute(i32)abi.Fd_Fors{.Anyway})
 }
 
 same :: proc($T: typeid, name: string, fields: ..Field) {
