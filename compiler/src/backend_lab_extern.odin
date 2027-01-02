@@ -199,7 +199,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	name, reached := gf.fc.lab_extern_names[e]
 	if !reached {
 		own := is_sql_pkg(f.pkg) && lab_ir_own_import(l.gen, f)
-		if own || lab_ir_runtimes_signature(l.gen, f) {
+		if own || lab_ir_runtimes(f) {
+			l.gen.needs_tasks ||= f.name == "sl_task_core"
 			// Only the query's counted owner crosses IR, never a raw DbRows.
 			rows := (sql == .Count || sql == .Run) && lab_sql_rows_option(f.ret)
 			if !l.gen.tasks && l.gen.needs_tasks || !rows && !lab_ir_require(l.gen, f.ret) do return 0, false

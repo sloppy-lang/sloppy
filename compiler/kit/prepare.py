@@ -3,10 +3,9 @@
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
 kit/build.sh runs it, once for each change to the runtime. kit/prepare makes the runtime's objects out of its Odin, and this records what a build
-checks before it uses them: a stamp of the sources they were made from, the header facts of what they export, the link command, and a manifest
-with every file's SHA-256. With --llvm, the release runtime is also bitcode for that writer to inline from. With --lld, the link command names
-that linker and nothing else of this machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again
-for each, in OUT/asan and OUT/tsan.
+checks before it uses them: a stamp of the sources they were made from, the link command, and a manifest with every file's SHA-256. With --llvm,
+the release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
+machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
 The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM);
 and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
 No C is prepared here. The compiler prepares a program's own (`link "x.c"`) on the first build that links it, and the libraries' by the same
@@ -21,7 +20,6 @@ simulation is prepared for a target.
 """
 import argparse
 import hashlib
-import json
 import os
 from pathlib import Path
 import platform
@@ -320,30 +318,6 @@ def functions(obj):
     return {words[0] for words in map(str.split, text.splitlines()) if words[1] in ("T", "W")}
 
 
-def header_abi(clang, flags, header, prefix, exported):
-    """Record the header's prototypes independently of the Sloppy declarations."""
-    text = subprocess.check_output([clang, *flags, "-fsyntax-only", "-Xclang", "-ast-dump=json",
-                                    "-Xclang", f"-ast-dump-filter={prefix}", header], text=True)
-    decoder = json.JSONDecoder()
-    entries = {}
-    # A filtered dump is a sequence of JSON objects, one per declaration.
-    while text := text.lstrip():
-        node, end = decoder.raw_decode(text)
-        text = text[end:]
-        if node["kind"] != "FunctionDecl" or not node["name"].startswith(prefix):
-            continue
-        name = node["name"]
-        if name not in exported:
-            continue
-        result, params = node["type"]["qualType"].replace("_Bool", "bool").split("(", 1)
-        signature = result.strip() + "(" + params
-        if entries.setdefault(name, signature) != signature:
-            raise SystemExit(f"conflicting prototypes for {name}")
-    if not entries:
-        raise SystemExit(f"no {prefix} prototypes in {header}")
-    return "".join(f"{name} {sig}\n" for name, sig in sorted(entries.items()))
-
-
 def artifact_manifest(work, names):
     """A SHA-256 for each file. A build checks each one it links against it, and knows the whole runtime by the manifest's own SHA-256."""
     return "".join(f"{name} {hashlib.sha256((work / name).read_bytes()).hexdigest()}\n"
@@ -399,17 +373,8 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
     # Never leave sources in the distribution or overwrite a user's .c file.
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work = Path(temp)
-        sources = compiler / "runtime"
         (work / "runtime.id").write_text(runtime_id(compiler))
-        flags = ["-std=gnu11", "-O2", "-D_GNU_SOURCE", "-fwrapv",
-                 "-ffunction-sections", "-fdata-sections"]
-        if sanitize:
-            flags += SANITIZERS[sanitize]["compile"]
-        if sim:
-            flags.append("-DSL_SIM")
-        if TARGET:
-            flags += TARGET["flags"]
-        prepared = ["prelude.abi"]
+        prepared = []
         # The runtime itself, whole in one object: a program's link leaves out what it doesn't use.
         plain, release = runtime_ways(variant)
         runtime = made()
@@ -421,16 +386,9 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
         if release:
             shutil.copyfile(runtime / f"{release}.o", work / "runtime-release.o")
             prepared.append("runtime-release.o")
-            core &= functions(work / "runtime-release.o")
             if llvm:
                 shutil.copyfile(runtime / f"{release}.bc", work / "runtime-release.bc")
                 prepared.append("runtime-release.bc")
-        # The byte encoders are header inlines. The writer calls the
-        # out-of-line entry points, whose signatures are checked here.
-        (work / "prelude.abi").write_text("".join(
-            header_abi(clang, flags, sources / "sloppy.h", p, core)
-            for p in ("sl_fs_job_", "sl_json_", "sl_out_base", "sl_out_hex", "sl_out_unbase",
-                      "sl_uuid_", "sl_task_core", "sl_cpus", "sl_colors_for")))
         (work / "link.txt").write_text(target_recipe() if TARGET else link_recipe(clang, work, sanitize))
         # `--static`'s, where this machine's C library has libc.a: a plain build's only, not a sanitizer's or a test's.
         static = not TARGET and not sanitize and not sim and Path(subprocess.check_output([clang, "-print-file-name=libc.a"], text=True).strip()).is_absolute()
@@ -448,8 +406,8 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             prepared.append("libpg_query.a")
         if sanitize:
             prepared.extend(["sanitizer-runtime.txt", *(work / "sanitizer-runtime.txt").read_text().split()])
-        # Every file of the runtime, the stamps and header facts too, so the manifest's digest is the whole runtime's: a build that keeps
-        # anything made with it knows it by that, wherever it is.
+        # Every file of the runtime, the stamp too, so the manifest's digest is the whole runtime's: a build that keeps anything made with it
+        # knows it by that, wherever it is.
         shipped = ["runtime.o", *prepared, "link.txt", "runtime.id"]
         manifest = artifact_manifest(work, set(shipped))
         if sanitized:

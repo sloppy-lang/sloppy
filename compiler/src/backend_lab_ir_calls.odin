@@ -41,7 +41,6 @@ Lab_IR_Program :: struct {
 	gen: ^Gen,
 	stopped: Not_Built, // where the last pass stopped, at something the lowering can't make yet, which a build says as an error there
 	unicode: bool,
-	runtimes: map[string]string, // the type of each of the runtime's functions that the program calls, as the prelude declares it
 	codecs: map[^Instance]^Instance,
 	choices: map[^Instance]Builtin_Choice,
 	argv: ^C_Type,
@@ -629,47 +628,13 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	}
 }
 
-// Whether it's the runtime's C, by the prelude's declaration of it. It's given what the program has, and trusted with it, as no other C is.
+// Whether it's the runtime's C, by the prelude's declaration of it. It's given what the program has, and trusted with it, as no other C is. Nothing looks at
+// sloppy.h for it when a program is built: a test does, for all of them (the_prelude_declares_what_the_runtimes_header_does).
 lab_ir_runtimes :: proc(f: ^Fn_Info) -> bool {
 	if f == nil || lab_extern_own(f) || f.decl == nil || !f.decl.is_extern || f.decl.is_blocking do return false
 	if f.decl.c_sig == nil || !f.decl.c_sig.checked || f.decl.c_sig.header != "sloppy.h" do return false
 	return lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
 	       f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core"
-}
-
-// The same, and notes the type the declaration comes to, which `lab_ir_runtimes_declared` holds to the header before anything is linked.
-lab_ir_runtimes_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
-	if !lab_ir_runtimes(f) do return false
-	abi :: proc(t: ^Type, f: ^Fn_Info, result: bool) -> string {
-		t := prune(t)
-		if t == t_void && result do return "void"
-		if t == t_int do return "int64_t"
-		if t == t_bool do return "bool"
-		if result && lab_ref_option(t) do t = t.args[0]
-		if strings.has_prefix(f.name, "sl_json_") {
-			if lab_json_in(t) do return "SlJsonIn *"
-			if lab_json_out(t) do return f.name == "sl_json_spells" ? "const SlJson *" : "SlJson *"
-			if result && lab_u64_type(t) do return "uint64_t"
-			if result && lab_float_type(t) do return "double"
-		}
-		if lab_extern_handle(t) && lab_ir_runtimes(t.info.drops) do return "SlFsJob *"
-		if t == t_string || lab_bytes(t) do return result || strings.has_prefix(f.name, "sl_fs_job_") ? "SlString *" : "const SlString *"
-		return ""
-	}
-	ret := abi(f.ret, f, true)
-	if ret == "" do return false
-	args := make([]string, len(f.params), context.temp_allocator)
-	for p, i in f.params {
-		args[i] = abi(p.type, f, false)
-		if args[i] == "" do return false
-	}
-	symbol := c_fn_name(f)
-	if strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
-	signature := aprintf("%s(%s)", ret, len(args) == 0 ? "void" : strings.join(args, ", "))
-	if known, exists := g.ir_only.runtimes[symbol]; exists && known != signature do return false
-	g.ir_only.runtimes[symbol] = signature
-	g.needs_tasks ||= f.name == "sl_task_core"
-	return true
 }
 
 lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {

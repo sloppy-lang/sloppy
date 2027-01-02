@@ -450,11 +450,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if since_identities_out != "" do since_write_found(file, since_identities_out)
 		lab_ir_test_table(&p, covered)
 	}
-	// Entry construction can discover additional imports such as drops.
-	// Validate the complete set before either object reaches the writer.
-	if parts {
-		if why := lab_ir_runtimes_declared(&p, kit); why != "" do return why
-	}
 	// The entry for main may have interned error type and variant names.
 	p.module.data = p.gen.lab_data[:]
 	// For the lab, built with -define:LAB_IR_DUMP=true: the module as the writers are given it, into SLOPPY_LAB_IR_DUMP, to compare what
@@ -464,13 +459,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	}
 	if w.wait do sync.one_shot_event_signal(&w.ready)
 
-	if !made_dir {
-		if !parts {
-			if why := lab_ir_runtimes_declared(&p, kit); why != "" do return why
-		}
-		return "can't create a directory for IR objects"
-	}
-	if parts do lab_stage("declared")
+	if !made_dir do return "can't create a directory for IR objects"
 	objects: [dynamic]string
 	if parts {
 		// The program and the functions made from layouts go together, in
@@ -490,7 +479,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		// Mistakes still come in the order they did on one thread.
 		finding := Lab_IR_Finding{p = &p, runtime = runtime, kit = kit, own = linked, release = release}
 		lab_ir_finding_start(&finding)
-		declared := lab_ir_runtimes_declared(&p, kit)
 		entries_err := lab_emit_memory(entries[:], plugin, objects[1], release)
 		lab_stage("entries.o")
 		later := lab_ir_data_objects(&p, dir, &objects)
@@ -501,7 +489,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		thread.destroy(w.worker)
 		w.worker = nil
 		lab_stage("program.o")
-		if declared != "" do return declared
 		if literals != "" do return literals
 		if w.err != "" do return w.err
 		if entries_err != "" do return entries_err
@@ -611,26 +598,6 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if kept != "" do lab_ir_copy(output, kept)
 	}
 	lab_stage("link")
-	return ""
-}
-
-// Whether the runtime's functions that the program calls have the types in its header that the prelude declares them with.
-@(private = "file")
-lab_ir_runtimes_declared :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit) -> string {
-	if len(p.runtimes) == 0 do return ""
-	name :: "prelude.abi"
-	facts, read_err := os.read_entire_file(aprintf("%s/%s", kit.runtime, name), context.temp_allocator)
-	if read_err != nil do return aprintf("missing %s" + KIT_AGAIN, name)
-	prototypes: map[string]string
-	for line in strings.split_lines(string(facts)) {
-		if line == "" do continue
-		at := strings.index_byte(line, ' ')
-		if at <= 0 || line[:at] in prototypes do return aprintf("invalid %s" + KIT_AGAIN, name)
-		prototypes[line[:at]] = line[at+1:]
-	}
-	for function, sig in p.runtimes do if prototypes[function] != sig {
-		return aprintf("%s: expected `%s` to have type `%s`, got `%s`", name, function, sig, prototypes[function])
-	}
 	return ""
 }
 
