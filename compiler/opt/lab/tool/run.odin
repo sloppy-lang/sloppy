@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
-import "core:strings"
+import lab "../"
 import opt "../../"
 
 run :: proc(args: []string) {
@@ -48,7 +48,7 @@ run_one :: proc(path: string, how: opt.Optimize, from_link: bool, out: string) -
 	defer opt.arena_clear(&file.arena)
 	without_lines(&file.module)
 	how := how
-	how.arm64 = strings.has_prefix(file.called.target, "aarch64")
+	how.arm64 = lab.for_arm64(file.called.target)
 	linked: ^opt.Linked
 	if from_link {
 		others := make([]string, len(file.called.others))

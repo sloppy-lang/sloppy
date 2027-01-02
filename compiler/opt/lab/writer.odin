@@ -15,6 +15,11 @@ Writer :: struct {
 // LabRelease there: what a writer is told of the rest of a program.
 Release :: opt.Lab_Release
 
+// Whether a target is for ARM64, by its name in a build. Where that's empty it's this machine.
+for_arm64 :: proc(target: string) -> bool {
+	return target == "" ? ODIN_ARCH == .arm64 : strings.has_prefix(target, "aarch64")
+}
+
 // Ready to write for this target.
 open_writer :: proc(path, target: string) -> (writer: Writer, problem: opt.Problem) {
 	writer = {path = path, handle = posix.dlopen(strings.clone_to_cstring(path), {.NOW})}

@@ -270,7 +270,7 @@ read_options :: proc() {
 	delete_key(&options.settings, "LAB_LLVM_THREADS") // which `main` sets
 	delete_key(&options.settings, "LAB_X64_THREADS")
 	delete_key(&options.settings, "LAB_LLVM_PRUNE") // which test.sh sets, and says what stays in the cache and nothing of what's written
-	options.how.arm64 = strings.has_prefix(options.target, "aarch64")
+	options.how.arm64 = lab.for_arm64(options.target)
 	if runner == "" {
 		self, err := os.get_executable_directory(context.allocator)
 		if err != nil do fail("where is lab-runner? %s", os.error_string(err))

@@ -11,6 +11,13 @@
 
 _Static_assert(sizeof(LabModule) == 40 && sizeof(LabFn) == 104 && sizeof(LabInst) == 72 && sizeof(LabRelease) == 48, "writer ABI");
 
+enum { ARM64 = 183, X86_64 = 62 }; // e_machine
+#ifdef __aarch64__
+enum { HERE = ARM64 };
+#else
+enum { HERE = X86_64 };
+#endif
+
 static char error[256];
 static LabInst code[2];
 static LabFn f = {.sig = {"f", LAB_I64, 0, {0}}, .code = code, .count = 2};
@@ -106,14 +113,15 @@ static void arguments(int releases) {
 // One process writes for both in turns, when a program is for ARM64 and the
 // compiler runs some of it here to build it.
 static void targets(void) {
-    enum { ARM64 = 183, X86_64 = 62 };
-    const char *here[] = {"", "x86_64-linux-gnu", "x86_64-linux-musl"}, *arm[] = {"aarch64-linux-gnu", "aarch64-linux-musl"};
+    const char *arm[] = {"aarch64-linux-gnu", "aarch64-linux-gnu", "aarch64-linux-musl"};
+    const char *x64[] = {"x86_64-linux-gnu", "x86_64-linux-gnu", "x86_64-linux-musl"};
+    (HERE == ARM64 ? arm : x64)[0] = ""; // this machine
     for (int i = 0; i < 6; ++i) {
-        assert(!lab_target(arm[i % 2], error, sizeof error));
+        assert(!lab_target(arm[i % 3], error, sizeof error));
         assert(!lab_emit(&m, "one.o", error, sizeof error) && machine("one.o") == ARM64);
         assert(lab_emit_release(&m, "one.o", error, sizeof error) && strstr(error, "ARM64") && strstr(error, "LLVM"));
         arguments(0);
-        assert(!lab_target(here[i % 3], NULL, 0));
+        assert(!lab_target(x64[i % 3], NULL, 0));
         assert(!lab_emit(&m, "one.o", error, sizeof error) && machine("one.o") == X86_64);
         assert(!lab_emit_release(&m, "one.o", error, sizeof error) && machine("one.o") == X86_64);
     }
@@ -190,8 +198,8 @@ static void workers(void) {
 }
 
 int main(void) {
-    arguments(1);
-    targets();
+    arguments(HERE == X86_64);
+    targets(); // and what comes after writes for x86-64 on any machine
     options();
     workers();
 }
