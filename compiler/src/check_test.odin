@@ -2615,6 +2615,16 @@ query_mistakes_say_what_the_query_gives :: proc(t: ^testing.T) {
 	}
 }
 
+// And so do C's declarations that take a connection, or give one back.
+@(test)
+a_connection_to_c_says_what_to_do_instead :: proc(t: ^testing.T) {
+	file := in_memory("import std/sql { Db }\nschema sqlite {}\nextern \"mine.h\" {\n  fn reads(db: Db): int\n  fn opens(path: string): Db?\n}\nfn main() {}\n")
+	check_program(file)
+	shown := format_diagnostics(file)
+	testing.expectf(t, len(file.diagnostics) == 2 && strings.contains(shown, "`Db` can't be passed to C") && strings.contains(shown, "help: Pass the path or the URL, so that C opens a connection of its own.") &&
+	                   strings.contains(shown, "`Db?` can't come back from C") && strings.contains(shown, "help: Open the database in Sloppy."), "got:\n%s", shown)
+}
+
 // These errors come after checking the text, once what `main` reaches is known, from a build and from `check`.
 @(test)
 errors_in_an_instance_name_the_right_file :: proc(t: ^testing.T) {

@@ -17,16 +17,12 @@ lab_extern_own :: proc(f: ^Fn_Info) -> bool {
 
 lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 	if !lab_extern_own(f) do return strings.has_prefix(f.name, "sl_fs_job_") && f.decl.c_sig != nil && f.decl.c_sig.checked
-	if f.library != "" do return true
-	if is_sql_pkg(f.pkg) {
-		// PostgreSQL's array text helpers keep no connection state; keep
-		// their checked string and NULL handling through the ordinary adapter.
-		if f.pkg.engine != "postgres" || f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
-		op := strings.trim_prefix(f.name, engine_c_prefix(f.pkg.engine))
-		return op == "array_count" || op == "array_next" || op == "array_end" || op == "array_quote"
-	}
-	// C of a program's own that takes a database connection isn't supported yet.
-	return len(f.params) == 0 || !lab_db_handle(f.params[0].type)
+	if !is_sql_pkg(f.pkg) do return true
+	// PostgreSQL's array text helpers keep no connection state; keep
+	// their checked string and NULL handling through the ordinary adapter.
+	if f.pkg.engine != "postgres" || f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
+	op := strings.trim_prefix(f.name, engine_c_prefix(f.pkg.engine))
+	return op == "array_count" || op == "array_next" || op == "array_end" || op == "array_quote"
 }
 
 // A plain foreign pointer with no drop function or special runtime wrapper,

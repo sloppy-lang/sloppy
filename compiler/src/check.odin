@@ -1835,6 +1835,19 @@ offer_type_param :: proc(d: ^Fn_Decl, owner: ^Named_Info, in_scope: []^Type, te:
 	fixed(said, open, te.end, fmt.tprintf("<T: %s>%sT", name.parts[0], text[open:te.pos.offset]))
 }
 
+// Says that C can't be passed a database connection, or give one back, where `t` is one. What one is in C is its driver's to change, so only std's own C has them.
+@(private = "file")
+connection_refused :: proc(t: ^Type, pos: Pos, end: int, returning: bool) -> bool {
+	inner := prune(t)
+	if inner.kind == .Named && inner.info == option_info do inner = prune(inner.args[0])
+	if inner.kind != .Named || lab_ir_is_std(c.pkg) do return false
+	if inner.info.database == nil && !(is_sql_pkg(inner.info.pkg) && (inner.info.name == "Db" || inner.info.name == "Pool")) do return false
+	message, help := "be passed to", "Pass the path or the URL, so that C opens a connection of its own."
+	if returning do message, help = "come back from", "Open the database in Sloppy."
+	error(pos, end, fmt.tprintf("`%s` can't %s C", type_name(t), message), fmt.tprintf("%s What a `Db` is in C can change with any version of Sloppy.", help))
+	return true
+}
+
 // C can only exchange what converts safely: numbers, strings and opaque pointers, and optional versions of the last two.
 is_extern_type :: proc(t: ^Type, returning: bool) -> bool {
 	t := prune(t)
@@ -1892,6 +1905,7 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 	}
 	if sig == nil {
 		for a, i in d.args {
+			if connection_refused(f.params[i].type, a.pos, a.end, false) do continue
 			if !is_extern_type(f.params[i].type, false) && !is_bytes(f.params[i].type) {
 				error(a.pos, a.end, fmt.tprintf("`%s` can't be passed to C", type_name(f.params[i].type)), is_mut_bytes(f.params[i].type) ? MUT_BYTES_HELP : help)
 			}
@@ -1925,7 +1939,7 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 				sig.frees_ok = true
 			}
 		}
-		if !is_extern_type(ret, true) && !is_bytes(ret) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
+		if !connection_refused(ret, ret_expr.pos, ret_expr.end, true) && !is_extern_type(ret, true) && !is_bytes(ret) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
 		if lends_a_buffer(ret) {
 			error(ret_expr.pos, ret_expr.end, fmt.tprintf("`%s` can't return a `%s`, as that lends C a buffer, and one that C makes would point at memory of C's", d.name, type_name(ret)), LENT_ONLY_HELP)
 		}
@@ -2165,7 +2179,7 @@ check_extern_params :: proc(f: ^Fn_Info, sig: ^Extern_Sig, help: string) {
 		x.source = -1
 		if x.c_type == "" do x.c_type = named_c_number(x.type)
 		t := prune(x.resolved)
-		if t.kind == .Poison do continue
+		if t.kind == .Poison || connection_refused(t, x.pos, x.end, x.kind == .Out) do continue
 		if x.frees.text != "" {
 			if x.kind == .Out && t.kind == .Prim && t.prim == .String && !sig.runtime {
 				x.frees_ok = true

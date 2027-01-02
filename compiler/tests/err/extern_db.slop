@@ -1,0 +1,23 @@
+// What a database connection is in C is its driver's own, so a program's C can't be passed one, or make one.
+import std/sql { Db, Pool }
+
+schema sqlite {
+  create table notes (id integer primary key);
+}
+
+schema Logs sqlite {
+  create table lines (id integer primary key);
+}
+
+extern "mine.h" {
+  type Mine
+  fn reads(db: Db): int // error: `Db` can't be passed to C
+  fn second(mine: Mine, db: Db?): int // error: `Db?` can't be passed to C
+  fn named(logs: Logs): int // error: `Logs` can't be passed to C
+  fn pooled(pool: Pool<Db>): int // error: `Pool<Db>` can't be passed to C
+  fn sized(db: Db, size: cint): cint // error: `Db` can't be passed to C
+  fn opens(path: string): Db // error: `Db` can't come back from C
+  fn fills(path: string, db: out Db?): cint // error: `Db?` can't come back from C
+}
+
+fn main() {}
