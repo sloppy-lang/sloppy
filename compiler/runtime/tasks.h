@@ -166,7 +166,6 @@ SlFdWait sl_fd_wait(int fd, bool write, uint64_t deadline_ns);
  * connecting, which `SO_ERROR` doesn't tell from a connection, waits again. */
 SlFdWait sl_fd_wait_connect(int fd, uint64_t deadline_ns, int *failed);
 int64_t sl_stdin_read(char *into, size_t room); /* `read` of stdin that parks only this task, or -2 if it was stopped first */
-int sl_stdin_wait(int64_t ns); /* `sl_stdin_wait_hook`'s, in sloppy.h */
 uint64_t sl_deadline_ns(int64_t ns); /* that long from now, on sl_now_ns's clock */
 static inline uint64_t sl_deadline_ms(int64_t ms) { return sl_deadline_ns(ms <= 0 ? 0 : ms > INT64_MAX / 1000000 ? INT64_MAX : ms * 1000000); }
 size_t sl_task_stack_size(void); /* how much address space a task takes */

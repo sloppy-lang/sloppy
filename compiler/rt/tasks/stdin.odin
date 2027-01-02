@@ -1,10 +1,11 @@
 package tasks
 
+import "../abi"
+import "../core"
 import "../libc"
 
 // Reading stdin. A pipe or a terminal waits on the reactor, which only says when something changes, so it looks first. A file, or whatever else the reactor
-// won't take, is read on the pool, as `fs` reads, unless the kernel has what's next in memory. C that's on the pool already has no task to park, so there it's
-// the thread that waits.
+// won't take, is read on the pool, as `fs` reads, unless the kernel has what's next in memory.
 
 @(private = "file")
 Stdin :: enum { Unknown, On_Reactor, Always_Ready }
@@ -25,36 +26,23 @@ stdin_kind :: proc "contextless" () -> Stdin {
 	return kind
 }
 
-// Waits up to `ms`, or for good if it's negative.
 @(private = "file")
-stdin_ready :: proc "contextless" (ms: i32 = 0) -> bool {
-	asked := libc.pollfd{fd = libc.STDIN_FILENO, events = {.IN}}
-	return libc.poll(&asked, 1, ms) != 0
+stdin_ready :: proc "contextless" () -> bool {
+	return core.wait_fd_here(STDIN, {.Read}, 0) == .Ready
 }
 
-// Until there's something to read, for `ns` at most: 0 if there is, 1 if there wasn't in that time, or -2 if the task was stopped. A file is always ready.
-@(export)
-sl_stdin_wait :: proc "c" (ns: i64) -> i32 {
-	if current_task == nil do return stdin_ready(i32(min(ns / 1e6, i64(max(i32))))) ? 0 : 1
-	if stdin_kind() == .Always_Ready do return cancel_due() ? -2 : 0
+// Until there's something to read, for `ns` at most. A file is always ready.
+@(private)
+stdin_wait :: proc "contextless" (ns: i64) -> abi.Fd_Wait {
+	if stdin_kind() == .Always_Ready do return cancel_due() ? .Cancelled : .Ready
 	deadline := sl_deadline_ns(ns)
-	for !stdin_ready() {
-		switch sl_fd_wait(STDIN, false, deadline) {
-		case .Ready:
-		case .Timeout: return 1
-		case .Cancelled: return -2
-		}
-	}
-	return 0
+	for !stdin_ready() do if waited := sl_fd_wait(STDIN, false, deadline); waited != .Ready do return waited
+	return .Ready
 }
 
 // What `read` returns, or -2 if the task was stopped first.
 @(export)
 sl_stdin_read :: proc "c" (into: [^]u8, room: uint) -> i64 {
-	if current_task == nil {
-		stdin_ready(-1) // if it's been marked as one that doesn't wait, a read wouldn't
-		return i64(libc.read(libc.STDIN_FILENO, into, room))
-	}
 	if stdin_kind() == .On_Reactor {
 		for !stdin_ready() do if sl_fd_wait(STDIN, false, 0) == .Cancelled do return -2
 		return i64(libc.read(libc.STDIN_FILENO, into, room))

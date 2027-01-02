@@ -135,6 +135,13 @@ taken :: proc "contextless" (fd: i32, what: abi.Fd_Fors, reading: bool) -> abi.F
 	return .Cancelled
 }
 
+// One byte of stdin. A task that's stopping gets none, and what's been read already is left for the next to ask.
+@(export, link_name = "__wrap_sl_stdin_byte")
+stdin_byte :: proc "c" (wait_ns: i64) -> i64 {
+	if off_the_tasks() do return core.stdin_byte_here(wait_ns)
+	return stopping() ? -1 : core.stdin_byte_by(wait_ns, stdin_wait, sl_stdin_read)
+}
+
 // Where the thread waits. In a simulated test nothing else can run meanwhile either, so the clock moves on by as long.
 @(private = "file")
 hold_ns :: proc "contextless" (ns: i64) {

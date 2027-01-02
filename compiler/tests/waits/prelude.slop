@@ -62,5 +62,4 @@ fn main() {
   // expect: print: fine
   held("stdout", n => { stdout.write("written\n"); stdout.flush(); n }) // expect: written
   // expect: stdout: fine
-  held("what C will read", n => { stdin.readFromC(); n }) // expect: what C will read: fine
 }

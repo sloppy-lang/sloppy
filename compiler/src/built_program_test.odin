@@ -26,7 +26,7 @@ Built_Symbol :: struct {
 
 // A function's name is the one a debugger shows, `Box.area` or `closure in main`, which an instance of a generic one shares. Its code is its
 // instructions, with where it is taken out of them: what it calls and jumps to is by name, or by offset within itself, and what it reads of the
-// program's data is by the symbol it's in, as `<sl_stdin_wait>(%rip)`. Two functions the compiler made the same have the same code.
+// program's data is by the symbol it's in, as `<sl_where>(%rip)`. Two functions the compiler made the same have the same code.
 Built_Function :: struct {
 	name, code: string,
 }
@@ -154,7 +154,7 @@ filepath_stem :: proc(path: string) -> string {
 built_instruction :: proc(instruction, own: string) -> string {
 	text, _, comment := strings.partition(instruction, "#")
 	text = strings.trim_space(text)
-	// What an address read relative to the instruction is, by the name of the symbol it's in: `# 25e90 <sl_stdin_wait>`, or the nearest
+	// What an address read relative to the instruction is, by the name of the symbol it's in: `# 25e90 <sl_where>`, or the nearest
 	// one before it, as `<_IO_stdin_used+0x1c0>` is for a string, which then isn't told from another.
 	referred := ""
 	if open := strings.index(comment, "<"); open >= 0 {

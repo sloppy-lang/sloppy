@@ -1679,9 +1679,8 @@ fn main(args: List<string>): Result<void, Error> {
 	_ = os.remove_all(dir)
 }
 
-// A package whose C reads stdin a byte at a time, as `term`'s does, calls `stdin.readFromC()` first, and in a program with tasks its wait then parks only its
-// task: the other one here runs while it waits for what comes late. In a `blocking` call it's a thread of the pool that waits. What waits so is only in a
-// program that calls it and has tasks.
+// C that reads stdin a byte at a time, as `term`'s does, parks only its task in a program with tasks: the other one here runs while it waits for what comes
+// late. In a `blocking` call it's a thread of the pool that waits. What waits so is only in a program whose C calls it and that has tasks.
 @(test)
 c_that_reads_stdin_waits_as_a_task :: proc(t: ^testing.T) {
 	dir := "build/stdin_from_c"
@@ -1693,13 +1692,9 @@ extern "bytes.h" {
 
 fn main() {
   scope s {
-    s.spawn(() => {
-      stdin.readFromC()
-      print("read ${count_bytes()}")
-    })
+    s.spawn(() => print("read ${count_bytes()}"))
     s.spawn(() => print("the other ran"))
   }
-  stdin.readFromC()
   print(debug(stdin.readLine()))
 }
 `
@@ -1728,13 +1723,60 @@ static inline int64_t count_bytes(void) {
 		}
 	}
 
-	testing.expect(t, built_refers_to(built_program(t, dir), "sl_stdin_wait"), "with tasks it's set")
-	write_program(t, dir, {{"a.slop", "import std/io { stdin }\nfn main() {\n  stdin.readFromC()\n  print(debug(stdin.readLine()))\n}\n"}})
+	// A cancel ends the wait, and what comes after is still there to read. And two tasks can't both wait for it.
+	extern :: "extern \"bytes.h\" {\n  fn count_bytes(): int\n}\n\n"
+	stopped :: "import std/io { stdin }\nimport std/resilience { withTimeout }\n\n" + extern + `fn main() {
+  print("${withTimeout(Duration.millis(50), () => count_bytes()).isErr()}")
+  print(debug(stdin.readLine()))
+}
+`
+	both :: extern + `fn main() {
+  scope s {
+    s.spawn(() => { let _ = count_bytes() })
+    s.spawn(() => { let _ = count_bytes() })
+  }
+}
+`
+	// A program that has stdin open too can mark it as one that doesn't wait. That isn't the end of it.
+	marked :: `import std/io { stdin }
+
+extern "mark.h" {
+  fn mark()
+}
+
+fn main() {
+  mark()
+  print(debug(stdin.readLine()))
+}
+`
+	mark :: "#include <fcntl.h>\nstatic inline void mark(void) { fcntl(0, F_SETFL, O_NONBLOCK); }\n"
+	runs_of := [][4]string{
+		{stopped, "0", "true\nSome(\"abc\")\n", ""},
+		{both, "101", "", "two tasks are reading stdin at once"},
+		{marked, "0", "Some(\"abc\")\n", ""},
+	}
+	for run in runs_of {
+		write_program(t, dir, {{"a.slop", run[0]}, {"bytes.h", header}, {"mark.h", mark}})
+		code, built := sloppy_in(".", "build", "--sanitize", "-o", fmt.tprintf("%s/bin", dir), dir)
+		testing.expectf(t, code == 0, "didn't build:\n%s", built)
+		piped := fmt.tprintf("cd %s && (sleep 0.3; echo abc) | ./bin", dir)
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"bash", "-c", piped}})
+		testing.expectf(
+			t, fmt.tprint(state.exit_code) == run[1] && string(stdout) == run[2] && strings.contains(string(stderr), run[3]), "exit %d: %q %s",
+			state.exit_code, string(stdout), string(stderr),
+		)
+	}
+
+	write_program(t, dir, {{"a.slop", program}, {"bytes.h", header}})
+	PARKS :: "__wrap_sl_stdin_byte"
 	linked := built_program(t, dir)
-	testing.expect(t, linked.ok && "sl_stdin_wait" not_in linked.symbols, "without tasks there's nothing to set")
+	testing.expect(t, PARKS in linked.symbols, "with tasks, only the task waits")
+	write_program(t, dir, {{"a.slop", extern + "fn main() { print(\"${count_bytes()}\") }\n"}, {"bytes.h", header}})
+	linked = built_program(t, dir)
+	testing.expect(t, linked.ok && "sl_stdin_byte" in linked.symbols && PARKS not_in linked.symbols, "without tasks the thread does")
 	write_program(t, dir, {{"a.slop", "fn main() {\n  scope s { s.spawn(() => print(\"x\")) }\n}\n"}})
 	linked = built_program(t, dir)
-	testing.expect(t, linked.ok && !built_refers_to(linked, "sl_stdin_wait"), "and a program that never calls it sets none of it")
+	testing.expect(t, linked.ok && PARKS not_in linked.symbols, "and a program whose C never reads stdin has none of it")
 	_ = os.remove_all(dir)
 }
 

@@ -481,7 +481,7 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		case ".debug", ".hashOf", ".nameOfValue", "env.get", "env.$name", "string.checkOffset", "string.peek":
 		// What `any` draws with, from rt/any.
 		case ".$anyRefused", ".$anySize", ".$anyDraw", ".$anyDrawAs", ".$anyLabel", ".$anyTelling", ".$anyTell", ".$anyGaveUp", ".$ruleBound":
-		case "stdin.readAll", "stdin.readBytes", "stdin.readLine", "stdin.readFromC", "stdout.flush", "stdout.write", "stderr.print", "stderr.write", ".exit",
+		case "stdin.readAll", "stdin.readBytes", "stdin.readLine", "stdout.flush", "stdout.write", "stderr.print", "stderr.write", ".exit",
 		     "fs.readText", "fs.readBytes", "fs.readAt", "fs.writeText", "fs.create", "fs.append", "fs.sync",
 		     "fs.list", "fs.$entries", "fs.exists", "fs.isFile", "fs.isDir", "fs.realPath", "fs.mtime", "fs.size",
 		     "fs.rename", "fs.remove", "fs.mkdir", "fs.$makeTemp", "fs.$run":

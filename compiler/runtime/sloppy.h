@@ -599,13 +599,10 @@ void sl_stderr_write(SlString *text, bool newline);
 typedef int64_t (*SlStdinRead)(char *into, size_t room);
 SlString *sl_stdin_line(SlStdinRead on); /* NULL at the end of the input */
 SlFileResult sl_stdin_all(bool text, SlStdinRead on);
-/* One byte of stdin, for C of a library's own, as `term`'s, from what's been read already and then from stdin, so it and `stdin.readLine` share what each reads. Waits at most `wait_ns`, or
- * with no limit if it's negative. Gives the byte, -1 at the end of the input or if the task was stopped, or -2 if the time ran out. */
+/* For C that reads stdin itself, such as the keys of a terminal: the next byte, -1 at the end of the input or if the task was cancelled, or -2 if nothing came
+ * within `wait_ns` nanoseconds. If `wait_ns` is negative, there's no limit. While it waits, the program's other tasks run, as with `sl_wait_fd` below. What
+ * `stdin.readLine` has read and not returned comes first, and it returns what's left here. */
 int64_t sl_stdin_byte(int64_t wait_ns);
-/* What it waits and reads with: NULL, or in a program with tasks, the scheduler's, which park only the task, once `stdin.readFromC()` is called. `wait` waits up to `ns`
- * for something to read, and says 0 if there may be, 1 if the time ran out, or -2 if the task was stopped. Set only there, so other programs don't link them. */
-extern int (*sl_stdin_wait_hook)(int64_t ns);
-extern SlStdinRead sl_stdin_read_hook;
 
 /* Words split on whitespace, for `string.words`, appended to a list. These only read what they're lent. */
 void sl_string_split(const SlString *s, bool lines, SlStringList *out);
@@ -717,8 +714,9 @@ bool sl_cancelled(void);
  * A `blocking fn` doesn't need these, because its C doesn't hold up the other tasks. There, `sl_cancelled` says whether the task was cancelled.
  *
  * - Inside a `defer`, and in the function that `drops` names, a task isn't cancelled until the cleanup is done.
- * - In a `blocking` call, on a thread that C started and inside an `Atom`'s `update`, the thread waits, and a cancel doesn't end the wait.
- * - Inside an `update`, `sl_wait_fd` panics, because what it waits for can depend on another task.
+ * - In a `blocking` call and on a thread that C started, the thread waits, and a cancel doesn't end the wait.
+ * - Inside an `Atom`'s `update`, no other task can run. So `sl_wait_fd` and `sl_stdin_byte` panic there, because what they wait for can depend on another task.
+ *   With the others, the thread waits.
  */
 bool sl_wait_turn(void); /* Lets the other tasks run. In a long computation, call it about once a millisecond. Returns false if the task was cancelled. */
 bool sl_wait_ns(int64_t ns); /* Waits for `ns` nanoseconds. Returns false if the task was cancelled. */

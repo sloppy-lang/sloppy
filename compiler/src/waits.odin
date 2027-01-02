@@ -336,7 +336,7 @@ gives_way :: proc(owner, name: string) -> bool {
 	case "program": return name == "$waitForStop"
 	case "Channel": return name == "$send" || name == "$sendIfOpen" || name == "recv" || name == "$recvWithin"
 	case "fs": return true
-	case "stdin": return name != "readFromC" // which only says that C will
+	case "stdin": return true
 	}
 	return false
 }

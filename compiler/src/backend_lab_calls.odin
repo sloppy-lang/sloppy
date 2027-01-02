@@ -435,15 +435,6 @@ lab_con_runs :: proc(c: ^Lab_Con, inst: ^Instance, key: string, ret: ^C_Type, se
 		lab_mem_op(&c.b, .Write, .Void, lab_mem_op(&c.b, .Offset, .Obj, lab_mem_op(&c.b, .Read, .Obj, self, value = STRING_BYTES, width = 8), second, 1), value, width = 1)
 		answer(c, num(c, 0))
 	case ".$mark": answer(c, num(c, 0))
-	case "stdin.readFromC":
-		// In a program with tasks, what C reads of stdin with `sl_stdin_byte` waits as `readLine` does, parking only its task.
-		if c.g.tasks {
-			for hook in ([][2]string{{"sl_stdin_wait_hook", "sl_stdin_wait"}, {"sl_stdin_read_hook", "sl_stdin_read"}}) {
-				append(&c.b.texts, hook[0])
-				lab_mem_op(&c.b, .Write, .Void, lab_mem_op(&c.b, .Symbol, .Obj, len(c.b.texts) - 1), lab_entry_symbol(&c.b, hook[1]), 0, 8)
-			}
-		}
-		answer(c, num(c, 0))
 	case ".$absent": answer(c, lab_entry_symbol(&c.b, "sl_absent"))
 	case ".$isAbsent":
 		if self >= 0 do c.fn.params[self], c.fn.code[self].kind = .I64, .I64 // only its address is looked at

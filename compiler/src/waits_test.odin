@@ -241,7 +241,7 @@ what_comes_to :: proc(m: ^C_Mentions, queue: ^[dynamic]string, past: []string) -
 what_waits :: proc(t: ^testing.T, m: ^C_Mentions) -> map[string]string {
 	// The runtime's hooks that a program with tasks gives something that waits, and a closure run from C.
 	queue := make([dynamic]string)
-	append(&queue, "rt/tasks:cancel_due", CALLS_A_FIELD, "sl_fd_io_hook", "sl_stdin_wait_hook", "sl_stdin_read_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
+	append(&queue, "rt/tasks:cancel_due", CALLS_A_FIELD, "sl_fd_io_hook", "sl_frame_tasks_hook", c_node(m, "", "SL_CLOSURE_RUN"))
 	testing.expect(t, queue[0] in m.own, "rt/tasks has no `cancel_due`")
 	// The first asks whether it's held, and then doesn't wait. The second keeps a function, which is called as the program ends.
 	return what_comes_to(m, &queue, {"sl_chan_try_send", "sl_at_end"})
@@ -261,7 +261,7 @@ what_unwinds :: proc(t: ^testing.T, m: ^C_Mentions) -> (come: map[string]string,
 	delete_key(&m.kept, "sl_weak_freed")
 	delete_key(&m.of["sl_weak_new"], "sl_weak_freed")
 	queue := make([dynamic]string)
-	append(&queue, "sl_unwinding", CALLS_A_DROP, CALLS_A_FIELD, "sl_stdin_read_hook", c_node(m, "", "SL_CLOSURE_RUN"))
+	append(&queue, "sl_unwinding", CALLS_A_DROP, CALLS_A_FIELD, c_node(m, "", "SL_CLOSURE_RUN"))
 	for name in m.kept do append(&queue, name)
 	past := make([dynamic]string)
 	header, err := os.read_entire_file("runtime/sloppy.h", context.allocator)
@@ -511,8 +511,8 @@ what_the_prelude_waits_in_is_known :: proc(t: ^testing.T) {
 		case ".$holdStill", ".$cancelRun", ".catchPanic", "List.sortedBy":
 			// They run what they're handed, which is followed there.
 			continue
-		case "Channel.$trySend", ".$cancelState", "stdin.readFromC", "Scope.spawn", ".$parallelStart":
-			// The first two share a `case` with one that does, the third only names what will wait, and the others' C mentions what the new task runs.
+		case "Channel.$trySend", ".$cancelState", "Scope.spawn", ".$parallelStart":
+			// The first two share a `case` with one that does, and the others' C mentions what the new task runs.
 			testing.expectf(t, !said, "`%s` doesn't wait", key)
 			continue
 		}
