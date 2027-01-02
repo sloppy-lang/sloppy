@@ -1,6 +1,6 @@
 // C functions that aren't called straight from here: C the build compiles calls each, as it does a macro. One with no prototype, one whose struct
-// C passes or gives back in a way of its own, one with more words of arguments than a call here has, a `blocking` one that takes `...`, and
-// one whose numbers C converts.
+// C passes or gives back in a way of its own, one with more words of arguments than a call here has, a `blocking` one that takes `...`, one
+// that's `static`, and one whose numbers C converts.
 link "calls.c"
 
 extern "calls.h" checked {
@@ -13,6 +13,7 @@ extern "calls.h" checked {
   blocking fn sum(n: cint, a: cint, b: cint): clong
   fn wide(x: float): float
   fn is_set(b: cint): cint
+  fn a0(n: cint): cint
   fn NINE_AT(n: Nine, i: cint): clong
   fn PACKED(k: cchar, at: float): Packed
 }
@@ -32,7 +33,7 @@ fn main() {
   print("${made.kind} ${packed_next(packed_next(made)).at}") // expect: 7 2.0
   print("${nine_sum(nine(1), nine(2), nine(3), nine(4))} ${NINE_AT(nine(9), 0)} ${NINE_AT(nine(9), 8)}") // expect: 1663898 9 8
   print("${sum(2, 30, 12)}") // expect: 42
-  print("${wide(1.5)} ${is_set(256)} ${is_set(0)}") // expect: 3.0 1 0
+  print("${wide(1.5)} ${is_set(256)} ${is_set(0)} ${a0(41)}") // expect: 3.0 1 0 42
   // Outside a `checked` block a number is what C makes of it: 255 is -1 as a `signed char`, and 65537 is 1 as an `unsigned short`.
   print("${low(3, 4)} ${low(255, 65537)} ${halved(5)}") // expect: 300004.0 -99999.0 2
 }

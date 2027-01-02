@@ -1329,8 +1329,8 @@ kit_prep_source_in :: proc(k: ^Kit_Prep, prepared_dir, source_in: string, header
 		formal := make([dynamic]string)
 		actual := make([dynamic]string)
 		for t, i in spelled[1:] {
-			append(&formal, fmt.tprintf("%s a%d", t, i))
-			append(&actual, fmt.tprintf("a%d", i))
+			append(&formal, fmt.tprintf("%s sl_a%d", t, i)) // not `a0`, which the header can have as the name of something, even of this function
+			append(&actual, fmt.tprintf("sl_a%d", i))
 		}
 		formal_text := len(formal) > 0 ? strings.join(formal[:], ", ") : "void"
 		call := fmt.tprintf("%s(%s)", name, strings.join(actual[:], ", "))
@@ -1772,7 +1772,7 @@ kit_prepare_header :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, ro
 
 // A function-like macro the program declares, `fn shout(a: int): int` for `#define shout(a) ...`, has no symbol to call.
 // A build calls an entry of the program's own that does: a C function with the parameters and result the declaration
-// gives, `int64_t sloppy_macro_0_shout(int64_t a0) { return shout(a0); }`, after the headers its preparation read, compiled as preparation
+// gives, `int64_t sloppy_macro_0_shout(int64_t sl_a0) { return shout(sl_a0); }`, after the headers its preparation read, compiled as preparation
 // compiles a package's C (LAB_IR_PREPARED_FLAGS, a sanitizer's, the package's directory, root and defines, and `-g` for `-g`) into an object
 // for the program, one for each package and preparation. A `checked` block's has the checks for it before it, whose words are what's said when it's
 // refused. They're in a directory of the cache's `macros`, named for a hash of all they're made from: the entries' text, each

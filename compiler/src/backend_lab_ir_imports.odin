@@ -1397,7 +1397,7 @@ lab_ir_entry_param :: proc(x: Extern_Param, typedefs: map[string]string, checked
 	return slot ? tprintf("%s *", formal) : formal, false, ok
 }
 
-// Whether a declaration is called through an entry the build compiles for the program, `int64_t sloppy_macro_0_f(int64_t a0) { return f(a0); }`,
+// Whether a declaration is called through an entry the build compiles for the program, `int64_t sloppy_macro_0_f(int64_t sl_a0) { return f(sl_a0); }`,
 // as a macro that takes arguments is (kit_macro_entries), with the parameters the declaration gives: a struct that goes by value, or comes
 // back, is there by its address, which passes any of them, however C's calling convention would. Then it's on the list of those. `agreed` is
 // one that's already been held to its header, so its entry needs no check.

@@ -14,6 +14,7 @@ long sum(int n, ...);
 double wide(long double x);
 int low(signed char c, unsigned short s);
 int is_set(bool b);
+static inline int a0(int n) { return n + 1; } /* as the compiler could name a parameter of its own */
 double halved(double x);
 #define NINE_AT(n, i) ((n).v[i])
 #define PACKED(k, a) ((Packed){ (k), (a) })
