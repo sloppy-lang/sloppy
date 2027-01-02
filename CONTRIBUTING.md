@@ -129,7 +129,7 @@ Runs share a cache of their own, `sloppy-tests` beside the `sloppy` that your bu
 
 Run `./test.sh --quick`, then the step that covers your change, which can run on its own: for example `tests/fetch/test.sh` or `examples/gallery/test.sh`. `./test.sh --changed` runs every step the change touches. Before landing, `./test.sh --all` has to pass, plus `./test_alpine.sh --suite` if you changed the runtime or a library's C, as both are also linked with musl.
 
-For a change to the optimizer or a writer, run `odin test opt`, `odin test opt/lab`, `odin test kit/codegen`, `odin test kit/x86_64` and `odin test kit/arm64` from `compiler/`. On x86-64, `odin test opt/lab/runner` holds the runner to hand-written machine code. `kit/build.sh` followed by `tests/writers/test.sh` exercises the built writers. It also runs what they write for ARM64 if `LAB_ARM64_CC` says how to link for it and `LAB_ARM64_RUN` how to run that, for example `zig cc -target aarch64-linux-musl` and `qemu-aarch64`. Then `build/lab/lab-random --ways native-release --seeds 1000-2000 --set LAB_OPT_CHECK=1` compares another thousand modules with the interpreter, checking the optimizer and register allocation too. The start of `opt/lab/random/main.odin` lists the options. [How native releases are written](compiler/docs/internals.md#native-releases) says what to look at.
+For a change to the optimizer or a writer, run `odin test opt`, `odin test opt/lab`, `odin test kit/codegen`, `odin test kit/x86_64` and `odin test kit/arm64` from `compiler/`. On x86-64, `odin test opt/lab/runner` holds the runner to hand-written machine code. `kit/build.sh` followed by `tests/writers/test.sh` exercises the built writers, for the processor it runs on. On x86-64 it also runs what they write for ARM64 if `LAB_ARM64_CC` says how to link for it and `LAB_ARM64_RUN` how to run that, for example `zig cc -target aarch64-linux-musl` and `qemu-aarch64`. Then `build/lab/lab-random --ways native-release --seeds 1000-2000 --set LAB_OPT_CHECK=1` compares another thousand modules with the interpreter, checking the optimizer and register allocation too. The start of `opt/lab/random/main.odin` lists the options. [How native releases are written](compiler/docs/internals.md#native-releases) says what to look at.
 
 These scripts aren't part of `test.sh`, as they need Docker or a server. Each says `SKIPPED` without it:
 
@@ -153,8 +153,8 @@ The workflows are in `.github/workflows`, and `.github/actions/setup` sets up a 
 
 | Workflow | When | What |
 |---|---|---|
-| `test.yml` | Each pull request and push to master | `./test.sh --quick` |
-| `nightly.yml` | Each night master has moved, or by hand | `./test.sh`, its lanes shared out over four runners with `--lanes`, and `./test_alpine.sh --suite` |
+| `test.yml` | Each pull request and push to master | `./test.sh --quick`, on x86-64 and ARM64 |
+| `nightly.yml` | Each night master has moved, or by hand | `./test.sh` on x86-64 and ARM64, its lanes shared out over seven runners with `--lanes`, and `./test_alpine.sh --suite` |
 | `image.yml` | A push to master or a `v*` tag that changes what's in the image, or by hand | The Dockerfile's `build` stage, for x86-64 and ARM64, tried with `./test_alpine.sh`. From master or a tag, it's then pushed as `ghcr.io/sloppy-lang/sloppy` |
 | `site.yml` | A push to master, and a pull request, that changes the site or the compiler | The site, built and checked. From master, it's deployed to Cloudflare, as a Worker with only static assets |
 | `release.yml` | A `v*` tag, each night master has moved, or by hand | `release.sh`, each binary run on a machine of its kind, then a draft release for the tag or the `nightly` prerelease |

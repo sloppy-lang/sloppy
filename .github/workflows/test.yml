@@ -1,5 +1,5 @@
-# The quick tests, for each pull request and each push to master: `test.sh --quick`, the compiler's own tests and the SQL analyzer's.
-# Everything else is in nightly.yml, as a full run takes most of an hour on a runner.
+# The quick tests, for each pull request and each push to master: `test.sh --quick`, the compiler's own tests and the SQL analyzer's, on x86-64
+# and ARM64. Everything else is in nightly.yml, as a full run takes most of an hour on a runner.
 name: Test
 
 on:
@@ -17,8 +17,13 @@ permissions:
 
 jobs:
   quick:
-    runs-on: ubuntu-24.04
+    name: quick, ${{ matrix.arch }}
+    runs-on: ${{ matrix.arch == 'ARM64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86-64, ARM64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
@@ -33,7 +38,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: quick-test-results
+          name: quick-test-results-${{ matrix.arch }}
           path: |
             compiler/build/test-results/
             compiler/build/steps/

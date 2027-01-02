@@ -22,7 +22,8 @@ printed() { # its path, then how to build it
 }
 
 modes=("" --release)
-[ "$(uname -m)" != x86_64 ] || modes+=("--backend native --release")
+# A debug build is native on x86-64 already, and on ARM64 there are no native releases.
+if [ "$(uname -m)" = x86_64 ]; then modes+=("--backend native --release"); else modes+=("--backend native"); fi
 for how in "${modes[@]}" --sanitize; do
     is "${how:-debug}: it has _GNU_SOURCE" "1 12 No such file or directory c.txt" "$(printed tests/package_c/gnu/main.slop $how)"
 done

@@ -31,6 +31,7 @@ expected() { # the file, and the name of its report in $work
     loops --machine "tests/loops/$file"
     is "it reports $file" 0 "$code"
     cp "$work/out" "$tsv"
+    [ "$(uname -m)" = x86_64 ] || { skip "$file, loop by loop: LLVM decides for each processor, and what's expected is for x86-64"; return; }
     while IFS= read -r found; do
         line=$((${found%%:*} + 1))
         set -- ${found#*// expect: }
