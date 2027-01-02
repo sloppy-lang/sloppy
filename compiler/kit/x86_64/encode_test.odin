@@ -2,6 +2,7 @@ package x86_64
 
 import "core:testing"
 import "../../opt"
+import "../codegen"
 import "../elf"
 
 @(test)
@@ -61,8 +62,8 @@ a_call_needs_a_symbol_even_if_its_address_is_weak :: proc(t: ^testing.T) {
 	context.allocator = opt.arena_allocator(&arena)
 	f := opt.new_function(&arena, {})
 	release, debug: Object
-	begin_object(&release, 0)
-	begin_object(&debug, 0)
+	codegen.begin_object(&release, &MACHINE, 0)
+	codegen.begin_object(&debug, &MACHINE, 0)
 	run: Debug_Run
 	// Use the same name pointer for both references, as the debug writer
 	// remembers the symbol number by pointer.
@@ -79,7 +80,7 @@ a_call_needs_a_symbol_even_if_its_address_is_weak :: proc(t: ^testing.T) {
 			reference(&release, string(name), PLT32)
 		}
 	}
-	join_debug(&debug, {run})
+	codegen.join_debug(&debug, {run})
 	for o in ([2]^Object{&debug, &release}) {
 		testing.expect_value(t, o.symbols[o.indices["before"]].info, 0x10)
 		testing.expect_value(t, o.symbols[o.indices["after"]].info, 0x10)
@@ -97,12 +98,12 @@ the_whole_frame_must_fit :: proc(t: ^testing.T) {
 	f.code[2048] = {op = .Return}
 	f.code[2047].value -= 24
 	frame: Frame
-	p: Places
-	size, problem := debug_frame(&frame, &f, &p)
+	p: codegen.Places
+	size, problem := codegen.debug_frame(&frame, &f, &p, XMM0, places, debug_takes)
 	testing.expect_value(t, problem, nil)
 	testing.expect_value(t, size, 0x7ffffff0)
 	f.code[2047].value += 8
-	_, problem = debug_frame(&frame, &f, &p)
+	_, problem = codegen.debug_frame(&frame, &f, &p, XMM0, places, debug_takes)
 	testing.expect_value(t, problem, "native frame too large")
 }
 
@@ -115,7 +116,7 @@ short_jumps :: proc(t: ^testing.T) {
 		for back in ([2]bool{false, true}) {
 			for n in 126 ..= 128 {
 				o: Object
-				append(&o.written, Written{})
+				append(&o.written, codegen.Written{})
 				emit_byte(&o, 0xc3)
 				if back do for _ in 0 ..< n do emit_byte(&o, 0x90)
 				jumps := []Jump{{at = branch(&o, cc)}}
@@ -141,10 +142,10 @@ short_jumps :: proc(t: ^testing.T) {
 	// Previous relocations must stay put. Both kinds in this function,
 	// and the epilogue, must move.
 	o: Object
-	begin_object(&o, 0)
+	codegen.begin_object(&o, &MACHINE, 0)
 	reference(&o, "first", PLT32)
 	start := len(o.text)
-	append(&o.written, Written{})
+	append(&o.written, codegen.Written{})
 	forward := branch(&o, EQUAL)
 	text_address(&o, DI, "where")
 	back := branch(&o)

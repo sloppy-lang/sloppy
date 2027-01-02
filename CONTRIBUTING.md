@@ -81,7 +81,7 @@ build/sloppy check ../examples/window/window.slop
 | `kit/` | The IR the writers read (`lab.h`), LLVM (`llvm.cpp`) and what builds the kit: `build.sh`, and `prepare/` for the runtime's objects |
 | `opt/` | Our own optimizer for that IR, which native releases use. `ir.odin` explains the form it works on, and `src/backend_lab_optimize.odin` how to run it before another writer |
 | `opt/lab/` | Programs that test the optimizer and the kit's writers, mostly with random modules. The start of each one's `main.odin` says how to use it |
-| `kit/x86_64/`, `kit/codegen/`, `kit/elf/` | Native debug and release builds, register allocation, parallel moves and the ELF layouts shared with the compiler |
+| `kit/native/`, `kit/codegen/`, `kit/x86_64/`, `kit/elf/` | The native writer: its entries, what every processor's code shares, x86-64's instructions and rules for calls, and the ELF layouts shared with the compiler |
 | `src/packages.odin` | Finding packages, what each shows, and what a name in a file can mean |
 | `src/libraries.odin` | What `import` can name |
 | `src/cache.odin` | The cache, its locks and pruning |

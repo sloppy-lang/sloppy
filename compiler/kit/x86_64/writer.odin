@@ -14,7 +14,7 @@ write_function :: proc(w: ^Writer) -> opt.Problem {
 	layout(w)
 	if w.problem != nil do return w.problem
 	w.framed = w.frame != 0 || w.saved != 0 || places(&w.f.sig).words != 0 || (w.calls && !tail_calls_only(w))
-	append(&w.o.written, Written{len(w.o.rets), w.saved, w.framed})
+	append(&w.o.written, codegen.Written{len(w.o.rets), w.saved, w.framed})
 	if w.framed do enter(w.o, w.frame, w.saved)
 	parameters(w)
 	codegen.fit(&w.labels, len(w.blocks))
@@ -61,7 +61,7 @@ write_part :: proc(part: ^Part, opts: Options) -> opt.Problem {
 		return a.hash != b.hash ? a.hash < b.hash : string(a.f.sig.name) < string(b.f.sig.name)
 	})
 	o: Object
-	begin_object(&o, len(part.functions))
+	codegen.begin_object(&o, &MACHINE, len(part.functions))
 	for named, i in part.functions {
 		if int(symbol(&o, string(named.f.sig.name))) != o.first+i do return "duplicate function symbol"
 	}
@@ -78,9 +78,9 @@ write_part :: proc(part: ^Part, opts: Options) -> opt.Problem {
 		}
 		if why, wrong := write_function(&w).?; wrong do return fmt.aprintf("%s: %s", f.sig.name, why)
 		opt.arena_empty(&temporary)
-		define_function(&o, i, w.start, len(o.text)-w.start)
+		codegen.define_function(&o, i, w.start, len(o.text)-w.start)
 	}
-	return write_object(&o, part.path)
+	return codegen.write_object(&o, part.path)
 }
 
 // A function's part and its order within that part depend on its name

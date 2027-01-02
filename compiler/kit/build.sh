@@ -123,10 +123,10 @@ else
 	odin=${ODIN:-odin}
 	command -v "$odin" >/dev/null || fail "building native.so needs Odin: there's no $odin (ODIN says which)"
 	native_flags=(-build-mode:shared -reloc-mode:pic -no-entry-point -o:speed -disable-assert -no-bounds-check
-		-source-code-locations:filename -extra-linker-flags:-Wl,-z,defs,--version-script=kit/x86_64/exports)
+		-source-code-locations:filename -extra-linker-flags:-Wl,-z,defs,--version-script=kit/native/exports)
 	extra=("$("$odin" version)" "${native_flags[@]}")
-	mapfile -t native_sources < <(find opt kit/codegen kit/elf kit/x86_64 -maxdepth 1 -name '*.odin' ! -name '*_test.odin')
-	native=$(digest kit/lab.h kit/x86_64/exports "${native_sources[@]}")
+	mapfile -t native_sources < <(find opt kit/codegen kit/elf kit/native kit/x86_64 -maxdepth 1 -name '*.odin' ! -name '*_test.odin')
+	native=$(digest kit/lab.h kit/native/exports "${native_sources[@]}")
 	if fresh native.so "$native"; then
 		say "native.so is up to date"
 	else
@@ -136,7 +136,7 @@ else
 		(
 			work=$(mktemp -d "$out/.native.XXXXXXXX")
 			trap 'rm -rf "$work"' EXIT
-			"$odin" build kit/x86_64 "${native_flags[@]}" -out:"$work/native.so"
+			"$odin" build kit/native "${native_flags[@]}" -out:"$work/native.so"
 			mv -f "$work/native.so" "$out/native.so"
 		)
 		echo "$native" >"$out/native.so.inputs"

@@ -2,6 +2,7 @@ package x86_64
 
 import "base:runtime"
 import "../../opt"
+import "../codegen"
 import "../elf"
 
 // The low four bits name the register in REX and ModR/M. Give both banks,
@@ -38,17 +39,12 @@ vector_reg :: proc(place: u32) -> bool { return place >= XMM0 && place < OUTGOIN
 // already says when an aggregate must travel entirely on the stack.
 @(rodata)
 ARGUMENTS := [6]u32{DI, SI, DX, CX, R8, R9}
-Places :: struct {
-	at: [opt.LAB_MAX_PARAMS]u32,
-	xmms, words: u32,
-}
-
-places :: #force_inline proc(sig: ^opt.Lab_Sig, entry := false) -> (p: Places) {
+places :: #force_inline proc(sig: ^opt.Lab_Sig, entry := false) -> (p: codegen.Places) {
 	regs := 0
 	for kind, i in sig.params[:sig.count] {
-		if kind == .F64 && p.xmms < 8 {
-			p.at[i] = XMM0+p.xmms
-			p.xmms += 1
+		if kind == .F64 && p.floats < 8 {
+			p.at[i] = XMM0+p.floats
+			p.floats += 1
 		} else if kind != .F64 && kind != .Stack && regs < len(ARGUMENTS) {
 			p.at[i] = ARGUMENTS[regs]
 			regs += 1
