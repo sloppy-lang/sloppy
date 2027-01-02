@@ -87,8 +87,60 @@ shift :: proc(w: ^Writer, i: ^opt.Inst, dest: u32) -> u32 {
 	return to
 }
 
+// Signed division by a constant of 2 or more, without the machine's own. The
+// quotient rounds toward zero, so a negative dividend takes a correction. A
+// dividend of 32 bits is extended first and then needs nothing else.
+divide_by :: proc(w: ^Writer, i: ^opt.Inst, d: i64) -> u32 {
+	o := w.o
+	bits := u32(63 - intrinsics.count_leading_zeros(d)) // the power of two at or below it
+	rest := i.op == .Rem
+	get(w, i.a, AX)
+	if i.width == 4 do ins(o, 0x63, AX, direct(AX))
+	if d & (d-1) == 0 {
+		// Add d-1 to a negative one, which the sign's bits are.
+		move(o, AX, DX)
+		if bits > 1 do shift_by(o, 7, DX, 63)
+		shift_by(o, 5, DX, 64-bits)
+		ins(o, 0x03, AX, direct(DX))
+		if !rest {
+			shift_by(o, 7, AX, bits)
+		} else {
+			group(o, 4, direct(AX), i32(d-1))
+			ins(o, 0x2b, AX, direct(DX))
+		}
+		return AX
+	}
+	// Multiply by 2^(64+bits)/d, rounded up, and keep what's above 2^(64+bits).
+	// It's more than d/2^(bits+1) too much nowhere, which is below one part in
+	// d of any dividend. As a signed number the factor is 2^64 too small, so
+	// add the dividend once more.
+	factor := u64((u128(1) << (64+bits))/u128(d) + 1)
+	move(o, AX, R11)
+	immediate(o, AX, i64(factor))
+	ins(o, 0xf7, 5, direct(R11)) // imul: the high half is in rdx
+	ins(o, 0x03, DX, direct(R11))
+	shift_by(o, 7, DX, bits)
+	move(o, R11, AX)
+	shift_by(o, 5, AX, 63)
+	ins(o, 0x03, AX, direct(DX))
+	if !rest do return AX
+	ins(o, 0x69, AX, direct(AX))
+	put(&o.text, i32(d))
+	ins(o, 0x2b, R11, direct(AX))
+	return R11
+}
+
+shift_by :: proc(o: ^Object, which, reg, count: u32) {
+	ins(o, 0xc1, which, direct(reg))
+	emit_byte(o, count)
+}
+
 divide :: proc(w: ^Writer, i: ^opt.Inst) -> u32 {
 	wide, signed := i.width == 8, i.op == .Div || i.op == .Rem
+	// The remainder's mask or product has to fit in an instruction.
+	if d, ok := opt.constant_of(w.f, i.b); ok && signed && d >= 2 && (i.width == 8 || d <= i64(max(i32))) && (i.op == .Div || d <= i64(max(i32))) {
+		return divide_by(w, i, d)
+	}
 	get(w, i.a, AX)
 	by := source(w, i.b, R11)
 	if !by.memory && by.base == DX {

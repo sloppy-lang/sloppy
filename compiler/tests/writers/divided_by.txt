@@ -1,0 +1,490 @@
+// A word and its low 4 bytes, signed, divided by constants, which x86-64 is given as shifts or a multiplication: powers of two, what's beside them, and numbers whose
+// factor needs all 64 bits.
+
+lab_fn_0_i_i(i64) i64
+  0 arg 0: i64
+  1 const 2: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_1_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 2: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_2_i_i(i64) i64
+  0 arg 0: i64
+  1 const 2: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_3_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 2: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_4_i_i(i64) i64
+  0 arg 0: i64
+  1 const 3: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_5_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 3: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_6_i_i(i64) i64
+  0 arg 0: i64
+  1 const 3: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_7_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 3: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_8_i_i(i64) i64
+  0 arg 0: i64
+  1 const 5: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_9_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 5: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_10_i_i(i64) i64
+  0 arg 0: i64
+  1 const 5: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_11_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 5: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_12_i_i(i64) i64
+  0 arg 0: i64
+  1 const 7: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_13_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 7: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_14_i_i(i64) i64
+  0 arg 0: i64
+  1 const 7: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_15_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 7: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_16_i_i(i64) i64
+  0 arg 0: i64
+  1 const 8: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_17_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 8: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_18_i_i(i64) i64
+  0 arg 0: i64
+  1 const 8: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_19_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 8: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_20_i_i(i64) i64
+  0 arg 0: i64
+  1 const 10: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_21_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 10: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_22_i_i(i64) i64
+  0 arg 0: i64
+  1 const 10: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_23_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 10: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_24_i_i(i64) i64
+  0 arg 0: i64
+  1 const 60: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_25_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 60: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_26_i_i(i64) i64
+  0 arg 0: i64
+  1 const 60: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_27_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 60: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_28_i_i(i64) i64
+  0 arg 0: i64
+  1 const 100: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_29_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 100: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_30_i_i(i64) i64
+  0 arg 0: i64
+  1 const 100: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_31_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 100: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_32_i_i(i64) i64
+  0 arg 0: i64
+  1 const 641: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_33_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 641: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_34_i_i(i64) i64
+  0 arg 0: i64
+  1 const 641: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_35_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 641: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_36_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1000: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_37_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1000: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_38_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1000: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_39_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1000: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_40_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1024: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_41_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1024: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_42_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1024: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_43_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1024: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_44_i_i(i64) i64
+  0 arg 0: i64
+  1 const 3600: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_45_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 3600: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_46_i_i(i64) i64
+  0 arg 0: i64
+  1 const 3600: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_47_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 3600: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_48_i_i(i64) i64
+  0 arg 0: i64
+  1 const 65536: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_49_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 65536: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_50_i_i(i64) i64
+  0 arg 0: i64
+  1 const 65536: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_51_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 65536: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_52_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1000000007: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_53_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1000000007: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_54_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1000000007: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_55_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1000000007: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_56_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1073741824: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_57_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1073741824: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_58_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1073741824: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_59_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 1073741824: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_60_i_i(i64) i64
+  0 arg 0: i64
+  1 const 2147483647: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_61_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 2147483647: i64
+  3 div.4s %1, %2: i64
+  4 return %3
+
+lab_fn_62_i_i(i64) i64
+  0 arg 0: i64
+  1 const 2147483647: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_63_i_i(i64) i64
+  0 arg 0: i64
+  1 extend.4s %0: i64
+  2 const 2147483647: i64
+  3 rem.4s %1, %2: i64
+  4 return %3
+
+lab_fn_64_i_i(i64) i64
+  0 arg 0: i64
+  1 const 2147483648: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_65_i_i(i64) i64
+  0 arg 0: i64
+  1 const 2147483648: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_66_i_i(i64) i64
+  0 arg 0: i64
+  1 const 4294967297: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_67_i_i(i64) i64
+  0 arg 0: i64
+  1 const 4294967297: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_68_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1099511627776: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_69_i_i(i64) i64
+  0 arg 0: i64
+  1 const 1099511627776: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_70_i_i(i64) i64
+  0 arg 0: i64
+  1 const 4611686018427387904: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_71_i_i(i64) i64
+  0 arg 0: i64
+  1 const 4611686018427387904: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_72_i_i(i64) i64
+  0 arg 0: i64
+  1 const 4611686018427387905: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_73_i_i(i64) i64
+  0 arg 0: i64
+  1 const 4611686018427387905: i64
+  2 rem %0, %1: i64
+  3 return %2
+
+lab_fn_74_i_i(i64) i64
+  0 arg 0: i64
+  1 const 9223372036854775807: i64
+  2 div %0, %1: i64
+  3 return %2
+
+lab_fn_75_i_i(i64) i64
+  0 arg 0: i64
+  1 const 9223372036854775807: i64
+  2 rem %0, %1: i64
+  3 return %2
