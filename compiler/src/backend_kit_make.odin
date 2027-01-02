@@ -281,23 +281,35 @@ kit_take_target :: proc(m: ^Kit_Making) {
 	source, program := fmt.aprintf("%s/c.c", work), fmt.aprintf("%s/c", work)
 	if err := os.write_entire_file(source, "int main(void) { return 0; }\n"); err != nil do kit_stop("can't write %s: %s", source, os.error_string(err))
 	linked := string(kit_run_tool(m.zig, "build-exe", "-lc", "-target", zig_target, "-OReleaseSmall", "--verbose-link", "--cache-dir", work, fmt.aprintf("-femit-bin=%s", program), source).stderr)
-	libc, names := make([dynamic]string), make(map[string]bool)
-	for line in strings.split_lines(linked) do if strings.contains(line, "ld.lld") do for word in strings.fields(line) {
-		if !strings.has_prefix(word, "/") || strings.has_prefix(word, work) || word == m.target.loader do continue
-		archive := strings.has_suffix(word, ".a") || strings.contains(filepath.base(word), ".so")
-		if archive || filepath.base(word) == "crt1.o" do append(&libc, word)
-		if archive && !kit_each_name(word, &names, proc(names: ^map[string]bool, name: string, defined: bool) -> bool {
-			if defined && name not_in names do names[strings.clone(name)] = true
-			return false
-		}) {
-			kit_stop("can't read %s", word)
-		}
+	m.libc = kit_linked_libc(linked, program, work, m.target.loader)
+	if len(m.libc) < 3 || filepath.base(m.libc[0]) != "crt1.o" do kit_stop("zig doesn't say what it links a program for %s with:\n%s", zig_target, linked)
+	names := make(map[string]bool)
+	for path in m.libc[1:] do if !kit_each_name(path, &names, proc(names: ^map[string]bool, name: string, defined: bool) -> bool {
+		if defined && name not_in names do names[strings.clone(name)] = true
+		return false
+	}) {
+		kit_stop("can't read %s", path)
 	}
-	if len(libc) < 3 || filepath.base(libc[0]) != "crt1.o" do kit_stop("zig doesn't say what it links a program for %s with:\n%s", zig_target, linked)
-	m.libc = libc[:]
 	defined, _ := slice.map_keys(names)
 	slice.sort(defined)
 	m.libc_names = fmt.aprintf("%s\n", strings.join(defined, "\n"))
+}
+
+// The C library's files that zig linked `program` with, crt1.o first, from what it prints of its links. With an empty cache, zig links crt1.o and glibc's
+// libraries before that, so only the program's own line counts.
+kit_linked_libc :: proc(said, program, work, loader: string) -> []string {
+	files := make([dynamic]string)
+	for line in strings.split_lines(said) {
+		words := strings.fields(line)
+		if !strings.contains(line, "ld.lld") || !slice.contains(words, program) do continue
+		for word in words {
+			if !strings.has_prefix(word, "/") || strings.has_prefix(word, work) || word == loader do continue
+			name := filepath.base(word)
+			if name == "crt1.o" || strings.has_suffix(name, ".a") || strings.contains(name, ".so") do append(&files, word)
+		}
+		break
+	}
+	return files[:]
 }
 
 // What a runtime for the target has besides the runtime itself: the C library, and the target's libraries where it was given them.

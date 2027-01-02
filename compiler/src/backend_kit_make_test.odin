@@ -47,6 +47,17 @@ a_command_is_read_as_clang_prints_it :: proc(t: ^testing.T) {
 	testing.expect_value(t, strings.join(words, "|"), `/a dir/ld|-L/with "quotes"|\ and $|`)
 }
 
+// What zig prints when its cache is empty: it links crt1.o and glibc's libraries first, in files that the program is then linked with.
+@(test)
+a_targets_c_library_is_what_zig_links_the_program_with :: proc(t: ^testing.T) {
+	said :: "ld.lld -r -m elf_x86_64 -o /z/1/crt1.o /z/2/crt1.o /z/2/libc_nonshared.a\n" +
+	        "ld.lld -shared -m elf_x86_64 -o /z/3/libc.so.6 -soname libc.so.6 /z/4/all.o\n" +
+	        "ld.lld -m elf_x86_64 -o /w/c /z/1/crt1.o -dynamic-linker /lib64/ld-linux-x86-64.so.2 /w/o/5/c.o --as-needed /z/3/libm.so.6 /z/3/libc.so.6 /z/6/libcompiler_rt.a\n"
+	files := kit_linked_libc(said, "/w/c", "/w", "/lib64/ld-linux-x86-64.so.2")
+	testing.expect_value(t, strings.join(files, " "), "/z/1/crt1.o /z/3/libm.so.6 /z/3/libc.so.6 /z/6/libcompiler_rt.a")
+	testing.expect_value(t, len(kit_linked_libc("error: unknown target\n", "/w/c", "/w", "")), 0)
+}
+
 // The runtime's stamp is of what the compiler was built with, and the runtime's made of what's on disk.
 @(test)
 a_kit_isnt_made_of_what_the_compiler_wasnt_built_with :: proc(t: ^testing.T) {
