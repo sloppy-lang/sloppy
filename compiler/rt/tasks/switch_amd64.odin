@@ -30,5 +30,10 @@ sl_switch_stacks :: proc "naked" () {
 Switched :: struct {
 	registers: [6]uintptr,
 	returns:   proc "c" (),
-	_:         uintptr,
+	_:         uintptr, // the return address that `returns` finds: it has none, and a zero is how a backtrace sees that the stack ends
+}
+
+@(private)
+first_switch :: proc "contextless" (entry: proc "c" ()) -> Switched {
+	return {returns = entry}
 }
