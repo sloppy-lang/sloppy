@@ -111,3 +111,38 @@ allocation :: proc(t: ^testing.T) {
 		used[r.home] = true
 	}
 }
+
+@(test)
+long_value_and_loop :: proc(t: ^testing.T) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	context.allocator = mem.dynamic_arena_allocator(&arena)
+	s: Scan
+	// Three short loops one after another, each with a value of its own.
+	// 1 is live through all of them, used once in each, and costs more
+	// than any of the others but less than they do together.
+	order := []Block_Id{0, 1, 2, 3, 4}
+	reset(&s, 5, 5)
+	begin(&s, 0, 1)
+	define(&s, 1, bit(3))
+	end(&s)
+	for b in Block_Id(1) ..= 3 {
+		begin(&s, b, 8)
+		define(&s, Id(b)+1, bit(3))
+		for _ in 0 ..< 2 {
+			advance(&s, 0)
+			use(&s, Id(b)+1)
+		}
+		use(&s, 1)
+		end(&s)
+	}
+	begin(&s, 4, 8)
+	use(&s, 1)
+	end(&s)
+	intervals(&s, []u32{0, 0, 2, 4, 6, 7}, []opt.Pred{{0, 0}, {1, 0}, {1, 1}, {2, 0}, {2, 1}, {3, 0}, {3, 1}})
+	testing.expect(t, s.ranges[1].cost > s.ranges[2].cost)
+	allocate(&s, order, 0)
+	testing.expect_value(t, s.ranges[1].home, SPILL)
+	for i in 2 ..= 4 do testing.expect_value(t, s.ranges[i].home, 3)
+}
