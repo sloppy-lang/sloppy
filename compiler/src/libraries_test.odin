@@ -13,24 +13,11 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 
-// Every piece of C, and every file, that a build writes into the cache is hashed into the cache's name, so changing one can't reuse an object built from the old.
+// Each of the runtime's headers is hashed into the cache's name.
 @(test)
-everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
-	written := written_to_the_cache()
-	defer delete(written)
+the_runtimes_headers_are_in_the_caches_name :: proc(t: ^testing.T) {
 	hashes := BUILT_IN_HASHES
-	for text in written {
-		if text == "" do continue
-		hashed := hash.fnv64a(transmute([]u8)text)
-		testing.expectf(t, slice.contains(hashes[:], hashed), "built in and written to the cache, but not in BUILT_IN_HASHES: %q", text[:min(len(text), 200)])
-	}
-}
-
-// Every piece of C, and every file, that a build writes into the cache.
-written_to_the_cache :: proc() -> (written: [dynamic]string) {
-	append(&written, RUNTIME_H, TASKS_H)
-	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
-	return
+	for header in RUNTIME_HEADERS do testing.expectf(t, slice.contains(hashes[:], hash.fnv64a(transmute([]u8)header[1])), "%s isn't in BUILT_IN_HASHES", header[0])
 }
 
 // The `#if` and `#elif` lines of `c`, each with the lines a backslash continues it onto, that ask a feature-test macro such as `__has_feature(...)` and whether it's
@@ -68,7 +55,8 @@ features_asked_unguarded :: proc(c: string, allocator := context.allocator) -> [
 @(test)
 the_runtime_and_libraries_ask_a_feature_in_an_if_of_its_own :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	written := written_to_the_cache()
+	written := make([dynamic]string)
+	for header in RUNTIME_HEADERS do append(&written, header[1])
 	each_std_file(&written, proc(written: ^[dynamic]string, path, text: string) {append(written, text)})
 	for text in written {
 		for line in features_asked_unguarded(text) do testing.expectf(t, false, "a feature asked where it may not be defined, which an older gcc can't read: %s", line)

@@ -17,7 +17,7 @@ lab_runtime_id :: proc() -> string {
 	return aprintf("%s:%s:%s", lab_runtime_prefix(), lab_headers_id(), sha256_hex(transmute([]u8)source))
 }
 
-// What C that's compiled against the runtime's headers depends on of them. Each library's stamp starts with it.
+// What C that's compiled against the runtime's headers depends on of them. The stamp of std's C starts with it too.
 lab_headers_id :: proc() -> string {
 	return aprintf("%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)TASKS_H))
 }

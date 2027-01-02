@@ -132,7 +132,7 @@ pub mutable opaque type Query = {
 pub fn unchecked(db: Db, sql: string, params: List<string?> = [], types: TypeCatalog? = None): Query {
   if params.length > 256 { panic("that's ${params.length} parameters, and at most 256 can be sent") }
   for i, param in params { setParam(db, i, param) }
-  return Query { db, handle: sl_dyn_start(db, sql, params.length), catalog: types, open: true }
+  return Query { db, handle: sl_dyn_start(Some(db), sql, params.length), catalog: types, open: true }
 }
 
 // The next step, or `None` once it's all over. `rows` caps a `Batch`. It only waits if nothing has arrived yet, so what's there isn't held up waiting for more.
@@ -244,7 +244,7 @@ pub fn copyIn(db: Db, sql: string): Result<CopyIn, Failure> {
   if !(head.startsWith("copy ") || head.startsWith("copy\n") || head.startsWith("copy\t")) {
     return Err(Failure { state: "", message: "`copyIn` is for a COPY ... FROM STDIN, and this doesn't start with COPY", detail: "", hint: "", position: 0 })
   }
-  let c = CopyIn { db, handle: sl_dyn_start(db, sql, 0), open: true }
+  let c = CopyIn { db, handle: sl_dyn_start(Some(db), sql, 0), open: true }
   if sl_dyn_copy_wait(c.handle) == 6 { return Ok(c) }
   let failure = failureOf(c.handle)
   c.close()
@@ -284,7 +284,7 @@ pub type Transaction =
   | Gone
 
 pub fn transaction(db: Db): Transaction { // which of those `db` is in, from what the server last said, without sending anything
-  return match sl_dyn_transaction(db) {
+  return match sl_dyn_transaction(Some(db)) {
     0 => .Idle
     1 => .Active
     2 => .Open
@@ -294,17 +294,17 @@ pub fn transaction(db: Db): Transaction { // which of those `db` is in, from wha
 }
 
 // The server process for this connection, whose statement another connection can stop with `pg_cancel_backend`. SQLite has no server, so it's 0.
-pub fn backendPid(db: Db): int { return sl_dyn_backend_pid(db) }
+pub fn backendPid(db: Db): int { return sl_dyn_backend_pid(Some(db)) }
 
 // From now on, keeps what the server reports along the way on this connection, such as `RAISE NOTICE` and warnings, for `notices`. Otherwise they're dropped.
-pub fn keepNotices(db: Db) { sl_dyn_keep_notices(db) }
+pub fn keepNotices(db: Db) { sl_dyn_keep_notices(Some(db)) }
 
 // What's been reported since the last call, oldest first, each as `NOTICE: what it said`. Up to a megabyte is kept until requested; anything after that is dropped.
 // SQLite reports nothing along the way, so there it's empty.
 pub fn notices(db: Db): List<string> {
   let said: MutList<string> = MutList.empty()
   while true {
-    let next = sl_dyn_next_notice(db)
+    let next = sl_dyn_next_notice(Some(db))
     if next.isEmpty() { return said.freeze() }
     said.push(next)
   }

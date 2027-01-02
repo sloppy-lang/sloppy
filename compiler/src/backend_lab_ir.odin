@@ -453,7 +453,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	// Entry construction can discover additional imports such as drops.
 	// Validate the complete set before either object reaches the writer.
 	if parts {
-		if why := lab_ir_stamps(&p, kit); why != "" do return why
+		if why := lab_ir_runtimes_declared(&p, kit); why != "" do return why
 	}
 	// The entry for main may have interned error type and variant names.
 	p.module.data = p.gen.lab_data[:]
@@ -466,11 +466,11 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 
 	if !made_dir {
 		if !parts {
-			if why := lab_ir_stamps(&p, kit); why != "" do return why
+			if why := lab_ir_runtimes_declared(&p, kit); why != "" do return why
 		}
 		return "can't create a directory for IR objects"
 	}
-	if parts do lab_stage("bundles")
+	if parts do lab_stage("declared")
 	objects: [dynamic]string
 	if parts {
 		// The program and the functions made from layouts go together, in
@@ -485,23 +485,23 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		}
 		// The literals helpers added since the writer started, checked as the writer checks its own.
 		literals := lab_verify_literals(p.module.data, early_data)
-		// What's checked next doesn't read the module or the entries, so it's
-		// done on threads of its own while both are written. Its mistakes
-		// still come first, in the order they did on one thread.
-		checks := Lab_IR_Checks{p = &p, runtime = runtime, kit = kit, own = linked,
-		                        release = release, evaluator = len(roots) > 0}
-		lab_ir_checks_start(&checks)
+		// Which of the runtime's objects it links doesn't take the module or the
+		// entries, so that's found on a thread of its own while both are written.
+		// Mistakes still come in the order they did on one thread.
+		finding := Lab_IR_Finding{p = &p, runtime = runtime, kit = kit, own = linked, release = release}
+		lab_ir_finding_start(&finding)
+		declared := lab_ir_runtimes_declared(&p, kit)
 		entries_err := lab_emit_memory(entries[:], plugin, objects[1], release)
 		lab_stage("entries.o")
 		later := lab_ir_data_objects(&p, dir, &objects)
 		lab_stage("data")
-		stamps := lab_ir_checks_end(&checks, &later, &objects)
+		lab_ir_finding_end(&finding, &later, &objects)
 		lab_stage("hash")
 		thread.join(w.worker)
 		thread.destroy(w.worker)
 		w.worker = nil
 		lab_stage("program.o")
-		if stamps != "" do return stamps
+		if declared != "" do return declared
 		if literals != "" do return literals
 		if w.err != "" do return w.err
 		if entries_err != "" do return entries_err
@@ -510,7 +510,7 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	if parts {
 		if why := lab_ir_data_objects(&p, dir, &objects); why != "" do return why
 		lab_stage("data")
-		if why := lab_ir_runtime_objects(&p, runtime, kit, linked, release, len(roots) > 0, &objects); why != "" do return why
+		if why := lab_ir_runtime_objects(&p, runtime, kit, linked, release, &objects); why != "" do return why
 		lab_stage("hash")
 	}
 	// What the program links that's built already: objects and archives by path, libraries by name. Where to look for the libraries goes
@@ -614,87 +614,58 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	return ""
 }
 
-// Whether the prepared runtime has what this program's bundles need, as it was prepared from this compiler's sources.
+// Whether the runtime's functions that the program calls have the types in its header that the prelude declares them with.
 @(private = "file")
-lab_ir_stamps :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit) -> string {
-	runtime := kit.runtime
-	if len(p.bundles) != 0 {
-		for key, signatures in p.bundles {
-			// A target's kit leaves out what needs one of this machine's libraries.
-			if lab_target.triple != "" && key != "prelude" && !path_exists(aprintf("%s/%s.abi", runtime, key)) do return aprintf("%s%s", LAB_IR_WRONG, lab_target_lacks(aprintf("`import std/%s`", key)))
-			if key != "prelude" {
-				lib, pg := find_library(key), lab_ir_dynamic_engine() == "postgres"
-				stamp := pg ? "dynamicsql-postgres" : key
-				name := aprintf("%s.id", stamp)
-				if found, known := lab_kit_stamp(kit, name); !known {
-					driver, _ := std_file(pg ? "sl_pg_own.h" : "sl_sqlite_own.h")
-					wanted := aprintf("%s:%s:%s:%s:%s:%s:%s", lab_headers_id(), sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.c),
-					                  sha256_hex(transmute([]u8)lib.h), sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
-					                  sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)driver))
-					if !lab_kit_stamp_right(kit, name, found, wanted) do return aprintf("missing or stale %s runtime" + KIT_AGAIN, stamp)
-				}
-			}
-			facts, read_err := os.read_entire_file(aprintf("%s/%s.abi", runtime, key), context.temp_allocator)
-			if read_err != nil do return aprintf("missing %s.abi" + KIT_AGAIN, key)
-			prototypes: map[string]string
-			for line in strings.split_lines(string(facts)) {
-				if line == "" do continue
-				at := strings.index_byte(line, ' ')
-				if at <= 0 || line[:at] in prototypes do return aprintf("invalid %s.abi" + KIT_AGAIN, key)
-				prototypes[line[:at]] = line[at+1:]
-			}
-			for name, sig in signatures {
-				if prototypes[name] != sig do return aprintf("%s.abi: expected `%s` to have type `%s`, got `%s`", key, name, sig, prototypes[name])
-			}
-		}
+lab_ir_runtimes_declared :: proc(p: ^Lab_IR_Program, kit: ^Lab_Kit) -> string {
+	if len(p.runtimes) == 0 do return ""
+	name :: "prelude.abi"
+	facts, read_err := os.read_entire_file(aprintf("%s/%s", kit.runtime, name), context.temp_allocator)
+	if read_err != nil do return aprintf("missing %s" + KIT_AGAIN, name)
+	prototypes: map[string]string
+	for line in strings.split_lines(string(facts)) {
+		if line == "" do continue
+		at := strings.index_byte(line, ' ')
+		if at <= 0 || line[:at] in prototypes do return aprintf("invalid %s" + KIT_AGAIN, name)
+		prototypes[line[:at]] = line[at+1:]
+	}
+	for function, sig in p.runtimes do if prototypes[function] != sig {
+		return aprintf("%s: expected `%s` to have type `%s`, got `%s`", name, function, sig, prototypes[function])
 	}
 	return ""
 }
 
-// Whether the prepared runtime has what the program needs, and which of its
-// objects it links, each checked on a thread of its own: both hash what they
-// read, which for a program with Gooey or pgparse is megabytes.
+// Which of the prepared runtime's objects the program links, found on a thread of its own: it hashes what it reads, which for a program with Gooey or
+// pgparse is megabytes.
 @(private = "file")
-Lab_IR_Checks :: struct {
+Lab_IR_Finding :: struct {
 	p: ^Lab_IR_Program,
 	runtime: string,
 	kit: ^Lab_Kit,
 	own: Lab_IR_Linked, // the program's own C, and what its packages link that's built already
-	release, evaluator: bool,
-	stamps, linked: string, // what each found wrong
+	release: bool,
+	mistake: string,
 	objects: [dynamic]string,
-	arenas: [2]Bump,
-	workers: [2]^thread.Thread,
+	arena: Bump,
+	worker: ^thread.Thread,
 }
 
 @(private = "file")
-lab_ir_checks_start :: proc(k: ^Lab_IR_Checks) {
-	k.workers[0] = start_thread(k, proc(k: ^Lab_IR_Checks) {
-		context.allocator = bump_allocator(&k.arenas[0])
+lab_ir_finding_start :: proc(k: ^Lab_IR_Finding) {
+	k.worker = start_thread(k, proc(k: ^Lab_IR_Finding) {
+		context.allocator = bump_allocator(&k.arena)
 		context.temp_allocator = context.allocator
-		k.stamps = lab_ir_stamps(k.p, k.kit)
-	})
-	k.workers[1] = start_thread(k, proc(k: ^Lab_IR_Checks) {
-		context.allocator = bump_allocator(&k.arenas[1])
-		context.temp_allocator = context.allocator
-		k.linked = lab_ir_runtime_objects(k.p, k.runtime, k.kit, k.own, k.release, k.evaluator, &k.objects)
+		k.mistake = lab_ir_runtime_objects(k.p, k.runtime, k.kit, k.own, k.release, &k.objects)
 	})
 }
 
-// The stamps' mistake, if any. Otherwise, unless `later` has one already, the
-// runtime's objects follow `objects`, or their mistake is `later`.
+// Unless `later` has a mistake already, the runtime's objects follow `objects`, or theirs is `later`.
 @(private = "file")
-lab_ir_checks_end :: proc(k: ^Lab_IR_Checks, later: ^string, objects: ^[dynamic]string) -> string {
-	for worker in k.workers {
-		thread.join(worker)
-		thread.destroy(worker)
-	}
-	if k.stamps != "" do return k.stamps
-	if later^ == "" {
-		if k.linked != "" do later^ = k.linked
-		else do append(objects, ..k.objects[:])
-	}
-	return ""
+lab_ir_finding_end :: proc(k: ^Lab_IR_Finding, later: ^string, objects: ^[dynamic]string) {
+	thread.join(k.worker)
+	thread.destroy(k.worker)
+	if later^ != "" do return
+	if k.mistake != "" do later^ = k.mistake
+	else do append(objects, ..k.objects[:])
 }
 
 // literals.o and globals.o, in the order they're linked.
@@ -751,12 +722,11 @@ lab_ir_debug_script :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]
 // The prepared runtime's objects and libraries this program links, then the objects of its own C. What's the kit's is checked against its manifest, as an archive is
 // that a package of std's links.
 @(private = "file")
-lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, own: Lab_IR_Linked, release, evaluator: bool, objects: ^[dynamic]string) -> string {
+lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, kit: ^Lab_Kit, own: Lab_IR_Linked, release: bool, objects: ^[dynamic]string) -> string {
 	artifacts := kit.manifest
 	first_runtime := len(objects^)
 	// The whole runtime is one object, of which the linker leaves out what the program doesn't use. A sanitized one is the same for `--release`.
 	append(objects, aprintf("%s/%s", runtime, release && lab_sanitizer == "" ? "runtime-release.o" : "runtime.o"))
-	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql-%s.o", runtime, lab_ir_dynamic_engine()), aprintf("%s/dynamicsql.o", runtime))
 	if p.gen.tasks do append(objects, "-lpthread")
 	for paths in ([][]string{objects[first_runtime:], own.prebuilt}) do for path in paths {
 		if !strings.has_prefix(path, runtime) || !strings.has_prefix(path[len(runtime):], "/") do continue

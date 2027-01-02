@@ -188,7 +188,7 @@ kit_std_programs :: proc() -> []Kit_Program {
 	}
 	found := make([dynamic]Kit_Program)
 	for engine in KIT_ENGINES do append(&found, Kit_Program{engine, kit_schema(engine)})
-	for lib in LIBRARIES do if lib.c_name == "" {
+	for lib in LIBRARIES {
 		name := fmt.aprintf("%s%s", STD, lib.name)
 		if has_c(all_with(lib, context.temp_allocator)) {
 			imports := strings.builder_make()

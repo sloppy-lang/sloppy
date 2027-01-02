@@ -25,17 +25,6 @@ Library :: struct {
 	// Appended to `slop` in a program that also imports another library. Declaring something again replaces it, and `previous(...)` in the new one calls the
 	// old one. So what only that combination needs costs other programs nothing, which a branch couldn't promise for a field or a parameter.
 	with:   []With,
-	// Only for a library whose C is the database drivers', as `dynamicsql`'s is. Any other names its C with `link`, as a program does.
-	// The C file and header are `c_name`.c and .h in the cache. The cache is on the include path ahead of the system's, so a
-	// name like `time` would replace libc's <time.h>.
-	c_name: string,
-	c, h:   string,
-	// For a library with SQL: C for the engine the program uses, built beside `c` as `c_name`_sqlite.c or _postgres.c, with that engine's packages. So a
-	// program links one engine's part and the libraries it needs.
-	sqlite_c, postgres_c:       string,
-	// Written against the scheduler: it's only built if the program reaches tasks, and it runs on a task's stack. Its `extern`
-	// functions take the runtime's types: strings are `SlString *`, lent going in and owned coming out, so text with NUL bytes survives.
-	on_tasks: bool,
 	// The library its types are shown as part of, which gives them under the same names: `httpstatus.Status` is `http.Status` in a message and
 	// in `sloppy doc`, which documents it there. For what two libraries share that can't be in either, as one imports the other. Only other
 	// libraries import one of these: to a program it isn't a library, and nothing lists it. See `importable`.
@@ -64,19 +53,7 @@ LIBRARIES := []Library {
 	{name = "crypto", slop = #load("../lib/crypto.slop", string)},
 	// What a `schema` brings, by name, whose declarations are the SQL preludes': see `sql_package`.
 	{name = "sql", slop = ""},
-	{
-		name = "dynamicsql",
-		slop = #load("../lib/dynamicsql.slop", string),
-		sqlite = #load("../lib/dynamicsql_sqlite.slop", string),
-		postgres = #load("../lib/dynamicsql_postgres.slop", string),
-		with = {{"otel", #load("../lib/dynamicsql_otel.slop", string)}},
-		c_name = "sl_dynamicsql",
-		c = #load("../lib/sl_dynamicsql.c", string),
-		h = #load("../lib/sl_dynamicsql.h", string),
-		sqlite_c = #load("../lib/sl_dynamicsql_sqlite.c", string),
-		postgres_c = #load("../lib/sl_dynamicsql_postgres.c", string),
-		on_tasks = true,
-	},
+	{name = "dynamicsql", slop = #load("../lib/dynamicsql.slop", string), sqlite = #load("../lib/dynamicsql_sqlite.slop", string), postgres = #load("../lib/dynamicsql_postgres.slop", string), with = {{"otel", #load("../lib/dynamicsql_otel.slop", string)}}},
 	{name = "pgparse", slop = #load("../lib/pgparse.slop", string)},
 	{name = "resilience", slop = #load("../lib/resilience.slop", string), with = {{"log", #load("../lib/resilience_log.slop", string)}, {"otel", #load("../lib/resilience_otel.slop", string)}}},
 	{name = "cache", slop = #load("../lib/cache.slop", string), with = {{"otel", #load("../lib/cache_otel.slop", string)}}},
@@ -231,15 +208,10 @@ all_with :: proc(lib: Library, allocator := context.allocator) -> string {
 	return strings.to_string(b)
 }
 
-// Everything that ends up in the cache, hashed as the compiler is built. The cache is named after these, so a changed compiler can't reuse stale objects, and
-// naming it reads none of the 10 MB. `everything_in_the_cache_is_in_its_name` checks nothing's left out.
+// The runtime's headers, hashed as the compiler is built. The cache is named after these, so a compiler with others doesn't share it.
 BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../runtime/sloppy.h", "fnv64a"),
 	#load_hash("../runtime/tasks.h", "fnv64a"),
-	#load_hash("../lib/sl_dynamicsql.c", "fnv64a"),
-	#load_hash("../lib/sl_dynamicsql.h", "fnv64a"),
-	#load_hash("../lib/sl_dynamicsql_sqlite.c", "fnv64a"),
-	#load_hash("../lib/sl_dynamicsql_postgres.c", "fnv64a"),
 }
 
 // The cache's name: what's built in, and how this build compiles it. Each hash is mixed in as fnv64a mixes a byte, so two that differ in one part always differ.

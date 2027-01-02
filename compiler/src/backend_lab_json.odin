@@ -554,7 +554,7 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	   n != len(f.params) || !types_equal(f.ret, lab_body_type(l, e)) {
 		return 0, false
 	}
-	if !lab_ir_bundle_signature(l.gen, f) || !lab_ir_require(l.gen, f.ret) do return 0, false
+	if !lab_ir_runtimes_signature(l.gen, f) || !lab_ir_require(l.gen, f.ret) do return 0, false
 	for p in f.params do if !lab_ir_require(l.gen, p.type) do return 0, false
 	if f.name == "sl_json_new" {
 		if n != 0 || !lab_json_out(f.ret) do return 0, false

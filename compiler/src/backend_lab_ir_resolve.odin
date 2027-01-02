@@ -177,7 +177,7 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 			if !lab_ir_drop(p, entries, ct.held_drop, "", {kind = .Fields, header = 16, slots = {slot}}) do return aprintf("unsupported box for `%s`", type_name(ct.type))
 			continue
 		}
-		if (lab_extern_handle(ct.type) || lab_json_in(ct.type) || lab_json_out(ct.type) || lab_db_handle(ct.type)) && (lab_ir_bundled(ct.type.info.drops) || lab_ir_own_import(p.gen, ct.type.info.drops)) {
+		if (lab_extern_handle(ct.type) || lab_json_in(ct.type) || lab_json_out(ct.type) || lab_db_handle(ct.type)) && (lab_ir_runtimes(ct.type.info.drops) || lab_ir_own_import(p.gen, ct.type.info.drops)) {
 			drops := ct.type.info.drops
 			// The program's own import is called by the name it was given: a static function's or a macro's entry, as a call of it is.
 			drop := lab_con_close(p.gen, ct.drop_fn, lab_ir_own_import(p.gen, drops) ? p.gen.ir_only.imports[drops.decl] : drops.name)
@@ -650,7 +650,7 @@ lab_ir_helper :: proc(p: ^Lab_IR_Program, job: ^Lab_IR_Job, bodies: map[string]^
 		helper = lab_con_format(p.gen, call, t)
 	} else if ext, ok := p.gen.lab_externs[name]; ok {
 		if f := ext.f; f.decl.is_blocking && p.gen.tasks && f not_in p.gen.lab_blocking {
-			if !lab_ir_bundled(f) && !lab_ir_own_import(p.gen, f) do return "unsupported blocking import"
+			if !lab_ir_own_import(p.gen, f) do return "unsupported blocking import"
 			// Text C gives back is copied on the thread that called it.
 			ret := canon(f.ret)
 			// What `frees` names frees C's own, so that's what comes back, and it's copied and freed on the task's thread: see lab_con_extern.

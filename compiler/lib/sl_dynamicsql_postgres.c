@@ -88,8 +88,8 @@ static void end_held(void *holder, bool closing) {
     if (!q->failure_due) refuse(q, "08006", CLOSED);
 }
 
-void sl_dyn_param(void *db, int64_t index, const char *value) {
-    if (db) sl_pg_param(db, index, value);
+void sl_dyn_param(void *db, int64_t index, const SlString *value) {
+    if (db) sl_pg_param(db, index, value ? value->bytes : NULL);
 }
 
 DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params) {

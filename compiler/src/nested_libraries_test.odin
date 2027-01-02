@@ -81,7 +81,6 @@ library_names_are_paths :: proc(t: ^testing.T) {
 			for ch in word do ok = ok && (ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9')
 			testing.expectf(t, ok, "`%s` isn't words of small letters and digits with a `/` between", lib.name)
 		}
-		testing.expectf(t, !strings.contains_rune(lib.c_name, '/'), "`%s`'s C is `%s`, and a file of C can't be named with a `/` in it", lib.name, lib.c_name)
 		for each in lib.with do testing.expectf(t, find_library(each.library) != nil, "`%s` has a `with` for `%s`, which isn't a library", lib.name, each.library)
 		if len(words) == 1 do continue
 		parent := lib.name[:strings.last_index_byte(lib.name, '/')]

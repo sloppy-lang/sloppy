@@ -1856,13 +1856,10 @@ is_extern_type :: proc(t: ^Type, returning: bool) -> bool {
 @(private = "file")
 check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 	help := "Put it in a small C helper that takes and returns simpler types: numbers, `bool`, `string`, `Bytes`, opaque `extern` types, and `T?` of the last three."
-	// A library that takes the runtime's strings gets `Bytes` as their underlying form, with the length, and can return a `Bytes?` as it does a `string?`,
-	// with NULL for `None`. Any other gets an `SlBytes`, the bytes and their length, and can be given or return a `Bytes?` too.
-	lib := find_library(f.library)
-	keeps_length := lib != nil && lib.on_tasks
-	is_bytes :: proc(t: ^Type, keeps_length: bool, returning := false) -> bool {
+	// An `SlBytes` in C, the bytes and their length, or an `SlString *` where the header says so.
+	is_bytes :: proc(t: ^Type) -> bool {
 		t := prune(t)
-		if (!keeps_length || returning) && t.kind == .Named && t.info == option_info do t = prune(t.args[0])
+		if t.kind == .Named && t.info == option_info do t = prune(t.args[0])
 		return t.kind == .Named && t.info == bytes_info
 	}
 	for a in d.args {
@@ -1895,13 +1892,13 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 	}
 	if sig == nil {
 		for a, i in d.args {
-			if !is_extern_type(f.params[i].type, false) && !is_bytes(f.params[i].type, keeps_length) {
+			if !is_extern_type(f.params[i].type, false) && !is_bytes(f.params[i].type) {
 				error(a.pos, a.end, fmt.tprintf("`%s` can't be passed to C", type_name(f.params[i].type)), is_mut_bytes(f.params[i].type) ? MUT_BYTES_HELP : help)
 			}
 		}
 	} else {
-		sig.runtime = keeps_length || f.library == "prelude"
-		check_extern_params(f, sig, keeps_length, help)
+		sig.runtime = f.library == "prelude"
+		check_extern_params(f, sig, help)
 	}
 	ret_expr := sig != nil ? sig.ret : d.ret
 	if sig != nil && sig.ret_c_type == "" && ret_expr != nil do sig.ret_c_type = named_c_number(ret_expr)
@@ -1928,13 +1925,9 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 				sig.frees_ok = true
 			}
 		}
-		if !is_extern_type(ret, true) && !is_bytes(ret, keeps_length, returning = true) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
+		if !is_extern_type(ret, true) && !is_bytes(ret) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
 		if lends_a_buffer(ret) {
 			error(ret_expr.pos, ret_expr.end, fmt.tprintf("`%s` can't return a `%s`, as that lends C a buffer, and one that C makes would point at memory of C's", d.name, type_name(ret)), LENT_ONLY_HELP)
-		}
-		// Such a library makes its strings itself, which on the pool would be on another thread, where the counts aren't atomic.
-		if r := prune(ret); d.is_blocking && keeps_length && !(r.kind == .Prim && r.prim != .String) {
-			error(d.ret.pos, d.ret.end, "a `blocking` function of a library that takes the runtime's strings can only return a number or a `bool`")
 		}
 	}
 }
@@ -2162,7 +2155,7 @@ struct_holds :: proc(outer, wanted: ^Named_Info, seen: map[^Named_Info]bool) -> 
 
 // Each parameter C takes, where the declaration says how it's passed: see `Extern_Sig`.
 @(private = "file")
-check_extern_params :: proc(f: ^Fn_Info, sig: ^Extern_Sig, keeps_length: bool, help: string) {
+check_extern_params :: proc(f: ^Fn_Info, sig: ^Extern_Sig, help: string) {
 	is_bytes :: proc(t: ^Type) -> bool {
 		t := prune(t)
 		return t.kind == .Named && t.info == bytes_info
@@ -2203,7 +2196,7 @@ check_extern_params :: proc(f: ^Fn_Info, sig: ^Extern_Sig, keeps_length: bool, h
 		case is_mut_bytes(t):
 			error(x.pos, x.end, "`MutBytes` can't be passed to C", MUT_BYTES_HELP)
 		case:
-			is_c_bytes := is_bytes(t) || !keeps_length && t.kind == .Named && t.info == option_info && is_bytes(t.args[0])
+			is_c_bytes := is_bytes(t) || t.kind == .Named && t.info == option_info && is_bytes(t.args[0])
 			if !is_extern_type(t, false) && !is_c_bytes do error(x.pos, x.end, fmt.tprintf("`%s` can't be passed to C", type_name(t)), help)
 		}
 	}

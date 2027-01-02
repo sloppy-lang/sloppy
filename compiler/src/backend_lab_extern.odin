@@ -9,18 +9,15 @@ Lab_Extern :: struct {
 	sql: Lab_Sql_Op,
 }
 
-// Whether C is a package's own, as a program's is: all that's known of it is its header, so what it's given and gives back is checked. A library whose C is in
-// LIBRARIES is trusted with its own.
+// Whether C is a package's own, as a program's is: all that's known of it is its header, so what it's given and gives back is checked. Only the prelude declares
+// C that isn't, which is the runtime's.
 lab_extern_own :: proc(f: ^Fn_Info) -> bool {
-	return f.library == "" || f.pkg != nil && f.pkg.lib != nil && lab_ir_links_its_c(f.pkg)
+	return f.library != "prelude"
 }
 
 lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
-	if f.library != "" && lab_extern_own(f) do return true
-	if f.library == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") {
-		return f.decl.c_sig != nil && f.decl.c_sig.checked
-	}
-	if f.library == "dynamicsql" do return true // it keeps its own SlString and handle ABI, and is called as it's declared
+	if !lab_extern_own(f) do return strings.has_prefix(f.name, "sl_fs_job_") && f.decl.c_sig != nil && f.decl.c_sig.checked
+	if f.library != "" do return true
 	if is_sql_pkg(f.pkg) {
 		// PostgreSQL's array text helpers keep no connection state; keep
 		// their checked string and NULL handling through the ordinary adapter.
@@ -28,7 +25,6 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 		op := strings.trim_prefix(f.name, engine_c_prefix(f.pkg.engine))
 		return op == "array_count" || op == "array_next" || op == "array_end" || op == "array_quote"
 	}
-	if f.library != "" do return false
 	// C of a program's own that takes a database connection isn't supported yet.
 	return len(f.params) == 0 || !lab_db_handle(f.params[0].type)
 }
@@ -45,10 +41,7 @@ lab_raw_pointer :: proc(t: ^Type) -> bool {
 lab_extern_handle :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.drops == nil || is_sql_pkg(t.info.pkg) do return false
-	if lab_extern_own(t.info.drops) do return true
-	lib := t.info.drops.library
-	if lib == "prelude" do return t.info.name == "$FsJob" && t.info.drops.name == "sl_fs_job_free"
-	return lib == "dynamicsql" && t.info.name == "DynamicHandle" && t.info.drops.name == "sl_dyn_free"
+	return lab_extern_own(t.info.drops) || t.info.name == "$FsJob" && t.info.drops.name == "sl_fs_job_free"
 }
 
 // A handle of a package's own C, in a build. It's an object like any other there: a `var` of one or a field that can be set is read
@@ -210,7 +203,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	name, reached := gf.fc.lab_extern_names[e]
 	if !reached {
 		own := is_sql_pkg(f.pkg) && lab_ir_own_import(l.gen, f)
-		if own || lab_ir_bundle_signature(l.gen, f) {
+		if own || lab_ir_runtimes_signature(l.gen, f) {
 			// Only the query's counted owner crosses IR, never a raw DbRows.
 			rows := (sql == .Count || sql == .Run) && lab_sql_rows_option(f.ret)
 			if !l.gen.tasks && l.gen.needs_tasks || !rows && !lab_ir_require(l.gen, f.ret) do return 0, false
@@ -372,8 +365,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			call.params[i], call.args[i] = .I64, lab_add(l, {op = .Load, kind = .I64, a = slot})
 		} else if adapted && lab_ref_option(t) || mode == .Param && i == 2 {
 			// Or `Bytes?` to the program's own C, as an `SlBytes`: see lab_con_extern.
-			// And a handle's to C that takes NULL for `None`.
-			if !lab_ref_option(t) || !types_equal(t.args[0], t_string) && !(adapted && mode == .None && (lab_bytes(prune(t.args[0])) || lab_extern_handle(t.args[0]))) do return 0, false
+			// And a handle's to C that takes NULL for `None`, a library's with a `Db` too.
+			if !lab_ref_option(t) || !types_equal(t.args[0], t_string) && !(adapted && mode == .None && (lab_bytes(prune(t.args[0])) || lab_extern_handle(t.args[0]) || lab_db_handle(t.args[0]))) do return 0, false
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.params[i] = .Obj
 			call.records[i+1] = lab_record_key(t)

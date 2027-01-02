@@ -298,7 +298,7 @@ Extern_Sig :: struct {
 	is_const: bool, // `const NAME: T`: read, not called
 	whole:    bool, // what comes back is a string or `Bytes` as the program has it, which is the program's from then on: see lab_ir_c_takes_whole
 	header:   string,
-	runtime:  bool, // a library's that takes the runtime's own strings
+	runtime:  bool, // the prelude's, of the runtime, which takes and gives strings as the program has them
 }
 
 Interface_Decl :: struct {

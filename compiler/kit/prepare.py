@@ -2,22 +2,22 @@
 
     prepare.py COMPILER_DIR OUT [--llvm WRITER] [--sanitizers asan,tsan] [--lld LD_LLD]
 
-kit/build.sh runs it, once for each change to the runtime or `std/dynamicsql`'s C. kit/prepare makes the runtime's objects out of its Odin, and this
-compiles that C with this machine's clang, and records what a build checks before it uses them: a stamp of the sources each part was
-compiled from, the header facts of what each exports, the link command, and a manifest with every file's SHA-256. With --llvm, the
-release runtime is also bitcode for that writer to inline from. With --lld, the link command names that linker and nothing else of this
-machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again for each, in OUT/asan and OUT/tsan.
+kit/build.sh runs it, once for each change to the runtime. kit/prepare makes the runtime's objects out of its Odin, and this records what a build
+checks before it uses them: a stamp of the sources they were made from, the header facts of what they export, the link command, and a manifest
+with every file's SHA-256. With --llvm, the release runtime is also bitcode for that writer to inline from. With --lld, the link command names
+that linker and nothing else of this machine's, for a kit carried to others (kit/build.sh with KIT_LLVM). With --sanitizers, the runtime again
+for each, in OUT/asan and OUT/tsan.
 The runtime is also prepared again for a test program with a `sim test`, in OUT/sim, with the simulation (-DSL_SIM);
 and with each sanitizer, in OUT/asan-sim and OUT/tsan-sim.
-No other C is prepared here. The compiler prepares a program's own (`link "x.c"`) on the first build that links it, and the libraries' by the same
+No C is prepared here. The compiler prepares a program's own (`link "x.c"`) on the first build that links it, and the libraries' by the same
 code for a kit (src/backend_kit_std.odin).
 
 With --target TRIPLE and --zig ZIG, the runtime for another target, one of TARGETS, into OUT (kit/build.sh --target puts it in
 build/kit/TRIPLE/runtime): compiled with this machine's clang for that target against the C library's headers that zig carries, which are
 copied beside OUT, in OUT/../include, for a package's own C, and linked against the C library, its startup files and compiler builtins that
 zig builds for it, which are copied into OUT. zig runs here and nowhere else: a build for the target starts neither zig nor clang, but to
-prepare a package's own C. `std/dynamicsql`'s C is there only with --target-libs, which has the databases' libraries built for the target.
-No sanitizer or simulation is prepared for a target.
+prepare a package's own C. The databases' libraries are there only with --target-libs, which has them built for the target. No sanitizer or
+simulation is prepared for a target.
 """
 import argparse
 import hashlib
@@ -83,11 +83,6 @@ TARGET_LIBS = ("libssl.a", "libcrypto.a", "libsqlite3.a", "libpq.a", "libpgcommo
 # What --gooey-libs has in DIR/lib, which lib/gooey.slop links. libwayland-client.so has only the names of what's in the desktop's, which a program
 # loads as it starts, while SDL, in the program, loads the rest of what it finds there.
 GOOEY_LIBS = ("libSDL3_ttf.a", "libSDL3.a", "libwayland-client.so")
-
-
-def lacks_libs():
-    """Whether this is for a target with none of the libraries the compiler links besides the C library."""
-    return bool(TARGET) and not TARGET["libs"]
 
 
 def target_setup(triple, zig, out, libs=None, gooey=None):
@@ -365,7 +360,7 @@ def runtime_id(compiler):
 
 
 def headers_digests(compiler):
-    """What C that's compiled against the runtime's headers depends on of them, which each library's stamp starts with: lab_headers_id."""
+    """What C that's compiled against the runtime's headers depends on of them, which the runtime's stamp has too: lab_headers_id."""
     return [hashlib.sha256((compiler / "runtime" / name).read_bytes()).hexdigest() for name in ("sloppy.h", "tasks.h")]
 
 
@@ -381,28 +376,6 @@ def make_runtime(compiler, out, clang, llvm, ways):
     subprocess.run([os.getenv("ODIN") or "odin", "build", compiler / "kit" / "prepare", "-o:minimal", f"-out:{program}"], check=True)
     triple = TARGET["triple"] if TARGET else HOST_TRIPLE
     subprocess.run([program, compiler / "rt", out, triple, "--clang", clang, *(["--writer", llvm] if llvm else []), *ways], check=True)
-
-
-def prepare_dynamicsql(compiler, work, clang, flags, headers_id):
-    """What std/dynamicsql needs of each database driver, in C: its objects, stamps and header facts, by name."""
-    lib, sources = compiler / "lib", compiler / "runtime"
-    def digests(*paths):
-        return [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
-    options = [*flags, "-fstack-clash-protection", "-I", sources, "-I", lib]
-    outputs, exported = [], set()
-    # What's the same for both, and each one's own.
-    for obj, source, packages in (("dynamicsql.o", "sl_dynamicsql.c", []), ("dynamicsql-sqlite.o", "sl_dynamicsql_sqlite.c", []),
-                                  ("dynamicsql-postgres.o", "sl_dynamicsql_postgres.c", ["libpq"])):
-        cflags = subprocess.check_output(["pkg-config", "--cflags", *packages], text=True).split() if packages and not TARGET else []
-        subprocess.run([clang, *options, *cflags, "-c", lib / source, "-o", obj], cwd=work, check=True)
-        exported |= functions(work / obj)
-        outputs.append(obj)
-    (work / "dynamicsql.abi").write_text(header_abi(clang, options, lib / "sl_dynamicsql.h", "sl_dyn_", exported))
-    shared = [*headers_id, *digests(lib / "dynamicsql.slop", lib / "sl_dynamicsql.c", lib / "sl_dynamicsql.h")]
-    for stamp, engine, header in (("dynamicsql.id", "sqlite", "sl_sqlite_own.h"), ("dynamicsql-postgres.id", "postgres", "sl_pg_own.h")):
-        (work / stamp).write_text(":".join([*shared, *digests(lib / f"dynamicsql_{engine}.slop", lib / f"sl_dynamicsql_{engine}.c", lib / header)]))
-        outputs.append(stamp)
-    return [*outputs, "dynamicsql.abi"]
 
 
 def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
@@ -427,7 +400,6 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
     with tempfile.TemporaryDirectory(dir=out) as temp:
         work = Path(temp)
         sources = compiler / "runtime"
-        digests = headers_digests(compiler)
         (work / "runtime.id").write_text(runtime_id(compiler))
         flags = ["-std=gnu11", "-O2", "-D_GNU_SOURCE", "-fwrapv",
                  "-ffunction-sections", "-fdata-sections"]
@@ -437,8 +409,7 @@ def prepare(compiler, out, made, llvm=None, variant=None, sanitized=()):
             flags.append("-DSL_SIM")
         if TARGET:
             flags += TARGET["flags"]
-        # The databases' libraries are this machine's, which a target's kit has only where it was given them.
-        prepared = ["prelude.abi", *([] if lacks_libs() else prepare_dynamicsql(compiler, work, clang, flags, digests))]
+        prepared = ["prelude.abi"]
         # The runtime itself, whole in one object: a program's link leaves out what it doesn't use.
         plain, release = runtime_ways(variant)
         runtime = made()

@@ -441,7 +441,6 @@ LAB_LL_NOT_HERE :: "isn't available in a build for WebAssembly, as the playgroun
 // one its name starts with, as `sl_http_` is `http`'s. Empty if it's none of them.
 lab_ll_library_of :: proc(p: ^Lab_IR_Program, name: string) -> string {
 	if strings.has_prefix(name, "sl_pg_") do return "postgres" // the driver's, which a `schema` brings, and `notify`'s part for it
-	for key, signatures in p.gen.ir_only.bundles do if key != "prelude" && name in signatures do return key
 	for pkg in c.packages do if pkg.lib != nil && pkg.ast != nil do for d in pkg.ast.fns do if d.is_extern && p.gen.ir_only.imports[d] == name do return pkg.lib.name
 	for lib in LIBRARIES do if strings.has_prefix(name, tprintf("sl_%s_", lib.name)) do return lib.name
 	return ""

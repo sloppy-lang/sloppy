@@ -316,13 +316,6 @@ lab_ir_is_std :: proc(pkg: ^Package) -> bool {
 	return pkg != c.root && is_compilers_own(pkg)
 }
 
-// Whether a package's C goes by its `link` lines and `extern` blocks alone. Every package's does, but for the prelude, and a library whose C is still in
-// LIBRARIES.
-lab_ir_links_its_c :: proc(pkg: ^Package) -> bool {
-	if !lab_ir_is_std(pkg) || is_sql_pkg(pkg) do return true
-	return pkg.lib != nil && pkg.lib.c_name == ""
-}
-
 // Whether what a `link` line names is C to compile, rather than what's built already or a library.
 lab_ir_compiled :: proc(path: string) -> bool {
 	return (strings.has_suffix(path, ".c") || strings.has_suffix(path, ".h")) && !strings.has_prefix(path, "pkg:")
@@ -736,7 +729,7 @@ lab_ir_opaque_spelling :: proc(info: ^Named_Info) -> string {
 // C knows what's at, owned through its `drops` function if it has one.
 lab_ir_opaque :: proc(t: ^Type) -> ^Named_Info {
 	t := prune(t)
-	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil || t.info.pkg.lib != nil && !lab_ir_links_its_c(t.info.pkg) do return nil
+	if t == nil || t.kind != .Named || t.info.kind != .Foreign || t.info.pkg == nil do return nil
 	d := t.info.type_decl
 	if d == nil || d.c_struct != nil || d.c_number != "" do return nil
 	return t.info
@@ -1941,7 +1934,7 @@ lab_ir_imports_in :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn
 	facts := new(Lab_IR_Facts)
 	built := make([dynamic]Lab_IR_Prebuilt)
 	for pkg in c.packages {
-		if !lab_ir_links_its_c(pkg) do continue
+		if pkg == c.prelude do continue // what it declares is the runtime's
 		for d in pkg.ast.types {
 			// An opaque type is checked where a prepared function takes or gives it.
 			if d.kind == .Foreign && d.c_struct == nil && d.c_number == "" do continue

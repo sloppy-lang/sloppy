@@ -256,8 +256,8 @@ static bool prepare_next(DynamicHandle *q) {
     return true;
 }
 
-void sl_dyn_param(void *db, int64_t index, const char *value) {
-    if (db) sl_sqlite_param(db, index, value);
+void sl_dyn_param(void *db, int64_t index, const SlString *value) {
+    if (db) sl_sqlite_param(db, index, value ? value->bytes : NULL);
 }
 
 DynamicHandle *sl_dyn_start(void *connection, SlString *sql, int64_t params) {

@@ -1339,7 +1339,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	f := site.f
 	if f == nil || !plain(g, f) do return nil
 	c: Lab_Con
-	adapted := (lab_ir_bundled(f) || lab_ir_own_import(g, f))
+	adapted := lab_ir_runtimes(f) || lab_ir_own_import(g, f)
 	s := Site{site.location, adapted}
 	if call.deferred {
 		rows := site.sql == .RowsDone && len(f.params) == 1 && is_handle(canon(f.params[0].type))
@@ -1407,10 +1407,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		return lab_con_end(&c)
 	}
 	runtime := f.decl.c_sig != nil && f.decl.c_sig.runtime
-	if lab_ir_bundled(f) {
-		lib := find_library(f.library)
-		runtime = lib != nil && lib.on_tasks || f.library == "prelude"
-	} else if !adapted && f.decl.c_sig == nil do return nil
+	if !adapted && f.decl.c_sig == nil do return nil
 	args := make([dynamic]Passed, context.temp_allocator)
 	sig := f.decl.c_sig
 	slots := make([dynamic]Slot, context.temp_allocator)
@@ -1897,7 +1894,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		// non-null result owns a fresh wrapper; NULL remains None.
 		// So does a handle the program's own prepared C gives, which its own `drops` closes.
 		strict_open := adapted && (site.sql == .Open && lab_db_handle(inner) ||
-		               runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_bundled(inner.info.drops) ||
+		               runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_runtimes(inner.info.drops) ||
 		               !runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_own_import(g, f) &&
 		               inner.info.drops != nil && lab_ir_own_import(g, inner.info.drops))
 		if !strict_copy &&

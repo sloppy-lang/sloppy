@@ -41,7 +41,7 @@ Lab_IR_Program :: struct {
 	gen: ^Gen,
 	stopped: Not_Built, // where the last pass stopped, at something the lowering can't make yet, which a build says as an error there
 	unicode: bool,
-	bundles: map[string]map[string]string,
+	runtimes: map[string]string, // the type of each of the runtime's functions that the program calls, as the prelude declares it
 	codecs: map[^Instance]^Instance,
 	choices: map[^Instance]Builtin_Choice,
 	argv: ^C_Type,
@@ -629,67 +629,31 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	}
 }
 
-// The engine whose part of dynamicsql a build links, or "".
-lab_ir_dynamic_engine :: proc() -> string {
-	return c.sql_engines[c.sql_engine] == nil ? "" : c.sql_engine
+// Whether it's the runtime's C, by the prelude's declaration of it. It's given what the program has, and trusted with it, as no other C is.
+lab_ir_runtimes :: proc(f: ^Fn_Info) -> bool {
+	if f == nil || lab_extern_own(f) || f.decl == nil || !f.decl.is_extern || f.decl.is_blocking do return false
+	if f.decl.c_sig == nil || !f.decl.c_sig.checked || f.decl.c_sig.header != "sloppy.h" do return false
+	return lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
+	       f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core"
 }
 
-// Only the bundled declarations can select a runtime ABI. Compare their
-// resolved types with independent header facts before emitting any objects.
-lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
-	if f == nil || f.pkg == nil || f.decl == nil || !f.decl.is_extern do return false
-	if f.library == "dynamicsql" {
-		// Its engine part is the program's first engine's.
-		engine := lab_ir_dynamic_engine()
-		primary := c.sql_engines[engine]
-		if primary == nil ||
-		   f.pkg.lib == nil || f.pkg.lib != find_library("dynamicsql") || f.decl.is_blocking ||
-		   f.decl.c_header != "sl_dynamicsql.h" || !strings.has_prefix(f.name, "sl_dyn_") {return false}
-		if f.decl.c_sig != nil && f.decl.c_sig.checked do return true
-		// The shared header erases only the connection to void *. Check
-		// the driver's exact type here and the header ABI independently.
-		switch f.name {
-		case "sl_dyn_start", "sl_dyn_param", "sl_dyn_transaction", "sl_dyn_backend_pid", "sl_dyn_keep_notices", "sl_dyn_next_notice":
-			if len(f.params) == 0 do return false
-			db := prune(f.params[0].type)
-			return lab_db_handle(db) && db.info.pkg == primary && db.info.name == "Db"
-		}
-		return false
-	}
-	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
-	if f.decl.is_blocking do return false
-	return f.library == "prelude" && f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
-	       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
-	        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
-}
-
-lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
-	if !lab_ir_bundled(f) do return false
+// The same, and notes the type the declaration comes to, which `lab_ir_runtimes_declared` holds to the header before anything is linked.
+lab_ir_runtimes_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
+	if !lab_ir_runtimes(f) do return false
 	abi :: proc(t: ^Type, f: ^Fn_Info, result: bool) -> string {
-		lib := f.library
 		t := prune(t)
 		if t == t_void && result do return "void"
 		if t == t_int do return "int64_t"
 		if t == t_bool do return "bool"
-		if lib == "dynamicsql" && !result {
-			if lab_db_handle(t) && t.info.pkg == c.sql_engines[lab_ir_dynamic_engine()] && t.info.name == "Db" do return "void *"
-			if t == t_string do return "SlString *"
-			if lab_ref_option(t) && t.args[0] == t_string do return "const char *"
-		}
 		if result && lab_ref_option(t) do t = t.args[0]
-		if lib == "prelude" && strings.has_prefix(f.name, "sl_json_") {
+		if strings.has_prefix(f.name, "sl_json_") {
 			if lab_json_in(t) do return "SlJsonIn *"
 			if lab_json_out(t) do return f.name == "sl_json_spells" ? "const SlJson *" : "SlJson *"
 			if result && lab_u64_type(t) do return "uint64_t"
 			if result && lab_float_type(t) do return "double"
 		}
-		if lab_extern_handle(t) && t.info.drops.library == lib && lab_ir_bundled(t.info.drops) {
-			switch lib {
-			case "dynamicsql": return "DynamicHandle *"
-			case "prelude": return "SlFsJob *"
-			}
-		}
-		if t == t_string || lab_bytes(t) do return result || lib == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") ? "SlString *" : "const SlString *"
+		if lab_extern_handle(t) && lab_ir_runtimes(t.info.drops) do return "SlFsJob *"
+		if t == t_string || lab_bytes(t) do return result || strings.has_prefix(f.name, "sl_fs_job_") ? "SlString *" : "const SlString *"
 		return ""
 	}
 	ret := abi(f.ret, f, true)
@@ -699,14 +663,12 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		args[i] = abi(p.type, f, false)
 		if args[i] == "" do return false
 	}
-	signatures := g.ir_only.bundles[f.library]
 	symbol := c_fn_name(f)
-	if f.library == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
+	if strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
 	signature := aprintf("%s(%s)", ret, len(args) == 0 ? "void" : strings.join(args, ", "))
-	if known, exists := signatures[symbol]; exists && known != signature do return false
-	signatures[symbol] = signature
-	g.ir_only.bundles[f.library] = signatures
-	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core"
+	if known, exists := g.ir_only.runtimes[symbol]; exists && known != signature do return false
+	g.ir_only.runtimes[symbol] = signature
+	g.needs_tasks ||= f.name == "sl_task_core"
 	return true
 }
 
@@ -716,7 +678,7 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	n := len(res.slots)
 	symbol := ""
 	kind, param := Lab_Kind.I64, Lab_Kind.I64
-	if lab_ir_bundled(f) do return lab_extern_call(l, e, res)
+	if lab_ir_runtimes(f) do return lab_extern_call(l, e, res)
 	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil {
 		switch f.name {
 		case "sl_string_quoted":
