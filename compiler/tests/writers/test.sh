@@ -9,7 +9,7 @@
 # opt/lab/random/main.odin says how to run others, and for longer. And the quick ways that the optimizer's `lower` has through some of the runtime's
 # functions are compared with those functions: opt/lab/quick_run/quick_run.odin says how.
 #
-# LLVM's are run for ARM64 too, where it's said how: LAB_ARM64_CC is what links a program for it, as `zig cc -target aarch64-linux-musl`, and
+# What they write for ARM64 is run too, where it's said how: LAB_ARM64_CC is what links a program for it, as `zig cc -target aarch64-linux-musl`, and
 # LAB_ARM64_RUN what runs one, as `qemu-aarch64`.
 set -u
 guard_seconds=600
@@ -26,7 +26,7 @@ cc=$(command -v "${CC:-cc}" || command -v clang || command -v gcc) || skip_all "
 llvm=false
 [ ! -e "$kit/llvm.so" ] || llvm=true
 arm64=()
-if $llvm && [ -n "${LAB_ARM64_CC:-}" ] && [ -n "${LAB_ARM64_RUN:-}" ]; then
+if [ -n "${LAB_ARM64_CC:-}" ] && [ -n "${LAB_ARM64_RUN:-}" ]; then
     arm64=(--target aarch64-linux-musl --runner "$LAB_ARM64_RUN $lab/lab-runner-arm64")
 fi
 rm -rf "$work"
@@ -54,7 +54,7 @@ run() { # what it shows, then lab-random's options. The modules it fails on go t
 ours=(--ways llvm --set "LAB_LLVM_RELEASE_PIPELINE=function(sroa)" --opt)
 x64=(--way "x64=$kit/native.so:lab_emit_release" --ways x64 --set LAB_OPT_CHECK=1)
 x64_parts=(--ways native-release --set LAB_OPT_CHECK=1)
-(cd "$work" && LAB_OPT_CHECK=1 ./abi) && pass "x86-64 writer ABI and worker startup" || fail "x86-64 writer ABI or worker startup"
+(cd "$work" && LAB_OPT_CHECK=1 ./abi) && pass "native writer ABI, targets and worker startup" || fail "native writer ABI, targets or worker startup"
 (cd "$work" && LAB_OPT_CHECK=1 ./release "$kit/native.so") && pass "x86-64 release inputs, targets and parts" || fail "x86-64 release inputs, targets or parts"
 # The two entries are in the same file. A setting for the wrong one mustn't appear to have been tried.
 unused() {
@@ -71,6 +71,7 @@ for case in "$here"/*.txt; do
     run "$name, by native" --as-is --needed --ways native "$work/$name.lab"
     run "$name, by x86-64" "${x64[@]}" --as-is --needed --inputs 1000 "$work/$name.lab"
     run "$name, by x86-64 in parts" "${x64_parts[@]}" --as-is --needed "$work/$name.lab"
+    [ -z "${arm64[0]:-}" ] || run "$name, by native for ARM64" --as-is --needed --ways native "${arm64[@]}" "$work/$name.lab"
     $llvm || continue
     for way in llvm0 llvm; do run "$name, by $way" --as-is --needed --ways "$way" "$work/$name.lab"; done
     for passes in read inline,lower; do run "$name, by llvm after our $passes" --as-is --needed "${ours[@]}" "$passes" "$work/$name.lab"; done
@@ -103,10 +104,13 @@ else
     skip "this kit has no llvm.so"
 fi
 if [ -n "${arm64[0]:-}" ]; then
-    run "100 random modules, by LLVM for ARM64" --ways llvm0,llvm "${arm64[@]}" --seeds 0-100
-    run "100 random modules, by LLVM for ARM64 after our optimizer" "${arm64[@]}" --seeds 0-100 "${ours[@]}" inline,lower
-elif $llvm; then
-    skip "LLVM's for ARM64: LAB_ARM64_CC and LAB_ARM64_RUN don't say how to build and run a program for it"
+    run "1,000 random modules, by native for ARM64" --ways native "${arm64[@]}" --seeds 0-1000
+    if $llvm; then
+        run "100 random modules, by LLVM for ARM64" --ways llvm0,llvm "${arm64[@]}" --seeds 0-100
+        run "100 random modules, by LLVM for ARM64 after our optimizer" "${arm64[@]}" --seeds 0-100 "${ours[@]}" inline,lower
+    fi
+else
+    skip "programs for ARM64: LAB_ARM64_CC and LAB_ARM64_RUN don't say how to build and run one"
 fi
 
 # What a writer makes of the quick ways, against the runtime. A run takes seconds, and for ARM64 half a minute, so those for one machine are all run at once.
@@ -150,9 +154,14 @@ if { "$lab/lab" quick "$work/quick.lab" "$work/quick_run.odin" && build_quick_ru
     quick_said "${ways[@]}"
     if [ -n "${arm64[0]:-}" ]; then
         object=$work/quick_run-arm64.o link="$LAB_ARM64_CC -static" runner=$LAB_ARM64_RUN runtime=$kit/aarch64-linux-musl/runtime
-        quick "llvm0 for ARM64" "$kit/llvm.so" --target aarch64-linux-musl &
-        quick "llvm for ARM64" "$kit/llvm.so" --target aarch64-linux-musl --release &
-        quick_said "llvm0 for ARM64" "llvm for ARM64"
+        quick "native for ARM64" "$kit/native.so" --target aarch64-linux-musl &
+        ways=("native for ARM64")
+        if $llvm; then
+            quick "llvm0 for ARM64" "$kit/llvm.so" --target aarch64-linux-musl &
+            quick "llvm for ARM64" "$kit/llvm.so" --target aarch64-linux-musl --release &
+            ways+=("llvm0 for ARM64" "llvm for ARM64")
+        fi
+        quick_said "${ways[@]}"
     fi
 else
     fail "the quick ways can't be made: $(tail -20 "$work/said.txt")"

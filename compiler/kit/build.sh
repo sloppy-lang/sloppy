@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the kit that `--backend native` and `--backend llvm` build programs with, into build/kit, where a compiler in build/ finds it:
 #
-#   native.so   the native writer, for debug and release builds on x86-64
+#   native.so   the native writer, for debug builds on x86-64 and ARM64 and releases on x86-64
 #   llvm.so     the LLVM writer, the default for `--release`, and for ARM64, `-g` and the sanitizers
 #   runtime/    the runtime, built for this machine, with its stamp and a manifest, and again with the simulation in runtime/sim, for a
 #               test program with a `sim test` (src/backend_kit_make.odin)
@@ -82,8 +82,8 @@ if command -v "$llvm_config" >/dev/null; then
 	# The release runtime is clang's bitcode, which only an LLVM at least as new can read: the same version keeps it simple.
 	[ "$llvm_major" = "$clang_major" ] || fail "llvm-config is LLVM $llvm_major and clang is $clang_major; the runtime's bitcode needs them the same (LLVM_CONFIG says which llvm-config)"
 else
-	# The native writer writes x86-64 alone.
-	[ "$machine" = Linux-x86_64 ] || fail "the kit for $machine is LLVM's writer, which needs llvm-config of clang's version, $clang_major (LLVM_CONFIG says which)"
+	# The native writer has no releases for ARM64 yet, and isn't what a debug build there uses unless it's asked to.
+	[ "$machine" = Linux-x86_64 ] || fail "a kit on ARM64 needs LLVM's writer, and so llvm-config of clang's version, $clang_major (LLVM_CONFIG says which)"
 	llvm_config=
 	# Don't ship a previous build's LLVM writer or its tools with a runtime prepared without it.
 	rm -rf "$out/llvm.so" "$out/llvm.so.inputs" "$out/ld.lld" "$out/ld.lld.inputs" "$out/clang"
@@ -116,31 +116,26 @@ replace_runtime() { # DIR
 
 # For a release the writer takes the optimizer's SSA directly. The compiler
 # can also run those passes in the lab, before giving a module to LLVM.
-if [ "$machine" != Linux-x86_64 ]; then
-	rm -f "$out/native.so" "$out/native.so.inputs"
-	say "no native.so: it writes x86-64, and debug builds here are LLVM's, unoptimized"
+odin=${ODIN:-odin}
+command -v "$odin" >/dev/null || fail "building native.so needs Odin: there's no $odin (ODIN says which)"
+native_flags=(-build-mode:shared -reloc-mode:pic -no-entry-point -o:speed -disable-assert -no-bounds-check
+	-source-code-locations:filename -extra-linker-flags:-Wl,-z,defs,--version-script=kit/native/exports)
+extra=("$("$odin" version)" "${native_flags[@]}")
+mapfile -t native_sources < <(find opt kit/arm64 kit/codegen kit/elf kit/native kit/x86_64 -maxdepth 1 -name '*.odin' ! -name '*_test.odin')
+native=$(digest kit/lab.h kit/native/exports "${native_sources[@]}")
+if fresh native.so "$native"; then
+	say "native.so is up to date"
 else
-	odin=${ODIN:-odin}
-	command -v "$odin" >/dev/null || fail "building native.so needs Odin: there's no $odin (ODIN says which)"
-	native_flags=(-build-mode:shared -reloc-mode:pic -no-entry-point -o:speed -disable-assert -no-bounds-check
-		-source-code-locations:filename -extra-linker-flags:-Wl,-z,defs,--version-script=kit/native/exports)
-	extra=("$("$odin" version)" "${native_flags[@]}")
-	mapfile -t native_sources < <(find opt kit/codegen kit/elf kit/native kit/x86_64 -maxdepth 1 -name '*.odin' ! -name '*_test.odin')
-	native=$(digest kit/lab.h kit/native/exports "${native_sources[@]}")
-	if fresh native.so "$native"; then
-		say "native.so is up to date"
-	else
-		say "building native.so"
-		# Odin names symbols after the output. Keep that name stable even
-		# when two builds of the same kit overlap.
-		(
-			work=$(mktemp -d "$out/.native.XXXXXXXX")
-			trap 'rm -rf "$work"' EXIT
-			"$odin" build kit/native "${native_flags[@]}" -out:"$work/native.so"
-			mv -f "$work/native.so" "$out/native.so"
-		)
-		echo "$native" >"$out/native.so.inputs"
-	fi
+	say "building native.so"
+	# Odin names symbols after the output. Keep that name stable even
+	# when two builds of the same kit overlap.
+	(
+		work=$(mktemp -d "$out/.native.XXXXXXXX")
+		trap 'rm -rf "$work"' EXIT
+		"$odin" build kit/native "${native_flags[@]}" -out:"$work/native.so"
+		mv -f "$work/native.so" "$out/native.so"
+	)
+	echo "$native" >"$out/native.so.inputs"
 fi
 
 llvm=

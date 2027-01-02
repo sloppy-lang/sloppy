@@ -244,6 +244,7 @@ compiler_lane() {
 	step "lab runner" optimizer_tests opt/lab/runner lab_runner
 	step "codegen" optimizer_tests kit/codegen codegen
 	step "x86-64" optimizer_tests kit/x86_64 x86-64
+	step "ARM64" optimizer_tests kit/arm64 ARM64
 	step "compiler" compiler_tests
 	step "site lists" ../site/tests/lists.sh
 	$quick && return
@@ -388,10 +389,12 @@ CHANGED=(
 	"compiler/src/*_test.odin compiler/tests/ok/* compiler/tests/err/* compiler/tests/run/* compiler/tests/waits/* compiler/tests/projects/* compiler/tests/habits/* = compiler, sweeps"
 	"compiler/sql/* compiler/src/sql_* compiler/src/prelude_sql* compiler/src/prelude_pg* compiler/src/prelude_sqlite* compiler/lib/sl_sql.* compiler/lib/sl_sqlite* compiler/lib/sl_pg.* compiler/lib/sl_pg_own.h = SQL analyzer, compiler, sql pull, uses sql"
 	"compiler/src/* = all"
-	"compiler/opt/* = optimizer, optimizer lab, lab runner, codegen, x86-64, writers, compiler"
+	"compiler/opt/* = optimizer, optimizer lab, lab runner, codegen, x86-64, ARM64, writers, compiler"
 	"compiler/tests/opt/* = optimizer"
-	"compiler/kit/codegen/* = codegen, x86-64, writers, compiler"
-	"compiler/kit/native/* compiler/kit/x86_64/* compiler/kit/elf/* = x86-64, writers, compiler"
+	"compiler/kit/codegen/* compiler/kit/elf/* = codegen, x86-64, ARM64, writers, cross, compiler"
+	"compiler/kit/native/* = writers, cross, compiler"
+	"compiler/kit/x86_64/* = x86-64, writers, compiler"
+	"compiler/kit/arm64/* = ARM64, writers, cross, compiler"
 	"compiler/lib/fetch* = compiler, site lists, fetch, h2, gRPC, uses fetch"
 	"compiler/lib/*.ttf compiler/lib/*OFL.txt compiler/lib/*-LICENSE* compiler/lib/wlr-layer-shell* = compiler, uses gooey"
 	"compiler/lib/protobuf/* = compiler, uses proto, uses grpc"
@@ -710,7 +713,7 @@ fi
 
 # One report of everything that ran, with a suite for each step, and each script's checks as its tests. A step that said nothing about its checks is one test.
 odin_events build/steps/compiler.json build/steps/compiler.events build/tests.log
-for name in SQL_analyzer optimizer optimizer_lab lab_runner codegen x86-64; do odin_events "build/steps/$name.json" "build/steps/$name.events" "build/steps/$name.log"; done
+for name in SQL_analyzer optimizer optimizer_lab lab_runner codegen x86-64 ARM64; do odin_events "build/steps/$name.json" "build/steps/$name.events" "build/steps/$name.log"; done
 while IFS=$'\t' read -r line code; do
 	name=${line#*s  }
 	events="build/steps/${name//[ \/]/_}.events"

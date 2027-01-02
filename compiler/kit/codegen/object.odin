@@ -16,6 +16,7 @@ Machine :: struct {
 	address, offset: u32le, // relocations of eight and of four bytes, for the debug sections
 	unwind_table: proc(o: ^Object) -> (eh: [dynamic]u8, refs: [dynamic]elf.Rela),
 	debug_function: proc(run: ^Debug_Run, frame: ^Frame, f: ^opt.Lab_Fn, index: int) -> opt.Problem,
+	release_parts: proc(module: ^opt.Lab_Module, paths: []cstring, release: ^opt.Lab_Release) -> opt.Problem, // nil where only LLVM writes releases
 }
 
 // ELF64 ET_REL. Section numbers and symbol numbers are different: .text

@@ -15,6 +15,7 @@ MACHINE := codegen.Machine{
 	offset = 10, // R_X86_64_32
 	unwind_table = unwind_table,
 	debug_function = debug_function,
+	release_parts = release_parts,
 }
 EM_X86_64 :: 62
 
