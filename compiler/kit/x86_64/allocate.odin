@@ -33,6 +33,12 @@ address_inputs :: proc(w: ^Writer, id: Id, $check: bool) {
 inputs :: proc(w: ^Writer, step: ^Step, $check: bool) {
 	op := operation(w, step.id)
 	i := &w.insts[op]
+	if i.op == .Select && w.values[i.a].folded {
+		use(w, i.b, check)
+		use(w, i.c, check)
+		op = i.a
+		i = &w.insts[op]
+	}
 	if w.values[op].use_flags do return
 	if i.op == .Mul && w.values[op].at != 0 {
 		use(w, w.insts[i.a].a, check)

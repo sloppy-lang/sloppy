@@ -332,6 +332,17 @@ flags :: proc(w: ^Writer, id: Id) -> u32 {
 	return cc
 }
 
+// As get, and the flags stay as they are: making a zero with xor sets them.
+get_beside :: proc(w: ^Writer, id: Id, reg: u32) {
+	if n, ok := opt.constant_of(w.f, id); ok && n == 0 {
+		rex(w.o, false, 0, reg)
+		emit_byte(w.o, 0xb8 + (reg & 7))
+		put(&w.o.text, i32(0))
+	} else {
+		get(w, id, reg)
+	}
+}
+
 emit :: proc(w: ^Writer, step: ^Step, next: Block_Id) {
 	id := step.id
 	o, i := w.o, &w.insts[id]
@@ -380,6 +391,17 @@ emit :: proc(w: ^Writer, step: ^Step, next: Block_Id) {
 	case .Div, .Rem, .Udiv, .Urem: to = divide(w, i)
 	case .Extend: extend(o, to, source(w, i.a, AX), i.width, .Signed in i.flags)
 	case .Select:
+		if w.values[i.a].folded {
+			cc := flags(w, i.a)
+			invert := to == w.values[i.b].home
+			get_beside(w, invert ? i.b : i.c, to)
+			other := invert ? i.c : i.b
+			from := direct(R11)
+			if remade(w, other) do get_beside(w, other, R11)
+			else do from = source(w, other, R11)
+			ins(o, 0x0f40 | (invert ? cc ~ 1 : cc), to, from)
+			break
+		}
 		if to == w.values[i.a].home do to = AX
 		invert := to == w.values[i.b].home
 		get(w, invert ? i.b : i.c, to)

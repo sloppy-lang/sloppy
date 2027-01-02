@@ -1,0 +1,145 @@
+// `choose` in opt/choose.odin: which small `if`s become a Select.
+
+=== a number or another, with the comparison right before
+passes: choose
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    v2 = add p1, 1
+    branch v1, b1, b2
+b1:
+    jump b3(16)
+b2:
+    jump b3(v2)
+b3(v3: word):
+    return v3
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    v2 = add p1, 1
+    v3 = select v1, 16, v2
+    return v3
+}
+
+=== what a way works out goes before the comparison
+passes: choose
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b2(p1)
+b1:
+    v2 = sub p0, p1
+    jump b2(v2)
+b2(v9: word):
+    return v9
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = sub p0, p1
+    v2 = lt p0, 5
+    v3 = select v2, v1, p1
+    return v3
+}
+
+=== one in another
+passes: choose
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b4(p1)
+b1:
+    v2 = lt p1, 9
+    branch v2, b2, b3
+b2:
+    jump b4(1)
+b3:
+    jump b4(2)
+b4(v3: word):
+    return v3
+}
+--- gives
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p1, 9
+    v2 = select v1, 1, 2
+    v3 = lt p0, 5
+    v4 = select v3, v2, p1
+    return v4
+}
+
+=== nothing that can stop the program
+passes: choose
+fn f(i64, i64) i64 {
+b0:
+    v1 = ne p0, 0
+    branch v1, b1, b2(p1)
+b1:
+    v2 = div8 p1, p0
+    jump b2(v2)
+b2(v9: word):
+    return v9
+}
+--- gives the same
+
+=== nothing that reads memory
+passes: choose
+fn f(obj, i64) i64 {
+b0:
+    v1 = ne p0, null
+    branch v1, b1, b2(p1)
+b1:
+    v2 = load8 p0 + 16
+    jump b2(v2)
+b2(v9: word):
+    return v9
+}
+--- gives the same
+
+=== nothing that does something
+passes: choose
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b2(p1)
+b1:
+    v2 = call out_g(i64 p0) i64
+    jump b2(v2)
+b2(v9: word):
+    return v9
+}
+--- gives the same
+
+=== no more than three instructions
+passes: choose
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b2(p1)
+b1:
+    v2 = add p0, p1
+    v3 = mul v2, p0
+    v4 = xor v3, p1
+    v5 = mul v4, v2
+    jump b2(v5)
+b2(v9: word):
+    return v9
+}
+--- gives the same
+
+=== no two values at once
+passes: choose
+fn f(i64, i64) i64 {
+b0:
+    v1 = lt p0, 5
+    branch v1, b1, b2(p1, p0)
+b1:
+    jump b2(1, 2)
+b2(v2: word, v3: word):
+    v4 = add v2, v3
+    return v4
+}
+--- gives the same
+

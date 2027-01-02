@@ -18,6 +18,7 @@ PASSES := []Pass{
 	{"simplify", simplify, nil},
 	{"inline", nil, inline_calls},
 	{"lower", nil, lower},
+	{"choose", choose, nil},
 }
 
 // The one by this name, or nil.

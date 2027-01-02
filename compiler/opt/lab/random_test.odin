@@ -35,10 +35,14 @@ inline_on_scrambled_functions :: proc(t: ^testing.T) {try(t, "inline", true)}
 lower_on_random_functions :: proc(t: ^testing.T) {try(t, "lower", false)}
 @(test)
 lower_on_scrambled_functions :: proc(t: ^testing.T) {try(t, "lower", true)}
+@(test)
+choose_on_random_functions :: proc(t: ^testing.T) {try(t, "choose", false)}
+@(test)
+choose_on_scrambled_functions :: proc(t: ^testing.T) {try(t, "choose", true)}
 
 @(test)
 every_pass_is_tried :: proc(t: ^testing.T) {
-	testing.expect(t, len(opt.PASSES) == 4, "a new pass needs two more of the tests above")
+	testing.expect(t, len(opt.PASSES) == 5, "a new pass needs two more of the tests above")
 }
 
 // After inlining, even an offset that's a word in the original function

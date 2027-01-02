@@ -48,10 +48,13 @@ Each file has a test of its own here, so `-define:ODIN_TEST_NAMES=opt.lower_case
 FOLDER :: #directory + "../tests/opt/"
 
 @(private = "file", rodata)
-CASE_FILES := []string{"check.txt", "effects.txt", "inline.txt", "lower.txt", "read.txt", "simplify.txt", "text.txt", "tidy.txt", "write.txt"}
+CASE_FILES := []string{"check.txt", "choose.txt", "effects.txt", "inline.txt", "lower.txt", "read.txt", "simplify.txt", "text.txt", "tidy.txt", "write.txt"}
 
 @(test)
 check_cases :: proc(t: ^testing.T) {run_cases(t, "check.txt")}
+
+@(test)
+choose_cases :: proc(t: ^testing.T) {run_cases(t, "choose.txt")}
 
 @(test)
 effects_cases :: proc(t: ^testing.T) {run_cases(t, "effects.txt")}

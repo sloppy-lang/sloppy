@@ -13,7 +13,7 @@ import "../../opt"
 Lab_Release :: opt.Lab_Release
 
 @(export)
-lab_release_passes :: proc "c" () -> cstring {return "inline,lower"}
+lab_release_passes :: proc "c" () -> cstring {return "inline,lower,choose"}
 
 @(export)
 lab_target :: proc "c" (triple: cstring, error: [^]u8, capacity: uintptr) -> i32 {
