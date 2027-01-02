@@ -7,7 +7,7 @@
 #   KIT_LLVM=/some/llvm ./install.sh     with a kit that carries its own LLVM and linker, from an LLVM 22 with its static libraries
 #                                        (compiler/kit/build.sh says more)
 #
-# It needs Odin (ODIN says which) and clang 20 or newer. The LLVM writer also needs clang++ and llvm-config of the same version. The kit uses python3 and pkg-config with the
+# It needs Odin (ODIN says which) and clang 20 or newer. The LLVM writer also needs clang++ and llvm-config of the same version. The kit uses pkg-config with the
 # development files of SQLite, libpq and OpenSSL. The kit is for Linux, on x86-64 and ARM64. On a Mac there's none yet, so what's installed there checks programs and can't build them.
 set -euo pipefail
 

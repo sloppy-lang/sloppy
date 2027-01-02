@@ -14,7 +14,7 @@ import "core:time"
 
 // What a build reads of its kit, and what it takes on trust.
 //
-// The kit is its runtime's directory, which kit/prepare.py makes: the runtime's objects, its bitcode for release builds, a stamp (`runtime.id`) that
+// The kit is its runtime's directory (backend_kit_make.odin): the runtime's objects, its bitcode for release builds, a stamp (`runtime.id`) that
 // says which of this compiler's sources it was made from, and artifacts.sha256, the SHA-256 of every other file of these. What the compiler prepares of
 // std's C is there too, in `std/`, with a stamp of its own. A package's own C isn't: a build prepares that, with a manifest.txt of what it was made
 // from (backend_kit_prepare.odin). The writer is beside it.

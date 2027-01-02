@@ -70,7 +70,7 @@ using namespace llvm;
 #define TRIPLE_ARG(triple) ((triple).str())
 #endif
 
-// What it writes for when it's told nothing: the machine it was built for. kit/prepare.py's HOST_TRIPLE is the same.
+// What it writes for when it's told nothing: the machine it was built for. The runtime is made for the same (src/backend_kit_make.odin).
 #if defined(__aarch64__) && defined(__GLIBC__)
 #define HOST_TRIPLE "aarch64-unknown-linux-gnu"
 #elif defined(__aarch64__)

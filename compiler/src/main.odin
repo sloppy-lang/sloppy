@@ -107,6 +107,7 @@ main :: proc() {
 		os.exit(2)
 	}
 	if command == "__page-facts" do os.exit(run_page_facts(args[1:]))
+	if command == KIT_RUNTIME_COMMAND do os.exit(run_kit_runtime(args[1:]))
 	if command == KIT_COMMAND do os.exit(run_kit(args[1:]))
 	if command == KIT_C_COMMAND do os.exit(run_kit_c(args[1:]))
 	ir_runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.allocator)

@@ -30,24 +30,13 @@ if $llvm && [ -n "${LAB_ARM64_CC:-}" ] && [ -n "${LAB_ARM64_RUN:-}" ]; then
     arm64=(--target aarch64-linux-musl --runner "$LAB_ARM64_RUN $lab/lab-runner-arm64")
 fi
 rm -rf "$work"
-mkdir -p "$work/plain/runtime"
+mkdir -p "$work/plain"
 export TMPDIR=$work
-plain_runtime() {
-    # Just the object that kit/build.sh prepares without llvm-config.
-    (cd "$compiler/kit" && CLANG_NO_DEFAULT_CONFIG=1 python3 -B - "$work/plain/runtime" <<'PY'
-from pathlib import Path
-import sys
-from prepare import make_runtime
-out = Path(sys.argv[1])
-make_runtime(Path("..").resolve(), out, "clang", None, ["release"])
-(out / "release.o").rename(out / "runtime-release.o")
-PY
-    )
-}
 sanitize=()
 if echo 'int main(void) { return 0; }' | clang -fsanitize=address -x c - -o "$work/asan" 2>/dev/null && "$work/asan"; then sanitize=(-sanitize:address); fi
 {
-    plain_runtime &&
+    # A runtime as kit/build.sh prepares it without llvm-config.
+    "$compiler/build/sloppy" __kit-runtime "$compiler" "$work/plain/runtime" &&
         "$compiler/opt/lab/build.sh" "$lab" lab lab-random lab-runner ${arm64[0]:+lab-runner-arm64} &&
         "$cc" -shared -fPIC -s -x c - -o "$work/other.so" <<<'extern long from_shared(void); long shared_hook(void) { return 1; } long callback(void) { return from_shared() + shared_hook(); }' &&
         "$cc" -c -x c - -o "$work/weak.o" <<<'__attribute__((weak)) long weak_hook(void) { return 1; } long call_hook(void) { return weak_hook(); }' &&

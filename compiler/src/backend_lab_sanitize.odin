@@ -9,11 +9,11 @@ import "core:strings"
 //
 // The program's code goes through the LLVM writer, at -O1 with AddressSanitizer or ThreadSanitizer last in its pipeline, in the
 // parts a debug build in LLVM would have (`lab_emit_asan_parts`, `lab_emit_tsan_parts`). The LLVM writer is llvm.so beside
-// SLOPPY_LAB_PLUGIN, whichever writer that names. What it links is a runtime of its own: kit/prepare.py `--sanitizers asan,tsan`
-// prepares the kit's runtime again as asan/ and tsan/, every object compiled with the sanitizer,
-// with compiler-rt's archives and a link recipe of `clang -fsanitize=...`, so nothing here runs clang. A package's own C is
-// prepared for it apart (kit_prepared_root). Each variant has its own manifest and stamps, so
-// what's kept is kept by its contents as a plain build's is, and never shared with a plain build or the other sanitizer's.
+// SLOPPY_LAB_PLUGIN, whichever writer that names. What it links is a runtime of its own: the kit has its runtime again as asan/
+// and tsan/, compiled with the sanitizer, with compiler-rt's archives and a link recipe of `clang -fsanitize=...`
+// (backend_kit_make.odin), so nothing here runs clang. A package's own C is prepared for it apart (kit_prepared_root). Each variant
+// has its own manifest and stamps, so what's kept is kept by its contents as a plain build's is, and never shared with a plain
+// build or the other sanitizer's.
 //
 // A build-time evaluator a sanitized build asks for is built plain.
 lab_sanitizer: string // "address", "thread", or "" for none: set from `--sanitize` and `--tsan`
@@ -63,7 +63,7 @@ lab_sanitized_entry :: proc() -> cstring {
 // or as an option's value (`--dynamic-list=@RUNTIME@/NAME`): the runtime's directory, wherever the kit is. Anything else is as written.
 lab_link_argument :: proc(line, runtime: string) -> (arg: string, ok: bool) {
 	PLACE :: "@RUNTIME@/"
-	// Where a target's kit has what -lm and the like find (kit/prepare.py's target_recipe).
+	// Where a target's kit has what -lm and the like find (kit_add_target).
 	if line == "-L@RUNTIME@" do return fmt.aprintf("-L%s", runtime), true
 	at := strings.index(line, PLACE)
 	if at < 0 do return line, true

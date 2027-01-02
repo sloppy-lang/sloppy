@@ -6,7 +6,7 @@
 #   KIT_LLVM_ARCHIVE=FILE kit/llvm.sh DIR   from that archive, already fetched, checked the same
 #
 # What's kept: llvm-config; the static libraries of the components kit/build.sh links into llvm.so, with lld's and clang's; LLVM's, LLVM-C's, lld's
-# and clang's headers; clang, with its own headers, the sanitizers' ignore lists and the compiler-rt archives prepare.py copies for ASan, UBSan and TSan.
+# and clang's headers; clang, with its own headers, the sanitizers' ignore lists and the compiler-rt archives that a kit has for ASan, UBSan and TSan.
 # With DIR/bin on the PATH, that clang is the one kit/build.sh asks for, of the same version as llvm-config. It needs libz and libstdc++.
 # A DIR that already holds this version, as this script keeps it, is left alone.
 set -euo pipefail
@@ -61,7 +61,7 @@ done
 for lib in "$kept"/lib/libclang*.a; do
 	case " $CLANG " in *" $(basename "$lib" .a) "*) ;; *) rm "$lib" ;; esac
 done
-# Shared compiler-rt isn't what prepare.py copies.
+# No kit has the shared ones of compiler-rt.
 rm -f "$kept/$RT"/*.so
 "$kept/bin/llvm-config" --link-static --libs $COMPONENTS >/dev/null
 "$kept/bin/clang" --version | sed -n 1p

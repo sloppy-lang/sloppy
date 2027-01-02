@@ -3,8 +3,8 @@
 #
 #   native.so   the native writer, for debug and release builds on x86-64
 #   llvm.so     the LLVM writer, the default for `--release`, and for ARM64, `-g` and the sanitizers
-#   runtime/    the runtime, built for this machine, with its stamp and a manifest (prepare.py), and again with the simulation in
-#               runtime/sim, for a test program with a `sim test`
+#   runtime/    the runtime, built for this machine, with its stamp and a manifest, and again with the simulation in runtime/sim, for a
+#               test program with a `sim test` (src/backend_kit_make.odin)
 #   */std/      in each of those, the C that std's packages link, which the compiler prepares as a build prepares a program's
 #               (src/backend_kit_std.odin)
 #
@@ -35,7 +35,7 @@
 #   SLOPPY=FILE kit/build.sh        with FILE as the compiler, built from these sources, in place of build/sloppy
 #
 # Only what changed is built again: each part keeps the SHA-256 of what it was built from. It needs, on Linux, the compiler, Odin (ODIN says which),
-# clang, python3, pkg-config with libpq's headers, and for llvm.so clang++ and `llvm-config` of the same LLVM version as clang. Without llvm-config,
+# clang, pkg-config with libpq's headers, and for llvm.so clang++ and `llvm-config` of the same LLVM version as clang. Without llvm-config,
 # only `--backend native` works. A program built with the kit never starts any of these, but for a package's own C (`link "x.c"`), which
 # the compiler prepares with clang on the first build that links it.
 set -euo pipefail
@@ -62,8 +62,7 @@ Linux-x86_64 | Linux-aarch64) ;;
 *) fail "the kit is for Linux on x86-64 and ARM64 for now, and this is $machine: programs can't be built here yet" ;;
 esac
 sloppy=$(readlink -f "${SLOPPY:-build/sloppy}")
-[ -x "$sloppy" ] || fail "the compiler prepares std's C, and there's none at ${SLOPPY:-build/sloppy}: build it first, as CONTRIBUTING.md says, or name one with SLOPPY"
-command -v python3 >/dev/null || fail "preparing the runtime needs python3"
+[ -x "$sloppy" ] || fail "the compiler prepares the kit's runtime and std's C, and there's none at ${SLOPPY:-build/sloppy}: build it first, as CONTRIBUTING.md says, or name one with SLOPPY"
 command -v clang >/dev/null || fail "preparing the runtime needs clang"
 llvm_config=${LLVM_CONFIG:-llvm-config}
 kit_llvm=${KIT_LLVM:-}
@@ -176,7 +175,7 @@ elif [ -n "$kit_llvm" ]; then
 		work=$out/.llvm-static.$$
 		rm -rf "$work"
 		mkdir -p "$work"
-		# As prepare.py compiles lib/zstd for the runtime, hidden here too.
+		# As std/zstd has it (lib/sl_zstd_own.h), and hidden, as it's for llvm.so alone.
 		zstd_flags=(-O2 -fPIC -fvisibility=hidden -DZSTDLIB_VISIBLE= -DZSTDERRORLIB_VISIBLE= -DZSTD_DISABLE_ASM -DDYNAMIC_BMI2=0 -DHUF_FORCE_DECOMPRESS_X1
 			-DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT -DZSTD_STRIP_ERROR_STRINGS -DZSTD_LEGACY_SUPPORT=0 -DZSTD_NO_TRACE)
 		objects=() pids=()
@@ -252,9 +251,9 @@ if [ -n "${with_clang:-}" ]; then
 		"$out/clang/bin/clang" -x c -fsyntax-only - || fail "the kit's clang lacks headers of its own, as above"
 fi
 
-# The runtime: everything prepare.py reads, which is the runtime's sources and libpg_query.
+# The runtime: its sources, libpg_query, and what makes it of those.
 pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
-mapfile -t inputs < <(find runtime rt kit/prepare -type f ! -name '*_test.odin'; ls kit/prepare.py "$pg_query")
+mapfile -t inputs < <(find runtime rt kit/prepare -type f ! -name '*_test.odin'; ls src/backend_kit_{make,runtime,target}.odin "$pg_query")
 odin=$("${ODIN:-odin}" version) || fail "preparing the runtime needs odin"
 extra=("$(clang --version | sed -n 1p)" "$odin" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
@@ -265,7 +264,7 @@ if fresh runtime "$runtime"; then
 else
 	say "preparing the runtime${sanitizers:+, with $sanitizers}"
 	rm -rf "$out/runtime.new" "$out/runtime.old"
-	python3 -B kit/prepare.py "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${sanitizers:+--sanitizers "$sanitizers"} \
+	"$sloppy" __kit-runtime "$compiler" "$out/runtime.new" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${sanitizers:+--sanitizers} \
 		${portable:+--portable} ${KIT_PG_QUERY:+--pg-query "$KIT_PG_QUERY"}
 	replace_runtime "$out"
 	echo "$runtime" >"$out/runtime.inputs"
@@ -294,7 +293,7 @@ for target in "${targets[@]}"; do
 	else
 		say "preparing the runtime for $target"
 		rm -rf "$out/$target/runtime.new" "$out/$target/runtime.old"
-		python3 -B kit/prepare.py "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
+		"$sloppy" __kit-runtime "$compiler" "$out/$target/runtime.new" --target "$target" --zig "$zig" ${llvm_config:+--llvm "$out/llvm.so"} ${kit_llvm:+--lld "$out/ld.lld"} ${target_libs:+--target-libs "$target_libs"} \
 			${target_gooey:+--gooey-libs "$target_gooey"}
 		replace_runtime "$out/$target"
 		echo "$digested" >"$out/$target/runtime.inputs"

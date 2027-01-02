@@ -7,7 +7,7 @@ import "core:strings"
 import "core:sys/posix"
 
 // A build for another target than this machine, `--target TRIPLE`, which a kit can hold besides this machine's: kit/TRIPLE/, made by
-// `compiler/kit/build.sh --target TRIPLE` with a zig that's there (kit/prepare.py). It has
+// `compiler/kit/build.sh --target TRIPLE` with a zig that's there (backend_kit_make.odin). It has
 //
 //   runtime/    the runtime and the libraries' C compiled for the target, as runtime/ is for this machine, with the target's C library, its
 //               startup files and compiler builtins, the link recipe that names them, and libc.names, what the C library defines
@@ -19,12 +19,25 @@ import "core:sys/posix"
 //
 // A musl target is linked statically, and a glibc one dynamically against the stubs zig made of its glibc.
 // `--static` isn't a target: it's this machine's kit linked as runtime/link-static.txt says.
-// The targets a kit can hold, and their architecture. Must equal TARGETS in kit/prepare.py.
+
+Kit_Target :: struct {
+	triple:  string,
+	arch:    Lab_Arch,
+	headers: [4]string, // the directories zig has the C library's headers in, in the order that it looks through them
+	loader:  string, // of a program that's linked with the C library's shared objects, as a glibc one is
+}
+
+// The targets a kit can hold.
 @(rodata)
-KIT_TARGETS := [?]struct {
-	triple: string,
-	arch:   Lab_Arch,
-}{{"x86_64-linux-musl", .X86_64}, {"aarch64-linux-musl", .AArch64}, {"x86_64-linux-gnu", .X86_64}, {"aarch64-linux-gnu", .AArch64}}
+KIT_TARGETS := [?]Kit_Target {
+	{"x86_64-linux-musl", .X86_64, {"x86_64-linux-musl", "generic-musl", "x86-linux-any", "any-linux-any"}, ""},
+	{"aarch64-linux-musl", .AArch64, {"aarch64-linux-musl", "generic-musl", "aarch64-linux-any", "any-linux-any"}, ""},
+	{"x86_64-linux-gnu", .X86_64, {"x86-linux-gnu", "generic-glibc", "x86-linux-any", "any-linux-any"}, "/lib64/ld-linux-x86-64.so.2"},
+	{"aarch64-linux-gnu", .AArch64, {"aarch64-linux-gnu", "generic-glibc", "aarch64-linux-any", "any-linux-any"}, "/lib/ld-linux-aarch64.so.1"},
+}
+
+// The oldest glibc that runs what's built for a glibc target. kit/libs.sh and kit/gooey.sh build for the same one.
+KIT_GLIBC :: "2.31"
 
 // The kit's directory for `triple`, when the kit holds a runtime for it, or "".
 kit_target_dir :: proc(kit, triple: string) -> string {
@@ -108,7 +121,7 @@ KIT_DESKTOP_HERE :: "This compiler's kit was made without SDL, so a program with
 @(private = "file")
 KIT_STATIC_HERE :: "This machine has no C library to link with, so what's built here is static, with only what the kit holds. With the C library's development files and GCC's (`libc6-dev` and `gcc` on Debian and Ubuntu), and the library's own, it can be built for this machine."
 
-// What libpq.a leaves to who links it, of the libraries a target's kit has where it was given them (kit/prepare.py's TARGET_LIBS).
+// What libpq.a leaves to who links it, of the libraries a target's kit has where it was given them (kit/libs.sh).
 @(rodata)
 KIT_PQ_NEEDS := []string{"-lpgcommon_shlib", "-lpgport_shlib", "-lssl", "-lcrypto"}
 
@@ -257,7 +270,7 @@ kit_runs_gooey :: proc(command: string, options: Options, runtime: ^string) {
 		}
 		triple := kit_gooey_triple(LAB_HOST_ARCH)
 		if !reached || !kit_target_has(triple, KIT_GOOEY_C) || kit_runtime_has(runtime^, KIT_GOOEY_C) do return
-		if has := machine_glibc(); has == "" || glibc_older(has, "2.31") {
+		if has := machine_glibc(); has == "" || glibc_older(has, KIT_GLIBC) {
 			kit_cant_run_gooey = fmt.aprintf(" `sloppy %s` does that by itself where it can run the program, and this machine %s.", command,
 			                                 has == "" ? "has no glibc" : fmt.tprintf("has glibc %s", has))
 			return
@@ -272,7 +285,7 @@ kit_runs_gooey :: proc(command: string, options: Options, runtime: ^string) {
 }
 
 // What a package's own C is compiled for the target with, after the flags it's always prepared with: the kit's runtime/cflags.txt, which
-// names the target and the kit's headers for it (kit/prepare.py), with @INCLUDE@ the kit's include/. For this machine, nothing.
+// names the target and the kit's headers for it (backend_kit_make.odin), with @INCLUDE@ the kit's include/. For this machine, nothing.
 lab_ir_target_flags :: proc() -> (flags: []string, problem: string) {
 	if lab_target.triple == "" do return nil, ""
 	path := fmt.tprintf("%s/runtime/cflags.txt", lab_target.dir)

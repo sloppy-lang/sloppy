@@ -107,5 +107,5 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: compiler/build/kit
-        key: kit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/kit/**', 'compiler/rt/**', 'compiler/runtime/**', 'compiler/lib/**', 'compiler/src/prelude*.slop', 'compiler/sql/deps.sh') }}
+        key: kit-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/kit/**', 'compiler/rt/**', 'compiler/runtime/**', 'compiler/lib/**', 'compiler/src/backend_kit_*.odin', 'compiler/src/prelude*.slop', 'compiler/sql/deps.sh') }}
         restore-keys: kit-${{ runner.os }}-${{ runner.arch }}-

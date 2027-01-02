@@ -63,7 +63,7 @@ jobs:
         run: |
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl git gcc g++-12 make unzip xz-utils \
-            zstd python3 pkg-config libpq-dev libssl-dev libsqlite3-dev openssl binutils bison bzip2 flex perl
+            zstd pkg-config libpq-dev libssl-dev libsqlite3-dev openssl binutils bison bzip2 flex perl
           # What kit/gooey.sh builds SDL against: only headers.
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake ninja-build libdbus-1-dev libdecor-0-dev libegl-dev libgl-dev \
             libgles-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev libxrender-dev \

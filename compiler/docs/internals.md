@@ -205,7 +205,7 @@ Each function is lowered once per set of concrete type arguments, and only what 
 
 `rt/abi` says how the things that a program, the runtime and a library's C share lie in memory. C has the same in `runtime/sloppy.h` and `runtime/tasks.h`, and `rt/check.sh` compares the two. `rt/libc` is what the runtime uses of the C library, and `rt/libc/check.sh` compares it with the C library's own headers.
 
-`kit/prepare` compiles all of it to one object for each way of building a program: plain, for a release, with each sanitizer, and each of those for a `sim test`. Odin writes LLVM's text, and `mend.odin` changes what Odin has no way to say. Each procedure and each text has a section of its own, and the linker leaves out those that a program doesn't reach. An LLVM release inlines the small procedures from `runtime-release.bc`.
+For a kit, the compiler makes everything that programs are linked with (`src/backend_kit_make.odin`). It has `kit/prepare` compile the runtime to one object for each way of building a program: plain, for a release, with each sanitizer, and each of those for a `sim test`. Odin writes LLVM's text, and `mend.odin` changes what Odin has no way to say. Each procedure and each text has a section of its own, and the linker leaves out those that a program doesn't reach. An LLVM release inlines the small procedures from `runtime-release.bc`.
 
 What to know when you change it:
 

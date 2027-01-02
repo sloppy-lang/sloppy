@@ -15,10 +15,10 @@
 #   docker build --target archive --build-arg COMMIT=g$(git rev-parse --short HEAD) --output compiler/build/release .
 FROM alpine:3.22.6@sha256:5291449c3df73caf6ed85e649dec1b9e818b39a5d8c871e97afc13e9cd5e8fa8 AS alpine
 
-# The compiler on musl, for the archive and the tests. Odin, LLVM's headers and python3 are only needed to make the compiler and its kit. The kit's
+# The compiler on musl, for the archive and the tests. Odin and LLVM's headers are only needed to make the compiler and its kit. The kit's
 # LLVM writer is built against LLVM 20, the newest this Alpine has, as a shared library, which has to be there where a program is built (llvm20-libs).
 FROM alpine AS compiler
-RUN apk add --no-cache bash clang20 curl findutils g++ libpq-dev llvm20-dev make musl-dev openssl openssl-dev pkgconf python3 sqlite-dev unzip
+RUN apk add --no-cache bash clang20 curl findutils g++ libpq-dev llvm20-dev make musl-dev openssl openssl-dev pkgconf sqlite-dev unzip
 ADD --checksum=sha256:f72a045c956c6fe09937d8283b9a3a69ca11197993a6cee8bdaf1ed5205e9f13 https://codeload.github.com/odin-lang/Odin/tar.gz/refs/tags/dev-2026-10 /odin.tar.gz
 RUN mkdir /odin && tar -xzf /odin.tar.gz -C /odin --strip-components=1 && cd /odin && CXX=clang++-20 ./build_odin.sh release
 ENV PATH=/odin:$PATH
@@ -52,7 +52,7 @@ RUN /llvm.sh /llvm-22
 
 FROM ubuntu AS toolchain
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils bison bzip2 flex g++-12 gcc libpq-dev libsqlite3-dev libssl-dev make openssl perl \
-    pkg-config python3 unzip zstd >/dev/null
+    pkg-config unzip zstd >/dev/null
 # What kit/gooey.sh builds SDL against: only headers.
 RUN DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends cmake ninja-build libdbus-1-dev libdecor-0-dev libegl-dev libgl-dev \
     libgles-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev libxext-dev libxfixes-dev libxi-dev libxkbcommon-dev libxrandr-dev libxrender-dev \

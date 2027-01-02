@@ -56,7 +56,7 @@ mkdir -p "$new"/{lib,include,licenses} "$work"/{bin,desktop/include,desktop/lib,
 # Each function in a section of its own, so a program holds only what it reaches. zig checks for undefined behavior where it isn't told not to.
 flags="-O2 -g0 -ffunction-sections -fdata-sections -fstack-protector-strong -fno-sanitize=undefined"
 export SOURCE_DATE_EPOCH=1767225600
-# The glibc kit/prepare.py names in TARGETS.
+# For KIT_GLIBC in src/backend_kit_target.odin.
 for tool in cc c++; do printf '#!/bin/sh\nexec "%s" %s -target %s.2.31 "$@"\n' "$zig" "$tool" "$triple" >"$work/bin/$tool"; done
 for tool in ar ranlib; do printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$zig" "$tool" >"$work/bin/$tool"; done
 chmod +x "$work"/bin/*

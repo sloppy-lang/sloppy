@@ -25,7 +25,7 @@
 # checkout where it runs. With KIT_LLVM naming an LLVM 22 with its static libraries, as LLVM's own releases for Linux are, the archive for Linux with
 # glibc on this machine's architecture carries a kit that kit/build.sh builds
 # into build/cross/TRIPLE/kit: LLVM and lld linked into it, its own ld.lld, and a link recipe that finds the C library's and GCC's startup files
-# where it links. Building one needs this machine to be Linux, with clang, python3 and the libraries' development files kit/build.sh asks
+# where it links. Building one needs this machine to be Linux, with clang and the libraries' development files kit/build.sh asks
 # for, and what kit/libs.sh and kit/gooey.sh say they need. The kit needs a glibc as new as the one it was built with, and so does a program it
 # builds, so build it on the oldest glibc that's to be supported, which it names in kit/glibc, for the compiler to say so on an older one. It has no
 # sanitizers' runtimes, which are most of a kit's size: `--sanitize` and `--tsan` say they're missing and how to get them. It holds a clang for a

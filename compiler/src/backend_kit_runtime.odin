@@ -5,16 +5,20 @@ import "core:slice"
 import "core:strings"
 
 // What the kit's runtime.id says of a runtime built from this compiler's sources: the machine it's for, the headers that C is compiled against, and the
-// runtime's own source. kit/prepare.py works out the same (runtime_id).
+// runtime's own source.
 lab_runtime_id :: proc() -> string {
 	lines := make([dynamic]string, context.temp_allocator)
-	for each in RUNTIME_PACKAGES do for file in each.files {
-		if strings.has_suffix(file.name, "_test.odin") || !strings.has_suffix(file.name, ".odin") && !strings.has_suffix(file.name, ".s") do continue
+	for each in RUNTIME_PACKAGES do for file in each.files do if lab_runtime_source(file.name) {
 		append(&lines, aprintf("%s/%s %s\n", each.name, file.name, sha256_hex(file.data)))
 	}
 	slice.sort(lines[:])
 	source := strings.concatenate(lines[:], context.temp_allocator)
 	return aprintf("%s:%s:%s", lab_runtime_prefix(), lab_headers_id(), sha256_hex(transmute([]u8)source))
+}
+
+// Whether the runtime is made from a file with this name in one of its packages.
+lab_runtime_source :: proc(name: string) -> bool {
+	return strings.has_suffix(name, ".s") || strings.has_suffix(name, ".odin") && !strings.has_suffix(name, "_test.odin")
 }
 
 // What C that's compiled against the runtime's headers depends on of them. The stamp of std's C starts with it too.

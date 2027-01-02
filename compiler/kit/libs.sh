@@ -44,7 +44,7 @@ trap 'rm -rf "$work"' EXIT
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 mkdir -p "$work/new/lib" "$work/new/include" "$work/new/licenses"
 # Each function in a section of its own, so a program holds only what it reaches. zig checks for undefined behavior where it isn't told not to.
-# A glibc one is for the glibc kit/prepare.py names in TARGETS.
+# A glibc one is for KIT_GLIBC in src/backend_kit_target.odin.
 case "$triple" in *-gnu) zig_target=$triple.2.31 ;; *) zig_target=$triple ;; esac
 export CC="$zig cc -target $zig_target" AR="$zig ar" RANLIB="$zig ranlib"
 flags="-O2 -g0 -ffunction-sections -fdata-sections -fstack-protector-strong -fno-sanitize=undefined"

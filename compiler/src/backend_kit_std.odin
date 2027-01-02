@@ -32,7 +32,7 @@ run_kit :: proc(args: []string) -> int {
 	if err != nil do return kit_failed("there's no kit at %s", args[0])
 	runtimes := kit_runtimes(kit)
 	if len(runtimes) == 0 do return kit_failed("the kit at %s has no runtime", kit)
-	if changed := kit_std_changed(args[1]); changed != "" do return kit_failed("%s isn't as this compiler has it. Build the compiler again, and then the kit.", changed)
+	if changed := kit_sources_changed(args[1]); changed != "" do return kit_failed("%s isn't as this compiler has it. Build the compiler again, and then the kit.", changed)
 	// The kit's own clang, where it carries one, with the flags a preparation has and no others.
 	posix.setenv("SLOPPY_KIT", strings.clone_to_cstring(kit), true)
 	posix.setenv("CLANG_NO_DEFAULT_CONFIG", "1", true)
@@ -211,9 +211,9 @@ kit_schema :: proc(engine: string) -> string {
 	return engine == "sqlite" ? "schema sqlite { create table amounts (amount text collate decimal); }\n" : "schema {}\n"
 }
 
-// A file that C in std is made of and isn't on disk in the compiler's directory as this compiler has it, by its path there, or "" if each is.
-@(private = "file")
-kit_std_changed :: proc(compiler_dir: string) -> string {
+// A file that a kit is made of, the runtime's or std's C, and that isn't on disk in the compiler's directory as this compiler has it, by its path there. Or ""
+// if each is.
+kit_sources_changed :: proc(compiler_dir: string) -> string {
 	Look :: struct {
 		dir, changed: string,
 	}
@@ -226,6 +226,17 @@ kit_std_changed :: proc(compiler_dir: string) -> string {
 	each(&look, "runtime/sloppy.h", RUNTIME_H)
 	each(&look, "runtime/tasks.h", TASKS_H)
 	each_std_file(&look, proc(look: ^Look, path, text: string) {each(look, fmt.tprintf("lib/%s", path), text)})
+	for from in RUNTIME_PACKAGES {
+		count := 0
+		for file in from.files do if lab_runtime_source(file.name) {
+			each(&look, fmt.tprintf("%s/%s", from.name, file.name), string(file.data))
+			count += 1
+		}
+		// A file that's new has nothing here to compare it with.
+		now, _ := os.read_all_directory_by_path(fmt.tprintf("%s/%s", compiler_dir, from.name), context.temp_allocator)
+		for file in now do if lab_runtime_source(file.name) do count -= 1
+		if look.changed == "" && count != 0 do look.changed = from.name
+	}
 	return look.changed
 }
 
@@ -268,8 +279,8 @@ kit_tidy :: proc(kit, at: string, used: map[string]bool) {
 	}
 }
 
-// What a variant has the same as the runtime it's a variant of is a link to that one's, as the rest of it is (kit/prepare.py): a kit is carried, so it holds
-// each once.
+// What a variant has the same as the runtime it's a variant of is a link to that one's, as the rest of it is (backend_kit_make.odin): a kit is carried, so it
+// holds each once.
 @(private = "file")
 kit_share :: proc(kit, plain, variant: string) {
 	Prepared_File :: struct {

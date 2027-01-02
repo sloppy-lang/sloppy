@@ -8,7 +8,7 @@
 // OUT/WAY.ll, which says what each procedure takes and gives.
 //
 // Odin can only make an object with what it says itself, and that isn't all that's needed (see `mend`), so it writes LLVM's text, and clang makes the object.
-// kit/prepare.py runs this, and site/objects.sh for the page.
+// The compiler runs this for a kit (src/backend_kit_make.odin), and site/runtime.sh for the page.
 package prepare
 
 import "core:dynlib"
