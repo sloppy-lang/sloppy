@@ -1,0 +1,25 @@
+// A database's C takes text to end at its first NUL byte, so text that has one is a panic. It says that it was for the database, and names no C function.
+import std/sql { Db }
+import std/tasks { catchPanic }
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+fn add(db: Db, body: string): int {
+  return match db.sql { insert into notes (body) values (${body}) } { Ok(n) => n, Err(_) => -1 }
+}
+
+fn among(db: Db, bodies: List<string>): int {
+  return match db.sql { select id from notes where body in (${bodies}) } { Ok(rows) => rows.length, Err(_) => -1 }
+}
+
+fn main() {
+  let db = Db.open(":memory:").expect("opens")
+  db.migrate().expect("migrates")
+  print("${add(db, "a b")} ${among(db, ["a", "a b"])}") // expect: 1 1
+  print(debug(catchPanic(() => add(db, "a\0b")))) // expect: Err("a string with a NUL byte in it was passed to the database, which would only see the part before it")
+  print(debug(catchPanic(() => among(db, ["a", "a\0b"])))) // expect: Err("a string with a NUL byte in it was passed to the database, which would only see the part before it")
+  print(debug(catchPanic(() => Db.open("a\0b.db").isOk()))) // expect: Err("a string with a NUL byte in it was passed to the database, which would only see the part before it")
+  print("${among(db, ["a b"])}") // expect: 1
+}

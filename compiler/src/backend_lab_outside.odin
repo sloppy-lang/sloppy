@@ -172,11 +172,13 @@ unwind :: proc(c: ^Lab_Con, s: Site, held: ..int) {
 bytes_of :: proc(c: ^Lab_Con, s: int) -> int {return lab_mem_op(&c.b, .Read, .I64, s, value = 24, width = 8)}
 
 @(private = "file")
-no_nul :: proc(c: ^Lab_Con, s: Site, text: int, name: string) {
+no_nul :: proc(c: ^Lab_Con, s: Site, text: int, f: ^Fn_Info) {
 	zero := lab_mem_const(&c.b, 0)
 	found := lab_con_words(c, "memchr", {bytes_of(c, text), zero, lab_mem_op(&c.b, .Read, .I64, text, value = 16, width = 8)}, .I64)
 	none := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, found, 0))
-	fail(c, s, aprintf("a string with a NUL byte in it was lent to `%s`, and C would only see the part before it", name))
+	// What's std's own isn't a name that the program knows, so it says what part of std it is.
+	what := is_sql_pkg(f.pkg) ? "passed to the database, which" : aprintf("lent to `%s`, and C", f.library == "" ? f.name : aprintf("%s%s", STD, f.library))
+	fail(c, s, aprintf("a string with a NUL byte in it was %s would only see the part before it", what))
 	lab_con_zero(c)
 	lab_mem_land(&c.b, none)
 }
@@ -1561,7 +1563,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			if text && inner.prim != .String || !text && !is_handle(inner) && !runtime do return nil
 			at := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
 			none := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, i, lab_mem_op(&c.b, .Const, .Obj)))
-			if text && (lab_extern_own(f) || site.sql == .Param) do no_nul(&c, s, i, f.name)
+			if text && lab_extern_own(f) do no_nul(&c, s, i, f)
 			value: int
 			switch {
 			case text: value = bytes_of(&c, i)
@@ -1584,7 +1586,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			append(&args, Passed{h, 'p'})
 		case t.kind == .Prim && t.prim == .String && !runtime:
 			if !object do return nil
-			if lab_extern_own(f) do no_nul(&c, s, i, f.name)
+			if lab_extern_own(f) do no_nul(&c, s, i, f)
 			append(&args, Passed{bytes_of(&c, i), 'p'})
 		case sig != nil && c_float(x.c_type):
 			// Converted as C would, on the task's thread: a pool's thunk passes a word as the other.
