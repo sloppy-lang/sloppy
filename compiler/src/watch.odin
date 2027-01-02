@@ -176,6 +176,23 @@ note_kit_inputs :: proc(paths: []string) {
 	write_noted()
 }
 
+// For a watcher: what a program that this ran read, as that said in the file `told` (compiler/rt/rules/reads.odin). Each file counts as it was when the
+// program looked at it, which can also be that it wasn't there. With `listed`, so does a directory.
+note_told_inputs :: proc(told: string, listed := true) {
+	if watch_inputs_fd < 0 do return
+	data, err := os.read_entire_file(told, context.allocator)
+	if err != nil do return
+	text := string(data)
+	for line in strings.split_lines_iterator(&text) {
+		identity, tab, path := strings.partition(line, "\t")
+		if tab == "" || identity == "!start" || !listed && path_is_dir(path) do continue
+		note_input(.File, path)
+		// That's how it is now. Where it's not what was read, a stamp that nothing has says that it changed. `?` is one the program couldn't tell.
+		if identity != "?" && read_identity(path) != identity do fmt.sbprintf(&noted, "%v\t2\t%s\n", Input_Kind.File, path)
+	}
+	write_noted()
+}
+
 @(private = "file")
 write_noted :: proc() {
 	write_all(strings.to_string(noted))

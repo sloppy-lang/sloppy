@@ -601,6 +601,7 @@ wait "$watcher" 2>/dev/null
 
 # A watched run asked for a tag runs what has it, as each run is told what was asked.
 runs=0
+: >"$out" # before the watcher's own shell does, as `next_run` can look sooner than that, and would see the last one's runs
 printf '%s\n' 'Feature: W' '  @smoke' '  Scenario: A' '    Given a 1' '  Scenario: B' '    Given b 5' >"$watched/w.feature"
 (cd "$watched" && exec env --default-signal=INT TMPDIR="$watched/tmp" "$sloppy" test --watch --tag smoke .) >"$out" 2>&1 </dev/null &
 watcher=$!

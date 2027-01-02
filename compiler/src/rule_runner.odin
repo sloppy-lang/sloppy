@@ -17,8 +17,18 @@ CAN_START_PROGRAMS :: true
 @(private = "file")
 rules: Runner
 
+// Where the program of rules says what the rules read, for a watcher: beside it, in the directory it's made in.
+rules_told :: proc(binary: string) -> string {
+	return fmt.tprintf("%s.reads", binary)
+}
+
 answer_rules_binary :: proc(path, binary: string, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
 	answers = make([]Rule_Answer, len(requests))
+	// It can be set already, for the program that makes a package, which this one may be building: what a rule reads isn't for that one's list.
+	was, was_set := os.lookup_env(MAPPER_READS_VARIABLE, context.temp_allocator)
+	os.set_env(MAPPER_READS_VARIABLE, watch_inputs_fd >= 0 ? rules_told(binary) : "")
+	defer if was_set do os.set_env(MAPPER_READS_VARIABLE, was)
+	else do os.unset_env(MAPPER_READS_VARIABLE)
 	for request, i in requests {
 		if rules.state != .Running {
 			if start_program_to_ask(&rules, binary, true, rules_start_in(path)) != .Running do return nil, false

@@ -529,6 +529,7 @@ run_literal_checker :: proc(dir, program, batch, facts: string) -> (answer, mani
 		if cwd_err != nil || c.project_root != "" && os.set_working_directory(c.project_root) != nil do return "", "", "can't run the checker from the project root"
 		defer os.set_working_directory(was)
 		run = run_child({runner, facts}, capture = true, timeout_seconds = LIMITED_SECONDS, stdin = input)
+		note_told_inputs(told)
 	}
 	if run.cant_start != "" do return "", "", fmt.aprintf("can't run the checker: %s", run.cant_start)
 	if run.timed_out do return "", "", "the literal checker timed out"

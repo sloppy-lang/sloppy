@@ -250,6 +250,9 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 		if !answer.answered || len(answer.text) == 0 || answer.text[0] != '1' do continue
 		record_loop_list(ask.use, ask.loop, runner_text(answer.text[1:]))
 	}
+	// What's wrong can be in a file that a rule read, as the settings that `config.load` names, so a watcher builds again once that changes. In a build that works,
+	// it's a file that the program reads when it runs, and may write. Not a directory, as the program that's still running can write there.
+	when CAN_START_PROGRAMS do if strict != nil && program_has_errors(file) do note_told_inputs(rules_told(strict.binary), listed = false)
 }
 
 record_loop_list :: proc(use: Comptime_Use, loop: Value_Loop, list: string) {
