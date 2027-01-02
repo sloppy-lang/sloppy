@@ -1,0 +1,31 @@
+// What C leaves through pointers comes back as one value with what it returns, also where the program reads none of it. What has to be closed still is.
+link "support/extern_out.c"
+
+extern "support/extern_out.h" checked {
+  const out_live: cint
+  type Handle = "out_handle" drops out_close
+  type OutBox drops out_box_close
+  fn out_open(n: cint): Handle
+  fn out_close(h: Handle): cint
+  fn out_dims(h: Handle, width: out cint, height: out clong, wide: out bool): cint
+  fn out_pair(a: out i32, b: out cint)
+  fn out_box_open(name: string, box: out OutBox): cint
+  fn out_box_close(box: OutBox)
+  fn out_message(n: cint, message: out string frees out_free): cint
+  blocking fn out_slow_made(n: cint, twice: out clong): string frees out_free
+  fn out_free(made: string?)
+}
+
+fn unread() {
+  let _ = out_dims(out_open(1))
+  let (_, _) = out_pair()
+  let _ = out_box_open("four")
+  let (_, _) = out_message(2)
+  let _ = out_slow_made(4)
+  print("${out_live}") // expect: 1
+}
+
+fn main() {
+  unread()
+  print("${out_live}") // expect: 0
+}

@@ -238,13 +238,14 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		}
 	}
 	if !reached do return 0, false
-	// What the program's own import gives back is laid out before its adapter is made, which reads a handle's drop from the layout, and a
-	// C struct's record from its shape: a result used once, as `thing_new().isSome()` or `area(config_make(3, 5))`, has no local of its
-	// type that would have asked for it.
+	// What the program's own import gives back is laid out before its adapter is made, which reads a handle's drop from the layout, and from
+	// its shape a C struct's record, and the tuple that `out` parameters are returned in. A result used once, as `thing_new().isSome()` or
+	// `area(config_make(3, 5))`, or not at all, has no local of its type that would have asked for it.
 	if lab_ir_own_import(l.gen, f) {
 		held := canon(f.ret)
 		if held.kind == .Named && held.info == option_info && len(held.args) == 1 do held = canon(held.args[0])
-		if (lab_extern_handle(held) || lab_extern_struct(held)) && !lab_ir_require(l.gen, held) do return 0, false
+		tuple := held.kind == .Named && held.info.is_tuple
+		if (lab_extern_handle(held) || lab_extern_struct(held) || tuple) && !lab_ir_require(l.gen, held) do return 0, false
 	}
 	// User declarations can have no c_sig or extra slots for lengths and
 	// out parameters. Only the actual Sloppy arguments cross the IR boundary.
