@@ -415,6 +415,7 @@ main :: proc() {
 			os.exit(1)
 		}
 		options.lab_plugin, ir_only_symbols = writer, true
+		lab_target.host_plugin = writer // and what runs here while a program for another target builds
 	}
 	if command == "loops" do options.output = start_loop_remarks()
 	options.tests = command == "test"

@@ -35,6 +35,7 @@ if target_kit "$musl"; then
     "$sloppy" build --release --target "$musl" -o "$work/here" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
     check "a musl build is static" says "$work/here" "statically linked\|static-pie"
     is "and it runs" "hello 12 9 listened" "$("$work/here" 2>&1)"
+    check "with -g, where something runs while it builds" "$sloppy" build -g --target "$musl" -o "$work/symbols" tests/run/comptime_params.slop
     if [ "$musl" = x86_64-linux-musl ]; then
         "$sloppy" build --backend native --release --target "$musl" -o "$work/x64" "$here/tool.slop" 2>"$work/err" || cat "$work/err"
         check "a native musl release is static" says "$work/x64" "statically linked\|static-pie"
