@@ -40,18 +40,20 @@ sanitizers() { # a file, which has to have nothing from a sanitizer or the leak 
     ! grep -q 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked ' "$1"
 }
 
-# Each counters line, as `--machine` writes it, has to be sane: whatever it counted, more than nothing, and no more misses than there were chances to miss.
+# Each counters line, as `--machine` writes it, has to be sane: whatever it counted, more than nothing, and no more misses than there were chances to miss. The
+# two can be counted in turns, and then a few misses can come out as more than the few chances there were, so that's only held to those with a thousand.
 sane_lines() { # a file of `--machine` output
     awk -F'\t' '
+        function more(misses, chances) { return (misses in v) && v[misses] >= 1000 && v[misses] > v[chances] }
         $1 == "counters" || $1 == "bench" {
             lines++
             delete v
             for (i = 3; i <= NF; i++) if (split($i, kv, "=") == 2) v[kv[1]] = kv[2]
             if ("refused" in v) { bad = bad "\n" $2 " was refused: " v["refused"]; next }
             if (!("instructions" in v) || v["instructions"] <= 0) bad = bad "\n" $2 " counted no instructions"
-            if (("cache_misses" in v) && v["cache_misses"] > v["cache_references"]) bad = bad "\n" $2 " has more cache misses than references"
-            if (("l1d_load_misses" in v) && v["l1d_load_misses"] > v["l1d_loads"]) bad = bad "\n" $2 " has more L1 misses than loads"
-            if (("branch_misses" in v) && v["branch_misses"] > v["branches"]) bad = bad "\n" $2 " has more branch misses than branches"
+            if (more("cache_misses", "cache_references")) bad = bad "\n" $2 " has more cache misses than references"
+            if (more("l1d_load_misses", "l1d_loads")) bad = bad "\n" $2 " has more L1 misses than loads"
+            if (more("branch_misses", "branches")) bad = bad "\n" $2 " has more branch misses than branches"
             if (v["counted"] < 0 || v["counted"] > 1) bad = bad "\n" $2 " was counted for " v["counted"] " of the time"
             if (("ipc" in v) && (v["ipc"] <= 0 || v["ipc"] > 16)) bad = bad "\n" $2 " did " v["ipc"] " instructions a cycle"
         }
