@@ -77,7 +77,8 @@ run_kit_runtime :: proc(args: []string) -> int {
 	m.portable ||= m.lld != ""
 	m.objects = fmt.aprintf("%s/objects", m.out)
 	if err := make_directories(m.objects); err != nil do kit_stop("can't make %s: %s", m.objects, os.error_string(err))
-	if m.pg_query == "" do m.pg_query = fmt.aprintf("%s/sql/lib/libpg_query_runtime.a", compiler)
+	// Only this machine's runtime has it. A target's comes with the target's libraries, and the compiler may have none for this machine then.
+	if m.pg_query == "" && triple == "" do m.pg_query = fmt.aprintf("%s/sql/lib/libpg_query_runtime.a", compiler)
 	for path in ([]^string{&compiler, &m.out, &m.objects, &m.pg_query, &m.llvm, &m.lld, &m.libs, &m.gooey}) do if path^ != "" {
 		whole, err := absolute_path(path^)
 		if err != nil do kit_stop("can't find %s: %s", path^, os.error_string(err))
