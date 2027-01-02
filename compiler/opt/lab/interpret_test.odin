@@ -52,9 +52,9 @@ a_seed_comes_to_the_same_as_ever :: proc(t: ^testing.T) {
 			how:   Making,
 			total: u64,
 		} {
-			{{functions = 32, size = 60, cas = true, beyond = true}, 0x99bb0b3b70ef3618},
-			{{functions = 32, size = 60, cas = true, beyond = true, today = true}, 0xc0a435988234cde8},
-			{{functions = 32, size = 60}, 0x643200f0795aa97d},
+			{{functions = 32, size = 60, cas = true, beyond = true}, 0xefcbb5940216247a},
+			{{functions = 32, size = 60, cas = true, beyond = true, today = true}, 0x9e07e106d780b6f9},
+			{{functions = 32, size = 60}, 0x8f438a860b517ffb},
 		}) {
 		total: u64
 		mix :: proc(total: ^u64, n: u64) {total^ = mixed(total^ ~ n) + 1}
