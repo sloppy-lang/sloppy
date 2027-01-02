@@ -146,7 +146,7 @@ fi
 
 llvm=
 if [ -n "$llvm_config" ] && [ -z "$kit_llvm" ]; then
-	extra=("$(clang++ --version | head -1)" "$("$llvm_config" --version) $("$llvm_config" --libdir)" "-O3 -DNDEBUG -fPIC -shared")
+	extra=("$(clang++ --version | sed -n 1p)" "$("$llvm_config" --version) $("$llvm_config" --libdir)" "-O3 -DNDEBUG -fPIC -shared")
 	llvm=$(digest kit/llvm.cpp kit/lab.h)
 	if fresh llvm.so "$llvm"; then
 		say "llvm.so is up to date"
@@ -167,7 +167,7 @@ elif [ -n "$kit_llvm" ]; then
 	mapfile -t zstd_sources < <(find lib/zstd -name '*.c' | sort)
 	with_clang=
 	[ "${KIT_CLANG:-1}" = 0 ] || [ ! -e "$kit_llvm/lib/libclangDriver.a" ] || with_clang=1
-	extra=("$(clang++ --version | head -1)" "$("$llvm_config" --version) $kit_llvm" "static $components${with_clang:+ clang}")
+	extra=("$(clang++ --version | sed -n 1p)" "$("$llvm_config" --version) $kit_llvm" "static $components${with_clang:+ clang}")
 	llvm=$(digest kit/llvm.cpp kit/lab.h kit/lld.cpp kit/lld-main.c kit/clang.cpp kit/clang-main.c kit/zlib.c "${zstd_sources[@]}" $(find lib/zstd -name '*.h'))
 	if fresh llvm.so "$llvm" && fresh ld.lld "$llvm"; then
 		say "llvm.so and ld.lld are up to date"
@@ -256,7 +256,7 @@ fi
 pg_query=${KIT_PG_QUERY:-sql/lib/libpg_query_runtime.a}
 mapfile -t inputs < <(find runtime rt kit/prepare -type f ! -name '*_test.odin'; ls kit/prepare.py "$pg_query")
 odin=$("${ODIN:-odin}" version) || fail "preparing the runtime needs odin"
-extra=("$(clang --version | head -1)" "$odin" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
+extra=("$(clang --version | sed -n 1p)" "$odin" "sanitizers=$sanitizers" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}"
 	"lld=${kit_llvm:+$(sha256sum "$out/ld.lld" | cut -d' ' -f1)}"
 	${portable:+portable})
 runtime=$(digest "${inputs[@]}")
@@ -287,7 +287,7 @@ for target in "${targets[@]}"; do
 		say "SDL and its fonts for $target"
 		target_gooey=$(KIT_ZIG=$zig kit/gooey.sh "$target" | tail -1) || fail "Gooey's libraries for $target didn't build, as above"
 	fi
-	extra=("$(clang --version | head -1)" "$odin" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} ${target_gooey:+"gooey=$(cat "$target_gooey/.tag")"} "zig=$zig_version" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
+	extra=("$(clang --version | sed -n 1p)" "$odin" "target=$target" ${target_libs:+"libs=$(cat "$target_libs/.tag")"} ${target_gooey:+"gooey=$(cat "$target_gooey/.tag")"} "zig=$zig_version" "llvm=${llvm_config:+$(sha256sum "$out/llvm.so" | cut -d' ' -f1)}" ${kit_llvm:+"lld=$(sha256sum "$out/ld.lld" | cut -d' ' -f1)"})
 	digested=$(digest "${inputs[@]}")
 	if fresh "$target/runtime" "$digested"; then
 		say "$target's runtime is up to date"

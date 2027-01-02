@@ -64,7 +64,7 @@ done
 # Shared compiler-rt isn't what prepare.py copies.
 rm -f "$kept/$RT"/*.so
 "$kept/bin/llvm-config" --link-static --libs $COMPONENTS >/dev/null
-"$kept/bin/clang" --version | head -1
+"$kept/bin/clang" --version | sed -n 1p
 echo "$VERSION-$KEPT" >"$kept/VERSION"
 rm -rf "$dir"
 mv "$kept" "$dir"
